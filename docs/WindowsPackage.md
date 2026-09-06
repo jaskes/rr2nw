@@ -150,7 +150,7 @@ focus / DPI, input, presentation, representative vehicles, campaign mission /
 portal / death, multi-world save/load and diagnostic evidence. Completion is a
 human RC gate against the unpacked artifact; it is not inferred from CTest.
 
-RR2NW 1.0 deliberately ships this portable ZIP rather than an installer. The
+RR2NW 0.1.0 ships as a portable ZIP. The
 first-run selector points at an existing installation or mounted complete data
 root read-only. It is not a CD copier or normalized data importer; full legacy
 world conversion remains fail-closed. See [Support.md](Support.md),

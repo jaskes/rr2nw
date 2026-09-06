@@ -7,6 +7,11 @@ claim authorship of inherited Logos code or retail data.
 
 ### Fixed
 
+- Composed gameplay messages without a nested screen copy, restoring exactly
+  one checked presentation per completed gameplay frame. The title and pause
+  menus now cover underlying mission messages. Standalone briefing console
+  drawing retains its presentation contract; headless and retail pixel probes
+  cover the boundary.
 - Restored the archived final-frame GameConsole overlay, so authored mission
   completion/result and Portal-status messages are visible during gameplay.
   Reward Artifacts now enter their source-owned `ARTEFACT_MOVE` gravity,
@@ -40,7 +45,7 @@ claim authorship of inherited Logos code or retail data.
   It consumes an existing ZIP without rebuilding, rejects dirty/debug/playtest,
   stale-revision, symbol/manifest, sidecar and expected-hash mismatches, reruns
   validator/runtime identity from the extracted tree and leaves all eighteen
-  Windows 10/11 rows pending. The portable 1.0 distribution, recovery, privacy
+  Windows 10/11 rows pending. The portable 0.1.0 distribution, recovery, privacy
   and known-limit boundary is now documented without claiming an installer or
   legacy-world converter.
 

@@ -4,6 +4,7 @@ param(
     [ValidateSet("Debug", "Release", "RelWithDebInfo")]
     [string[]]$Configuration = @("Debug"),
     [ValidateRange(30, 180)][int]$TimeoutSeconds = 90,
+    [switch]$Hidden,
     [string]$BuildRoot,
     [string]$OutputRoot
 )
@@ -35,6 +36,22 @@ public static class RR2FrontEndMenuNative {
   [DllImport("user32.dll")]
   public static extern bool PostMessage(IntPtr window, uint message,
                                         IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after,
+                                             string className, string title);
+  [DllImport("user32.dll")]
+  private static extern uint GetWindowThreadProcessId(IntPtr window,
+                                                       out uint processId);
+  public static IntPtr FindGameWindow(int processId) {
+    IntPtr window = IntPtr.Zero;
+    while ((window = FindWindowEx(IntPtr.Zero, window,
+               "RR2NWRecoveredSoftwareWindow", null)) != IntPtr.Zero) {
+      uint owner;
+      GetWindowThreadProcessId(window, out owner);
+      if (owner == (uint)processId) return window;
+    }
+    return IntPtr.Zero;
+  }
 }
 '@
 }
@@ -111,8 +128,9 @@ function Start-FrontEndProcess(
         "--settings-file", $Settings,
         "--safe-mode"
     ) | ForEach-Object { Quote-NativeArgument $_ }
+    $windowStyle = if ($Hidden) { "Hidden" } else { "Normal" }
     return Start-Process -FilePath $Executable -ArgumentList $arguments `
-        -WorkingDirectory $repositoryRoot -PassThru
+        -WorkingDirectory $repositoryRoot -WindowStyle $windowStyle -PassThru
 }
 
 function Seed-LastVisitedLevel(
@@ -131,7 +149,7 @@ function Seed-LastVisitedLevel(
         "--safe-mode"
     ) | ForEach-Object { Quote-NativeArgument $_ }
     $seed = Start-Process -FilePath $Executable -ArgumentList $arguments `
-        -WorkingDirectory $repositoryRoot -PassThru
+        -WorkingDirectory $repositoryRoot -WindowStyle Hidden -PassThru
     if (-not $seed.WaitForExit($TimeoutSeconds * 1000)) {
         Stop-Process -Id $seed.Id -Force
         throw "last-visited Level seed did not finish"
@@ -148,11 +166,16 @@ function Wait-ForGameWindow([Diagnostics.Process]$Game) {
     do {
         Start-Sleep -Milliseconds 100
         $Game.Refresh()
-        $window = $Game.MainWindowHandle
+        $window = [RR2FrontEndMenuNative]::FindGameWindow($Game.Id)
     } while ($window -eq [IntPtr]::Zero -and -not $Game.HasExited -and
              [DateTime]::UtcNow -lt $deadline)
     if ($window -eq [IntPtr]::Zero) {
         throw "game window did not appear"
+    }
+    if ($Hidden) {
+        # Exercise the same focus adapter used by the visible window without
+        # activating a desktop window or redirecting the user's keyboard.
+        Send-Message $window 0x001C 1
     }
     return $window
 }
@@ -214,7 +237,7 @@ foreach ($configurationName in $Configuration) {
         if ($newGame.HasExited) {
             throw "[$configurationName] game exited during New game"
         }
-        $window = $newGame.MainWindowHandle
+        $window = [RR2FrontEndMenuNative]::FindGameWindow($newGame.Id)
 
         # Create a real slot for the independent Continue process. The pause
         # shell owns the file request; the frontend never writes a save itself.
@@ -263,7 +286,7 @@ foreach ($configurationName in $Configuration) {
         if ($continueGame.HasExited) {
             throw "[$configurationName] game exited during Continue"
         }
-        $window = $continueGame.MainWindowHandle
+        $window = [RR2FrontEndMenuNative]::FindGameWindow($continueGame.Id)
         Close-Game $continueGame $window
     }
     finally {

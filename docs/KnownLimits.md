@@ -1,4 +1,4 @@
-# Known limits for the Windows 1.0 candidate
+# Known limits for the Windows 0.1.0 candidate
 
 This file lists release boundaries, not hidden promises. A limitation stays
 here until a source-backed implementation and its regression gate are complete.
@@ -7,7 +7,7 @@ here until a source-backed implementation and its regression gate are complete.
 
 - The supported binary is Windows x86 running on 64-bit Windows 10 or 11.
   Native x64, Linux and macOS builds are post-1.0 work.
-- The 1.0 baseline is a portable ZIP. There is no installer, registry
+- The 0.1.0 candidate is a portable ZIP. There is no installer, registry
   dependency, bundled DirectX/RSX setup or automatic CD copier.
 - The player must supply a complete legal retail data tree. First-run selection
   validates and remembers its location but never modifies or republishes it.
@@ -44,4 +44,4 @@ here until a source-backed implementation and its regression gate are complete.
 Automated package, retail, campaign, save/load, presentation, audio and crash
 matrices do not replace human acceptance. The same frozen clean archive must
 finish all package-bound Windows 10 and Windows 11 rows before `develop` can be
-promoted to `master` and tagged. Until then the candidate is not a 1.0 release.
+promoted to `master` and tagged. Until then the candidate is not a 0.1.0 release.

@@ -65,6 +65,8 @@ public:
    
    void Init(const char *conFontName, const char *msgFontName, int bColor, int opasity, int msgLines, const char *logFileName = NULL);
    void Draw();
+   // Compose only; the maintained frame loop owns presentation.
+   void DrawOverlay();
    void ChangeResEvent();
    int IsActive() const { return(m_active); }
    void RecreateFonts();

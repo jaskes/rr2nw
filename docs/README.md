@@ -7,6 +7,8 @@
 
 ## Основные документы
 
+- [DevelopmentCheckpoint.md](DevelopmentCheckpoint.md) — последняя проверенная
+  точка разработки, результаты ревью и следующий шаг приемки.
 - [Roadmap.md](Roadmap.md) — Windows-first план до версии 1.0.
 - [Architecture.md](Architecture.md) — целевая архитектура и порядок
   осовременивания без большого переписывания.

@@ -1,5 +1,5 @@
-RR2NW Windows x86 package
-========================
+RR2NW 0.1.0 Windows x86 package
+==============================
 
 This package contains the modern RR2NW executable, the standalone mod
 validator, copyright-free example mods and project documentation. It does not
@@ -20,7 +20,11 @@ Validate every bundled example and its deterministic stack:
 
 Start the base game:
 
-  .\rr2nw.exe --start-level "Level.03N"
+  .\rr2nw.exe
+
+After the opening, choose New Game from the title menu. Continue resumes the
+newest compatible RR2NW save. Use --start-level "Level.03N" only when you want
+to bypass the title menu and enter that Level directly.
 
 Start one example data pack:
 

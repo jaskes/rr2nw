@@ -1,6 +1,6 @@
 # Windows support and recovery
 
-RR2NW 1.0 is being prepared as a portable 32-bit Windows application for
+RR2NW 0.1.0 is being prepared as a portable 32-bit Windows application for
 64-bit Windows 10 and Windows 11. The release package is an engine/tooling ZIP:
 it requires a legally obtained Russian Roulette II: The Next Worlds data tree
 and never contains the retail game, disc image or historical installers.
@@ -18,7 +18,7 @@ and never contains the retail game, disc image or historical installers.
 
 `--data-dir <path>` is the strict command-line override. An invalid override
 fails instead of silently selecting another installation. A mounted original
-disc may be selected when it exposes the same complete root, but RR2NW 1.0 does
+disc may be selected when it exposes the same complete root, but RR2NW does
 not copy or normalize disc content.
 
 ## Safe recovery

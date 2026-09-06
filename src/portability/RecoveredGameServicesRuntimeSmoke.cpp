@@ -10,6 +10,7 @@
 
 #define LAST_H__SCENE
 #include "game.h"
+#include "console.h"
 #include "dmap.h"
 #include "enum/SpaceEnum.h"
 #include "graph.h"
@@ -5587,6 +5588,78 @@ bool ExerciseCampaignRestartStaging() {
 
 }  // namespace
 
+// Empty-message coverage needs no private retail fonts and runs in CTest.
+// Both archival Draw() and the maintained compositor must retain their
+// distinct presentation contracts even when there is no text to paint.
+bool ExerciseConsolePresentBoundary() {
+  class EmptyConsole : public GameConsole {
+   public:
+    EmptyConsole() {
+      m_active = FALSE;
+      m_dispMsgNum = 0;
+      m_urgentMsg.text[0] = 0;
+      m_frameMsg.text[0] = 0;
+    }
+  } console;
+  SGRSoftwarePresentStats before = {};
+  SGRSoftwarePresentStats overlay = {};
+  SGRSoftwarePresentStats standalone = {};
+  GRSoftwareGetPresentStats(&before);
+  console.DrawOverlay();
+  GRSoftwareGetPresentStats(&overlay);
+  console.Draw();
+  GRSoftwareGetPresentStats(&standalone);
+  return overlay.calls == before.calls &&
+      standalone.calls == before.calls + 1u;
+}
+
+bool ExerciseShellMessageOcclusion(const std::wstring& settingsPath) {
+  for (int title = 0; title < 2; ++title) {
+    if (!RecoveredGameServices_ConfigureInGameShell(
+            settingsPath, false, false) ||
+        !(title ? RecoveredGameServices_OpenFrontEnd()
+                : RecoveredGameServices_InGameShellKeyForTesting(VK_ESCAPE)))
+      return false;
+    g_GameConsole.DeleteUrgentMessge();
+    if (!RecoveredGameServices_RunScheduledPresentation(0.025)) return false;
+    // Only compare the opaque menu card; the title world keeps moving and
+    // asynchronous save-catalog status lives below this region.
+    const int left = title ? 32 : 56;
+    const int right = title ? 340 : 584;
+    const int top = 36;
+    const int bottom = 390;
+    std::vector<unsigned char> card;
+    for (int y = top; y < bottom; ++y)
+      card.insert(card.end(), _gr_pScreen + y * _gr_nScreenWidth + left,
+                  _gr_pScreen + y * _gr_nScreenWidth + right);
+    const auto changedPixels = [&]() {
+      std::size_t changed = 0u;
+      for (int y = top; y < bottom; ++y)
+        for (int x = left; x < right; ++x)
+          if (card[static_cast<std::size_t>(y - top) * (right - left) +
+                   (x - left)] != _gr_pScreen[y * _gr_nScreenWidth + x])
+            ++changed;
+      return changed;
+    };
+    g_GameConsole.PrintUrgent("MISSION COMPLETE", 60.0, GameConsole::CENTER);
+    // Prove the real retail font paints this region; an empty or suppressed
+    // console must not make the occlusion check pass vacuously.
+    g_GameConsole.DrawOverlay();
+    const std::size_t messagePixels = changedPixels();
+    if (messagePixels == 0u ||
+        !RecoveredGameServices_RunScheduledPresentation(0.025)) return false;
+    const std::size_t changed = changedPixels();
+    g_GameConsole.DeleteUrgentMessge();
+    std::printf("shell_message_occlusion=%s message_pixels=%zu changed_pixels=%zu\n",
+                title ? "title" : "pause", messagePixels, changed);
+    if (changed != 0u) return false;
+    if (!title &&
+        !RecoveredGameServices_InGameShellKeyForTesting(VK_ESCAPE)) return false;
+  }
+  // The non-dismissible title remains open for the normal Level teardown.
+  return true;
+}
+
 int main(int argc, char** argv) {
   SModRuntimeCleanup modRuntimeCleanup;
   if (!PeopleRouteMotion_Probe()) {
@@ -5611,6 +5684,10 @@ int main(int argc, char** argv) {
   }
   if (!ZAV_InitGraph(nullptr)) {
     return Fail("public graph initialization failed");
+  }
+  if (!ExerciseConsolePresentBoundary()) {
+    ZAV_Deinit();
+    return Fail("console overlay and standalone presentation were conflated");
   }
 
   if (argc == 1) {
@@ -7602,6 +7679,8 @@ int main(int argc, char** argv) {
     ZAV_Deinit();
     return Fail("live Vehicle control handoff was not clean");
   }
+  SGRSoftwarePresentStats presentsBeforeInputFrames = {};
+  GRSoftwareGetPresentStats(&presentsBeforeInputFrames);
   if (!WaitForSessionTimeAdvance(0.01)) {
     ZAV_DeInitLevel();
     ZAV_Deinit();
@@ -7637,6 +7716,15 @@ int main(int argc, char** argv) {
     return Fail("bounded software frames failed");
   }
   SRecoveredFrameTimingTelemetry frameTiming = {};
+  SGRSoftwarePresentStats presentsAfterInputFrames = {};
+  GRSoftwareGetPresentStats(&presentsAfterInputFrames);
+  std::printf("frame_present_calls=%llu expected=3\n",
+              presentsAfterInputFrames.calls - presentsBeforeInputFrames.calls);
+  if (presentsAfterInputFrames.calls - presentsBeforeInputFrames.calls != 3u) {
+    ZAV_DeInitLevel();
+    ZAV_Deinit();
+    return Fail("gameplay did not present exactly once per completed frame");
+  }
   if (!RecoveredGameServices_FrameTimingTelemetry(&frameTiming) ||
       frameTiming.frames != 3 || frameTiming.totalMicroseconds == 0 ||
       frameTiming.maximumFrameMicroseconds == 0 ||
@@ -9220,6 +9308,12 @@ int main(int argc, char** argv) {
     ZAV_Deinit();
     CleanupSaveSlotFixture(saveSlotDirectory);
     return Fail("transactional cross-Level load/rollback failed");
+  }
+  if (!ExerciseShellMessageOcclusion(shellSettingsPath)) {
+    ZAV_DeInitLevel();
+    ZAV_Deinit();
+    CleanupSaveSlotFixture(saveSlotDirectory);
+    return Fail("game messages painted over the title/pause menu");
   }
   ZAV_DeInitLevel();
   ZAV_Deinit();

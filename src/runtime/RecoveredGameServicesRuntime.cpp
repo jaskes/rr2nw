@@ -9299,18 +9299,18 @@ static int RunFrameInternal(const double* explicitSimulationTime,
     CViewObject::SetClipRect(oldViewport->clipRect);
     GRSetViewport(oldViewport);
   }
-  DrawInGameShell();
   ZAV_PrintFrameInfo();
   SUA_EndRender(ZAV_Scene());
   ZAV_EndRenderFrame();
   ZAV_NextFrame();
-  // The archival loop draws the GameConsole after the world and HUD.  The
-  // recovered loop previously omitted this final overlay pass, so mission,
-  // Portal, death and service messages were published but never visible.
+  // Compose the archived messages after the world/HUD, then the active menu.
+  // Draw() also presents for standalone briefing callers; this loop owns one
+  // checked presentation after every layer is complete.
   if (g_GameConsole.MessagesReady()) {
-    g_GameConsole.Draw();
+    g_GameConsole.DrawOverlay();
     ++g_gameConsoleDrawFrames;
   }
+  DrawInGameShell();
   const FrameClock::time_point renderEnd = FrameClock::now();
 
   if (Frame_RuntimeIssues() != 0 || !GRDumpScreen()) {

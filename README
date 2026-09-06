@@ -48,13 +48,22 @@ the retail `DITH.DTH` texel-offset mode and palette-driven dynamic lights.
 also includes Taxi/F1 transitions, cockpit panels, primary fire and Bullet
 effects, People, Tank/Cannon and the first Commander/TankGroup mission chain.
 Initialization and teardown are transactional, diagnostics publish renderer and
-gameplay evidence, and the normal Debug/Release suite currently contains 60
-tests. Twelve admitted owner/reference phases, deterministic Vehicle controls,
-LCN1 continuation and eight atomic RR2SLOT1 files now survive a destroyed and
-recreated Level. One explicit schema-1 data-pack can overlay declared retail
-resources through `--mod-dir`; its complete byte identity is bound to saves.
-Retail-save import, broader manual campaign acceptance and final visual parity
-remain open; Linux/macOS and multiplayer remain post-1.0 work.
+gameplay evidence, and the normal suite contains 76 tests in Debug, Release and
+RelWithDebInfo. Retail integration runs separately against player-supplied data;
+a green CTest run alone does not prove the playable campaign. Ordinary startup
+offers New Game, Continue and Load over a disposable live scene. Mission-result
+messages and moving reward Artifacts use their recovered gameplay owners.
+
+Versioned LCN1 continuation, deterministic Vehicle controls and eight atomic
+RR2SLOT1 files survive a destroyed and recreated Level. Deterministic schema-1
+mod stacks and restart-applied profiles bind complete content identity to saves.
+Full retail-world save import, broader manual campaign acceptance and final
+visual parity remain open. The first public milestone is 0.1.0; its frozen
+package still needs the Windows 10/11 manual ledger. Linux/macOS and multiplayer
+remain post-1.0 work.
+
+The latest review, verified development checkpoint and next acceptance gate are
+recorded in [DevelopmentCheckpoint.md](docs/DevelopmentCheckpoint.md).
 
 Use [the Windows retail acceptance guide](docs/ManualAcceptance.md) to select a
 Level without editing `game.cfg`, sweep all retail Levels or record a manual

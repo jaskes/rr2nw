@@ -1162,6 +1162,7 @@ int GRStartScene()
 
 int GRDumpScreen()
 {
+    ++g_presentStats.calls;
     if( _dL.currDevice == NULL ||
         _dL.currDevice->swHw != GR_SOFTWARE || _gr_pScreen == NULL )
         return FALSE;

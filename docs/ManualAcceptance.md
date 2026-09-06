@@ -99,6 +99,16 @@ proves the title background switches there while New Game still targets
 proves Continue. It requires physical presents with zero full-client black
 erases and never closes an unrelated user game process.
 
+Add `-Hidden` for unattended acceptance. This still uses real Windows messages
+and the GDI presenter, locates only the expected window class owned by each
+test process, and exercises the focus adapter without activating a desktop
+window. The ordinary command retains the visible manual-observation path.
+
+Run the Windows front-end, presentation and retail matrix gates sequentially.
+Even hidden processes share desktop focus notifications, while the production
+cadence correctly pauses an inactive application. Concurrent window gates can
+therefore invalidate the fixed-step assertion without a simulation error.
+
 ## In-game shell and settings pass
 
 Build the optimized playtest configuration and start an ordinary game without
@@ -1187,6 +1197,17 @@ finish with zero service issues, `marker=level-ready` and clean shutdown.
 This gate proves result ownership, pickup/carry/drop, Portal admission and
 Portal occupancy persistence. Matching the exact retail reward offset remains
 a visible/manual campaign boundary.
+
+The retail `rr2nw_recovered_game_services_runtime_smoke` also requires
+`frame_present_calls=3 expected=3` for three completed gameplay frames. Its
+`shell_message_occlusion=pause` and `shell_message_occlusion=title` probes must
+report positive `message_pixels` and zero `changed_pixels`: the real retail
+font must draw the message, while the active menu must cover it. Run that
+executable with a retail Level directory; the no-argument CTest row only covers
+the independent console presentation boundary and missing-Level rollback.
+The startup log's `renderer_present_calls` includes headless attempts, repaint
+messages and standalone briefings, so its whole-process total is not a gameplay
+frame count.
 
 For a visible pass, finish the objectives and remain in the world long enough
 to see the centered `Mission complete` line. On the result revisit, the reward

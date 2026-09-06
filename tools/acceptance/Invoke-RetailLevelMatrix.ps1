@@ -188,7 +188,7 @@ foreach ($configurationName in $Configuration) {
                 PassThru = $true
             }
             if ($Mode -eq "RuntimeSmoke") {
-                $startInfo["WindowStyle"] = "Minimized"
+                $startInfo["WindowStyle"] = "Hidden"
             }
             $process = Start-Process @startInfo
             $timedOut = $false

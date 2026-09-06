@@ -8019,6 +8019,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
            std::to_string(rasterStats.framebufferNonClearPixels));
   SGRSoftwarePresentStats presentStats = {};
   GRSoftwareGetPresentStats(&presentStats);
+  log.Line("renderer_present_calls=" + std::to_string(presentStats.calls));
   log.Line("renderer_present_requests=" +
            std::to_string(presentStats.requests));
   log.Line("renderer_present_completed=" +

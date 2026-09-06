@@ -2407,3 +2407,10 @@ Artifacts start the real `ARTEFACT_MOVE` bounce/homing lifecycle. Portal
 capacity remains the source-proven four slots. The next `0.1.0` candidate must
 visibly verify the completion/result line, moving pickup, four deposits and
 the resulting Level transition; older package-ledger rows do not transfer.
+
+The 2026-09-06 review resumes from that mission-result checkpoint. It removes
+the nested `GameConsole::Draw` screen copy from the maintained frame loop and
+places title/pause cards above gameplay messages. Headless coverage preserves
+standalone briefing presentation; retail coverage counts actual present calls
+and compares menu pixels with a real message. The next frozen 0.1.0 package
+must include this correction and start a fresh package-bound manual ledger.

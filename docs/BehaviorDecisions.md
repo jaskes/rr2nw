@@ -7292,6 +7292,12 @@ the gameplay loop now restores its archived final overlay after
 `ZAV_NextFrame`. It does not translate those strings into modal dialogs, shell
 widgets or a second queue, and presentation state remains outside save data.
 
+The 2026-09-06 review separates composition from presentation:
+`DrawOverlay()` paints these messages without copying the screen, while the
+archival standalone `Draw()` still presents for briefing callers. The maintained
+frame loop draws the active title/pause card above messages and performs its
+single checked screen copy after every layer is complete.
+
 The fixed reward identity and +50/+30 RecruitCenter offset remain unchanged.
 Publication now enters the existing `Artefact::drop` path rather than merely
 moving the drawable: its gravity, collision bounce, 25-unit Portal homing,

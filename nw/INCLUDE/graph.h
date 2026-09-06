@@ -269,6 +269,8 @@ typedef struct {
 } SGRSoftwarePresentLayout;
 
 typedef struct {
+   // All presentation calls, including headless and rejected attempts.
+   unsigned long long calls;
    unsigned long long requests;
    unsigned long long completed;
    unsigned long long exactClientPresents;

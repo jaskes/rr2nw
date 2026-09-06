@@ -864,6 +864,11 @@ void GameConsole::DrawCursor(int x, int y, int len, int h) const{
 }
 //---------------------------------------------------
 void GameConsole::Draw() {
+    DrawOverlay();
+    GRDumpScreen();
+}
+//---------------------------------------------------
+void GameConsole::DrawOverlay() {
     int i, index, msgToPrint, n;
     char tmp[CON_MAX_MESSAGE_LEN], *str, *prev;
     
@@ -941,7 +946,6 @@ void GameConsole::Draw() {
             m_frameMsg.text[0] = 0;
         }
     }
-    GRDumpScreen();
     GRZBufferEnable(TRUE);
 }
 //---------------------------------------------------------
