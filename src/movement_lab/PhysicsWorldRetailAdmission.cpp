@@ -79,9 +79,48 @@ void Run(std::shared_ptr<const WorldDefinition> definition,unsigned count,unsign
             << " ticks=400 restore=exact p95_ms=" << times[times.size()*95/100]
             << " p99_ms=" << times[times.size()*99/100] << '\n';
 }
+void WaterRun(std::shared_ptr<const WorldDefinition> definition) {
+  Require(definition->scene.waterHeight.has_value(),"retail waterline missing");
+  PhysicsWorld world(definition);
+  SpawnRequest request;
+  request.body.unit=9000; request.body.motion=MotionKind::Boat;
+  request.body.dimensions={2,1,4}; request.body.mass=1000;
+  request.mode=SpawnMode::Waterborne;
+  bool found=false;
+  for (double x=64; x<definition->bounds.maximum.x-64 && !found; x+=32)
+    for (double z=-128; z>definition->bounds.minimum.z+64 && !found; z-=32) {
+      found=true;
+      for (double step=0; step<=48; step+=2) {
+        request.pose.position={x,999,z+step};
+        if (world.CheckPlacement(request).status!=SpawnStatus::Created) { found=false; break; }
+      }
+      if (found) request.pose.position={x,999,z};
+    }
+  Require(found,"no clear retail water course found");
+  const auto created=world.Spawn(request);
+  Require(created.status==SpawnStatus::Created,"retail boat placement failed");
+  const auto start=request.pose.position;
+  world.Drive(created.body,5,0);
+  const auto saved=world.Capture();
+  auto advance=[&]() {
+    for (unsigned tick=0; tick<400; ++tick) {
+      world.Tick();
+      BodyState state; Require(world.Read(world.Find(9000),state),"retail boat disappeared");
+      Require(std::abs(state.pose.position.y-(*definition->scene.waterHeight+0.5))<0.05,"retail boat lost water support");
+    }
+  };
+  advance();
+  BodyState finish; world.Read(created.body,finish);
+  Require(finish.pose.position.z-start.z>35,"retail boat failed clear-course progress");
+  const auto expected=world.Capture();
+  Require(world.Restore(saved),"retail boat restore failed"); advance();
+  Require(world.SamePhysicalState(expected),"retail boat continuation differs");
+  std::cout << "retail-water PASS height=" << *definition->scene.waterHeight << " x=" << start.x << " z=" << start.z
+            << " travelled=" << finish.pose.position.z-start.z << " ticks=400 restore=exact\n";
+}
 }
 int main(int argc,char** argv) {
-  if (argc!=2) { std::cerr << "expected retail Level directory\n"; return 1; }
+  if (argc<2 || argc>3 || (argc==3 && std::string(argv[2])!="--water")) { std::cerr << "expected retail Level directory [--water]\n"; return 1; }
   struct Lifetime { ~Lifetime() { ZAV_Deinit(); } } lifetime;
   try {
     if (!RecoveredSoftwareGraph_Initialize(nullptr)) throw std::runtime_error("graph initialization failed");
@@ -95,7 +134,8 @@ int main(int argc,char** argv) {
     definition->identity=directory.string();
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
-    for (unsigned mode : {0u,1u,2u,3u}) for (unsigned count : {209u,418u}) Run(definition,count,mode);
+    if (argc==3) WaterRun(definition);
+    else for (unsigned mode : {0u,1u,2u,3u}) for (unsigned count : {209u,418u}) Run(definition,count,mode);
     return 0;
   } catch (const std::exception& error) { std::cerr << "retail-owner FAIL " << error.what() << '\n'; return 1; }
 }

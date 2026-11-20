@@ -19,7 +19,7 @@ struct WorldDefinition {
 };
 
 enum class ShapeKind { Box, Capsule };
-enum class MotionKind { Rigid, Character, Wheeled, Tracked, Hover, Plane };
+enum class MotionKind { Rigid, Character, Wheeled, Tracked, Hover, Plane, Boat };
 struct CharacterProfile {
   double speed=3.5, acceleration=14, slopeRadians=0.6981317007977318;
   double stepUp=0.3, stepDown=0.2;
@@ -46,6 +46,12 @@ struct FlightIntent {
   Quaternion attitude;
   bool powered=true;
 };
+struct BoatProfile {
+  double draft=0.5, minimumDepth=0.7;
+  double speed=6, reverseSpeed=2, acceleration=8, response=4;
+  double turnRate=0.8, angularAcceleration=3;
+  double linearDrag=0.5, angularDrag=0.1;
+};
 struct BodyDefinition {
   UnitId unit=0;
   std::uint32_t profile=0;
@@ -57,8 +63,9 @@ struct BodyDefinition {
   CharacterProfile character;
   ChassisProfile chassis;
   FlightProfile flight;
+  BoatProfile boat;
 };
-enum class SpawnMode { Grounded, Airborne };
+enum class SpawnMode { Grounded, Airborne, Waterborne };
 enum class SpawnStatus { Created, Invalid, DuplicateUnit, OutOfBounds, NoSupport, Occupied, Capacity };
 struct SpawnRequest {
   BodyDefinition body;
@@ -71,6 +78,7 @@ struct SpawnRequest {
   SurfaceId requiredSurface=0;
 };
 struct SpawnResult { SpawnStatus status=SpawnStatus::Invalid; BodyHandle body; SurfaceId surface=0; };
+struct PlacementResult { SpawnStatus status=SpawnStatus::Invalid; Pose pose; SurfaceId surface=0; };
 struct BodyState { Pose pose; Point3 linearVelocity, angularVelocity; };
 struct WheelState { double rotation, angularVelocity, steering, suspensionLength; bool contact; };
 struct WorldLimits { unsigned bodies=16384, pairs=32768, contacts=16384; };
@@ -96,6 +104,9 @@ class PhysicsWorld {
   PhysicsWorld& operator=(const PhysicsWorld&)=delete;
 
   SpawnResult Spawn(const SpawnRequest& request);
+  // Read-only geometry/support check. Created means feasible, without creating
+  // a body or reserving capacity. An existing request.body.unit is ignored.
+  PlacementResult CheckPlacement(const SpawnRequest& request) const;
   bool Remove(BodyHandle handle);
   BodyHandle Find(UnitId unit) const;
   bool Read(BodyHandle handle, BodyState& state) const;

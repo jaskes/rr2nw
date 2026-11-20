@@ -1,6 +1,7 @@
 #include "PhysicsWorld.h"
 #include "ChassisMotion.h"
 #include "FlightMotion.h"
+#include "WaterMotion.h"
 #include <Jolt/Jolt.h>
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
@@ -109,9 +110,10 @@ JPH::Quat Rotation(const StaticPlacement& placement) {
 bool Valid(const BodyDefinition& body) {
   const auto d=body.dimensions;
   const auto& c=body.character;
-  if (body.motion!=MotionKind::Rigid && body.motion!=MotionKind::Character && !IsChassis(body.motion) && !IsFlight(body.motion)) return false;
+  if (body.motion!=MotionKind::Rigid && body.motion!=MotionKind::Character && !IsChassis(body.motion) && !IsFlight(body.motion) && body.motion!=MotionKind::Boat) return false;
   if (IsChassis(body.motion) && !ValidChassis(body)) return false;
   if (IsFlight(body.motion) && !ValidFlight(body)) return false;
+  if (body.motion==MotionKind::Boat && !ValidBoat(body)) return false;
   if (body.motion==MotionKind::Character && (body.shape!=ShapeKind::Capsule ||
       !Finite(c.speed) || c.speed<=0 || c.speed>100 || !Finite(c.acceleration) || c.acceleration<=0 || c.acceleration>1000 ||
       !Finite(c.slopeRadians) || c.slopeRadians<0 || c.slopeRadians>1.4 ||
@@ -120,6 +122,15 @@ bool Valid(const BodyDefinition& body) {
       d.x<=100 && d.y<=100 && d.z<=100 && std::isfinite(body.mass) && body.mass>0 && body.mass<=1e7 &&
       std::isfinite(body.friction) && body.friction>=0 && body.friction<=4 &&
       (body.shape==ShapeKind::Box || (body.shape==ShapeKind::Capsule && d.x==d.z));
+}
+bool ValidRequest(const SpawnRequest& request) {
+  if (!Valid(request.body) || !Finite(request.pose.position) || !Valid(request.pose.rotation) ||
+      (request.mode!=SpawnMode::Grounded && request.mode!=SpawnMode::Airborne && request.mode!=SpawnMode::Waterborne)) return false;
+  if (request.body.motion==MotionKind::Character && (Q(request.pose.rotation)*JPH::Vec3::sAxisY()).GetY()<0.99999f) return false;
+  return request.mode!=SpawnMode::Grounded || (Finite(request.supportMinimumY) && Finite(request.supportMaximumY) &&
+      request.supportMinimumY<request.supportMaximumY && std::isfinite(request.maximumSlopeRadians) &&
+      request.maximumSlopeRadians>=0 && request.maximumSlopeRadians<=1.4 && std::isfinite(request.maximumSupportGap) &&
+      request.maximumSupportGap>=kSkin && request.maximumSupportGap<=0.1);
 }
 JPH::RefConst<JPH::Shape> Shape(const BodyDefinition& body) {
   if (body.shape==ShapeKind::Box) return new JPH::BoxShape(V(body.dimensions),0.005f);
@@ -142,7 +153,7 @@ std::uint64_t NextHandleGeneration() {
   Check(result!=0,"physics handle generation exhausted");
   return result;
 }
-struct UnitRecord { BodyDefinition definition; JPH::BodyID body; std::uint64_t generation,createdTick; FlightIntent flight; };
+struct UnitRecord { BodyDefinition definition; JPH::BodyID body; std::uint64_t generation,createdTick; FlightIntent flight; BoatIntent boat; };
 struct CharacterRecord {
   std::unique_ptr<JPH::CharacterVirtual> character;
   Point3 desired{0,0,0};
@@ -231,6 +242,8 @@ struct PhysicsWorld::Impl {
 
   Impl(std::shared_ptr<const WorldDefinition> source,WorldLimits capacity) : definition(std::move(source)),limits(capacity) {
     Check(definition && !definition->identity.empty(),"missing physics geometry identity");
+    if (definition->scene.waterHeight)
+      Check(Finite(*definition->scene.waterHeight) && !definition->terrain.samples.empty(),"water surface requires finite height and terrain coverage");
     Check(Finite(definition->bounds.minimum) && Finite(definition->bounds.maximum) &&
         definition->bounds.minimum.x<definition->bounds.maximum.x && definition->bounds.minimum.y<definition->bounds.maximum.y &&
         definition->bounds.minimum.z<definition->bounds.maximum.z,"invalid physics world bounds");
@@ -382,14 +395,38 @@ struct PhysicsWorld::Impl {
     const auto box=shape.GetWorldSpaceBounds(JPH::RMat44::sRotationTranslation(Q(pose.rotation),R(pose.position)),JPH::Vec3::sReplicate(1));
     return Contains(definition->bounds,P(JPH::RVec3(box.mMin))) && Contains(definition->bounds,P(JPH::RVec3(box.mMax)));
   }
-  bool Occupied(const JPH::Shape& shape,const Pose& pose) const {
+  bool Occupied(const JPH::Shape& shape,const Pose& pose,UnitId ignore=0) const {
     JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
     JPH::CollideShapeSettings settings;
     settings.mBackFaceMode=JPH::EBackFaceMode::CollideWithBackFaces;
+    const auto found=units.find(ignore);
+    const JPH::IgnoreSingleBodyFilter self(found==units.end() ? JPH::BodyID() : found->second.body);
     physics.GetNarrowPhaseQuery().CollideShape(&shape,JPH::Vec3::sReplicate(1),
-        JPH::RMat44::sRotationTranslation(Q(pose.rotation),R(pose.position)),settings,R(pose.position),hits);
+        JPH::RMat44::sRotationTranslation(Q(pose.rotation),R(pose.position)),settings,R(pose.position),hits,{},{},self);
     for (const auto& hit : hits.mHits) if (hit.mPenetrationDepth>0.0005f) return true;
     return false;
+  }
+  SpawnStatus Water(const SpawnRequest& request,const JPH::Shape& shape,Pose& pose) const {
+    if (request.body.motion!=MotionKind::Boat || request.requiredSurface!=0) return SpawnStatus::Invalid;
+    if (!definition->scene.waterHeight) return SpawnStatus::NoSupport;
+    const auto rotation=Q(pose.rotation).Normalized();
+    if ((rotation*JPH::Vec3::sAxisY()).GetY()<0.99999f) return SpawnStatus::Invalid;
+    const double height=*definition->scene.waterHeight;
+    const auto& p=request.body.boat;
+    pose.position.y=height+request.body.dimensions.y-p.draft;
+    const auto d=V(request.body.dimensions);
+    for (float x : {-d.GetX(),0.0f,d.GetX()}) for (float z : {-d.GetZ(),0.0f,d.GetZ()}) {
+      const auto point=R(pose.position)+rotation*JPH::Vec3(x,0,z);
+      double floor=0;
+      if (!SampleTerrainHeight(definition->terrain,point.GetX(),point.GetZ(),floor) || height-floor<p.minimumDepth) return SpawnStatus::NoSupport;
+    }
+    if (Occupied(shape,pose,request.body.unit)) return SpawnStatus::Occupied;
+    // Validate clearance over the whole keel, including rocks between samples.
+    const float clearance=float(p.minimumDepth-p.draft);
+    JPH::BoxShape keel(JPH::Vec3(d.GetX(),d.GetY()+clearance*0.5f,d.GetZ()),0.001f);
+    auto lower=pose; lower.position.y-=clearance*0.5;
+    if (Occupied(keel,lower,request.body.unit)) return SpawnStatus::NoSupport;
+    return SpawnStatus::Created;
   }
   SpawnStatus CheckWheels(const BodyDefinition& unit,const Pose& pose,double length) const {
     const auto& p=unit.chassis;
@@ -400,7 +437,7 @@ struct PhysicsWorld::Impl {
       wheel.position=P(R(pose.position)+rotation*JPH::Vec3(float(axle.x)*side,float(axle.y-length),float(axle.z)));
       wheel.rotation=Q(rotation*JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),JPH::JPH_PI*0.5f));
       if (!Fits(tire,wheel)) return SpawnStatus::OutOfBounds;
-      if (Occupied(tire,wheel)) return SpawnStatus::Occupied;
+      if (Occupied(tire,wheel,unit.unit)) return SpawnStatus::Occupied;
     }
     return SpawnStatus::Created;
   }
@@ -440,7 +477,7 @@ struct PhysicsWorld::Impl {
     // Place against the selected supporting plane, then validate every foot
     // and the full volume. Casting down from above a bridge could select its
     // roof despite an explicit request for the ground underneath it.
-    if (Occupied(shape,pose)) return SpawnStatus::Occupied;
+    if (Occupied(shape,pose,request.body.unit)) return SpawnStatus::Occupied;
     // A box needs support over its footprint; a capsule needs its low point.
     std::vector<JPH::Vec3> probes;
     if (vehicle) {
@@ -472,34 +509,46 @@ PhysicsWorld::PhysicsWorld(std::shared_ptr<const WorldDefinition> definition,Wor
 }
 PhysicsWorld::~PhysicsWorld()=default;
 
-SpawnResult PhysicsWorld::Spawn(const SpawnRequest& request) {
-  auto& world=*impl_;
+PlacementResult PhysicsWorld::CheckPlacement(const SpawnRequest& request) const {
+  const auto& world=*impl_;
   Check(!world.failed,"physics world stopped after solver failure");
-  SpawnResult result;
-  if (!Valid(request.body) || !Finite(request.pose.position) || !Valid(request.pose.rotation) ||
-      (request.mode!=SpawnMode::Grounded && request.mode!=SpawnMode::Airborne)) return result;
-  if (request.body.motion==MotionKind::Character && (Q(request.pose.rotation)*JPH::Vec3::sAxisY()).GetY()<0.99999f) return result;
-  if (request.mode==SpawnMode::Grounded && (!Finite(request.supportMinimumY) || !Finite(request.supportMaximumY) ||
-      request.supportMinimumY>=request.supportMaximumY || !std::isfinite(request.maximumSlopeRadians) ||
-      request.maximumSlopeRadians<0 || request.maximumSlopeRadians>1.4 || !std::isfinite(request.maximumSupportGap) ||
-      request.maximumSupportGap<kSkin || request.maximumSupportGap>0.1)) return result;
-  if (world.units.count(request.body.unit)) { result.status=SpawnStatus::DuplicateUnit; return result; }
-  if (world.units.size()+world.statics.size()>=world.limits.bodies) { result.status=SpawnStatus::Capacity; return result; }
+  PlacementResult result;
+  if (!ValidRequest(request)) return result;
   auto pose=request.pose;
   const auto shape=Shape(request.body);
   if (request.mode==SpawnMode::Grounded) {
     result.status=world.Ground(request,*shape,pose,result.surface);
     if (result.status!=SpawnStatus::Created) return result;
   }
+  if (request.mode==SpawnMode::Waterborne) {
+    result.status=world.Water(request,*shape,pose);
+    if (result.status!=SpawnStatus::Created) return result;
+  }
   if (!world.Fits(*shape,pose)) { result.status=SpawnStatus::OutOfBounds; return result; }
-  if (world.Occupied(*shape,pose)) { result.status=SpawnStatus::Occupied; return result; }
+  if (world.Occupied(*shape,pose,request.body.unit)) { result.status=SpawnStatus::Occupied; return result; }
   if (request.mode==SpawnMode::Airborne && IsChassis(request.body.motion)) {
     result.status=world.CheckWheels(request.body,pose,request.body.chassis.suspensionMaximum);
     if (result.status!=SpawnStatus::Created) return result;
   }
+  result.status=SpawnStatus::Created;
+  result.pose=pose;
+  return result;
+}
+
+SpawnResult PhysicsWorld::Spawn(const SpawnRequest& request) {
+  auto& world=*impl_;
+  Check(!world.failed,"physics world stopped after solver failure");
+  SpawnResult result;
+  if (!ValidRequest(request)) return result;
+  if (world.units.count(request.body.unit)) { result.status=SpawnStatus::DuplicateUnit; return result; }
+  if (world.units.size()+world.statics.size()>=world.limits.bodies) { result.status=SpawnStatus::Capacity; return result; }
+  const auto placement=CheckPlacement(request);
+  result.status=placement.status; result.surface=placement.surface;
+  if (result.status!=SpawnStatus::Created) return result;
+  const auto pose=placement.pose;
   // Allocate the registry node before publishing a backend body. Failed
   // registration cannot leave a body without a stable gameplay owner.
-  const auto inserted=world.units.emplace(request.body.unit,UnitRecord{request.body,{},NextHandleGeneration(),world.tick,{}});
+  const auto inserted=world.units.emplace(request.body.unit,UnitRecord{request.body,{},NextHandleGeneration(),world.tick,{},{}});
   auto& record=inserted.first->second;
   record.flight.attitude=pose.rotation;
   const auto slot=std::find(world.slots.begin(),world.slots.end(),UnitId(0))-world.slots.begin();
@@ -580,7 +629,14 @@ bool PhysicsWorld::MoveCharacter(BodyHandle handle,Point3 desiredVelocity) {
 }
 bool PhysicsWorld::Drive(BodyHandle handle,double speed,double steering) {
   const auto* record=impl_->Resolve(handle);
-  if (!record || impl_->failed || !IsChassis(record->definition.motion) || !Finite(speed) || !Finite(steering)) return false;
+  if (!record || impl_->failed || !Finite(speed) || !Finite(steering)) return false;
+  if (record->definition.motion==MotionKind::Boat) {
+    auto& control=impl_->units.at(handle.unit).boat;
+    control.speed=std::clamp(speed,-record->definition.boat.reverseSpeed,record->definition.boat.speed);
+    control.steering=std::clamp(steering,-1.0,1.0);
+    return true;
+  }
+  if (!IsChassis(record->definition.motion)) return false;
   auto& control=*impl_->chassis.at(handle.unit);
   control.speed=std::clamp(speed,-record->definition.chassis.reverseSpeed,record->definition.chassis.speed);
   control.steering=std::clamp(steering,-1.0,1.0);
@@ -607,8 +663,15 @@ void PhysicsWorld::Tick() {
   Check(!impl_->failed,"physics world stopped after solver failure");
   for (unsigned substep=0; substep<2; ++substep) {
     for (auto& unit : impl_->chassis) unit.second->PrepareStep();
-    for (const auto& unit : impl_->units)
+    for (const auto& unit : impl_->units) {
       if (IsFlight(unit.second.definition.motion)) StepFlight(impl_->physics,unit.second.body,unit.second.definition,unit.second.flight);
+      if (unit.second.definition.motion==MotionKind::Boat && impl_->definition->scene.waterHeight) {
+        const auto position=impl_->physics.GetBodyInterface().GetPosition(unit.second.body);
+        double floor=0;
+        if (SampleTerrainHeight(impl_->definition->terrain,position.GetX(),position.GetZ(),floor))
+          StepBoat(impl_->physics,unit.second.body,unit.second.definition,unit.second.boat,*impl_->definition->scene.waterHeight,kSubstep);
+      }
+    }
     impl_->StepCharacters();
     const auto error=impl_->physics.Update(kSubstep,1,&impl_->allocator,&impl_->jobs);
     if (error!=JPH::EPhysicsUpdateError::None) {
@@ -694,6 +757,8 @@ bool PhysicsWorld::SamePhysicalState(const WorldSnapshot& snapshot) const {
       if (fa.powered!=fb.powered || fa.velocity.x!=fb.velocity.x || fa.velocity.y!=fb.velocity.y || fa.velocity.z!=fb.velocity.z ||
           fa.attitude.x!=fb.attitude.x || fa.attitude.y!=fb.attitude.y || fa.attitude.z!=fb.attitude.z || fa.attitude.w!=fb.attitude.w) return false;
     }
+    if (a.motion==MotionKind::Boat && (!SameBoat(a.boat,b.boat) || found->second.boat.speed!=expected.boat.speed ||
+        found->second.boat.steering!=expected.boat.steering)) return false;
   }
   const auto characters=impl_->CharacterStates();
   if (characters.size()!=snapshot.data_->characters.size()) return false;

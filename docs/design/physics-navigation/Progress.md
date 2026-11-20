@@ -130,6 +130,18 @@ restore. Airborne участники стартуют на высоте 1000 m; 
 Общая RelWithDebInfo сборка и 79/79 CTest прошли (`build-flight-full.log`,
 `ctest-flight-full.log`); это технический checkpoint, не игровая приёмка.
 
+Добавлено надводное семейство: фактический waterline, `Waterborne` spawn по
+осадке/глубине, read-only `CheckPlacement`, объёмная плавучесть Jolt, тяга и
+поворот. В трёх конфигурациях проходят boat tests и предыдущие movement tests.
+На реальных 02D/02N/04D/05D общий тестовый корпус прошёл 42.08 m за 400 ticks
+с отклонением высоты менее 0.05 m и exact restore. Уровень воды 37.5 m,
+на 04D — 39.375 m. Коридор выбирает стенд; это не миссионный маршрут и не
+проверка визуального placement настоящей модели корабля.
+Логи: `water-retail-Level.*.log`, `ctest-water-{debug,release,playtest}.log`.
+Движение под водой и переходы амфибий пока не реализованы.
+Общая RelWithDebInfo сборка и 80/80 CTest прошли (`build-water-full.log`,
+`ctest-water-full.log`).
+
 ## Обнаруженные ограничения старого запуска
 
 `RecoveredGameServicesRuntime::InitializeSession` безусловно вызывает

@@ -28,4 +28,8 @@ LegacyTerrain LoadLegacyTerrain(const std::filesystem::path& scene,
 // Output remains in legacy units; the physics adapter owns unit conversion.
 TriangleMesh BuildTerrainMesh(const LegacyTerrain& terrain, CellRect cells);
 
+// Same two triangles as BuildTerrainMesh; no bilinear smoothing. False outside
+// the finite terrain or for an empty terrain. Malformed terrain still throws.
+bool SampleTerrainHeight(const LegacyTerrain& terrain,double x,double z,double& height);
+
 }  // namespace rr2nw::physics

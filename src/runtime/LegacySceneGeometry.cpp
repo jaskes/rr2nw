@@ -64,6 +64,11 @@ StaticModel ExportModel(CViewObjectModel& source) {
 rr2nw::physics::StaticScene ExportLegacySceneGeometry(CViewScene& scene) {
   using namespace rr2nw::physics;
   StaticScene result;
+  if (scene.GetTerrain()) {
+    const double water=scene.GetTerrain()->Waterline();
+    if (!std::isfinite(water) || std::abs(water)>1e7) throw std::runtime_error("invalid scene waterline");
+    result.waterHeight=water;
+  }
   std::map<const CViewObjectModel*, std::uint32_t> modelIds;
   for (const auto& source : scene.StaticPlacements()) {
     if (source.shelter) throw std::runtime_error("shelter collision conversion is not supported");

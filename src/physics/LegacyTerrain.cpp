@@ -1,6 +1,7 @@
 #include "LegacyTerrain.h"
 
 #include <array>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -82,6 +83,22 @@ LegacyTerrain LoadLegacyTerrain(const std::filesystem::path& scene,
   Read(sprite, result.samples.data(), result.samples.size());
   Validate(result);
   return result;
+}
+
+bool SampleTerrainHeight(const LegacyTerrain& terrain,double x,double z,double& height) {
+  if (terrain.samples.empty() || !std::isfinite(x) || !std::isfinite(z)) return false;
+  Validate(terrain);
+  const double gx=x/terrain.cellSize,gy=-z/terrain.cellSize;
+  if (gx<0 || gy<0 || gx>terrain.width || gy>terrain.height) return false;
+  const auto column=(std::min)(std::uint32_t(gx),terrain.width-1);
+  const auto row=(std::min)(std::uint32_t(gy),terrain.height-1);
+  const auto sample=[&](std::uint32_t cx,std::uint32_t cy) {
+    return terrain.samples[std::size_t(cy%terrain.height)*terrain.width+cx%terrain.width]*terrain.cellSize*terrain.heightRatio;
+  };
+  const double u=gx-column,v=gy-row;
+  const double h00=sample(column,row),h10=sample(column+1,row),h01=sample(column,row+1),h11=sample(column+1,row+1);
+  height=u>=v ? h00+(h10-h00)*u+(h11-h10)*v : h00+(h11-h01)*u+(h01-h00)*v;
+  return true;
 }
 
 TriangleMesh BuildTerrainMesh(const LegacyTerrain& terrain, CellRect cells) {

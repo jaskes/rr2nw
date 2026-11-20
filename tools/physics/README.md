@@ -71,3 +71,11 @@ load, not obstacle-clearance routing.
 hover/plane motion, low-speed lift loss, power-off gravity, attitude limits,
 wall/opposing-unit contact, high-speed CCD and topology restore. Repeat in all
 three configurations. These checks do not certify the old game runtime.
+
+`rr2nw_water_admission` / CTest `water-admission` checks triangle-based terrain
+depth, waterborne placement, draft, buoyancy, manoeuvres, opposing boats and
+restore. `rr2nw_physics_retail_admission.exe "E:\Games\The Next Worlds\Level.02N" --water`
+selects a clear 48 m water course through read-only placement checks, then drives
+the boat for 400 ticks and repeats after restore. The source scene waterline and
+course coordinates are printed. This is a generic test hull on real geometry,
+not the mission's ship model or an amphibious shore-transition test.

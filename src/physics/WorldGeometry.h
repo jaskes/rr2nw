@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace rr2nw::physics {
@@ -28,6 +29,7 @@ struct StaticPlacement {
 struct StaticScene {
   std::vector<StaticModel> models;
   std::vector<StaticPlacement> placements;
+  std::optional<double> waterHeight;
 };
 
 Point3 TransformPoint(const StaticPlacement& placement, Point3 point);
