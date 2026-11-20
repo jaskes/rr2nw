@@ -17,10 +17,9 @@ namespace {
 using namespace rr2nw::physics;
 using Clock=std::chrono::steady_clock;
 void Require(bool condition,const char* message) { if (!condition) throw std::runtime_error(message); }
-void Run(std::shared_ptr<const WorldDefinition> definition,unsigned count,bool characters) {
+void Run(std::shared_ptr<const WorldDefinition> definition,unsigned count,unsigned mode) {
   PhysicsWorld world(definition);
-  // Explicitly a solver/controller load baseline. Rigid vehicles here still
-  // have no suspension; the final mixed population benchmark remains separate.
+  // Controller load on imported geometry; this is not a campaign route test.
   unsigned created=0,rejected=0;
   std::vector<BodyHandle> bodies;
   for (double x=128; x<definition->bounds.maximum.x-128 && created<count; x+=8)
@@ -30,10 +29,15 @@ void Run(std::shared_ptr<const WorldDefinition> definition,unsigned count,bool c
       const bool large=created%5==0;
       request.body.dimensions=large ? Point3{2.5,1.5,3} : Point3{0.335,1.04,0.335};
       request.body.mass=large ? 5000 : 80;
-      if (characters && !large) {
+      if (mode!=0 && !large) {
         request.body.shape=ShapeKind::Capsule;
         request.body.dimensions={0.335,0.705,0.335};
         request.body.motion=MotionKind::Character;
+      }
+      if (mode==2 && large) {
+        request.body.motion=(created/5)%2==0 ? MotionKind::Wheeled : MotionKind::Tracked;
+        request.body.chassis.axles={{2.1,-1.3,-2.3},{2.1,-1.3,2.3}};
+        request.body.chassis.wheelRadius=0.6;
       }
       request.pose.position={x,1000,z};
       request.supportMinimumY=40;
@@ -46,7 +50,8 @@ void Run(std::shared_ptr<const WorldDefinition> definition,unsigned count,bool c
   Require(created==count,"insufficient supported baseline placements");
   for (unsigned i=0; i<40; ++i) world.Tick();
   for (const auto body : bodies)
-    if (!world.MoveCharacter(body,{0,0,3.5})) Require(world.ApplyImpulse(body,{10,0,0}),"baseline impulse failed");
+    if (!world.MoveCharacter(body,{0,0,3.5}) && !world.Drive(body,3.5,0))
+      Require(world.ApplyImpulse(body,{10,0,0}),"baseline impulse failed");
   const auto checkpoint=world.Capture();
   std::vector<double> times;
   for (unsigned tick=0; tick<400; ++tick) {
@@ -64,7 +69,7 @@ void Run(std::shared_ptr<const WorldDefinition> definition,unsigned count,bool c
     Require(state.pose.position.y>38,"retail baseline body fell through support");
   }
   std::sort(times.begin(),times.end());
-  std::cout << "retail-owner PASS population=" << created << " character_control=" << characters << " candidate_refusals=" << rejected
+  std::cout << "retail-owner PASS population=" << created << " controller_mode=" << mode << " candidate_refusals=" << rejected
             << " ticks=400 restore=exact p95_ms=" << times[times.size()*95/100]
             << " p99_ms=" << times[times.size()*99/100] << '\n';
 }
@@ -84,7 +89,7 @@ int main(int argc,char** argv) {
     definition->identity=directory.string();
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
-    for (bool characters : {false,true}) for (unsigned count : {209u,418u}) Run(definition,count,characters);
+    for (unsigned mode : {0u,1u,2u}) for (unsigned count : {209u,418u}) Run(definition,count,mode);
     return 0;
   } catch (const std::exception& error) { std::cerr << "retail-owner FAIL " << error.what() << '\n'; return 1; }
 }

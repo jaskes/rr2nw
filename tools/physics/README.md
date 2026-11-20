@@ -60,5 +60,7 @@ ceiling, slopes, handle invalidation, topology restore, allocation history and
 `rr2nw_physics_retail_admission.exe "E:\Games\The Next Worlds\Level.03N"`
 loads the full imported world and measures 209/418 active bodies, then
 repeats 400 ticks after restore. It runs rigid-only and approximately 80%
-CharacterVirtual / 20% rigid-box cases. This is a solver/controller baseline,
-not the final character/vehicle/navigation benchmark or gameplay acceptance.
+CharacterVirtual / 20% rigid-box cases, then the same character population with
+wheeled/tracked suspension controllers instead of the boxes (`controller_mode`
+0/1/2 respectively). This is a solver/controller baseline, not the final mixed
+navigation/air/water/render benchmark or gameplay acceptance.

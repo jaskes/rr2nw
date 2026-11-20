@@ -1,4 +1,5 @@
 #include "PhysicsWorld.h"
+#include "ChassisMotion.h"
 #include <Jolt/Jolt.h>
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
@@ -8,6 +9,7 @@
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
@@ -106,7 +108,8 @@ JPH::Quat Rotation(const StaticPlacement& placement) {
 bool Valid(const BodyDefinition& body) {
   const auto d=body.dimensions;
   const auto& c=body.character;
-  if (body.motion!=MotionKind::Rigid && body.motion!=MotionKind::Character) return false;
+  if (body.motion!=MotionKind::Rigid && body.motion!=MotionKind::Character && !IsChassis(body.motion)) return false;
+  if (IsChassis(body.motion) && !ValidChassis(body)) return false;
   if (body.motion==MotionKind::Character && (body.shape!=ShapeKind::Capsule ||
       !Finite(c.speed) || c.speed<=0 || c.speed>100 || !Finite(c.acceleration) || c.acceleration<=0 || c.acceleration>1000 ||
       !Finite(c.slopeRadians) || c.slopeRadians<0 || c.slopeRadians>1.4 ||
@@ -136,12 +139,13 @@ std::uint64_t NextHandleGeneration() {
   Check(result!=0,"physics handle generation exhausted");
   return result;
 }
-struct UnitRecord { BodyDefinition definition; JPH::BodyID body; std::uint64_t generation; };
+struct UnitRecord { BodyDefinition definition; JPH::BodyID body; std::uint64_t generation,createdTick; };
 struct CharacterRecord {
   std::unique_ptr<JPH::CharacterVirtual> character;
   Point3 desired{0,0,0};
 };
 struct SavedCharacter { UnitId unit; Point3 desired; std::string state; };
+struct SavedChassis { UnitId unit; double speed,steering; };
 
 // Reuse the inner bodies already indexed by Jolt instead of maintaining a
 // second spatial tree or doing N*N character scans. Exact collision remains
@@ -197,6 +201,7 @@ struct WorldSnapshot::Data {
   std::vector<UnitRecord> units;
   std::vector<std::uint8_t> sequences;
   std::vector<SavedCharacter> characters;
+  std::vector<SavedChassis> chassis;
   std::string backend;
   std::uint64_t tick=0;
 };
@@ -213,6 +218,7 @@ struct PhysicsWorld::Impl {
   // Registry must outlive every CharacterVirtual registered in it.
   IndexedCharacters characterCollisions;
   std::map<UnitId,CharacterRecord> characters;
+  std::map<UnitId,std::unique_ptr<ChassisMotion>> chassis;
   std::vector<JPH::BodyID> statics;
   std::map<UnitId,UnitRecord> units;
   std::vector<UnitId> slots;
@@ -254,11 +260,26 @@ struct PhysicsWorld::Impl {
   }
   ~Impl() {
     auto& bodies=physics.GetBodyInterface();
+    chassis.clear();
     characters.clear();
     for (const auto& unit : units) if (unit.second.definition.motion!=MotionKind::Character) {
       bodies.RemoveBody(unit.second.body); bodies.DestroyBody(unit.second.body);
     }
     for (const auto id : statics) { bodies.RemoveBody(id); bodies.DestroyBody(id); }
+  }
+  void CreateChassis(const UnitRecord& unit) {
+    chassis.emplace(unit.definition.unit,std::make_unique<ChassisMotion>(physics,unit.body,unit.definition));
+  }
+  std::vector<SavedChassis> ChassisStates() const {
+    std::vector<SavedChassis> states;
+    // Backend restore reads constraint order, which need not equal UnitId or
+    // creation order after removals. Keep its actual order in the checkpoint.
+    for (const auto& constraint : physics.GetConstraints()) {
+      const auto unit=constraint->GetUserData();
+      const auto& motion=*chassis.at(unit);
+      states.push_back({unit,motion.speed,motion.steering});
+    }
+    return states;
   }
   void CreateCharacter(const UnitRecord& record,const Pose& pose) {
     const auto& unit=record.definition;
@@ -328,6 +349,8 @@ struct PhysicsWorld::Impl {
   }
   void AddStatic(const JPH::Shape* shape,JPH::RVec3 position,JPH::Quat rotation) {
     JPH::BodyCreationSettings settings(shape,position,rotation,JPH::EMotionType::Static,kStatic);
+    // Explicit dry-ground baseline; do not inherit the backend's slippery 0.2.
+    settings.mFriction=0.8f;
     const auto id=physics.GetBodyInterface().CreateAndAddBody(settings,JPH::EActivation::DontActivate);
     Check(!id.IsInvalid(),"static geometry exceeds body capacity");
     statics.push_back(id);
@@ -362,6 +385,19 @@ struct PhysicsWorld::Impl {
     for (const auto& hit : hits.mHits) if (hit.mPenetrationDepth>0.0005f) return true;
     return false;
   }
+  SpawnStatus CheckWheels(const BodyDefinition& unit,const Pose& pose,double length) const {
+    const auto& p=unit.chassis;
+    const JPH::CylinderShape tire(float(p.wheelWidth*0.5),float(p.wheelRadius),0.001f);
+    const auto rotation=Q(pose.rotation);
+    for (const auto& axle : p.axles) for (float side : {-1.0f,1.0f}) {
+      Pose wheel;
+      wheel.position=P(R(pose.position)+rotation*JPH::Vec3(float(axle.x)*side,float(axle.y-length),float(axle.z)));
+      wheel.rotation=Q(rotation*JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),JPH::JPH_PI*0.5f));
+      if (!Fits(tire,wheel)) return SpawnStatus::OutOfBounds;
+      if (Occupied(tire,wheel)) return SpawnStatus::Occupied;
+    }
+    return SpawnStatus::Created;
+  }
   SpawnStatus Ground(const SpawnRequest& request,const JPH::Shape& shape,Pose& pose,SurfaceId& surface) const {
     if (request.requiredSurface && SurfaceBody(request.requiredSurface).IsInvalid()) return SpawnStatus::NoSupport;
     const OnlySurface filter(SurfaceBody(request.requiredSurface));
@@ -378,6 +414,7 @@ struct PhysicsWorld::Impl {
       normal=lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,point);
     }
     const bool character=request.body.motion==MotionKind::Character;
+    const bool vehicle=IsChassis(request.body.motion);
     const auto slope=character ? (std::min)(request.maximumSlopeRadians,request.body.character.slopeRadians) : request.maximumSlopeRadians;
     if (normal.GetY()<std::cos(slope)) return SpawnStatus::NoSupport;
     const auto initial=Q(pose.rotation).Normalized();
@@ -386,17 +423,24 @@ struct PhysicsWorld::Impl {
     pose.rotation=Q(rotation);
     const double halfHeight=request.body.dimensions.y+
         (request.body.shape==ShapeKind::Capsule ? request.body.dimensions.x : 0);
+    const auto& suspension=request.body.chassis;
+    const double compression=vehicle ? suspension.restCompression*normal.GetY() : 0;
+    if (vehicle && compression>suspension.suspensionMaximum-suspension.suspensionMinimum) return SpawnStatus::NoSupport;
+    const double suspensionLength=vehicle ? suspension.suspensionMaximum-compression : 0;
+    const double supportHeight=vehicle ? suspensionLength+suspension.wheelRadius-suspension.axles.front().y : halfHeight;
     pose.position=character ? P(point+JPH::Vec3(0,float(request.body.dimensions.y+
-        (request.body.dimensions.x+kSkin)/normal.GetY()),0)) : P(point+normal*float(halfHeight+kSkin));
+        (request.body.dimensions.x+kSkin)/normal.GetY()),0)) : P(point+normal*float(supportHeight+kSkin));
     surface=Surface(hit.mBodyID);
     // Place against the selected supporting plane, then validate every foot
     // and the full volume. Casting down from above a bridge could select its
     // roof despite an explicit request for the ground underneath it.
     if (Occupied(shape,pose)) return SpawnStatus::Occupied;
     // A box needs support over its footprint; a capsule needs its low point.
-    // Chassis suspension placement will have its own support geometry in P2.
     std::vector<JPH::Vec3> probes;
-    if (request.body.shape==ShapeKind::Box) {
+    if (vehicle) {
+      for (const auto& axle : suspension.axles)
+        for (float side : {-1.0f,1.0f}) probes.emplace_back(float(axle.x)*side,float(axle.y-suspensionLength-suspension.wheelRadius),float(axle.z));
+    } else if (request.body.shape==ShapeKind::Box) {
       const auto d=V(request.body.dimensions);
       for (float x : {-d.GetX(),d.GetX()}) for (float z : {-d.GetZ(),d.GetZ()})
         probes.emplace_back(x,-d.GetY(),z);
@@ -412,7 +456,7 @@ struct PhysicsWorld::Impl {
           support.GetPointOnRay(foot.mFraction).GetY()<request.supportMinimumY-kSkin ||
           support.GetPointOnRay(foot.mFraction).GetY()>request.supportMaximumY+kSkin) return SpawnStatus::NoSupport;
     }
-    return SpawnStatus::Created;
+    return vehicle ? CheckWheels(request.body,pose,suspensionLength) : SpawnStatus::Created;
   }
 };
 
@@ -428,6 +472,7 @@ SpawnResult PhysicsWorld::Spawn(const SpawnRequest& request) {
   SpawnResult result;
   if (!Valid(request.body) || !Finite(request.pose.position) || !Valid(request.pose.rotation) ||
       (request.mode!=SpawnMode::Grounded && request.mode!=SpawnMode::Airborne)) return result;
+  if (request.body.motion==MotionKind::Character && (Q(request.pose.rotation)*JPH::Vec3::sAxisY()).GetY()<0.99999f) return result;
   if (request.mode==SpawnMode::Grounded && (!Finite(request.supportMinimumY) || !Finite(request.supportMaximumY) ||
       request.supportMinimumY>=request.supportMaximumY || !std::isfinite(request.maximumSlopeRadians) ||
       request.maximumSlopeRadians<0 || request.maximumSlopeRadians>1.4 || !std::isfinite(request.maximumSupportGap) ||
@@ -442,9 +487,13 @@ SpawnResult PhysicsWorld::Spawn(const SpawnRequest& request) {
   }
   if (!world.Fits(*shape,pose)) { result.status=SpawnStatus::OutOfBounds; return result; }
   if (world.Occupied(*shape,pose)) { result.status=SpawnStatus::Occupied; return result; }
+  if (request.mode==SpawnMode::Airborne && IsChassis(request.body.motion)) {
+    result.status=world.CheckWheels(request.body,pose,request.body.chassis.suspensionMaximum);
+    if (result.status!=SpawnStatus::Created) return result;
+  }
   // Allocate the registry node before publishing a backend body. Failed
   // registration cannot leave a body without a stable gameplay owner.
-  const auto inserted=world.units.emplace(request.body.unit,UnitRecord{request.body,{},NextHandleGeneration()});
+  const auto inserted=world.units.emplace(request.body.unit,UnitRecord{request.body,{},NextHandleGeneration(),world.tick});
   auto& record=inserted.first->second;
   const auto slot=std::find(world.slots.begin(),world.slots.end(),UnitId(0))-world.slots.begin();
   const auto sequence=std::uint8_t(world.sequences[slot]+1);
@@ -458,6 +507,10 @@ SpawnResult PhysicsWorld::Spawn(const SpawnRequest& request) {
         world.units.erase(inserted.first); result.status=SpawnStatus::Capacity; return result;
       }
       bodies.AddBody(id,JPH::EActivation::Activate);
+      if (IsChassis(request.body.motion)) {
+        try { world.CreateChassis(record); }
+        catch (...) { bodies.RemoveBody(id); bodies.DestroyBody(id); throw; }
+      }
     }
     world.slots[slot]=request.body.unit;
     world.sequences[slot]=sequence;
@@ -470,6 +523,7 @@ bool PhysicsWorld::Remove(BodyHandle handle) {
   const auto* record=impl_->Resolve(handle);
   if (!record || impl_->failed) return false;
   auto& bodies=impl_->physics.GetBodyInterface();
+  impl_->chassis.erase(handle.unit);
   if (record->definition.motion==MotionKind::Character) {
     auto character=impl_->characters.find(handle.unit);
     impl_->characterCollisions.Remove(character->second.character.get());
@@ -517,9 +571,24 @@ bool PhysicsWorld::MoveCharacter(BodyHandle handle,Point3 desiredVelocity) {
   impl_->characters.at(handle.unit).desired=P(JPH::RVec3(desired));
   return true;
 }
+bool PhysicsWorld::Drive(BodyHandle handle,double speed,double steering) {
+  const auto* record=impl_->Resolve(handle);
+  if (!record || impl_->failed || !IsChassis(record->definition.motion) || !Finite(speed) || !Finite(steering)) return false;
+  auto& control=*impl_->chassis.at(handle.unit);
+  control.speed=std::clamp(speed,-record->definition.chassis.reverseSpeed,record->definition.chassis.speed);
+  control.steering=std::clamp(steering,-1.0,1.0);
+  return true;
+}
+bool PhysicsWorld::ReadWheels(BodyHandle handle,std::vector<WheelState>& wheels) const {
+  const auto* record=impl_->Resolve(handle);
+  if (!record || !IsChassis(record->definition.motion)) return false;
+  impl_->chassis.at(handle.unit)->ReadWheels(wheels,record->createdTick==impl_->tick);
+  return true;
+}
 void PhysicsWorld::Tick() {
   Check(!impl_->failed,"physics world stopped after solver failure");
   for (unsigned substep=0; substep<2; ++substep) {
+    for (auto& unit : impl_->chassis) unit.second->PrepareStep();
     impl_->StepCharacters();
     const auto error=impl_->physics.Update(kSubstep,1,&impl_->allocator,&impl_->jobs);
     if (error!=JPH::EPhysicsUpdateError::None) {
@@ -538,6 +607,7 @@ WorldSnapshot PhysicsWorld::Capture() const {
   for (const auto& unit : impl_->units) data->units.push_back(unit.second);
   data->sequences=impl_->sequences;
   data->characters=impl_->CharacterStates();
+  data->chassis=impl_->ChassisStates();
   data->backend=impl_->State();
   WorldSnapshot snapshot; snapshot.data_=std::move(data); return snapshot;
 }
@@ -561,6 +631,11 @@ bool PhysicsWorld::Restore(const WorldSnapshot& snapshot) {
     replacement->slots[record.body.GetIndex()-replacement->statics.size()]=record.definition.unit;
   }
   replacement->sequences=data.sequences;
+  for (const auto& state : data.chassis) {
+    replacement->CreateChassis(replacement->units.at(state.unit));
+    auto& motion=*replacement->chassis.at(state.unit);
+    motion.speed=state.speed; motion.steering=state.steering;
+  }
   JPH::StateRecorderImpl stream;
   stream.WriteBytes(data.backend.data(),data.backend.size()); stream.Rewind();
   if (!replacement->physics.RestoreState(stream) || stream.IsFailed()) return false;
@@ -585,19 +660,26 @@ bool PhysicsWorld::SamePhysicalState(const WorldSnapshot& snapshot) const {
       snapshot.data_->tick!=impl_->tick || snapshot.data_->units.size()!=impl_->units.size()) return false;
   for (const auto& expected : snapshot.data_->units) {
     const auto found=impl_->units.find(expected.definition.unit);
-    if (found==impl_->units.end() || found->second.body!=expected.body) return false;
+    if (found==impl_->units.end() || found->second.body!=expected.body || found->second.createdTick!=expected.createdTick) return false;
     const auto& a=found->second.definition;
     const auto& b=expected.definition;
     if (a.profile!=b.profile || a.shape!=b.shape || a.mass!=b.mass || a.friction!=b.friction || a.motion!=b.motion ||
         a.dimensions.x!=b.dimensions.x || a.dimensions.y!=b.dimensions.y || a.dimensions.z!=b.dimensions.z) return false;
     if (a.character.speed!=b.character.speed || a.character.acceleration!=b.character.acceleration ||
         a.character.slopeRadians!=b.character.slopeRadians || a.character.stepUp!=b.character.stepUp || a.character.stepDown!=b.character.stepDown) return false;
+    if (!SameChassis(a.chassis,b.chassis)) return false;
   }
   const auto characters=impl_->CharacterStates();
   if (characters.size()!=snapshot.data_->characters.size()) return false;
   for (std::size_t i=0; i<characters.size(); ++i) {
     const auto& a=characters[i]; const auto& b=snapshot.data_->characters[i];
     if (a.unit!=b.unit || a.state!=b.state || a.desired.x!=b.desired.x || a.desired.y!=b.desired.y || a.desired.z!=b.desired.z) return false;
+  }
+  const auto chassis=impl_->ChassisStates();
+  if (chassis.size()!=snapshot.data_->chassis.size()) return false;
+  for (std::size_t i=0; i<chassis.size(); ++i) {
+    const auto& a=chassis[i]; const auto& b=snapshot.data_->chassis[i];
+    if (a.unit!=b.unit || a.speed!=b.speed || a.steering!=b.steering) return false;
   }
   return impl_->sequences==snapshot.data_->sequences && impl_->State()==snapshot.data_->backend;
 }

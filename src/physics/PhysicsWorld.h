@@ -19,10 +19,21 @@ struct WorldDefinition {
 };
 
 enum class ShapeKind { Box, Capsule };
-enum class MotionKind { Rigid, Character };
+enum class MotionKind { Rigid, Character, Wheeled, Tracked };
 struct CharacterProfile {
   double speed=3.5, acceleration=14, slopeRadians=0.6981317007977318;
   double stepUp=0.3, stepDown=0.2;
+};
+struct ChassisProfile {
+  // Symmetric axle pairs: x=half track width, y=attachment, z=longitudinal.
+  // At least two axles, rear to front, equal y, mean z=0; wheels do not overlap.
+  std::vector<Point3> axles;
+  double wheelRadius=0.5, wheelWidth=0.2;
+  double suspensionMinimum=0.15, suspensionMaximum=0.45, restCompression=0.15;
+  double speed=8, reverseSpeed=5, acceleration=8, brakeAcceleration=20;
+  double steeringRadians=0.5235987755982988;
+  double trackLateralFriction=0.5;
+  double pivotTurnRate=1;
 };
 struct BodyDefinition {
   UnitId unit=0;
@@ -33,6 +44,7 @@ struct BodyDefinition {
   double mass=100, friction=0.6;
   MotionKind motion=MotionKind::Rigid;
   CharacterProfile character;
+  ChassisProfile chassis;
 };
 enum class SpawnMode { Grounded, Airborne };
 enum class SpawnStatus { Created, Invalid, DuplicateUnit, OutOfBounds, NoSupport, Occupied, Capacity };
@@ -48,6 +60,7 @@ struct SpawnRequest {
 };
 struct SpawnResult { SpawnStatus status=SpawnStatus::Invalid; BodyHandle body; SurfaceId surface=0; };
 struct BodyState { Pose pose; Point3 linearVelocity, angularVelocity; };
+struct WheelState { double rotation, angularVelocity, steering, suspensionLength; bool contact; };
 struct WorldLimits { unsigned bodies=16384, pairs=32768, contacts=16384; };
 
 // Opaque exact-backend checkpoint for this process/geometry identity. Disk save
@@ -78,6 +91,10 @@ class PhysicsWorld {
   // World-space velocity intent; the character controller owns acceleration,
   // gravity and accepted position. Unsupported motion kinds reject the command.
   bool MoveCharacter(BodyHandle handle, Point3 desiredVelocity);
+  // Signed local forward speed; steering [-1,1], positive yaw turns +Z to +X.
+  // Zero speed brakes, except a tracked pivot with nonzero steering.
+  bool Drive(BodyHandle handle, double speed, double steering);
+  bool ReadWheels(BodyHandle handle,std::vector<WheelState>& wheels) const;
   void Tick(); // Always two 12.5 ms substeps; throws on solver capacity failure.
   std::uint64_t TickNumber() const;
   std::size_t UnitCount() const;

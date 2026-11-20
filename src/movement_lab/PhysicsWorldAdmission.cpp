@@ -252,8 +252,178 @@ void CharacterUnitSupport() {
   Require(Read(world,person.body).pose.position.x<-2,"unit avoidance prevents backing away");
   std::cout << "PASS character-unit-no-support back-away\n";
 }
+SpawnRequest Chassis(UnitId id,MotionKind kind,double x=0,double z=-8) {
+  auto request=Ground(id,x,z);
+  request.body.motion=kind;
+  request.body.dimensions={1,0.4,2};
+  request.body.mass=1500;
+  request.body.chassis.wheelRadius=0.3;
+  request.body.chassis.axles={{0.85,-0.3,-1.5},{0.85,-0.3,1.5}};
+  return request;
+}
+void ChassisMotionTest() {
+  for (const auto kind : {MotionKind::Wheeled,MotionKind::Tracked}) {
+    PhysicsWorld world(Scene());
+    const auto spawned=world.Spawn(Chassis(91,kind));
+    Require(spawned.status==SpawnStatus::Created,"chassis grounded spawn failed");
+    const auto start=Read(world,spawned.body).pose.position;
+    // attachment=-0.3, neutral suspension=0.3, radius=0.3 -> center=0.9.
+    Require(std::abs(start.y-0.9)<0.003,"chassis spawn did not use suspension equilibrium");
+    std::vector<WheelState> wheels;
+    const auto firstFrame=world.Capture();
+    Require(world.ReadWheels(spawned.body,wheels),"first-frame wheel query failed");
+    for (const auto& wheel : wheels)
+      Require(wheel.contact && wheel.angularVelocity==0 && std::abs(wheel.suspensionLength-0.3)<0.003,"first-frame wheel has wrong support or rotation");
+    Require(world.SamePhysicalState(firstFrame),"first-frame wheel query advances simulation");
+    for (unsigned i=0; i<80; ++i) {
+      world.Tick();
+      Require(std::abs(Read(world,spawned.body).pose.position.y-0.9)<0.02,"chassis spawn needs visible settling");
+      Require(world.ReadWheels(spawned.body,wheels),"chassis support telemetry failed");
+      for (const auto& wheel : wheels) Require(wheel.contact && std::abs(wheel.angularVelocity)<0.01,"stationary chassis wheels unsupported or spinning");
+    }
+    Require(world.Drive(spawned.body,4,0),"chassis drive rejected");
+    for (unsigned i=0; i<120; ++i) world.Tick();
+    const auto moved=Read(world,spawned.body);
+    Require(moved.pose.position.z-start.z>6 && std::abs(moved.pose.position.x-start.x)<0.1,"chassis failed straight drive");
+    Require(world.Drive(spawned.body,0,0),"chassis brake rejected");
+    for (unsigned i=0; i<80; ++i) world.Tick();
+    const auto stopped=Read(world,spawned.body);
+    Require(std::hypot(stopped.linearVelocity.x,stopped.linearVelocity.z)<0.05,"chassis failed to brake");
+    Require(world.Drive(spawned.body,-3,0),"chassis reverse rejected");
+    for (unsigned i=0; i<80; ++i) world.Tick();
+    Require(Read(world,spawned.body).pose.position.z<stopped.pose.position.z-2,"chassis failed to reverse");
+    Require(world.Drive(spawned.body,3,0.6),"chassis steering rejected");
+    for (unsigned i=0; i<60; ++i) world.Tick();
+    const auto turning=Read(world,spawned.body);
+    std::cout << "chassis-check kind=" << int(kind) << " forward_distance=" << moved.pose.position.z-start.z
+              << " turn_qy=" << turning.pose.rotation.y << " turn_vx=" << turning.linearVelocity.x
+              << " turn_vz=" << turning.linearVelocity.z << '\n';
+    Require(turning.pose.rotation.y>0.01,"positive steering did not turn toward positive X");
+    const auto saved=world.Capture();
+    for (unsigned i=0; i<80; ++i) world.Tick();
+    const auto expected=world.Capture();
+    Require(world.Remove(spawned.body) && world.Restore(saved),"chassis topology restore failed");
+    for (unsigned i=0; i<80; ++i) world.Tick();
+    Require(world.SamePhysicalState(expected),"chassis continuation differs after topology restore");
+    Require(world.Restore(firstFrame),"pre-tick chassis restore failed");
+    Require(world.ReadWheels(world.Find(91),wheels),"restored first-frame wheel query failed");
+    for (const auto& wheel : wheels)
+      Require(wheel.contact && wheel.angularVelocity==0 && std::abs(wheel.suspensionLength-0.3)<0.003,"pre-tick restore loses wheel support");
+    Require(world.SamePhysicalState(firstFrame),"restored first-frame query advances simulation");
+  }
+  std::cout << "PASS chassis-spawn-equilibrium idle drive brake reverse steer restore\n";
+}
+void ChassisPlacement() {
+  PhysicsWorld world(Scene());
+  auto blocker=Ground(100,0.85,-9.5);
+  blocker.body.dimensions={0.12,0.12,0.12};
+  Require(world.Spawn(blocker).status==SpawnStatus::Created,"wheel blocker fixture failed");
+  const auto before=world.Capture();
+  Require(world.Spawn(Chassis(101,MotionKind::Wheeled)).status==SpawnStatus::Occupied,"wheel-only occupied volume accepted");
+  auto invalid=Chassis(102,MotionKind::Tracked,6);
+  invalid.body.chassis.axles={{0.85,-0.3,0},{0.85,-0.3,0}};
+  Require(world.Spawn(invalid).status==SpawnStatus::Invalid,"coincident chassis axles accepted");
+  auto person=Person(103,6);
+  person.mode=SpawnMode::Airborne; person.pose.position.y=10;
+  person.pose.rotation={std::sin(0.1),0,0,std::cos(0.1)};
+  Require(world.Spawn(person).status==SpawnStatus::Invalid,"tilted airborne character accepted");
+  Require(world.SamePhysicalState(before),"invalid wheel/character placement mutated world");
+  std::cout << "PASS wheel-volume spawn axle-validation upright-character\n";
+}
+void ChassisSlopeAndPivot() {
+  for (const auto kind : {MotionKind::Wheeled,MotionKind::Tracked}) {
+    auto scene=Scene(); scene->scene.placements.resize(1);
+    const double slope=0.4;
+    for (auto& p : scene->scene.models[0].mesh.vertices) p.y=p.z*std::tan(slope);
+    PhysicsWorld world(scene);
+    auto request=Chassis(110,kind);
+    request.supportMinimumY=-10; request.supportMaximumY=10;
+    const auto body=world.Spawn(request);
+    Require(body.status==SpawnStatus::Created,"chassis slope placement failed");
+    const auto start=Read(world,body.body).pose.position;
+    for (unsigned i=0; i<80; ++i) world.Tick();
+    const auto idle=Read(world,body.body).pose.position;
+    std::cout << "chassis-slope kind=" << int(kind) << " idle_delta_y=" << idle.y-start.y << " idle_delta_z=" << idle.z-start.z << '\n';
+    Require(std::abs(idle.z-start.z)<0.1 && std::abs(idle.y-start.y)<0.05,"chassis does not hold on supported slope");
+    world.Drive(body.body,3,0);
+    for (unsigned i=0; i<120; ++i) world.Tick();
+    const auto climbed=Read(world,body.body).pose.position;
+    std::cout << "chassis-climb kind=" << int(kind) << " dz=" << climbed.z-idle.z << " dy=" << climbed.y-idle.y << '\n';
+    Require(climbed.z>idle.z+4 && climbed.y>idle.y+1.5,"chassis cannot climb supported slope");
+  }
+  PhysicsWorld world(Scene());
+  const auto tank=world.Spawn(Chassis(111,MotionKind::Tracked));
+  Require(tank.status==SpawnStatus::Created,"pivot fixture spawn failed");
+  for (unsigned direction=0; direction<2; ++direction) {
+    world.Drive(tank.body,0,0);
+    for (unsigned i=0; i<80; ++i) world.Tick();
+    const auto start=Read(world,tank.body).pose;
+    world.Drive(tank.body,0,direction==0 ? 1 : -1);
+    for (unsigned i=0; i<80; ++i) world.Tick();
+    const auto finish=Read(world,tank.body).pose;
+    const double angle=2*(std::atan2(finish.rotation.y,finish.rotation.w)-std::atan2(start.rotation.y,start.rotation.w));
+    std::cout << "chassis-pivot direction=" << direction << " yaw=" << angle << '\n';
+    Require((direction==0 ? angle : -angle)>0.2,"tracked pivot has no intended rotation");
+    Require(std::hypot(finish.position.x-start.position.x,finish.position.z-start.position.z)<0.5,"tracked pivot translates excessively");
+  }
+  std::cout << "PASS chassis-slope hold climb tracked-pivot-both-directions\n";
+}
+void ChassisNeighboursAndRestore() {
+  for (const auto kind : {MotionKind::Wheeled,MotionKind::Tracked}) {
+    PhysicsWorld world(Scene());
+    const auto first=world.Spawn(Chassis(121,kind,8,-8));
+    auto opposite=Chassis(122,kind,8,8); opposite.pose.rotation={0,1,0,0};
+    const auto second=world.Spawn(opposite);
+    Require(first.status==SpawnStatus::Created && second.status==SpawnStatus::Created,"opposing chassis fixture");
+    world.Drive(first.body,6,0); world.Drive(second.body,6,0);
+    for (unsigned i=0; i<240; ++i) {
+      world.Tick();
+      const auto a=Read(world,first.body),b=Read(world,second.body);
+      Require(b.pose.position.z-a.pose.position.z>3.99,"opposing chassis overlap");
+      Require(std::abs(a.pose.position.y-0.9)<0.03 && std::abs(b.pose.position.y-0.9)<0.03,"chassis climbed neighbour");
+    }
+    Require(std::abs(Read(world,first.body).linearVelocity.z)<0.05,"chassis keeps pushing neighbour");
+    const double before=Read(world,first.body).pose.position.z;
+    world.Drive(first.body,-3,0); world.Drive(second.body,0,0);
+    for (unsigned i=0; i<80; ++i) world.Tick();
+    std::cout << "chassis-back-away kind=" << int(kind) << " before=" << before << " after=" << Read(world,first.body).pose.position.z << '\n';
+    Require(Read(world,first.body).pose.position.z<before-2,"neighbour avoidance blocks backing away");
+    const auto third=world.Spawn(Chassis(120,kind,-8,-8));
+    Require(third.status==SpawnStatus::Created && world.Remove(first.body),"constraint reorder fixture failed");
+    const auto fourth=world.Spawn(Chassis(119,kind,8,-12));
+    Require(fourth.status==SpawnStatus::Created,"constraint slot reuse failed");
+    world.Drive(third.body,3,0.3); world.Drive(fourth.body,4,0);
+    for (unsigned i=0; i<10; ++i) world.Tick();
+    const auto saved=world.Capture();
+    for (unsigned i=0; i<80; ++i) world.Tick();
+    const auto expected=world.Capture();
+    Require(world.Remove(second.body) && world.Restore(saved),"multi-chassis topology restore failed");
+    for (unsigned i=0; i<80; ++i) world.Tick();
+    Require(world.SamePhysicalState(expected),"constraint order or commands differ after restore");
+  }
+  PhysicsWorld world(Scene());
+  const auto tank=world.Spawn(Chassis(131,MotionKind::Tracked));
+  auto low=Ground(132,0,-3); low.body.dimensions={1,0.1,1};
+  const auto blocker=world.Spawn(low);
+  Require(tank.status==SpawnStatus::Created && blocker.status==SpawnStatus::Created,"low unit fixture failed");
+  world.Drive(tank.body,5,0);
+  for (unsigned i=0; i<160; ++i) world.Tick();
+  const auto stopped=Read(world,tank.body);
+  Require(stopped.pose.position.z<-6 && std::abs(stopped.pose.position.y-0.9)<0.03,"low unit used as chassis support");
+  world.Remove(blocker.body);
+  auto beside=Ground(133,2.5,stopped.pose.position.z);
+  const auto close=world.Spawn(beside);
+  Require(close.status==SpawnStatus::Created,"pivot neighbour fixture failed");
+  world.Drive(tank.body,0,1);
+  for (unsigned i=0; i<80; ++i) world.Tick();
+  Require(std::abs(Read(world,tank.body).pose.rotation.y)<0.01,"tracked pivot ignored neighbour envelope");
+  world.Remove(close.body);
+  for (unsigned i=0; i<80; ++i) world.Tick();
+  Require(Read(world,tank.body).pose.rotation.y>0.1,"tracked pivot did not resume after neighbour removal");
+  std::cout << "PASS chassis-neighbours brake back-away no-climbing multi-constraint-restore\n";
+}
 }
 int main() {
-  try { SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); Characters(); CharacterSteps(); CharacterUnitSupport(); return 0; }
+  try { SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); Characters(); CharacterSteps(); CharacterUnitSupport(); ChassisMotionTest(); ChassisPlacement(); ChassisSlopeAndPivot(); ChassisNeighboursAndRestore(); return 0; }
   catch (const std::exception& error) { std::cerr << "physics-owner FAIL " << error.what() << '\n'; return 1; }
 }
