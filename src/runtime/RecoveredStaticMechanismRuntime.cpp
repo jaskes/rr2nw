@@ -4,6 +4,9 @@
 #include <cstddef>
 #include <cstring>
 #include <memory>
+#include <map>
+#include <stdexcept>
+#include <array>
 #include <string>
 #include <vector>
 
@@ -43,14 +46,18 @@ struct MechanismBinding {
   CViewObjectBase* base = nullptr;
   double speed = 0.0;
   double phase = 0.0;
-  CFVector3 axes[6];
+  CFVector3 axes[6] = {CFVector3(0,0,0),CFVector3(0,0,0),CFVector3(0,0,0),
+                       CFVector3(0,0,0),CFVector3(0,0,0),CFVector3(0,0,0)};
   CViewBaseModifier0* modifiers[8] = {};
+  std::string modifierNames[8];
   int modifierCount = 0;
   std::vector<ModifierSnapshot> snapshots;
   unsigned long long baselineFingerprint = 0;
+  SRecoveredMechanismGeometry geometry;
 };
 
 std::vector<std::unique_ptr<MechanismBinding>> g_bindings;
+std::map<CViewObjectBase*,std::shared_ptr<const SRecoveredMechanismSourceGeometry>> g_geometrySources;
 SRecoveredStaticMechanismSummary g_summary = {};
 std::string g_lastError;
 
@@ -157,6 +164,7 @@ bool AddModifier(MechanismBinding& binding, const char* name) {
   }
   // Update-only modifiers are legal. The shipped flag "Planes" modifier has
   // no vertices of its own and recalculates normals after Point1..Point5 move.
+  binding.modifierNames[binding.modifierCount] = name;
   binding.modifiers[binding.modifierCount++] = modifier;
   return true;
 }
@@ -200,58 +208,50 @@ unsigned long long PoseFingerprint(const MechanismBinding& binding) {
   return hash;
 }
 
-void WtrB05Callback(CViewObjectBaseSet*, CViewObjectBase*,
-                    CViewObjectRef* reference) {
-  MechanismBinding* data =
-      static_cast<MechanismBinding*>(reference->GetUserAttrib());
-  if (data == nullptr) return;
-  data->modifiers[0]->LoadIdentity()
-      .RotateOz(0.4 * std::sin(Session::m_viewTime * data->speed * 2.0),
-                data->axes[0])
+void WtrB05Pose(MechanismBinding& data,double time) {
+  data.modifiers[0]->LoadIdentity()
+      .RotateOz(0.4 * std::sin(time * data.speed * 2.0),
+                data.axes[0])
       .Update();
-  data->modifiers[1]->LoadIdentity()
-      .RotateOz(Session::m_viewTime * data->speed * 1.5, data->axes[1])
+  data.modifiers[1]->LoadIdentity()
+      .RotateOz(time * data.speed * 1.5, data.axes[1])
       .Update();
-  data->modifiers[2]->LoadIdentity()
-      .RotateOz(Session::m_viewTime * data->speed, data->axes[2])
+  data.modifiers[2]->LoadIdentity()
+      .RotateOz(time * data.speed, data.axes[2])
       .Update();
 }
 
-void WtrF04Callback(CViewObjectBaseSet*, CViewObjectBase*,
-                    CViewObjectRef* reference) {
-  MechanismBinding* data =
-      static_cast<MechanismBinding*>(reference->GetUserAttrib());
-  if (data == nullptr) return;
-  const double phase = Session::m_viewTime * data->speed;
-  data->modifiers[0]->LoadIdentity().RotateOz(phase, data->axes[0]).Update();
-  data->modifiers[1]->LoadIdentity().RotateOz(phase, data->axes[1]).Update();
-  data->modifiers[2]->LoadIdentity().RotateOz(phase, data->axes[2]).Update();
-  data->modifiers[3]->LoadIdentity()
+void WtrF04Pose(MechanismBinding& data,double time) {
+  const double phase = time * data.speed;
+  data.modifiers[0]->LoadIdentity().RotateOz(phase, data.axes[0]).Update();
+  data.modifiers[1]->LoadIdentity().RotateOz(phase, data.axes[1]).Update();
+  data.modifiers[2]->LoadIdentity().RotateOz(phase, data.axes[2]).Update();
+  data.modifiers[3]->LoadIdentity()
       .RotateOz(30.0 * 3.14 / 180.0 * std::sin(phase) - phase,
-                data->axes[3])
-      .RotateOz(phase, data->axes[2])
+                data.axes[3])
+      .RotateOz(phase, data.axes[2])
       .Update();
-  data->modifiers[4]->LoadIdentity()
+  data.modifiers[4]->LoadIdentity()
       .RotateOz(-30.0 * 3.14 / 180.0 * std::sin(phase) - phase,
-                data->axes[4])
-      .RotateOz(phase, data->axes[2])
+                data.axes[4])
+      .RotateOz(phase, data.axes[2])
       .Update();
-  data->modifiers[5]->LoadIdentity()
-      .Translate(0.34 * data->axes[5] *
+  data.modifiers[5]->LoadIdentity()
+      .Translate(0.34 * data.axes[5] *
                  (-1.0 + std::sin(phase + 0.5 * 3.14)))
       .Update();
-  data->modifiers[6]->LoadIdentity()
-      .Translate(0.4 * data->axes[5] *
+  data.modifiers[6]->LoadIdentity()
+      .Translate(0.4 * data.axes[5] *
                  (1.0 - std::sin(phase + 0.5 * 3.14)))
       .Update();
-  data->modifiers[7]->LoadIdentity()
-      .Translate(0.02 * data->axes[5] *
-                 std::sin(Session::m_viewTime * 35.0))
+  data.modifiers[7]->LoadIdentity()
+      .Translate(0.02 * data.axes[5] *
+                 std::sin(time * 35.0))
       .Update();
 }
 
-void AnimateFlag(MechanismBinding& data, bool village) {
-  const double phase = Session::m_viewTime * data.speed;
+void AnimateFlag(MechanismBinding& data,double time,bool village) {
+  const double phase = time * data.speed;
   data.modifiers[1]->LoadIdentity()
       .Translate(0.8 * (-5.0 + 2.0 * std::sin(phase + 3.14 * 0.2)) *
                  data.axes[1])
@@ -276,64 +276,38 @@ void AnimateFlag(MechanismBinding& data, bool village) {
   data.modifiers[0]->LoadIdentity().Update();
 }
 
-void FlgCivCallback(CViewObjectBaseSet*, CViewObjectBase*,
-                    CViewObjectRef* reference) {
-  MechanismBinding* data =
-      static_cast<MechanismBinding*>(reference->GetUserAttrib());
-  if (data != nullptr) AnimateFlag(*data, false);
-}
-
-void FlgVillCallback(CViewObjectBaseSet*, CViewObjectBase*,
-                     CViewObjectRef* reference) {
-  MechanismBinding* data =
-      static_cast<MechanismBinding*>(reference->GetUserAttrib());
-  if (data != nullptr) AnimateFlag(*data, true);
-}
-
-void Level1FlagCallback(CViewObjectBaseSet*, CViewObjectBase*,
-                        CViewObjectRef* reference) {
-  MechanismBinding* data =
-      static_cast<MechanismBinding*>(reference->GetUserAttrib());
-  if (data == nullptr) return;
-  const double phase = Session::m_viewTime * data->speed + data->phase;
-  data->modifiers[1]->LoadIdentity()
+void Level1FlagPose(MechanismBinding& data,double time) {
+  const double phase = time * data.speed + data.phase;
+  data.modifiers[1]->LoadIdentity()
       .Translate(0.8 * (-5.0 + 2.0 * std::sin(phase + 3.14 * 0.2)) *
-                 data->axes[1])
-      .Translate(0.9 * std::sin(phase + 3.14 * 0.5) * data->axes[0]);
-  data->modifiers[2]->LoadIdentity()
+                 data.axes[1])
+      .Translate(0.9 * std::sin(phase + 3.14 * 0.5) * data.axes[0]);
+  data.modifiers[2]->LoadIdentity()
       .Translate((-5.5 + 2.5 * std::sin(phase + 3.14 * 0.8)) *
-                 data->axes[1])
-      .Translate(std::sin(phase + 3.14 * 0.65) * data->axes[0]);
-  data->modifiers[3]->LoadIdentity()
+                 data.axes[1])
+      .Translate(std::sin(phase + 3.14 * 0.65) * data.axes[0]);
+  data.modifiers[3]->LoadIdentity()
       .Translate(1.1 * (-7.5 + 4.5 * std::sin(phase + 3.14 * 0.2)) *
-                 data->axes[1])
-      .Translate(1.1 * std::sin(phase) * data->axes[0]);
-  data->modifiers[4]->LoadIdentity()
+                 data.axes[1])
+      .Translate(1.1 * std::sin(phase) * data.axes[0]);
+  data.modifiers[4]->LoadIdentity()
       .Translate((-10.0 + 5.5 * std::sin(phase + 3.14 * 0.4)) *
-                 data->axes[1])
-      .Translate(std::sin(phase + 3.14 * 0.35) * data->axes[0]);
-  data->modifiers[0]->LoadIdentity().Update();
+                 data.axes[1])
+      .Translate(std::sin(phase + 3.14 * 0.35) * data.axes[0]);
+  data.modifiers[0]->LoadIdentity().Update();
 }
 
-void RotateCallback(CViewObjectBaseSet*, CViewObjectBase*,
-                    CViewObjectRef* reference) {
-  MechanismBinding* data =
-      static_cast<MechanismBinding*>(reference->GetUserAttrib());
-  if (data == nullptr) return;
-  data->modifiers[0]->LoadIdentity()
-      .RotateOy(Session::m_viewTime * data->speed + data->phase,
-                data->axes[0])
+void RotatePose(MechanismBinding& data,double time) {
+  data.modifiers[0]->LoadIdentity()
+      .RotateOy(time * data.speed + data.phase,
+                data.axes[0])
       .Update();
 }
 
-void DoorCallback(CViewObjectBaseSet*, CViewObjectBase*,
-                  CViewObjectRef* reference) {
-  MechanismBinding* data =
-      static_cast<MechanismBinding*>(reference->GetUserAttrib());
-  if (data == nullptr) return;
-  const double cycle = Session::m_viewTime / 60.0;
+void DoorPose(MechanismBinding& data,double time) {
+  const double cycle = time / 60.0;
   const double phase =
-      Session::m_viewTime - std::floor(cycle) * 60.0;
+      time - std::floor(cycle) * 60.0;
   double scale = 0.0;
   if (phase >= 10.0 && phase <= 40.0) {
     if (phase < 10.5)
@@ -343,18 +317,14 @@ void DoorCallback(CViewObjectBaseSet*, CViewObjectBase*,
     else
       scale = 1.0;
   }
-  data->modifiers[0]->LoadIdentity()
-      .Translate(scale * data->axes[0])
+  data.modifiers[0]->LoadIdentity()
+      .Translate(scale * data.axes[0])
       .Update();
 }
 
-void Pol16Callback(CViewObjectBaseSet*, CViewObjectBase*,
-                   CViewObjectRef* reference) {
-  MechanismBinding* data =
-      static_cast<MechanismBinding*>(reference->GetUserAttrib());
-  if (data == nullptr) return;
-  const double cycle = (Session::m_viewTime + data->phase) / 7.0;
-  const double phase = Session::m_viewTime + data->phase -
+void Pol16Pose(MechanismBinding& data,double time) {
+  const double cycle = (time + data.phase) / 7.0;
+  const double phase = time + data.phase -
                        std::floor(cycle) * 7.0;
   double angle = 0.0;
   if (phase < 1.0)
@@ -370,18 +340,39 @@ void Pol16Callback(CViewObjectBaseSet*, CViewObjectBase*,
     angle = -120.0 * 3.14 / 180.0 +
             (phase - 6.0) * 120.0 * 3.14 / 180.0;
   const double armPhase =
-      Session::m_viewTime * data->speed + data->phase;
-  data->modifiers[0]->LoadIdentity()
-      .RotateOy(angle, data->axes[0])
+      time * data.speed + data.phase;
+  data.modifiers[0]->LoadIdentity()
+      .RotateOy(angle, data.axes[0])
       .Update();
-  data->modifiers[1]->LoadIdentity()
-      .RotateOx(armPhase, data->axes[1])
-      .RotateOy(angle, data->axes[0])
+  data.modifiers[1]->LoadIdentity()
+      .RotateOx(armPhase, data.axes[1])
+      .RotateOy(angle, data.axes[0])
       .Update();
-  data->modifiers[2]->LoadIdentity()
-      .RotateOx(-armPhase, data->axes[1])
-      .RotateOy(angle, data->axes[0])
+  data.modifiers[2]->LoadIdentity()
+      .RotateOx(-armPhase, data.axes[1])
+      .RotateOy(angle, data.axes[0])
       .Update();
+}
+
+void ApplyPose(MechanismBinding& data,double time) {
+  switch (data.kind) {
+    case MECHANISM_WTR_B05: WtrB05Pose(data,time); break;
+    case MECHANISM_WTR_F04: WtrF04Pose(data,time); break;
+    case MECHANISM_FLG_CIV: AnimateFlag(data,time,false); break;
+    case MECHANISM_FLG_VILL: AnimateFlag(data,time,true); break;
+    case MECHANISM_LEVEL1_FLAG: Level1FlagPose(data,time); break;
+    case MECHANISM_ROTATE_POL_13:
+    case MECHANISM_ROTATE_TWN_PIKE:
+    case MECHANISM_ROTATE_SLO_06A: RotatePose(data,time); break;
+    case MECHANISM_DOOR_POL_03:
+    case MECHANISM_DOOR_TEL_00: DoorPose(data,time); break;
+    case MECHANISM_POL_16: Pol16Pose(data,time); break;
+  }
+}
+
+void MechanismCallback(CViewObjectBaseSet*,CViewObjectBase*,CViewObjectRef* reference) {
+  auto* binding=static_cast<MechanismBinding*>(reference->GetUserAttrib());
+  if (binding) ApplyPose(*binding,Session::m_viewTime);
 }
 
 bool ConfigureBinding(MechanismBinding& binding) {
@@ -482,29 +473,119 @@ bool ConfigureBinding(MechanismBinding& binding) {
   return false;
 }
 
-CViewObjectRef::TAnimationCallback CallbackFor(EMechanismKind kind) {
-  switch (kind) {
-    case MECHANISM_WTR_B05:
-      return WtrB05Callback;
-    case MECHANISM_WTR_F04:
-      return WtrF04Callback;
-    case MECHANISM_FLG_CIV:
-      return FlgCivCallback;
-    case MECHANISM_FLG_VILL:
-      return FlgVillCallback;
-    case MECHANISM_LEVEL1_FLAG:
-      return Level1FlagCallback;
-    case MECHANISM_ROTATE_POL_13:
-    case MECHANISM_ROTATE_TWN_PIKE:
-    case MECHANISM_ROTATE_SLO_06A:
-      return RotateCallback;
-    case MECHANISM_DOOR_POL_03:
-    case MECHANISM_DOOR_TEL_00:
-      return DoorCallback;
-    case MECHANISM_POL_16:
-      return Pol16Callback;
+bool CaptureGeometry(MechanismBinding& binding) {
+  binding.geometry.name=binding.name;
+  binding.geometry.ordinal=binding.ordinal;
+  binding.geometry.base=binding.base;
+  binding.geometry.flagSheet=binding.kind==MECHANISM_FLG_CIV ||
+      binding.kind==MECHANISM_FLG_VILL || binding.kind==MECHANISM_LEVEL1_FLAG;
+  const auto existing=g_geometrySources.find(binding.base);
+  if (existing!=g_geometrySources.end()) {
+    if (existing->second->modifiers.size()!=static_cast<std::size_t>(binding.modifierCount))
+      return Fail("shared mechanism base has incompatible modifier roster");
+    for (int i=0; i<binding.modifierCount; ++i)
+      if (existing->second->modifiers[i].name!=binding.modifierNames[i])
+        return Fail("shared mechanism base has incompatible modifier names");
+    binding.geometry.source=existing->second;
+    return true;
   }
+  auto source=std::make_shared<SRecoveredMechanismSourceGeometry>();
+  std::map<const CFVector3*,std::uint32_t> vertexIndices;
+  for (int v=0; v<binding.base->NumVertices(); ++v) {
+    const auto* point=binding.base->GetVertexPtr(v);
+    vertexIndices.emplace(point,static_cast<std::uint32_t>(v));
+    source->vertices.push_back({point->x,point->y,point->z});
+  }
+  std::vector<bool> baselineAssigned(source->vertices.size(),false);
+  for (int m=0; m<binding.modifierCount; ++m) {
+    auto& modifier=*binding.modifiers[m];
+    SRecoveredMechanismModifierGeometry geometry;
+    geometry.name=binding.modifierNames[m];
+    for (int v=0; v<modifier.VertexCount(); ++v) {
+      const auto found=vertexIndices.find(&modifier.Vertex(v));
+      if (found==vertexIndices.end()) return Fail("modifier vertex is outside its decoded base");
+      const auto index=found->second;
+      geometry.vertexIndices.push_back(index);
+      const auto& original=modifier.Vertex0(v);
+      auto& baseline=source->vertices[index];
+      if (baselineAssigned[index] && (baseline.x!=original.x || baseline.y!=original.y || baseline.z!=original.z))
+        return Fail("overlapping modifiers disagree on their immutable vertex baseline");
+      baseline={original.x,original.y,original.z};
+      baselineAssigned[index]=true;
+    }
+    // Lifetime evidence belongs beside the authored formulas. Only the four
+    // mechanical cap translations need intervals; flag sheets remain explicit.
+    if (binding.kind==MECHANISM_DOOR_POL_03 || binding.kind==MECHANISM_DOOR_TEL_00) {
+      geometry.motion=SRecoveredMechanismModifierGeometry::Motion::Translation;
+      geometry.translationAxis={binding.axes[0].x,binding.axes[0].y,binding.axes[0].z};
+      geometry.minimumTranslation=0; geometry.maximumTranslation=1;
+    } else if (binding.kind==MECHANISM_WTR_F04 && m>=5) {
+      geometry.motion=SRecoveredMechanismModifierGeometry::Motion::Translation;
+      geometry.translationAxis={binding.axes[5].x,binding.axes[5].y,binding.axes[5].z};
+      geometry.minimumTranslation=m==5 ? -0.68 : m==6 ? 0 : -0.02;
+      geometry.maximumTranslation=m==5 ? 0 : m==6 ? 0.8 : 0.02;
+    }
+    source->modifiers.push_back(std::move(geometry));
+  }
+  binding.geometry.source=source;
+  g_geometrySources.emplace(binding.base,std::move(source));
+  return true;
+}
+
+// Owns both arrays deleted by the legacy base destructors. The only live
+// pointers in this modifier address the private scratch vector; all figure
+// and BSP-cluster update lists stay empty. This reuses legacy arithmetic and
+// LoadIdentity semantics without changing any renderer geometry or caches.
+class ScratchModifier final:public CViewBaseModifier0 {
+ public:
+  ScratchModifier()=default;
+  ScratchModifier(const ScratchModifier&)=delete;
+  ScratchModifier& operator=(const ScratchModifier&)=delete;
+  void Initialize(const SRecoveredMechanismModifierGeometry& geometry,
+                  std::vector<CFVector3>& vertices) {
+    m_nVertices=static_cast<int>(geometry.vertexIndices.size());
+    m_ppVerticesUpdate=new CFVector3*[m_nVertices];
+    m_pVertices0=new CFVector3[m_nVertices];
+    for (int v=0; v<m_nVertices; ++v) {
+      m_ppVerticesUpdate[v]=&vertices.at(geometry.vertexIndices[v]);
+      // Every modifier is initialized before ApplyPose starts. These vertices
+      // still contain the shared immutable bind-time baseline, not a draw pose.
+      m_pVertices0[v]=*m_ppVerticesUpdate[v];
+    }
+  }
+};
+
+const MechanismBinding* FindBinding(const CViewObjectRef* reference) {
+  for (const auto& binding:g_bindings)
+    if (binding->reference==reference) return binding.get();
   return nullptr;
+}
+
+std::vector<SRecoveredMechanismVertex> SampleVertices(
+    const MechanismBinding& original,double authoredTime) {
+  if (!std::isfinite(authoredTime)) throw std::runtime_error("non-finite authored mechanism time");
+  std::vector<CFVector3> vertices;
+  vertices.reserve(original.geometry.source->vertices.size());
+  for (const auto& point:original.geometry.source->vertices)
+    vertices.emplace_back(point.x,point.y,point.z);
+  std::array<ScratchModifier,8> modifiers;
+  MechanismBinding scratch;
+  scratch.kind=original.kind; scratch.speed=original.speed; scratch.phase=original.phase;
+  scratch.modifierCount=original.modifierCount;
+  for (int i=0; i<6; ++i) scratch.axes[i]=original.axes[i];
+  for (int m=0; m<scratch.modifierCount; ++m) {
+    modifiers[m].Initialize(original.geometry.source->modifiers[m],vertices);
+    scratch.modifiers[m]=&modifiers[m];
+  }
+  ApplyPose(scratch,authoredTime);
+  std::vector<SRecoveredMechanismVertex> result;
+  result.reserve(vertices.size());
+  for (const auto& point:vertices) {
+    if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z))
+      throw std::runtime_error("non-finite sampled mechanism vertex");
+    result.push_back({point.x,point.y,point.z});
+  }
+  return result;
 }
 
 bool BindNamedReferences(CViewScene& scene, const char* name,
@@ -528,7 +609,7 @@ bool BindNamedReferences(CViewScene& scene, const char* name,
     binding->ordinal = ordinal;
     binding->reference = reference;
     binding->base = &reference->Model()->BaseSet(0).Base(0);
-    if (!ConfigureBinding(*binding) || !CaptureBinding(*binding)) {
+    if (!ConfigureBinding(*binding) || !CaptureBinding(*binding) || !CaptureGeometry(*binding)) {
       if (g_lastError.empty())
         g_lastError = std::string("mechanism model contract mismatch: ") +
                       name;
@@ -558,7 +639,7 @@ void AttachAll() {
   for (std::size_t index = 0; index < g_bindings.size(); ++index) {
     MechanismBinding& binding = *g_bindings[index];
     binding.reference->SetUserAttrib(&binding);
-    binding.reference->SetAnimationCallback(CallbackFor(binding.kind));
+    binding.reference->SetAnimationCallback(MechanismCallback);
   }
 }
 
@@ -583,7 +664,7 @@ bool Probe(double startTime) {
       // A shared model is transformed immediately before each reference draw.
       // Fingerprint that per-reference callback boundary instead of the final
       // pose left behind by the last reference that shares the base.
-      CallbackFor(binding.kind)(nullptr, binding.base, binding.reference);
+      ApplyPose(binding,Session::m_viewTime);
       const unsigned long long pose = PoseFingerprint(binding);
       if (sample == 0) {
         firstPoses.push_back(pose);
@@ -696,7 +777,21 @@ void RecoveredStaticMechanism_Release() {
     }
   }
   g_bindings.clear();
+  g_geometrySources.clear();
   g_summary = SRecoveredStaticMechanismSummary{};
+}
+
+const SRecoveredMechanismGeometry* RecoveredStaticMechanism_Geometry(
+    const CViewObjectRef* reference) {
+  const auto* binding=FindBinding(reference);
+  return binding ? &binding->geometry : nullptr;
+}
+
+std::vector<SRecoveredMechanismVertex> RecoveredStaticMechanism_SampleVertices(
+    const CViewObjectRef* reference,double authoredTime) {
+  const auto* binding=FindBinding(reference);
+  if (!binding) throw std::runtime_error("unknown recovered mechanism reference");
+  return SampleVertices(*binding,authoredTime);
 }
 
 const SRecoveredStaticMechanismSummary* RecoveredStaticMechanism_State() {

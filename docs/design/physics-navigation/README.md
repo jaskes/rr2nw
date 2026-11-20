@@ -42,6 +42,7 @@ Jolt отвечает за геометрию столкновений и физ
 | [PhysicsOwner.md](PhysicsOwner.md) | Реализованный owner API, его проверки и незавершённые границы |
 | [Dependencies.md](Dependencies.md) | Точные версии, hashes и параметры сборки библиотек |
 | [GeometryImport.md](GeometryImport.md) | Реализованный импорт, численные соглашения и границы покрытия |
+| [AnimatedGeometry.md](AnimatedGeometry.md) | Чистое воспроизведение анимаций, доказанные rigid/box части и границы интеграции |
 
 ## Решения, определяющие объём
 

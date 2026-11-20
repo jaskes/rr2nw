@@ -1,4 +1,5 @@
 #include "LiveProfileDetails.h"
+#include "AnimatedGeometryDescriptorAdmission.h"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -92,6 +93,7 @@ void InspectAnimatedGeometry(CViewScene& scene) {
       auto& base=set.Base(0);
       Session::m_viewTime=0;
       callback(&set,&base,ref);
+      VerifyLegacyRenderedMechanismPose(*ref,Session::m_viewTime);
       std::vector<Points> reference;
       std::vector<Basis> bases;
       std::vector<double> errors(base.NumBodies(),0);
@@ -102,6 +104,7 @@ void InspectAnimatedGeometry(CViewScene& scene) {
       for (double time : {0.25,1.0,10.25,20.0,39.75,45.0}) {
         Session::m_viewTime=time;
         callback(&set,&base,ref);
+        VerifyLegacyRenderedMechanismPose(*ref,Session::m_viewTime);
         for (int b=0; b<base.NumBodies(); ++b)
           errors[b]=(std::max)(errors[b],RigidError(reference[b],Vertices(base.GetBody(b)),bases[b]));
       }
