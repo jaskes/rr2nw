@@ -1,4 +1,5 @@
 #include "LegacyAnimatedGeometry.h"
+#include "PolygonTriangulation.h"
 #include "RecoveredStaticMechanismRuntime.h"
 
 #include <algorithm>
@@ -97,8 +98,22 @@ std::shared_ptr<const LegacyAnimatedBodySource> BodySource(
       }
       corners.push_back(local->second);
     }
-    for (std::size_t i=1; i+1<corners.size(); ++i)
-      result->mesh.triangles.push_back({corners[0],corners[i],corners[i+1]});
+    std::vector<Point3> contour;
+    for (const auto corner:corners) contour.push_back(result->mesh.vertices[corner]);
+    PolygonTriangulation polygon;
+    try {
+      if (contour.size()>=3) polygon=TriangulatePolygon(contour,NonplanarPolicy::TriangulateProjectedContour);
+      else polygon.preservedFan=true;
+    }
+    catch (const std::exception& error) {
+      throw std::runtime_error("animated polygon body="+std::to_string(bodyIndex)+
+          " face="+std::to_string(f)+": "+error.what());
+    }
+    result->degenerateTriangles+=static_cast<std::uint32_t>(polygon.degenerateOutputTriangles);
+    result->retriangulatedFigures+=!polygon.preservedFan;
+    result->projectedNonplanarFigures+=polygon.projectedNonplanar;
+    for (const auto triangle:polygon.triangles)
+      result->mesh.triangles.push_back({corners[triangle.a],corners[triangle.b],corners[triangle.c]});
     result->faces.push_back(std::move(corners));
   }
   return result;

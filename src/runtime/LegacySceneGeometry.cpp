@@ -1,8 +1,10 @@
 #include "LegacySceneGeometry.h"
+#include "PolygonTriangulation.h"
 
 #include <cmath>
 #include <map>
 #include <stdexcept>
+#include <string>
 
 #define LAST_H__SCENE
 #include "game.h"
@@ -34,8 +36,22 @@ StaticModel ExportModel(CViewObjectModel& source) {
         const auto first = static_cast<std::uint32_t>(result.mesh.vertices.size());
         if (result.mesh.vertices.size() + face.VertexCount() > 1000000)
           throw std::runtime_error("static model vertex capacity exceeded");
+        std::vector<Point3> contour;
         for (int v = 0; v < face.VertexCount(); ++v)
-          result.mesh.vertices.push_back(Point(face.Vertex(v)));
+          contour.push_back(Point(face.Vertex(v)));
+        PolygonTriangulation polygon;
+        try {
+          if (contour.size()>=3) polygon=TriangulatePolygon(contour,NonplanarPolicy::TriangulateProjectedContour);
+          else polygon.preservedFan=true; // Fewer than three corners cannot enclose a surface.
+        }
+        catch (const std::exception& error) {
+          throw std::runtime_error("static polygon set="+std::to_string(s)+" body="+std::to_string(b)+
+              " face="+std::to_string(f)+": "+error.what());
+        }
+        result.mesh.vertices.insert(result.mesh.vertices.end(),contour.begin(),contour.end());
+        result.degenerateTriangles+=static_cast<std::uint32_t>(polygon.degenerateOutputTriangles);
+        result.retriangulatedFigures+=!polygon.preservedFan;
+        result.projectedNonplanarFigures+=polygon.projectedNonplanar;
         // Preserve vertex winding, as CViewFigure::RecalcNormal does. Stored
         // normals are sometimes even perpendicular to the actual retail face;
         // do not twist/flip individual triangles to agree with those normals.
@@ -46,14 +62,8 @@ StaticModel ExportModel(CViewObjectModel& source) {
         if (!std::isfinite(facing)) throw std::runtime_error("invalid static polygon normal");
         if (Abs2(areaVector) > 1e-20 && facing < 0.99*Abs(areaVector))
           ++result.disagreeingNormals;
-        for (int v = 1; v+1 < face.VertexCount(); ++v) {
-          const auto cross = (face.Vertex(v)-face.Vertex(0)) % (face.Vertex(v+1)-face.Vertex(0));
-          const double length2 = Abs2(cross);
-          if (!std::isfinite(length2)) throw std::runtime_error("invalid static triangle");
-          if (length2 <= 1e-20) { ++result.degenerateTriangles; continue; }
-          const auto i = first + static_cast<std::uint32_t>(v);
-          result.mesh.triangles.push_back({first,i,i+1});
-        }
+        for (const auto triangle:polygon.triangles)
+          result.mesh.triangles.push_back({first+triangle.a,first+triangle.b,first+triangle.c});
       }
     }
   }

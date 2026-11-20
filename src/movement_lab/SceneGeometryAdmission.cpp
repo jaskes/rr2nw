@@ -84,14 +84,16 @@ int main(int argc, char** argv) {
     Inventory(*RecoveredDrawableScene_Get());
     auto& scene = *RecoveredDrawableScene_Get();
     const auto geometry = ExportLegacySceneGeometry(scene);
-    std::size_t vertices = 0, triangles = 0, skipped = 0;
+    std::size_t vertices = 0, triangles = 0, skipped = 0, retriangulated = 0, nonplanar = 0;
     for (const auto& model : geometry.models) {
       vertices += model.mesh.vertices.size();
       triangles += model.mesh.triangles.size();
       skipped += model.degenerateTriangles;
+      retriangulated += model.retriangulatedFigures;
+      nonplanar += model.projectedNonplanarFigures;
     }
-    std::printf("static-export PASS models=%zu placements=%zu shared_vertices=%zu shared_triangles=%zu omitted_zero_area_triangles=%zu\n",
-        geometry.models.size(),geometry.placements.size(),vertices,triangles,skipped);
+    std::printf("static-export PASS models=%zu placements=%zu shared_vertices=%zu shared_triangles=%zu omitted_zero_area_triangles=%zu retriangulated_figures=%zu projected_nonplanar_figures=%zu\n",
+        geometry.models.size(),geometry.placements.size(),vertices,triangles,skipped,retriangulated,nonplanar);
     // Compare the adapter's transform with the legacy operator independently.
     for (std::size_t i = 0; i < geometry.placements.size(); ++i) {
       const auto& source = *scene.StaticPlacements()[i].object;
@@ -102,7 +104,19 @@ int main(int argc, char** argv) {
     }
     const auto directory = std::filesystem::path(RecoveredLevelRuntime_Directory());
     const auto terrain = rr2nw::physics::LoadLegacyTerrain(directory/"1.sce",directory/"covh7.spr");
-    ProbeSceneGeometry(geometry,terrain,argc == 3);
+    std::vector<SceneRayExpectation> contourRays;
+    if (directory.filename()=="Level.02D" || directory.filename()=="Level.02N") {
+      // Independently audited visible bridge contour, model65/body1/face3.
+      // The first point is outside all coplanar contours of the complete model;
+      // the original fan fills it. The second is inside the real bridge surface.
+      const auto* bridge=scene.StaticPlacements().at(1364).object;
+      if (bridge->Model()!=&scene.Base(65)) throw std::runtime_error("bridge regression source identity changed");
+      for (const auto local: {CFVector3(4.03125,1.5,-4.257779653716746),CFVector3(4.25,1.5,0)}) {
+        const auto world=bridge->GetDir()*local;
+        contourRays.push_back({{world.x,world.y,world.z},{0,1,0},!contourRays.empty()});
+      }
+    }
+    ProbeSceneGeometry(geometry,terrain,argc == 3,contourRays);
     return EXIT_SUCCESS;
   } catch (const std::exception& error) {
     std::fprintf(stderr, "scene-geometry-admission: %s\n", error.what());

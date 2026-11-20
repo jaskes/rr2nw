@@ -64,6 +64,9 @@ StaticModel BodyModel(const LegacyAnimatedBodySource& source,Point3& origin) {
   StaticModel result;
   result.bodies=1;
   result.figures=static_cast<std::uint32_t>(source.faces.size());
+  result.degenerateTriangles=source.degenerateTriangles;
+  result.retriangulatedFigures=source.retriangulatedFigures;
+  result.projectedNonplanarFigures=source.projectedNonplanarFigures;
   if (source.mesh.vertices.empty()) throw std::runtime_error("animated body has no source vertices");
   auto low=source.mesh.vertices[0],high=low;
   for (const auto point:source.mesh.vertices) {

@@ -75,7 +75,8 @@ JPH::Quat Rotation(const StaticPlacement& placement) {
 }
 
 void ProbeSceneGeometry(const rr2nw::physics::StaticScene& scene,
-                        const rr2nw::physics::LegacyTerrain& terrain, bool motion) {
+                        const rr2nw::physics::LegacyTerrain& terrain, bool motion,
+                        const std::vector<SceneRayExpectation>& contourRays) {
   const auto started = std::chrono::steady_clock::now();
   const auto privateBefore = PrivateBytes();
   Registration registration;
@@ -145,6 +146,16 @@ void ProbeSceneGeometry(const rr2nw::physics::StaticScene& scene,
     }
   }
   Require(rays > 0 && maximumError < 0.002, "placed static collision differs from source transform");
+  for (const auto& expected:contourRays) for (float direction:{-1.0f,1.0f}) {
+    const auto point=Vector(expected.point);
+    const JPH::Vec3 normal(float(expected.normal.x),float(expected.normal.y),float(expected.normal.z));
+    JPH::AllHitCollisionCollector<JPH::CastRayCollector> hits;
+    JPH::RayCastSettings settings;
+    settings.SetBackFaceMode(JPH::EBackFaceMode::CollideWithBackFaces);
+    world.physics.GetNarrowPhaseQuery().CastRay(
+        JPH::RRayCast(point+normal*(.02f*direction),normal*(-.04f*direction)),settings,hits);
+    Require(hits.HadHit()==expected.hit,"whole-scene contour regression ray differs from independent expectation");
+  }
   const auto ended = std::chrono::steady_clock::now();
   std::uint64_t freeBytes = 0, largestFree = 0;
   FreeAddressSpace(freeBytes,largestFree);
@@ -153,6 +164,7 @@ void ProbeSceneGeometry(const rr2nw::physics::StaticScene& scene,
   Require(freeBytes >= 512ull*1024*1024,"static world violates Win32 free address-space reserve");
   std::cout << "scene-backend PASS bodies=" << world.owned.size() << " empty_placements=" << empty
             << " terrain_cells=" << terrain.width*terrain.height << " static_rays=" << rays
+            << " contour_rays=" << contourRays.size()*2
             << " maximum_error=" << maximumError
             << " build_ms=" << std::chrono::duration<double,std::milli>(built-started).count()
             << " query_ms=" << std::chrono::duration<double,std::milli>(ended-built).count()

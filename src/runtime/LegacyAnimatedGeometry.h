@@ -24,6 +24,7 @@ struct LegacyAnimatedBodySource {
   TriangleMesh mesh;
   std::vector<std::uint32_t> baseVertexIndices;
   std::vector<std::vector<std::uint32_t>> faces;
+  std::uint32_t degenerateTriangles=0, retriangulatedFigures=0, projectedNonplanarFigures=0;
 };
 
 struct LegacyAnimatedBox {

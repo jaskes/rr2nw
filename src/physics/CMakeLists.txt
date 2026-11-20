@@ -1,5 +1,5 @@
 include(${PROJECT_SOURCE_DIR}/cmake/MovementDependencies.cmake)
-add_library(rr2nw_world_geometry STATIC LegacyTerrain.cpp WorldGeometry.cpp)
+add_library(rr2nw_world_geometry STATIC LegacyTerrain.cpp WorldGeometry.cpp PolygonTriangulation.cpp)
 target_compile_features(rr2nw_world_geometry PUBLIC cxx_std_17)
 target_include_directories(rr2nw_world_geometry PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 add_library(rr2nw_physics STATIC PhysicsWorld.cpp ChassisMotion.cpp ChassisGroundFit.cpp FlightMotion.cpp WaterMotion.cpp)

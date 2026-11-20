@@ -19,6 +19,7 @@ struct StaticModel {
   TriangleMesh mesh;
   std::uint32_t bodies = 0, figures = 0, degenerateTriangles = 0;
   std::uint32_t disagreeingNormals = 0;
+  std::uint32_t retriangulatedFigures = 0, projectedNonplanarFigures = 0;
 };
 
 struct StaticPlacement {
