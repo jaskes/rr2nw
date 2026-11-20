@@ -52,6 +52,12 @@ struct BoatProfile {
   double turnRate=0.8, angularAcceleration=3;
   double linearDrag=0.5, angularDrag=0.1;
 };
+struct SwimProfile {
+  bool enabled=false;
+  double speed=10, strafeSpeed=10, verticalSpeed=10, acceleration=20, response=4;
+  double turnRate=1.5707963267948966, angularAcceleration=6;
+  double referenceHeight=0, hysteresis=0.05;
+};
 struct BodyDefinition {
   UnitId unit=0;
   std::uint32_t profile=0;
@@ -64,6 +70,7 @@ struct BodyDefinition {
   ChassisProfile chassis;
   FlightProfile flight;
   BoatProfile boat;
+  SwimProfile swim;
 };
 enum class SpawnMode { Grounded, Airborne, Waterborne };
 enum class SpawnStatus { Created, Invalid, DuplicateUnit, OutOfBounds, NoSupport, Occupied, Capacity };
@@ -119,6 +126,10 @@ class PhysicsWorld {
   bool Drive(BodyHandle handle, double speed, double steering);
   bool ReadWheels(BodyHandle handle,std::vector<WheelState>& wheels) const;
   bool Fly(BodyHandle handle,const FlightIntent& intent);
+  // Neutral underwater motion for amphibious chassis. Character swimmers use
+  // MoveCharacter in world coordinates. Commands never move the body directly.
+  bool Swim(BodyHandle handle,Point3 localVelocity,double steering);
+  bool ReadSwimming(BodyHandle handle,bool& swimming) const;
   void Tick(); // Always two 12.5 ms substeps; throws on solver capacity failure.
   std::uint64_t TickNumber() const;
   std::size_t UnitCount() const;

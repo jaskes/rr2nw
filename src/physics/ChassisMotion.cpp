@@ -201,11 +201,23 @@ bool ChassisMotion::PivotClear() const {
   return !hits.HadHit();
 }
 
-void ChassisMotion::PrepareStep() {
+void ChassisMotion::PrepareStep(bool groundDrive) {
   const auto& p=profile.chassis;
   const auto* body=vehicle->GetVehicleBody();
   const float velocity=body->GetLinearVelocity().Dot(body->GetRotation()*JPH::Vec3::sAxisZ());
   const bool tracked=profile.motion==MotionKind::Tracked;
+  if (!groundDrive) {
+    if (tracked) {
+      auto* controller=static_cast<JPH::TrackedVehicleController*>(vehicle->GetController());
+      controller->GetTransmission().Set(0,0);
+      controller->SetDriverInput(0,1,1,0);
+    } else {
+      auto* controller=static_cast<JPH::WheeledVehicleController*>(vehicle->GetController());
+      controller->GetTransmission().Set(0,0);
+      controller->SetDriverInput(0,0,0,0);
+    }
+    return;
+  }
   const bool pivot=tracked && speed==0 && std::abs(steering)>0.001 && PivotClear();
   const auto target=ClearSpeed(speed);
   const float sign=speed<0 ? -1.0f : 1.0f;

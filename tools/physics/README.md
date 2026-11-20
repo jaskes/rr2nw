@@ -79,3 +79,12 @@ selects a clear 48 m water course through read-only placement checks, then drive
 the boat for 400 ticks and repeats after restore. The source scene waterline and
 course coordinates are printed. This is a generic test hull on real geometry,
 not the mission's ship model or an amphibious shore-transition test.
+
+The same water CTest also covers neutral underwater Character/Wheeled/Tracked
+motion, submerged ground placement/contact, capability gating, bidirectional
+shore transitions and exact continuation from a transition snapshot.
+`rr2nw_physics_retail_admission.exe "E:\Games\The Next Worlds\Level.02N" --amphibious`
+selects a clear moderate shore course, moves all three generic profiles out of
+water and back, then repeats the complete exercise after restore. It reports the
+coordinates and elapsed ticks. The course selector is a fixture picker, not a
+general navigation planner or proof that an arbitrary mission route is passable.

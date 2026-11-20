@@ -1,10 +1,34 @@
 #include "WaterMotion.h"
 #include <Jolt/Physics/PhysicsSystem.h>
+#include <Jolt/Physics/Body/MotionProperties.h>
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
 namespace rr2nw::physics {
+namespace {
+JPH::Vec3 Limit(JPH::Vec3 value,double maximum) {
+  return value.LengthSq()>maximum*maximum ? value.Normalized()*float(maximum) : value;
+}
+}
+bool ValidSwim(const BodyDefinition& definition) {
+  const auto& p=definition.swim;
+  if (!p.enabled) return true;
+  const auto kind=definition.motion;
+  const auto within=[](double x,double low,double high) { return std::isfinite(x) && x>=low && x<=high; };
+  const double halfHeight=definition.dimensions.y+(definition.shape==ShapeKind::Capsule ? definition.dimensions.x : 0);
+  return (kind==MotionKind::Character || kind==MotionKind::Wheeled || kind==MotionKind::Tracked) &&
+      within(p.speed,0.1,100) && within(p.strafeSpeed,0,100) && within(p.verticalSpeed,0.1,100) &&
+      within(p.acceleration,0.1,1000) && within(p.response,0.1,20) && within(p.turnRate,0.1,10) &&
+      within(p.angularAcceleration,0.1,50) && within(p.referenceHeight,-halfHeight,halfHeight) &&
+      within(p.hysteresis,0.001,halfHeight);
+}
+bool SameSwim(const SwimProfile& a,const SwimProfile& b) {
+  return a.enabled==b.enabled && (!a.enabled || (a.speed==b.speed && a.strafeSpeed==b.strafeSpeed &&
+      a.verticalSpeed==b.verticalSpeed && a.acceleration==b.acceleration && a.response==b.response &&
+      a.turnRate==b.turnRate && a.angularAcceleration==b.angularAcceleration &&
+      a.referenceHeight==b.referenceHeight && a.hysteresis==b.hysteresis));
+}
 bool ValidBoat(const BodyDefinition& definition) {
   const auto& p=definition.boat;
   const auto within=[](double x,double low,double high) { return std::isfinite(x) && x>=low && x<=high; };
@@ -37,5 +61,26 @@ void StepBoat(JPH::PhysicsSystem& world,JPH::BodyID id,const BodyDefinition& def
   const float yawAcceleration=std::clamp((float(intent.steering*p.turnRate)-yaw)*float(p.response),
       -float(p.angularAcceleration),float(p.angularAcceleration));
   body.AddTorque(body.GetInverseInertia().Inversed3x3().Multiply3x3(JPH::Vec3(0,yawAcceleration,0)));
+}
+void StepSwimmer(JPH::PhysicsSystem& world,JPH::BodyID id,const BodyDefinition& definition,const SwimIntent& intent) {
+  JPH::BodyLockWrite lock(world.GetBodyLockInterface(),id);
+  if (!lock.Succeeded()) throw std::runtime_error("swimmer body unavailable");
+  auto& body=lock.GetBody();
+  const auto& p=definition.swim;
+  const auto rotation=body.GetRotation();
+  const auto desired=rotation*JPH::Vec3(float(intent.velocity.x),float(intent.velocity.y),float(intent.velocity.z));
+  const auto acceleration=Limit((desired-body.GetLinearVelocity())*float(p.response),p.acceleration);
+  const auto gravity=world.GetGravity()*body.GetMotionProperties()->GetGravityFactor();
+  body.AddForce(float(definition.mass)*(acceleration-gravity));
+  // Neutral underwater propulsion follows the legacy swimming capability.
+  // Restore upright attitude through bounded torque, including upside-down entry.
+  const auto correction=JPH::Quat::sFromTo(rotation*JPH::Vec3::sAxisY(),JPH::Vec3::sAxisY());
+  const auto axis=correction.GetXYZ();
+  const float sine=axis.Length();
+  auto desiredAngular=sine>1e-6f ? axis*(2*std::atan2(sine,correction.GetW())*float(p.response)/sine) : JPH::Vec3::sZero();
+  desiredAngular.SetY(float(intent.steering*p.turnRate));
+  desiredAngular=Limit(desiredAngular,p.turnRate);
+  const auto angularAcceleration=Limit((desiredAngular-body.GetAngularVelocity())*float(p.response),p.angularAcceleration);
+  body.AddTorque(body.GetInverseInertia().Inversed3x3().Multiply3x3(angularAcceleration));
 }
 }

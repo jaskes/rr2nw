@@ -116,8 +116,111 @@ void OpposingBoats() {
   }
   std::cout << "PASS boat opposing-contact no-hull-climbing\n";
 }
+SpawnRequest Amphibian(UnitId unit,MotionKind kind,double x) {
+  SpawnRequest request;
+  request.body.unit=unit; request.body.motion=kind; request.body.swim.enabled=true;
+  request.mode=SpawnMode::Airborne; request.pose.position={x,3,-192};
+  request.pose.rotation={0,std::sqrt(0.5),0,std::sqrt(0.5)};
+  if (kind==MotionKind::Character) {
+    request.body.shape=ShapeKind::Capsule;
+    request.body.dimensions={0.335,0.705,0.335}; request.body.mass=80;
+  } else {
+    request.body.dimensions={1,0.4,2}; request.body.mass=1500;
+    request.body.chassis.wheelRadius=0.3;
+    request.body.chassis.axles={{0.85,-0.3,-1.5},{0.85,-0.3,1.5}};
+  }
+  return request;
+}
+bool Swimming(PhysicsWorld& world,BodyHandle body) {
+  bool swimming=false; Require(world.ReadSwimming(body,swimming),"swimmer state unavailable"); return swimming;
+}
+void Command(PhysicsWorld& world,BodyHandle body,MotionKind kind,double speed,double vertical=0) {
+  Require(kind==MotionKind::Character ? world.MoveCharacter(body,{speed,vertical,0}) :
+      world.Swim(body,{0,vertical,speed},0),"swimming command rejected");
+}
+void SubmergedMotion() {
+  for (const auto kind : {MotionKind::Character,MotionKind::Wheeled,MotionKind::Tracked}) {
+    PhysicsWorld world(Lake());
+    const auto body=world.Spawn(Amphibian(30,kind,64));
+    Require(body.status==SpawnStatus::Created && Swimming(world,body.body),"underwater spawn lacks swimming state");
+    Ticks(world,80);
+    Require(std::abs(Read(world,body.body).pose.position.y-3)<0.02,"neutral swimmer sinks or rises at rest");
+    Command(world,body.body,kind,4,1); Ticks(world,40);
+    const auto moved=Read(world,body.body);
+    Require(moved.pose.position.x>66.5 && moved.pose.position.y>3.7,"swimmer cannot move vertically and horizontally");
+    const auto saved=world.Capture(); Ticks(world,40); const auto expected=world.Capture();
+    Require(world.Restore(saved),"swimmer restore failed"); Ticks(world,40);
+    Require(world.SamePhysicalState(expected),"swimmer command/state continuation differs");
+    auto disabled=Amphibian(31,kind,32); disabled.body.swim.enabled=false;
+    const auto sinking=world.Spawn(disabled);
+    Require(sinking.status==SpawnStatus::Created && !Swimming(world,sinking.body),"disabled swimmer entered water mode");
+    Ticks(world,20);
+    Require(Read(world,sinking.body).pose.position.y<2.5,"non-swimmer received neutral buoyancy");
+  }
+  std::cout << "PASS amphibian neutral-depth vertical-motion capability-gate exact-restore\n";
+}
+void SubmergedContact() {
+  for (const auto kind : {MotionKind::Character,MotionKind::Wheeled,MotionKind::Tracked}) {
+    PhysicsWorld world(Lake());
+    auto request=Amphibian(32,kind,32);
+    request.mode=SpawnMode::Grounded;
+    request.supportMinimumY=-1; request.supportMaximumY=1;
+    const auto grounded=world.Spawn(request);
+    Require(grounded.status==SpawnStatus::Created && Swimming(world,grounded.body),"submerged ground placement failed");
+    const auto initial=Read(world,grounded.body).pose.position;
+    Ticks(world,80);
+    Require(std::abs(Read(world,grounded.body).pose.position.y-initial.y)<0.05,"submerged placement requires visible settling");
+    const auto a=world.Spawn(Amphibian(33,kind,48));
+    const auto b=world.Spawn(Amphibian(34,kind,72));
+    Require(a.status==SpawnStatus::Created && b.status==SpawnStatus::Created,"submerged contact fixture failed");
+    Command(world,a.body,kind,4); Command(world,b.body,kind,-4);
+    const double clearance=kind==MotionKind::Character ? 0.67 : 4.0;
+    for (unsigned i=0; i<200; ++i) {
+      world.Tick();
+      const auto first=Read(world,a.body).pose.position,second=Read(world,b.body).pose.position;
+      Require(second.x-first.x>clearance-0.01,"submerged units overlap");
+      Require(std::abs(first.y-3)<0.05 && std::abs(second.y-3)<0.05,"submerged unit climbs its neighbour");
+    }
+  }
+  std::cout << "PASS amphibian submerged-placement opposing-contact no-climbing\n";
+}
+void ShoreTransitions() {
+  for (const auto kind : {MotionKind::Character,MotionKind::Wheeled,MotionKind::Tracked}) {
+    PhysicsWorld world(Lake());
+    auto body=world.Spawn(Amphibian(40,kind,110)).body;
+    Require(body.unit!=0,"shore fixture spawn failed");
+    Command(world,body,kind,4);
+    WorldSnapshot transition;
+    unsigned transitionTick=0;
+    auto previous=Read(world,body).pose.position;
+    bool lastSwimming=true;
+    for (unsigned tick=0; tick<800; ++tick) {
+      world.Tick();
+      const auto position=Read(world,body).pose.position;
+      Require(std::hypot(position.x-previous.x,position.y-previous.y)<0.3,"amphibian shore motion teleports");
+      previous=position;
+      const bool active=Swimming(world,body);
+      if (lastSwimming && !active && transition.Empty()) { transition=world.Capture(); transitionTick=tick; }
+      lastSwimming=active;
+    }
+    std::cout << "shore-out kind=" << int(kind) << " x=" << previous.x << " y=" << previous.y << " swimming=" << lastSwimming << '\n';
+    Require(previous.x>170 && !lastSwimming && !transition.Empty(),"amphibian failed water-to-land transition");
+    const auto expected=world.Capture();
+    Require(world.Restore(transition),"shore transition restore failed");
+    Ticks(world,799-transitionTick);
+    Require(world.SamePhysicalState(expected),"shore transition continuation differs");
+    body=world.Find(40);
+    // Land walkers are capped at 3.5 m/s; allow the complete return across the
+    // shallow plateau before requiring the original deep-water x coordinate.
+    Command(world,body,kind,-4); Ticks(world,880);
+    const auto returned=Read(world,body).pose.position;
+    std::cout << "shore-in kind=" << int(kind) << " x=" << returned.x << " y=" << returned.y << " swimming=" << Swimming(world,body) << '\n';
+    Require(returned.x<110 && Swimming(world,body) && returned.y>1,"amphibian failed land-to-water transition");
+  }
+  std::cout << "PASS amphibian shore-both-directions continuous-motion transition-restore\n";
+}
 }
 int main() {
-  try { TerrainSampling(); Placement(); MotionAndRestore(); OpposingBoats(); return 0; }
+  try { TerrainSampling(); Placement(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShoreTransitions(); return 0; }
   catch (const std::exception& e) { std::cerr << "water FAIL " << e.what() << '\n'; return 1; }
 }

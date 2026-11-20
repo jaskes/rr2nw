@@ -1,4 +1,5 @@
 #include "PhysicsWorld.h"
+#include "RetailAmphibians.h"
 #include "LegacySceneGeometry.h"
 #include "RecoveredDrawableSceneRuntime.h"
 #include "RecoveredLevelRuntime.h"
@@ -120,7 +121,9 @@ void WaterRun(std::shared_ptr<const WorldDefinition> definition) {
 }
 }
 int main(int argc,char** argv) {
-  if (argc<2 || argc>3 || (argc==3 && std::string(argv[2])!="--water")) { std::cerr << "expected retail Level directory [--water]\n"; return 1; }
+  if (argc<2 || argc>3 || (argc==3 && std::string(argv[2])!="--water" && std::string(argv[2])!="--amphibious")) {
+    std::cerr << "expected retail Level directory [--water|--amphibious]\n"; return 1;
+  }
   struct Lifetime { ~Lifetime() { ZAV_Deinit(); } } lifetime;
   try {
     if (!RecoveredSoftwareGraph_Initialize(nullptr)) throw std::runtime_error("graph initialization failed");
@@ -134,7 +137,8 @@ int main(int argc,char** argv) {
     definition->identity=directory.string();
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
-    if (argc==3) WaterRun(definition);
+    if (argc==3 && std::string(argv[2])=="--amphibious") RunRetailAmphibians(definition);
+    else if (argc==3) WaterRun(definition);
     else for (unsigned mode : {0u,1u,2u,3u}) for (unsigned count : {209u,418u}) Run(definition,count,mode);
     return 0;
   } catch (const std::exception& error) { std::cerr << "retail-owner FAIL " << error.what() << '\n'; return 1; }

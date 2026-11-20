@@ -1,5 +1,5 @@
 add_executable(rr2nw_scene_geometry_admission SceneGeometryAdmission.cpp SceneGeometryProbe.cpp RetailMotionAdmission.cpp)
-add_executable(rr2nw_physics_retail_admission PhysicsWorldRetailAdmission.cpp)
+add_executable(rr2nw_physics_retail_admission PhysicsWorldRetailAdmission.cpp RetailAmphibians.cpp)
 target_link_libraries(rr2nw_physics_retail_admission PRIVATE rr2nw_physics rr2nw_scene_geometry_adapter)
 target_compile_features(rr2nw_scene_geometry_admission PRIVATE cxx_std_17)
 add_library(rr2nw_scene_geometry_adapter STATIC ../runtime/LegacySceneGeometry.cpp)

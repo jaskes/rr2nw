@@ -11,7 +11,7 @@ class ChassisMotion {
   ~ChassisMotion();
   ChassisMotion(const ChassisMotion&)=delete;
   ChassisMotion& operator=(const ChassisMotion&)=delete;
-  void PrepareStep();
+  void PrepareStep(bool groundDrive=true);
   void ReadWheels(std::vector<WheelState>& output,bool beforeFirstTick) const;
   double speed=0,steering=0;
   const JPH::VehicleConstraint& Constraint() const { return *vehicle; }

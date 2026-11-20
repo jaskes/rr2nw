@@ -114,6 +114,7 @@ bool Valid(const BodyDefinition& body) {
   if (IsChassis(body.motion) && !ValidChassis(body)) return false;
   if (IsFlight(body.motion) && !ValidFlight(body)) return false;
   if (body.motion==MotionKind::Boat && !ValidBoat(body)) return false;
+  if (!ValidSwim(body)) return false;
   if (body.motion==MotionKind::Character && (body.shape!=ShapeKind::Capsule ||
       !Finite(c.speed) || c.speed<=0 || c.speed>100 || !Finite(c.acceleration) || c.acceleration<=0 || c.acceleration>1000 ||
       !Finite(c.slopeRadians) || c.slopeRadians<0 || c.slopeRadians>1.4 ||
@@ -153,7 +154,12 @@ std::uint64_t NextHandleGeneration() {
   Check(result!=0,"physics handle generation exhausted");
   return result;
 }
-struct UnitRecord { BodyDefinition definition; JPH::BodyID body; std::uint64_t generation,createdTick; FlightIntent flight; BoatIntent boat; };
+struct UnitRecord {
+  BodyDefinition definition; JPH::BodyID body;
+  std::uint64_t generation,createdTick;
+  FlightIntent flight; BoatIntent boat; SwimIntent swim;
+  bool swimming=false;
+};
 struct CharacterRecord {
   std::unique_ptr<JPH::CharacterVirtual> character;
   Point3 desired{0,0,0};
@@ -334,36 +340,69 @@ struct PhysicsWorld::Impl {
   void StepCharacters() {
     for (auto& entry : characters) {
       auto& character=*entry.second.character;
-      const auto& profile=units.at(entry.first).definition.character;
+      const auto& unit=units.at(entry.first);
+      const auto& profile=unit.definition.character;
       auto velocity=character.GetLinearVelocity();
-      const auto desired=V(entry.second.desired);
-      auto horizontal=JPH::Vec3(velocity.GetX(),0,velocity.GetZ());
-      auto change=desired-horizontal;
-      const auto maximumChange=float(profile.acceleration)*kSubstep;
-      if (change.LengthSq()>maximumChange*maximumChange) change=change.Normalized()*maximumChange;
-      horizontal+=change;
-      const bool supported=character.IsSupported() && Surface(character.GetGroundBodyID())!=0;
-      const float vertical=supported && velocity.GetY()<=0 ? 0 : velocity.GetY();
-      character.SetLinearVelocity(horizontal+JPH::Vec3(0,vertical-9.81f*kSubstep,0));
+      auto desired=V(entry.second.desired); desired.SetY(0);
+      const auto& swim=unit.definition.swim;
+      const float speed=float(unit.swimming ? swim.speed : profile.speed);
+      if (desired.LengthSq()>speed*speed) desired=desired.Normalized()*speed;
       JPH::CharacterVirtual::ExtendedUpdateSettings update;
-      update.mWalkStairsStepUp=JPH::Vec3(0,float(profile.stepUp),0);
-      update.mStickToFloorStepDown=JPH::Vec3(0,-float(profile.stepDown),0);
+      if (unit.swimming) {
+        desired.SetY(float(entry.second.desired.y));
+        auto change=desired-velocity;
+        const float maximum=float(swim.acceleration)*kSubstep;
+        if (change.LengthSq()>maximum*maximum) change=change.Normalized()*maximum;
+        character.SetLinearVelocity(velocity+change);
+        update.mWalkStairsStepUp=update.mStickToFloorStepDown=JPH::Vec3::sZero();
+      } else {
+        auto horizontal=JPH::Vec3(velocity.GetX(),0,velocity.GetZ());
+        auto change=desired-horizontal;
+        const auto maximumChange=float(profile.acceleration)*kSubstep;
+        if (change.LengthSq()>maximumChange*maximumChange) change=change.Normalized()*maximumChange;
+        horizontal+=change;
+        const bool supported=character.IsSupported() && Surface(character.GetGroundBodyID())!=0;
+        const float vertical=supported && velocity.GetY()<=0 ? 0 : velocity.GetY();
+        character.SetLinearVelocity(horizontal+JPH::Vec3(0,vertical-9.81f*kSubstep,0));
+        update.mWalkStairsStepUp=JPH::Vec3(0,float(profile.stepUp),0);
+        update.mStickToFloorStepDown=JPH::Vec3(0,-float(profile.stepDown),0);
+      }
       // Detect a unit before ExtendedUpdate can use it as a stair. Contact
       // filters still include it: disabling collision would hide overlap.
       const JPH::RShapeCast cast(character.GetShape(),JPH::Vec3::sReplicate(1),
           JPH::RMat44::sRotationTranslation(character.GetRotation(),character.GetPosition()),
-          horizontal*kSubstep);
+          character.GetLinearVelocity()*kSubstep);
       JPH::ShapeCastSettings castSettings;
       castSettings.mExtraConvexRadius=0.05f;
       JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> hit;
       JPH::IgnoreSingleBodyFilter self(character.GetInnerBodyID());
       physics.GetNarrowPhaseQuery().CastShape(cast,castSettings,character.GetPosition(),hit,{},UnitsOnly{},self);
       if (hit.HadHit()) update.mWalkStairsStepUp=JPH::Vec3::sZero();
-      character.ExtendedUpdate(kSubstep,physics.GetGravity(),update,{},CharacterQuery{},{},{},allocator);
+      character.ExtendedUpdate(kSubstep,unit.swimming ? JPH::Vec3::sZero() : physics.GetGravity(),update,{},CharacterQuery{},{},{},allocator);
       if (character.GetMaxHitsExceeded()) {
         failed=true;
         throw std::runtime_error("character contact capacity exceeded; session stopped");
       }
+    }
+  }
+  bool Swimming(const BodyDefinition& unit,const Pose& pose,bool previous) const {
+    if (!unit.swim.enabled || !definition->scene.waterHeight) return false;
+    const auto point=R(pose.position)+Q(pose.rotation)*JPH::Vec3(0,float(unit.swim.referenceHeight),0);
+    double floor=0;
+    const double water=*definition->scene.waterHeight;
+    if (!SampleTerrainHeight(definition->terrain,point.GetX(),point.GetZ(),floor) || floor>=water) return false;
+    return point.GetY()<water+(previous ? unit.swim.hysteresis : -unit.swim.hysteresis);
+  }
+  void RefreshSwimming() {
+    const auto& bodies=physics.GetBodyInterface();
+    for (auto& entry : units) if (entry.second.definition.swim.enabled) {
+      auto& unit=entry.second;
+      Pose pose;
+      if (unit.definition.motion==MotionKind::Character) {
+        const auto& character=*characters.at(entry.first).character;
+        pose={P(character.GetPosition()),Q(character.GetRotation())};
+      } else pose={P(bodies.GetPosition(unit.body)),Q(bodies.GetRotation(unit.body))};
+      unit.swimming=Swimming(unit.definition,pose,unit.swimming);
     }
   }
   void AddStatic(const JPH::Shape* shape,JPH::RVec3 position,JPH::Quat rotation) {
@@ -467,7 +506,12 @@ struct PhysicsWorld::Impl {
     const double halfHeight=request.body.dimensions.y+
         (request.body.shape==ShapeKind::Capsule ? request.body.dimensions.x : 0);
     const auto& suspension=request.body.chassis;
-    const double compression=vehicle ? suspension.restCompression*normal.GetY() : 0;
+    double compression=vehicle ? suspension.restCompression*normal.GetY() : 0;
+    if (vehicle && request.body.swim.enabled) {
+      const double height=suspension.suspensionMaximum+suspension.wheelRadius-suspension.axles.front().y;
+      const Pose unloaded{P(point+normal*float(height+kSkin)),Q(rotation)};
+      if (Swimming(request.body,unloaded,false)) compression=0;
+    }
     if (vehicle && compression>suspension.suspensionMaximum-suspension.suspensionMinimum) return SpawnStatus::NoSupport;
     const double suspensionLength=vehicle ? suspension.suspensionMaximum-compression : 0;
     const double supportHeight=vehicle ? suspensionLength+suspension.wheelRadius-suspension.axles.front().y : halfHeight;
@@ -548,9 +592,10 @@ SpawnResult PhysicsWorld::Spawn(const SpawnRequest& request) {
   const auto pose=placement.pose;
   // Allocate the registry node before publishing a backend body. Failed
   // registration cannot leave a body without a stable gameplay owner.
-  const auto inserted=world.units.emplace(request.body.unit,UnitRecord{request.body,{},NextHandleGeneration(),world.tick,{},{}});
+  const auto inserted=world.units.emplace(request.body.unit,UnitRecord{request.body,{},NextHandleGeneration(),world.tick,{},{},{},false});
   auto& record=inserted.first->second;
   record.flight.attitude=pose.rotation;
+  record.swimming=world.Swimming(request.body,pose,false);
   const auto slot=std::find(world.slots.begin(),world.slots.end(),UnitId(0))-world.slots.begin();
   const auto sequence=std::uint8_t(world.sequences[slot]+1);
   const JPH::BodyID id(static_cast<JPH::uint32>(world.statics.size()+slot),sequence);
@@ -620,10 +665,14 @@ bool PhysicsWorld::ApplyImpulse(BodyHandle handle,Point3 impulse) {
 }
 bool PhysicsWorld::MoveCharacter(BodyHandle handle,Point3 desiredVelocity) {
   const auto* record=impl_->Resolve(handle);
-  if (!record || impl_->failed || record->definition.motion!=MotionKind::Character || !Finite(desiredVelocity) || desiredVelocity.y!=0) return false;
+  if (!record || impl_->failed || record->definition.motion!=MotionKind::Character || !Finite(desiredVelocity) ||
+      (desiredVelocity.y!=0 && !record->definition.swim.enabled)) return false;
   auto desired=V(desiredVelocity);
-  const auto speed=float(record->definition.character.speed);
+  desired.SetY(0);
+  const auto& water=record->definition.swim;
+  const auto speed=float((std::max)(record->definition.character.speed,water.enabled ? water.speed : 0));
   if (desired.LengthSq()>speed*speed) desired=desired.Normalized()*speed;
+  if (water.enabled) desired.SetY(float(std::clamp(desiredVelocity.y,-water.verticalSpeed,water.verticalSpeed)));
   impl_->characters.at(handle.unit).desired=P(JPH::RVec3(desired));
   return true;
 }
@@ -640,6 +689,11 @@ bool PhysicsWorld::Drive(BodyHandle handle,double speed,double steering) {
   auto& control=*impl_->chassis.at(handle.unit);
   control.speed=std::clamp(speed,-record->definition.chassis.reverseSpeed,record->definition.chassis.speed);
   control.steering=std::clamp(steering,-1.0,1.0);
+  if (record->definition.swim.enabled) {
+    auto& swim=impl_->units.at(handle.unit).swim;
+    swim.velocity={0,0,std::clamp(speed,-record->definition.swim.speed,record->definition.swim.speed)};
+    swim.steering=control.steering;
+  }
   return true;
 }
 bool PhysicsWorld::ReadWheels(BodyHandle handle,std::vector<WheelState>& wheels) const {
@@ -659,11 +713,32 @@ bool PhysicsWorld::Fly(BodyHandle handle,const FlightIntent& intent) {
   accepted.velocity.z=std::clamp(intent.velocity.z,record->definition.motion==MotionKind::Plane ? 0.0 : -p.reverseSpeed,p.speed);
   return true;
 }
+bool PhysicsWorld::Swim(BodyHandle handle,Point3 localVelocity,double steering) {
+  const auto* record=impl_->Resolve(handle);
+  if (!record || impl_->failed || !IsChassis(record->definition.motion) || !record->definition.swim.enabled ||
+      !Finite(localVelocity) || !Finite(steering)) return false;
+  Drive(handle,localVelocity.z,steering);
+  auto& control=impl_->units.at(handle.unit).swim;
+  const auto& p=record->definition.swim;
+  control.velocity={std::clamp(localVelocity.x,-p.strafeSpeed,p.strafeSpeed),
+      std::clamp(localVelocity.y,-p.verticalSpeed,p.verticalSpeed),std::clamp(localVelocity.z,-p.speed,p.speed)};
+  return true;
+}
+bool PhysicsWorld::ReadSwimming(BodyHandle handle,bool& swimming) const {
+  const auto* record=impl_->Resolve(handle);
+  if (!record) return false;
+  swimming=record->swimming;
+  return true;
+}
 void PhysicsWorld::Tick() {
   Check(!impl_->failed,"physics world stopped after solver failure");
+  impl_->RefreshSwimming();
   for (unsigned substep=0; substep<2; ++substep) {
-    for (auto& unit : impl_->chassis) unit.second->PrepareStep();
-    for (const auto& unit : impl_->units) {
+    for (auto& unit : impl_->units) {
+      if (unit.second.definition.swim.enabled) {
+        if (unit.second.swimming && IsChassis(unit.second.definition.motion))
+          StepSwimmer(impl_->physics,unit.second.body,unit.second.definition,unit.second.swim);
+      }
       if (IsFlight(unit.second.definition.motion)) StepFlight(impl_->physics,unit.second.body,unit.second.definition,unit.second.flight);
       if (unit.second.definition.motion==MotionKind::Boat && impl_->definition->scene.waterHeight) {
         const auto position=impl_->physics.GetBodyInterface().GetPosition(unit.second.body);
@@ -672,12 +747,14 @@ void PhysicsWorld::Tick() {
           StepBoat(impl_->physics,unit.second.body,unit.second.definition,unit.second.boat,*impl_->definition->scene.waterHeight,kSubstep);
       }
     }
+    for (auto& unit : impl_->chassis) unit.second->PrepareStep(!impl_->units.at(unit.first).swimming);
     impl_->StepCharacters();
     const auto error=impl_->physics.Update(kSubstep,1,&impl_->allocator,&impl_->jobs);
     if (error!=JPH::EPhysicsUpdateError::None) {
       impl_->failed=true;
       throw std::runtime_error("physics solver capacity exceeded; session stopped");
     }
+    impl_->RefreshSwimming();
   }
   ++impl_->tick;
 }
@@ -759,6 +836,13 @@ bool PhysicsWorld::SamePhysicalState(const WorldSnapshot& snapshot) const {
     }
     if (a.motion==MotionKind::Boat && (!SameBoat(a.boat,b.boat) || found->second.boat.speed!=expected.boat.speed ||
         found->second.boat.steering!=expected.boat.steering)) return false;
+    if (!SameSwim(a.swim,b.swim) || found->second.swimming!=expected.swimming) return false;
+    if (a.swim.enabled) {
+      const auto& actual=found->second.swim;
+      const auto& saved=expected.swim;
+      if (actual.velocity.x!=saved.velocity.x || actual.velocity.y!=saved.velocity.y || actual.velocity.z!=saved.velocity.z ||
+          actual.steering!=saved.steering) return false;
+    }
   }
   const auto characters=impl_->CharacterStates();
   if (characters.size()!=snapshot.data_->characters.size()) return false;
