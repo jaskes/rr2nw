@@ -141,7 +141,8 @@ void Validate(const LegacyUnitProfile& profile) {
   Require(!profile.key.name.empty() && !profile.attribute.empty() && !profile.motionSource.empty(),
       "incomplete source identity");
   Require(Finite(profile.subjectOrigin) && Finite(profile.legacyCollisionCenter) &&
-      (!profile.modelOriginKnown || Finite(profile.modelOrigin)), profile.key.name + " has invalid origin");
+      (!profile.modelOriginKnown || Finite(profile.modelOrigin)) &&
+      (!profile.vesselOriginKnown || Finite(profile.vesselOrigin)), profile.key.name + " has invalid origin");
   const auto x = profile.modelRight, y = profile.modelUp, z = profile.modelBack;
   Require(Finite(x) && Finite(y) && Finite(z) &&
       std::abs(Dot(x,x)-1) < 1e-5 && std::abs(Dot(y,y)-1) < 1e-5 &&
@@ -215,6 +216,8 @@ void WriteLegacyUnitProfileCatalog(std::ostream& out, const std::vector<LegacyUn
         << "\tlinked_taxi=" << std::quoted(profile.linkedTaxiAttribute)
         << "\tdead=" << profile.dead << "\tnot_created=" << profile.notCreated << "\torigin=";
     PrintPoint(out, profile.subjectOrigin);
+    out << "\tvessel_origin_known=" << profile.vesselOriginKnown << "\tvessel_origin=";
+    PrintPoint(out, profile.vesselOrigin);
     out << "\tmodel_origin_known=" << profile.modelOriginKnown << "\tmodel_origin=";
     PrintPoint(out, profile.modelOrigin);
     out << "\tmodel_right="; PrintPoint(out, profile.modelRight);

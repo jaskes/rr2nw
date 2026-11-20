@@ -99,6 +99,8 @@ LegacyUnitProfile Vehicle(SimulationContext& context, KR_Object& object, const L
   if (!profile.linkedTaxiAttribute.empty())
     LinkedTaxiGeometry(profile, context, profile.linkedTaxiAttribute);
   profile.subjectOrigin = Point(vehicle->getPosition());
+  profile.vesselOrigin = Point(vehicle->Pos());
+  profile.vesselOriginKnown = true;
   CFMatrix3x4 rotation;
   vehicle->getMatrix(rotation); // Transposes the vessel's view-space rotation.
   Orientation(profile, rotation);
