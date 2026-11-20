@@ -39,9 +39,8 @@ SpawnRequest Chassis(MotionKind kind,double yaw=0,bool threeAxles=false) {
   SpawnRequest request;
   request.body.unit=1; request.body.motion=kind;
   request.body.dimensions={1,0.4,2}; request.body.mass=1500;
-  request.body.chassis.wheelRadius=.3;
-  request.body.chassis.axles={{.85,-.3,-1.5},{.85,-.3,1.5}};
-  if (threeAxles) request.body.chassis.axles.insert(request.body.chassis.axles.begin()+1,{.85,-.3,0});
+  request.body.chassis.axles={{{.85,-.3,-1.5},.3,.2},{{.85,-.3,1.5},.3,.2}};
+  if (threeAxles) request.body.chassis.axles.insert(request.body.chassis.axles.begin()+1,{{.85,-.3,0},.3,.2});
   request.pose.position=Local(0,99,0); request.pose.rotation=Yaw(yaw);
   request.supportMinimumY=-.1; request.supportMaximumY=.7;
   return request;

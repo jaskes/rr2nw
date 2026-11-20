@@ -14,6 +14,9 @@ namespace rr2nw::physics {
 struct ChassisGroundResult {
   SpawnStatus status=SpawnStatus::NoSupport;
   Pose pose;
+  // Final cylinders in axle order, negative-X then positive-X. The owner uses
+  // these exact query poses to check other controllers' virtual wheel volumes.
+  std::vector<Pose> wheels;
   JPH::BodyID support;
 };
 ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,

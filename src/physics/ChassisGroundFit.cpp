@@ -85,14 +85,16 @@ struct Fit {
       JPH::BodyID required,std::optional<double> height)
       :physics(world),request(input),hull(shape),filter(required),water(height),heading(Q(input.pose.rotation).Normalized()) {
     for (const auto& axle:input.body.chassis.axles) for (const float side:{-1.0f,1.0f}) {
-      attachments[count++]={float(axle.x)*side,float(axle.y),float(axle.z)};
-      halfTrack=(std::max)(halfTrack,axle.x);
-      halfBase=(std::max)(halfBase,std::abs(axle.z));
+      const auto point=axle.attachment;
+      attachments[count++]={float(point.x)*side,float(point.y),float(point.z)};
+      halfTrack=(std::max)(halfTrack,point.x);
+      halfBase=(std::max)(halfBase,std::abs(point.z));
     }
   }
   bool Seed(double parameters[3]) const {
     double matrix[3][3]={},rhs[3]={};
     unsigned contacts=0;
+    double geometryOffset=0;
     for (unsigned i=0; i<count; ++i) {
       const auto site=R(request.pose.position)+heading*attachments[i];
       const JPH::RRayCast ray({site.GetX(),request.supportMaximumY,site.GetZ()},
@@ -100,7 +102,10 @@ struct Fit {
       JPH::RayCastResult hit;
       if (!physics.GetNarrowPhaseQuery().CastRay(ray,hit,{},StaticOnly{},filter)) continue;
       const double row[3]={1,attachments[i].GetX(),attachments[i].GetZ()};
-      const double height=ray.GetPointOnRay(hit.mFraction).GetY();
+      const auto& axle=request.body.chassis.axles[i/2];
+      const double offset=axle.radius-axle.attachment.y;
+      const double height=ray.GetPointOnRay(hit.mFraction).GetY()+offset;
+      geometryOffset+=offset;
       for (unsigned r=0; r<3; ++r) {
         rhs[r]+=row[r]*height;
         for (unsigned c=0; c<3; ++c) matrix[r][c]+=row[r]*row[c];
@@ -115,7 +120,7 @@ struct Fit {
     const auto& p=request.body.chassis;
     const double upY=1/normalLength;
     parameters[0]=plane[0]+(p.suspensionMaximum-p.restCompression*upY+
-        p.wheelRadius-p.axles.front().y)/upY;
+        (geometryOffset/contacts)*(1-upY))/upY;
     return true;
   }
   bool QueryWheel(const Pose& pose,unsigned index,double distance,WheelContact& contact) const {
@@ -126,7 +131,8 @@ struct Fit {
     contact.length=p.suspensionMaximum;
     contact.forcePoint=origin+rotation*ChassisForcePoint(p,attachments[index]);
     const auto start=origin+rotation*attachments[index];
-    const JPH::CylinderShape probe(float(p.wheelWidth*0.5),float(p.wheelRadius),0);
+    const auto& axle=p.axles[index/2];
+    const JPH::CylinderShape probe(float(axle.width*0.5),float(axle.radius),0);
     const auto wheelRotation=rotation*JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),JPH::JPH_PI*0.5f);
     const JPH::RShapeCast cast(&probe,JPH::Vec3::sReplicate(1),
         RigidTransform(wheelRotation,start),
@@ -306,15 +312,18 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
   }
   result.status=Clear(physics,hull,state.pose,bounds,ignoredUnit);
   if (result.status!=SpawnStatus::Created) return result;
-  const JPH::CylinderShape tire(float(p.wheelWidth*0.5),float(p.wheelRadius),0);
   const auto rotation=Q(state.pose.rotation);
+  result.wheels.reserve(fit.count);
   for (unsigned i=0; i<fit.count; ++i) {
+    const auto& axle=p.axles[i/2];
+    const JPH::CylinderShape tire(float(axle.width*0.5),float(axle.radius),0);
     Pose wheel;
     wheel.position=P(R(state.pose.position)+rotation*(fit.attachments[i]-
         JPH::Vec3(0,float(state.wheels[i].length),0)));
     wheel.rotation=Q(rotation*JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),JPH::JPH_PI*0.5f));
     result.status=Clear(physics,tire,wheel,bounds,ignoredUnit);
     if (result.status!=SpawnStatus::Created) return result;
+    result.wheels.push_back(wheel);
   }
   result.pose=state.pose;
   return result;

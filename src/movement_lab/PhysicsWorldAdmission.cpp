@@ -283,8 +283,7 @@ SpawnRequest Chassis(UnitId id,MotionKind kind,double x=0,double z=-8) {
   request.body.motion=kind;
   request.body.dimensions={1,0.4,2};
   request.body.mass=1500;
-  request.body.chassis.wheelRadius=0.3;
-  request.body.chassis.axles={{0.85,-0.3,-1.5},{0.85,-0.3,1.5}};
+  request.body.chassis.axles={{{0.85,-0.3,-1.5},0.3,0.2},{{0.85,-0.3,1.5},0.3,0.2}};
   return request;
 }
 void ChassisMotionTest() {
@@ -347,7 +346,7 @@ void ChassisPlacement() {
   const auto before=world.Capture();
   Require(world.Spawn(Chassis(101,MotionKind::Wheeled)).status==SpawnStatus::Occupied,"wheel-only occupied volume accepted");
   auto invalid=Chassis(102,MotionKind::Tracked,6);
-  invalid.body.chassis.axles={{0.85,-0.3,0},{0.85,-0.3,0}};
+  invalid.body.chassis.axles={{{0.85,-0.3,0},0.3,0.2},{{0.85,-0.3,0},0.3,0.2}};
   Require(world.Spawn(invalid).status==SpawnStatus::Invalid,"coincident chassis axles accepted");
   auto person=Person(103,6);
   person.mode=SpawnMode::Airborne; person.pose.position.y=10;
@@ -450,7 +449,8 @@ void ChassisNeighboursAndRestore() {
 }
 }
 void CheckChassisGroundFit();
+void CheckPerAxleChassis();
 int main() {
-  try { CheckChassisGroundFit(); SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); CharacterSlopeLanding(); Characters(); CharacterSteps(); CharacterUnitSupport(); ChassisMotionTest(); ChassisPlacement(); ChassisSlopeAndPivot(); ChassisNeighboursAndRestore(); return 0; }
+  try { CheckChassisGroundFit(); CheckPerAxleChassis(); SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); CharacterSlopeLanding(); Characters(); CharacterSteps(); CharacterUnitSupport(); ChassisMotionTest(); ChassisPlacement(); ChassisSlopeAndPivot(); ChassisNeighboursAndRestore(); return 0; }
   catch (const std::exception& error) { std::cerr << "physics-owner FAIL " << error.what() << '\n'; return 1; }
 }

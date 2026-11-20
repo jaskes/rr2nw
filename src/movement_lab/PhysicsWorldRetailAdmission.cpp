@@ -38,8 +38,7 @@ void Run(std::shared_ptr<const WorldDefinition> definition,unsigned count,unsign
       }
       if (mode>=2 && large) {
         request.body.motion=(created/5)%2==0 ? MotionKind::Wheeled : MotionKind::Tracked;
-        request.body.chassis.axles={{2.1,-1.3,-2.3},{2.1,-1.3,2.3}};
-        request.body.chassis.wheelRadius=0.6;
+        request.body.chassis.axles={{{2.1,-1.3,-2.3},0.6,0.2},{{2.1,-1.3,2.3},0.6,0.2}};
       }
       request.pose.position={x,1000,z};
       request.supportMinimumY=40;

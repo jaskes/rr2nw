@@ -59,8 +59,7 @@ SpawnRequest Passenger(MotionKind kind,SurfaceId surface) {
   } else if (kind==MotionKind::Wheeled || kind==MotionKind::Tracked) {
     request.body.dimensions={1,0.4,2};
     request.body.mass=1500;
-    request.body.chassis.wheelRadius=0.3;
-    request.body.chassis.axles={{0.85,-0.3,-1.5},{0.85,-0.3,1.5}};
+    request.body.chassis.axles={{{0.85,-0.3,-1.5},0.3,0.2},{{0.85,-0.3,1.5},0.3,0.2}};
   }
   return request;
 }

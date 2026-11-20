@@ -39,11 +39,15 @@ struct CharacterProfile {
   double speed=3.5, acceleration=14, slopeRadians=0.6981317007977318;
   double stepUp=0.3, stepDown=0.2;
 };
+struct ChassisAxle {
+  // A symmetric left/right pair. x is half lateral spacing, not wheel width.
+  Point3 attachment{0,0,0};
+  double radius=0.5,width=0.2;
+};
 struct ChassisProfile {
-  // Symmetric axle pairs: x=half track width, y=attachment, z=longitudinal.
-  // At least two axles, rear to front, equal y, mean z=0; wheels do not overlap.
-  std::vector<Point3> axles;
-  double wheelRadius=0.5, wheelWidth=0.2;
+  // Two to six distinct axles, rear to front. Individual height/radius/width;
+  // wheels may extend beyond the hull. Placement proves effective COM support.
+  std::vector<ChassisAxle> axles;
   double suspensionMinimum=0.15, suspensionMaximum=0.45, restCompression=0.15;
   double speed=8, reverseSpeed=5, acceleration=8, brakeAcceleration=20;
   double steeringRadians=0.5235987755982988;

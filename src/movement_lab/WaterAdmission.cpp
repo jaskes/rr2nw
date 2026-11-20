@@ -127,8 +127,7 @@ SpawnRequest Amphibian(UnitId unit,MotionKind kind,double x) {
     request.body.dimensions={0.335,0.705,0.335}; request.body.mass=80;
   } else {
     request.body.dimensions={1,0.4,2}; request.body.mass=1500;
-    request.body.chassis.wheelRadius=0.3;
-    request.body.chassis.axles={{0.85,-0.3,-1.5},{0.85,-0.3,1.5}};
+    request.body.chassis.axles={{{0.85,-0.3,-1.5},0.3,0.2},{{0.85,-0.3,1.5},0.3,0.2}};
   }
   return request;
 }

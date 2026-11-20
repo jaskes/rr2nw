@@ -565,6 +565,8 @@ struct PhysicsWorld::Impl {
       if (!horizontalYaw || !unit.Succeeded() ||
           unit.GetBody().GetWorldSpaceBounds().mMin.GetY()<current.mMax.GetY()-2*float(kSkin)) return false;
     }
+    const JPH::BoxShape sweptShape(JPH::Vec3::sMax(swept.GetExtent(),JPH::Vec3::sReplicate(0.00001f)),0);
+    if (WheelsOccupied(sweptShape,{P(JPH::RVec3(swept.GetCenter())),{}})) return false;
     return true;
   }
   bool CanMoveSurface(SurfaceId surface,const Pose& target,SurfaceAnimationFailure* failure) const {
@@ -587,6 +589,12 @@ struct PhysicsWorld::Impl {
     if (!RotationClear(id,target,radius,turn,delta)) return RefuseSurface(failure,Reason::Occupied,surface);
     return true;
   }
+  bool WheelsOccupied(const JPH::Shape& shape,const Pose& pose,UnitId ignore=0) const {
+    const auto transform=RigidTransform(Q(pose.rotation),R(pose.position));
+    for (const auto& entry:chassis) if (entry.first!=ignore &&
+        entry.second->OverlapsWheels(shape,transform,units.at(entry.first).createdTick==tick)) return true;
+    return false;
+  }
   bool Occupied(const JPH::Shape& shape,const Pose& pose,UnitId ignore=0) const {
     JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
     JPH::CollideShapeSettings settings;
@@ -596,7 +604,7 @@ struct PhysicsWorld::Impl {
     physics.GetNarrowPhaseQuery().CollideShape(&shape,JPH::Vec3::sReplicate(1),
         RigidTransform(Q(pose.rotation),R(pose.position)),settings,R(pose.position),hits,{},{},self);
     for (const auto& hit : hits.mHits) if (hit.mPenetrationDepth>0.0005f) return true;
-    return false;
+    return WheelsOccupied(shape,pose,ignore);
   }
   SpawnStatus Water(const SpawnRequest& request,const JPH::Shape& shape,Pose& pose) const {
     if (request.body.motion!=MotionKind::Boat || request.requiredSurface!=0) return SpawnStatus::Invalid;
@@ -622,11 +630,12 @@ struct PhysicsWorld::Impl {
   }
   SpawnStatus CheckWheels(const BodyDefinition& unit,const Pose& pose,double length) const {
     const auto& p=unit.chassis;
-    const JPH::CylinderShape tire(float(p.wheelWidth*0.5),float(p.wheelRadius),0);
     const auto rotation=Q(pose.rotation);
     for (const auto& axle : p.axles) for (float side : {-1.0f,1.0f}) {
+      const JPH::CylinderShape tire(float(axle.width*0.5),float(axle.radius),0);
+      const auto attachment=axle.attachment;
       Pose wheel;
-      wheel.position=P(R(pose.position)+rotation*JPH::Vec3(float(axle.x)*side,float(axle.y-length),float(axle.z)));
+      wheel.position=P(R(pose.position)+rotation*JPH::Vec3(float(attachment.x)*side,float(attachment.y-length),float(attachment.z)));
       wheel.rotation=Q(rotation*JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),JPH::JPH_PI*0.5f));
       if (!Fits(tire,wheel)) return SpawnStatus::OutOfBounds;
       if (Occupied(tire,wheel,unit.unit)) return SpawnStatus::Occupied;
@@ -645,6 +654,12 @@ struct PhysicsWorld::Impl {
       const auto result=FitChassisGround(physics,request,shape,definition->bounds,
           SurfaceBody(request.requiredSurface),ignored,water);
       pose=result.pose; surface=Surface(result.support);
+      if (result.status==SpawnStatus::Created)
+        for (std::size_t i=0;i<result.wheels.size();++i) {
+          const auto& axle=request.body.chassis.axles[i/2];
+          const JPH::CylinderShape tire(float(axle.width*.5),float(axle.radius),0);
+          if (WheelsOccupied(tire,result.wheels[i],request.body.unit)) return SpawnStatus::Occupied;
+        }
       return result.status;
     }
     const OnlySurface filter(SurfaceBody(request.requiredSurface));
@@ -989,6 +1004,10 @@ bool PhysicsWorld::MoveSurface(SurfaceId surface,const Pose& target) {
 void PhysicsWorld::Tick() {
   Check(!impl_->failed,"physics world stopped after solver failure");
   impl_->RefreshSwimming();
+  std::vector<ChassisNeighbour> neighbours;
+  neighbours.reserve(impl_->chassis.size());
+  for (const auto& entry:impl_->chassis)
+    neighbours.push_back({entry.second.get(),impl_->units.at(entry.first).createdTick==impl_->tick});
   for (unsigned substep=0; substep<2; ++substep) {
     impl_->StepSurfaces(substep);
     for (auto& unit : impl_->units) {
@@ -1012,13 +1031,14 @@ void PhysicsWorld::Tick() {
           StepBoat(impl_->physics,unit.second.body,unit.second.definition,unit.second.boat,*impl_->definition->scene.waterHeight,kSubstep);
       }
     }
-    for (auto& unit : impl_->chassis) unit.second->PrepareStep(!impl_->units.at(unit.first).swimming);
+    for (auto& unit : impl_->chassis) unit.second->PrepareStep(!impl_->units.at(unit.first).swimming,neighbours);
     impl_->StepCharacters();
     const auto error=impl_->physics.Update(kSubstep,1,&impl_->allocator,&impl_->jobs);
     if (error!=JPH::EPhysicsUpdateError::None) {
       impl_->failed=true;
       throw std::runtime_error("physics solver capacity exceeded; session stopped");
     }
+    for (auto& neighbour:neighbours) neighbour.beforeFirstStep=false;
     impl_->RefreshSwimming();
   }
   for (auto& entry : impl_->surfaceTargets) entry.second.reset();
