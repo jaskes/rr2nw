@@ -1,0 +1,2 @@
+# Unified-diff context prefixes are not source indentation/whitespace errors.
+*.patch text eol=lf -whitespace

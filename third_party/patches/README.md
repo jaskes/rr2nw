@@ -1,0 +1,63 @@
+# Jolt tracked-wheel radius correction
+
+`jolt-tracked-radius.patch` targets Jolt commit
+`cf16769bb0ede9c45d57d06068ff0689e9702f5c`, pinned by
+`cmake/MovementDependencies.cmake`. Jolt remains covered by
+[`../notices/Jolt-LICENSE.txt`](../notices/Jolt-LICENSE.txt).
+`cmake/ApplyJoltPatch.cmake` applies the correction during configure, after
+FetchContent extraction and before any compilation. It checks the input and
+output hashes, accepts an already patched file, and refuses unknown source
+without modifying it. Git applies only this file with LF preservation; inherited
+repository/index variables are removed. The script, patch and affected source
+are configure dependencies: a normal build reruns these checks when any changes,
+including in a populated cache.
+
+The affected file is `Jolt/Physics/Vehicle/TrackedVehicleController.cpp`.
+Its exact SHA256 hashes, with upstream LF line endings, are:
+
+| State | SHA256 |
+|---|---|
+| Original | `780ab68e1be031d6fbffa28ce1d1470b0959fd96c55642c3b1a26704c6743e43` |
+| Patched | `9cafb484b3cdf485c0d0e0992bc3317894c691997587b7c679c2e5348fba0e06` |
+
+`VehicleTrack::mAngularVelocity`, inertia and brake torque are expressed at the
+driven wheel. Let its radius be `R`, track angular velocity `omega`, inertia `I`,
+contact speed `v`, remaining brake torque `T`, and contacting wheel count `N`.
+
+1. Rolling contact must use `omega_target=v/R`,
+   `J=(omega-v/R)*I/R`, and `delta_omega=-delta_J*R/I`.
+   The original uses the radius of each contact wheel with the shared driven
+   wheel angular velocity, producing opposing forces for unequal radii.
+2. Locked braking distributes driven-wheel force `T/R` over the contacts:
+   `J_per_contact=T*dt/(N*R)`, capped by native contact friction.
+   Dividing by the sum of contact-wheel radii instead changes total brake force
+   when a non-driven wheel changes radius. The patch retains the existing equal
+   force sharing; it does not introduce another controller or change steering.
+
+Equal radii recover both original formulas. The patch adds no allocations,
+passes over wheels, public settings or per-step state. The native visual wheel
+speed conversion and left/right track synchronization remain unchanged.
+
+Isolated evidence is under ignored
+`build/physics-admission/native-mixed-radius/`: original, traction-only and fully
+corrected translation units were linked against the existing Jolt.lib. All
+equal-radius recorded observations, including powered forward/reverse/braking,
+match exactly between variants. With engine disconnected and body/track damping
+zero, mixed-radius coast originally slows from 6 to 3.77 m/s in one second; after
+the patch it remains 6 m/s in both directions. All four contacts remain present.
+At 1000 Nm per track, the original mixed-radius locked braking differs from the
+driven-wheel torque budget by +25% or -25%; the patch matches the budget within
+1e-6 relative impulse error. Momentum and mechanical-energy diagnostics agree
+within float integration tolerances. Full CSVs and hashes are in
+`correction-evidence.json`; no installed dependency was modified for this test.
+
+`src/movement_lab/TrackedRadiusAdmission.cpp` is the compact regression:
+four radius arrangements, both directions, engine-disconnected coast and locked
+braking, 16 cases total. It checks actual contact impulses, chassis momentum and
+mechanical-energy changes, not just reported wheel rotation. It produces one
+PASS line by default; `--diagnostics` adds per-case measurements. The unpatched
+library must fail the mixed-radius coast; the traction-only patch must fail the
+mixed-radius brake budget. The `tracked-radius-admission` CTest is labelled
+`movement`. All 16 cases pass against the configured dependency in Debug,
+Release and RelWithDebInfo. This verifies the library correction, not a calibrated
+retail chassis or gameplay integration.
