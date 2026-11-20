@@ -13,8 +13,8 @@
 адаптер заново разрешает сохранённый UnitId через `Find`.
 
 Сейчас поддержаны dynamic box/capsule, CharacterVirtual с отдельным inner body,
-колёсные/гусеничные chassis, статические модели и terrain. Trigger, moving platform,
-animated colliders, воздушные/водные режимы, навигация, gameplay events и disk save
+колёсные/гусеничные chassis, hover/plane, статические модели и terrain. Trigger, moving platform,
+animated colliders, водные режимы, навигация, gameplay events и disk save
 slots этим increment не реализованы. Это ещё не принятые P1/P2.
 
 `MoveCharacter` принимает желаемую горизонтальную скорость; controller ограничивает
@@ -80,6 +80,22 @@ Chassis размещается по опорам подвески. Жёстко�
 [tracked drive](https://github.com/jrouwe/JoltPhysics/blob/cf16769bb0ede9c45d57d06068ff0689e9702f5c/Jolt/Physics/Vehicle/TrackedVehicleController.cpp),
 [shape cast settings](https://github.com/jrouwe/JoltPhysics/blob/cf16769bb0ede9c45d57d06068ff0689e9702f5c/Jolt/Physics/Collision/ShapeCast.h).
 
+## Воздушное движение
+
+`FlightMotion` — регулятор сил и момента для одного dynamic body. `Fly` задаёт
+локальные скорости и целевую мировую ориентацию; acceleration/turn limits
+берутся из profile. Контроллер не присваивает pose/velocity. Hover компенсирует
+гравитацию; plane получает подъёмную силу с ростом скорости вперёд. Ниже
+minimumFlyingSpeed команда набора высоты не может заменить недостающую силу.
+Выключенная тяга оставляет свободную контактную динамику. Это аркадная модель,
+а не аэродинамический симулятор; retail настройка и управление камерой ещё впереди.
+
+Включение `LinearCast` недостаточно само по себе: исходный порог Jolt 0.75
+inner radius оставлял видимое проникновение встречных корпусов при умеренной
+скорости. Порог в owner равен нулю: все ненулевые линейные перемещения dynamic
+bodies проходят CCD. Ротационный sweep этим не обещается. Цена изменения
+измерена на смешанной retail нагрузке, а head-on контакт проверяется отдельно.
+
 ## Время и восстановление
 
 `Tick()` исполняет два подшага по 12.5 ms. Ошибка ёмкости solver останавливает
@@ -95,6 +111,8 @@ Chassis размещается по опорам подвески. Жёстко�
 Для chassis сохраняются команды и фактический порядок constraints: после
 удаления порядок backend может отличаться от UnitId. Колёса, подвеска и привод
 содержатся в native stream; одних pose/velocities для повторения недостаточно.
+FlightIntent и момент создания входят в запись Unit; lift вычисляется из
+восстановленной физической скорости, отдельного скрытого интегратора нет.
 
 Restore строит отдельный мир, создаёт сохранённый состав с точными IDs,
 восстанавливает backend state и сравнивает повторный stream. Только после
@@ -115,8 +133,14 @@ Chassis: первый кадр, стоянка, drive/brake/reverse/steer, уд�
 выезд назад, отказ поворота рядом с соседом и восстановление нескольких
 constraints после удаления/создания. Это синтетические упражнения.
 
+`flight-admission`: 2000 ticks зависания, climb/brake/reverse, ограниченный
+поворот, invalid command без изменения мира, потеря высоты plane на нулевой
+и малой скорости, профильная gravity, отключение тяги, wall contact с restore,
+импульс до 500 m/s в стену и встречные аппараты с допуском 5 mm.
+
 `rr2nw_physics_retail_admission`: полный 03N, 209/418 бодрствующих тел; отдельно
 режим с примерно 80% CharacterVirtual и 20% rigid boxes; затем режим с теми же
 персонажами и колёсными/гусеничными chassis вместо boxes. 400 ticks и повтор
-после restore. Навигации, air/water и renderer в этой нагрузке ещё нет.
+после restore. Дополнительный mixed mode заменяет часть chassis на hover/plane.
+Навигации, water и renderer в этой нагрузке ещё нет.
 Команды — в [tools/physics](../../../tools/physics/README.md).

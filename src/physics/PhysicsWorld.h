@@ -19,7 +19,7 @@ struct WorldDefinition {
 };
 
 enum class ShapeKind { Box, Capsule };
-enum class MotionKind { Rigid, Character, Wheeled, Tracked };
+enum class MotionKind { Rigid, Character, Wheeled, Tracked, Hover, Plane };
 struct CharacterProfile {
   double speed=3.5, acceleration=14, slopeRadians=0.6981317007977318;
   double stepUp=0.3, stepDown=0.2;
@@ -35,6 +35,17 @@ struct ChassisProfile {
   double trackLateralFriction=0.5;
   double pivotTurnRate=1;
 };
+struct FlightProfile {
+  double speed=30, reverseSpeed=15, strafeSpeed=30, climbSpeed=30;
+  double acceleration=60, response=4, turnRate=1.5707963267948966, angularAcceleration=6;
+  double gravity=9.81, minimumFlyingSpeed=10;
+};
+struct FlightIntent {
+  // Local +Z forward, +X right, +Y up. Attitude is a world-space target.
+  Point3 velocity{0,0,0};
+  Quaternion attitude;
+  bool powered=true;
+};
 struct BodyDefinition {
   UnitId unit=0;
   std::uint32_t profile=0;
@@ -45,6 +56,7 @@ struct BodyDefinition {
   MotionKind motion=MotionKind::Rigid;
   CharacterProfile character;
   ChassisProfile chassis;
+  FlightProfile flight;
 };
 enum class SpawnMode { Grounded, Airborne };
 enum class SpawnStatus { Created, Invalid, DuplicateUnit, OutOfBounds, NoSupport, Occupied, Capacity };
@@ -95,6 +107,7 @@ class PhysicsWorld {
   // Zero speed brakes, except a tracked pivot with nonzero steering.
   bool Drive(BodyHandle handle, double speed, double steering);
   bool ReadWheels(BodyHandle handle,std::vector<WheelState>& wheels) const;
+  bool Fly(BodyHandle handle,const FlightIntent& intent);
   void Tick(); // Always two 12.5 ms substeps; throws on solver capacity failure.
   std::uint64_t TickNumber() const;
   std::size_t UnitCount() const;

@@ -63,4 +63,11 @@ repeats 400 ticks after restore. It runs rigid-only and approximately 80%
 CharacterVirtual / 20% rigid-box cases, then the same character population with
 wheeled/tracked suspension controllers instead of the boxes (`controller_mode`
 0/1/2 respectively). This is a solver/controller baseline, not the final mixed
-navigation/air/water/render benchmark or gameplay acceptance.
+navigation/water/render benchmark or gameplay acceptance. Mode 3 replaces half
+the chassis with hover/plane bodies, spawned at 1000 m; it measures controller
+load, not obstacle-clearance routing.
+
+`rr2nw_flight_admission` / CTest `flight-admission` exercises force-controlled
+hover/plane motion, low-speed lift loss, power-off gravity, attitude limits,
+wall/opposing-unit contact, high-speed CCD and topology restore. Repeat in all
+three configurations. These checks do not certify the old game runtime.

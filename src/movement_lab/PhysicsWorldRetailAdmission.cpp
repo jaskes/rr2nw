@@ -34,7 +34,7 @@ void Run(std::shared_ptr<const WorldDefinition> definition,unsigned count,unsign
         request.body.dimensions={0.335,0.705,0.335};
         request.body.motion=MotionKind::Character;
       }
-      if (mode==2 && large) {
+      if (mode>=2 && large) {
         request.body.motion=(created/5)%2==0 ? MotionKind::Wheeled : MotionKind::Tracked;
         request.body.chassis.axles={{2.1,-1.3,-2.3},{2.1,-1.3,2.3}};
         request.body.chassis.wheelRadius=0.6;
@@ -42,6 +42,11 @@ void Run(std::shared_ptr<const WorldDefinition> definition,unsigned count,unsign
       request.pose.position={x,1000,z};
       request.supportMinimumY=40;
       request.supportMaximumY=1000;
+      if (mode==3 && large && created%20<10) {
+        request.body.motion=created%20==0 ? MotionKind::Hover : MotionKind::Plane;
+        request.body.mass=1000;
+        request.mode=SpawnMode::Airborne;
+      }
       const auto result=world.Spawn(request);
       if (result.status!=SpawnStatus::Created) { ++rejected; continue; }
       ++created;
@@ -49,8 +54,9 @@ void Run(std::shared_ptr<const WorldDefinition> definition,unsigned count,unsign
     }
   Require(created==count,"insufficient supported baseline placements");
   for (unsigned i=0; i<40; ++i) world.Tick();
+  FlightIntent flight; flight.velocity={0,0,20};
   for (const auto body : bodies)
-    if (!world.MoveCharacter(body,{0,0,3.5}) && !world.Drive(body,3.5,0))
+    if (!world.MoveCharacter(body,{0,0,3.5}) && !world.Drive(body,3.5,0) && !world.Fly(body,flight))
       Require(world.ApplyImpulse(body,{10,0,0}),"baseline impulse failed");
   const auto checkpoint=world.Capture();
   std::vector<double> times;
@@ -89,7 +95,7 @@ int main(int argc,char** argv) {
     definition->identity=directory.string();
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
-    for (unsigned mode : {0u,1u,2u}) for (unsigned count : {209u,418u}) Run(definition,count,mode);
+    for (unsigned mode : {0u,1u,2u,3u}) for (unsigned count : {209u,418u}) Run(definition,count,mode);
     return 0;
   } catch (const std::exception& error) { std::cerr << "retail-owner FAIL " << error.what() << '\n'; return 1; }
 }
