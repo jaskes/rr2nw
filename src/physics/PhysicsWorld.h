@@ -152,12 +152,14 @@ class PhysicsWorld {
   bool ReadSurfaceBox(SurfaceId surface,Point3& halfExtents) const;
   // Atomic guarded geometry change between ticks, at most once per surface
   // per tick. Fixed orientation; growth/motion requires a clear swept box.
-  // Resizing never pushes a passenger/crushes an occupant. A refused authored
-  // mechanism holds its clock. Shrinking support releases bodies to gravity.
+  // Resizing never pushes a passenger/crushes an occupant. Occupancy holds the
+  // authored phase; invalid input must be reported. Shrinking releases support.
   // Exact zero extents use a non-colliding shape, never a thin solid slab.
   bool TryResizeSurfaces(const std::vector<BoxSurfaceUpdate>& updates);
   // One mechanism's parts are accepted together, or none are changed. Rigid
   // parts receive next-tick targets; guarded box changes occur at this boundary.
+  // Only Occupied represents a waitable obstruction. Other refusal reasons
+  // must not silently stall a permanently invalid authored mechanism.
   bool TryAnimateSurfaces(const std::vector<RigidSurfaceUpdate>& rigid,
                           const std::vector<BoxSurfaceUpdate>& boxes,
                           SurfaceAnimationFailure* failure=nullptr);
