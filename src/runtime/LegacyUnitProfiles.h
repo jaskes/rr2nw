@@ -1,0 +1,71 @@
+#pragma once
+
+#include "WorldGeometry.h"
+#include <cstdint>
+#include <iosfwd>
+#include <string>
+#include <vector>
+
+class SimulationContext;
+
+namespace rr2nw::physics {
+
+enum class LegacyUnitFamily { People, Tank, Vehicle, Taxi };
+struct LegacyUnitKey {
+  LegacyUnitFamily family;
+  std::string name;
+  // Snapshot-local occurrence among equal names, ordered by current object ID.
+  // Legacy names repeat. This is NOT a persistent UnitId across load/rebuild.
+  // Discard after roster changes; it carries no lifetime/generation token.
+  std::uint32_t occurrence = 0;
+};
+
+// Source fields retain their legacy names and units. They are evidence for a
+// calibrated controller table, not automatically usable PhysicsWorld settings.
+struct LegacySourceNumber {
+  std::string name;
+  double value;
+};
+struct LegacyModelBounds {
+  bool available = false;
+  Point3 minimum{}, maximum{}, center{};
+  double radius = 0, radiusFromOrigin = 0;
+  std::uint32_t vertices = 0;
+  std::uint64_t vertexFingerprint = 0;
+};
+struct LegacyUnitProfile {
+  LegacyUnitKey key;
+  std::string attribute, model, linkedVehicleAttribute, linkedTaxiAttribute;
+  // Describes the existing algorithm, never guesses wheels/tracks from a name.
+  std::string motionSource, vesselProfile;
+  std::vector<LegacySourceNumber> numbers;
+  LegacyModelBounds bounds;
+  Point3 subjectOrigin{}, modelOrigin{}; // World-space origins, before interpolation.
+  Point3 legacyCollisionCenter{}; // Local center reported by IDynamicObject.
+  double legacyCollisionRadius = 0, legacyInterfaceMass = 0;
+  // Columns of the model-to-world rotation. Model forward is local -Z.
+  Point3 modelRight{}, modelUp{}, modelBack{};
+  Point3 forward{}; // world-space forward, equal to -modelBack
+  // Vehicle has no rendered hull: its linked parked Taxi model does not prove
+  // the occupied model origin. Its sphere center remains explicit above.
+  bool modelOriginKnown = false;
+  bool dead = false, notCreated = false;
+};
+
+const char* LegacyUnitFamilyName(LegacyUnitFamily family);
+// Exact basis change from legacy model -Z forward to controller +Z forward.
+Point3 LegacyModelToPhysicsLocal(Point3 point);
+
+// Read-only, all-or-nothing source extraction. Throws with owner/field context
+// for unknown families, mismatched real types, unresolved links or invalid data.
+// A key resolves only in the exact current family roster. The builder reads the
+// enumerated objects directly; it never resolves an owner by name alone.
+// Geometry is the decoded highest-detail pose at the call boundary, not an
+// animation envelope. Call at startup before rendering for a startup catalogue.
+LegacyUnitProfile ExtractLegacyUnitProfile(
+    SimulationContext& context, const LegacyUnitKey& key);
+std::vector<LegacyUnitProfile> BuildLegacyUnitProfiles(SimulationContext& context);
+void WriteLegacyUnitProfileCatalog(
+    std::ostream& output, const std::vector<LegacyUnitProfile>& profiles);
+
+}  // namespace rr2nw::physics

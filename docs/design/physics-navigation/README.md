@@ -43,6 +43,7 @@ Jolt отвечает за геометрию столкновений и физ
 | [Dependencies.md](Dependencies.md) | Точные версии, hashes и параметры сборки библиотек |
 | [GeometryImport.md](GeometryImport.md) | Реализованный импорт, численные соглашения и границы покрытия |
 | [AnimatedGeometry.md](AnimatedGeometry.md) | Чистое воспроизведение анимаций, доказанные rigid/box части и границы интеграции |
+| [LegacyIntegration.md](LegacyIntegration.md) | Источники реальных профилей и конкретные точки переключения игрового runtime |
 
 ## Решения, определяющие объём
 
