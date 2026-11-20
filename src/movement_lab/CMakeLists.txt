@@ -45,12 +45,17 @@ target_link_libraries(rr2nw_unit_profile_adapter PUBLIC rr2nw_world_geometry rr2
 target_compile_definitions(rr2nw_unit_profile_adapter PRIVATE
   __NT__ _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS)
 add_executable(rr2nw_unit_profile_admission LegacyUnitProfileAdmission.cpp)
+add_executable(rr2nw_unit_model_export UnitModelExport.cpp)
+target_link_libraries(rr2nw_unit_model_export PRIVATE rr2nw_unit_profile_adapter)
+target_compile_definitions(rr2nw_unit_model_export PRIVATE
+  __NT__ _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(rr2nw_unit_profile_admission PRIVATE rr2nw_unit_profile_adapter)
 target_compile_definitions(rr2nw_unit_profile_admission PRIVATE
   __NT__ _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS)
 if(MSVC)
   target_compile_options(rr2nw_unit_profile_adapter PRIVATE /W4 /permissive- /wd4081 /fp:precise)
   target_compile_options(rr2nw_unit_profile_admission PRIVATE /W4 /permissive- /wd4081 /fp:precise)
+  target_compile_options(rr2nw_unit_model_export PRIVATE /W4 /permissive- /wd4081 /fp:precise)
 endif()
 target_compile_features(rr2nw_startup_admission PRIVATE cxx_std_17)
 target_link_libraries(rr2nw_startup_admission PRIVATE rr2nw_recovered_game_services_runtime)
