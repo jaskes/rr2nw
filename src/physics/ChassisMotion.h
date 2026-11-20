@@ -32,4 +32,7 @@ class ChassisMotion {
 bool IsChassis(MotionKind kind);
 bool ValidChassis(const BodyDefinition& definition);
 bool SameChassis(const ChassisProfile& a,const ChassisProfile& b);
+// Native suspension/traction forces use the fixed neutral wheel center. This
+// avoids an arbitrary contact point along a cylinder's flat supporting line.
+JPH::Vec3 ChassisForcePoint(const ChassisProfile& profile,JPH::Vec3Arg attachment);
 }

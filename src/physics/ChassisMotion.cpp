@@ -21,6 +21,9 @@ struct UnitsOnly final : JPH::ObjectLayerFilter {
 };
 }
 bool IsChassis(MotionKind kind) { return kind==MotionKind::Wheeled || kind==MotionKind::Tracked; }
+JPH::Vec3 ChassisForcePoint(const ChassisProfile& p,JPH::Vec3Arg attachment) {
+  return attachment-JPH::Vec3(0,float(p.suspensionMaximum-p.restCompression),0);
+}
 bool ValidChassis(const BodyDefinition& body) {
   const auto& p=body.chassis;
   const auto within=[](double x,double low,double high) { return std::isfinite(x) && x>=low && x<=high; };
@@ -86,6 +89,8 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
       const auto position=p.axles[axle];
       JPH::WheelSettings* wheel=tracked ? static_cast<JPH::WheelSettings*>(new JPH::WheelSettingsTV) : new JPH::WheelSettingsWV;
       wheel->mPosition=JPH::Vec3(float((side==0 ? 1 : -1)*position.x),float(position.y),float(position.z));
+      wheel->mEnableSuspensionForcePoint=true;
+      wheel->mSuspensionForcePoint=ChassisForcePoint(p,wheel->mPosition);
       wheel->mRadius=float(p.wheelRadius); wheel->mWidth=float(p.wheelWidth);
       wheel->mSuspensionMinLength=float(p.suspensionMinimum); wheel->mSuspensionMaxLength=float(p.suspensionMaximum);
       wheel->mSuspensionSpring=JPH::SpringSettings(JPH::ESpringMode::StiffnessAndDamping,stiffness,damping);
@@ -121,7 +126,9 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
     if (!lock.Succeeded()) throw std::runtime_error("chassis body unavailable");
     vehicle=new JPH::VehicleConstraint(lock.GetBody(),settings);
   }
-  auto* tester=new JPH::VehicleCollisionTesterCastSphere(1,float((std::min)(p.wheelWidth*0.5,p.wheelRadius*0.5)));
+  // One wheel volume for runtime suspension, initial fitting and occupancy.
+  // A sphere probe misses the lowered tire edge when the chassis has camber.
+  auto* tester=new JPH::VehicleCollisionTesterCastCylinder(1,0);
   tester->SetObjectLayerFilter(&support);
   vehicle->SetVehicleCollisionTester(tester);
   physics.AddConstraint(vehicle);

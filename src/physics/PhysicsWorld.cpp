@@ -1,7 +1,9 @@
 #include "PhysicsWorld.h"
 #include "ChassisMotion.h"
+#include "ChassisGroundFit.h"
 #include "FlightMotion.h"
 #include "WaterMotion.h"
+#include "PhysicsTransform.h"
 #include <Jolt/Jolt.h>
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
@@ -432,7 +434,7 @@ struct PhysicsWorld::Impl {
       // Detect a unit before ExtendedUpdate can use it as a stair. Contact
       // filters still include it: disabling collision would hide overlap.
       const JPH::RShapeCast cast(character.GetShape(),JPH::Vec3::sReplicate(1),
-          JPH::RMat44::sRotationTranslation(character.GetRotation(),character.GetPosition()),
+          RigidTransform(character.GetRotation(),character.GetPosition()),
           character.GetLinearVelocity()*kSubstep);
       JPH::ShapeCastSettings castSettings;
       castSettings.mExtraConvexRadius=0.05f;
@@ -522,7 +524,7 @@ struct PhysicsWorld::Impl {
     return recorder.GetData();
   }
   bool Fits(const JPH::Shape& shape,const Pose& pose) const {
-    const auto box=shape.GetWorldSpaceBounds(JPH::RMat44::sRotationTranslation(Q(pose.rotation),R(pose.position)),JPH::Vec3::sReplicate(1));
+    const auto box=shape.GetWorldSpaceBounds(RigidTransform(Q(pose.rotation),R(pose.position)),JPH::Vec3::sReplicate(1));
     return Contains(definition->bounds,P(JPH::RVec3(box.mMin))) && Contains(definition->bounds,P(JPH::RVec3(box.mMax)));
   }
   std::map<JPH::uint32,float> UnitDepths(const JPH::AABox& box) const {
@@ -545,7 +547,7 @@ struct PhysicsWorld::Impl {
     const auto shape=bodies.GetShape(id);
     const auto current=shape->GetWorldSpaceBounds(bodies.GetCenterOfMassTransform(id),JPH::Vec3::sReplicate(1));
     auto swept=current;
-    swept.Encapsulate(shape->GetWorldSpaceBounds(JPH::RMat44::sRotationTranslation(Q(target.rotation),R(target.position)),JPH::Vec3::sReplicate(1)));
+    swept.Encapsulate(shape->GetWorldSpaceBounds(RigidTransform(Q(target.rotation),R(target.position)),JPH::Vec3::sReplicate(1)));
     const auto axis=delta.GetXYZ().Normalized();
     // The arc lies within the endpoint chord plus its sagitta. Bound each
     // coordinate separately, so a yawing horizontal platform keeps a flat top.
@@ -592,7 +594,7 @@ struct PhysicsWorld::Impl {
     const auto found=units.find(ignore);
     const JPH::IgnoreSingleBodyFilter self(found==units.end() ? JPH::BodyID() : found->second.body);
     physics.GetNarrowPhaseQuery().CollideShape(&shape,JPH::Vec3::sReplicate(1),
-        JPH::RMat44::sRotationTranslation(Q(pose.rotation),R(pose.position)),settings,R(pose.position),hits,{},{},self);
+        RigidTransform(Q(pose.rotation),R(pose.position)),settings,R(pose.position),hits,{},{},self);
     for (const auto& hit : hits.mHits) if (hit.mPenetrationDepth>0.0005f) return true;
     return false;
   }
@@ -620,7 +622,7 @@ struct PhysicsWorld::Impl {
   }
   SpawnStatus CheckWheels(const BodyDefinition& unit,const Pose& pose,double length) const {
     const auto& p=unit.chassis;
-    const JPH::CylinderShape tire(float(p.wheelWidth*0.5),float(p.wheelRadius),0.001f);
+    const JPH::CylinderShape tire(float(p.wheelWidth*0.5),float(p.wheelRadius),0);
     const auto rotation=Q(pose.rotation);
     for (const auto& axle : p.axles) for (float side : {-1.0f,1.0f}) {
       Pose wheel;
@@ -633,6 +635,18 @@ struct PhysicsWorld::Impl {
   }
   SpawnStatus Ground(const SpawnRequest& request,const JPH::Shape& shape,Pose& pose,SurfaceId& surface) const {
     if (request.requiredSurface && SurfaceBody(request.requiredSurface).IsInvalid()) return SpawnStatus::NoSupport;
+    if (IsChassis(request.body.motion)) {
+      const auto current=units.find(request.body.unit);
+      const auto ignored=current==units.end() ? JPH::BodyID() : current->second.body;
+      std::optional<double> water;
+      double floor=0;
+      if (request.body.swim.enabled && definition->scene.waterHeight &&
+          SampleTerrainHeight(definition->terrain,pose.position.x,pose.position.z,floor)) water=definition->scene.waterHeight;
+      const auto result=FitChassisGround(physics,request,shape,definition->bounds,
+          SurfaceBody(request.requiredSurface),ignored,water);
+      pose=result.pose; surface=Surface(result.support);
+      return result.status;
+    }
     const OnlySurface filter(SurfaceBody(request.requiredSurface));
     const auto top=JPH::RVec3(pose.position.x,request.supportMaximumY,pose.position.z);
     const float length=float(request.supportMaximumY-request.supportMinimumY);
@@ -647,7 +661,6 @@ struct PhysicsWorld::Impl {
       normal=lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,point);
     }
     const bool character=request.body.motion==MotionKind::Character;
-    const bool vehicle=IsChassis(request.body.motion);
     const auto slope=character ? (std::min)(request.maximumSlopeRadians,request.body.character.slopeRadians) : request.maximumSlopeRadians;
     if (normal.GetY()<std::cos(slope)) return SpawnStatus::NoSupport;
     const auto initial=Q(pose.rotation).Normalized();
@@ -656,36 +669,8 @@ struct PhysicsWorld::Impl {
     pose.rotation=Q(rotation);
     const double halfHeight=request.body.dimensions.y+
         (request.body.shape==ShapeKind::Capsule ? request.body.dimensions.x : 0);
-    const auto& suspension=request.body.chassis;
-    double compression=vehicle ? suspension.restCompression*normal.GetY() : 0;
-    if (vehicle && request.body.swim.enabled && definition->scene.waterHeight) {
-      const double height=suspension.suspensionMaximum+suspension.wheelRadius-suspension.axles.front().y;
-      double floor=0;
-      if (SampleTerrainHeight(definition->terrain,point.GetX(),point.GetZ(),floor)) {
-        // Spring load is dry weight minus actual immersed-volume buoyancy.
-        // Lowering along an upward normal increases immersion monotonically;
-        // c - dryCompression * (1 - immersion(c)) therefore has one root.
-        const double dryCompression=compression;
-        const auto loadAt=[&](double candidate) {
-          const Pose atCompression{P(point+normal*float(height-candidate+kSkin)),Q(rotation)};
-          return dryCompression*(1-HullImmersion(shape,atCompression,*definition->scene.waterHeight));
-        };
-        if (loadAt(0)==0) compression=0;
-        else if (loadAt(dryCompression)<dryCompression) {
-          double low=0,high=dryCompression;
-          for (unsigned iteration=0; iteration<24; ++iteration) {
-            const double candidate=(low+high)*0.5;
-            if (candidate<loadAt(candidate)) low=candidate; else high=candidate;
-          }
-          compression=(low+high)*0.5;
-        }
-      }
-    }
-    if (vehicle && compression>suspension.suspensionMaximum-suspension.suspensionMinimum) return SpawnStatus::NoSupport;
-    const double suspensionLength=vehicle ? suspension.suspensionMaximum-compression : 0;
-    const double supportHeight=vehicle ? suspensionLength+suspension.wheelRadius-suspension.axles.front().y : halfHeight;
     pose.position=character ? P(point+JPH::Vec3(0,float(request.body.dimensions.y+
-        (request.body.dimensions.x+kSkin)/normal.GetY()),0)) : P(point+normal*float(supportHeight+kSkin));
+        (request.body.dimensions.x+kSkin)/normal.GetY()),0)) : P(point+normal*float(halfHeight+kSkin));
     surface=Surface(hit.mBodyID);
     // Place against the selected supporting plane, then validate every foot
     // and the full volume. Casting down from above a bridge could select its
@@ -693,10 +678,7 @@ struct PhysicsWorld::Impl {
     if (Occupied(shape,pose,request.body.unit)) return SpawnStatus::Occupied;
     // A box needs support over its footprint; a capsule needs its low point.
     std::vector<JPH::Vec3> probes;
-    if (vehicle) {
-      for (const auto& axle : suspension.axles)
-        for (float side : {-1.0f,1.0f}) probes.emplace_back(float(axle.x)*side,float(axle.y-suspensionLength-suspension.wheelRadius),float(axle.z));
-    } else if (request.body.shape==ShapeKind::Box) {
+    if (request.body.shape==ShapeKind::Box) {
       const auto d=V(request.body.dimensions);
       for (float x : {-d.GetX(),d.GetX()}) for (float z : {-d.GetZ(),d.GetZ()})
         probes.emplace_back(x,-d.GetY(),z);
@@ -712,7 +694,7 @@ struct PhysicsWorld::Impl {
           support.GetPointOnRay(foot.mFraction).GetY()<request.supportMinimumY-kSkin ||
           support.GetPointOnRay(foot.mFraction).GetY()>request.supportMaximumY+kSkin) return SpawnStatus::NoSupport;
     }
-    return vehicle ? CheckWheels(request.body,pose,suspensionLength) : SpawnStatus::Created;
+    return SpawnStatus::Created;
   }
 };
 
@@ -965,7 +947,7 @@ bool PhysicsWorld::TryAnimateSurfaces(const std::vector<RigidSurfaceUpdate>& rig
     const auto center=bodies.GetPosition(id)+rotation*((high+low)*0.5f);
     JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
     impl_->physics.GetNarrowPhaseQuery().CollideShape(&swept,JPH::Vec3::sReplicate(1),
-        JPH::RMat44::sRotationTranslation(rotation,center),{},center,hits,{},UnitsOnly{});
+        RigidTransform(rotation,center),{},center,hits,{},UnitsOnly{});
     for (const auto& hit : hits.mHits) {
       if (!removesOnly && hit.mPenetrationDepth>0.0005f) return RefuseSurface(failure,Reason::Occupied,update.surface);
       wake.insert(hit.mBodyID2.GetIndexAndSequenceNumber());
@@ -974,7 +956,7 @@ bool PhysicsWorld::TryAnimateSurfaces(const std::vector<RigidSurfaceUpdate>& rig
     // Include their actual volumes before allowing a cap to enter that gap.
     if (!removesOnly)
       for (const auto& chassis : impl_->chassis)
-        if (chassis.second->OverlapsWheels(swept,JPH::RMat44::sRotationTranslation(rotation,center),
+        if (chassis.second->OverlapsWheels(swept,RigidTransform(rotation,center),
               impl_->units.at(chassis.first).createdTick==impl_->tick)) return RefuseSurface(failure,Reason::Occupied,update.surface);
     prepared.push_back({accepted,shape});
   }

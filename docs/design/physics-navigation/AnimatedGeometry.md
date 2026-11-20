@@ -194,7 +194,8 @@ Binding reset инвалидирует lease до уничтожения ссы�
 после завершённого Tick, invalid last entry без частичной записи, stale lease и
 runtime release/reinitialize.
 
-21.11.2026 этот admission прошёл на полной scene/terrain 01D и 05D:
+21.11.2026 этот admission прошёл на полной scene/terrain 01D и 05D в
+Debug, Release и RelWithDebInfo:
 
 | Level / механизм | Placement | Удержание | Принятая фаза при блокировке | После удаления blocker |
 | --- | ---: | ---: | ---: | --- |
@@ -207,6 +208,8 @@ bindings, caller Session clock не изменился. Protocol cases выше 
 Логи: `build/physics-admission/animation-clock-Level.01D.log` и
 `build/physics-admission/animation-clock-Level.05D.log`; оба содержат
 `animation-clock-protocol PASS` и завершаются `live-catalog PASS`.
+Другие конфигурации: `animation-clock-{Debug,Release}-Level.{01D,05D}.log`
+в том же каталоге. Это отдельные запуски собранных исполняемых файлов.
 
 Blockers синтетические: grounded box в проёме реальной двери и маленький airborne
 box над реальной крышкой WTR. Это проверка взаимодействия с настоящей геометрией

@@ -1,0 +1,294 @@
+#include "PhysicsWorld.h"
+#include "PhysicsTransform.h"
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+namespace {
+using namespace rr2nw::physics;
+constexpr double kX=12,kZ=-12;
+void Require(bool value,const std::string& text) { if (!value) throw std::runtime_error(text); }
+Quaternion Yaw(double angle) { return {0,std::sin(angle/2),0,std::cos(angle/2)}; }
+Point3 Local(double x,double y,double z,double yaw=0) {
+  return {kX+x*std::cos(yaw)+z*std::sin(yaw),y,kZ-x*std::sin(yaw)+z*std::cos(yaw)};
+}
+BodyState Read(PhysicsWorld& world) {
+  BodyState state; Require(world.Read(world.Find(1),state),"ground-fit body unavailable"); return state;
+}
+void Quad(WorldDefinition& scene,Point3 a,Point3 b,Point3 c,Point3 d) {
+  StaticModel model;
+  model.mesh.vertices={a,b,c,d}; model.mesh.triangles={{0,1,2},{0,2,3}};
+  StaticPlacement placement{}; placement.model=static_cast<std::uint32_t>(scene.scene.models.size());
+  for (unsigned axis=0; axis<3; ++axis) placement.transform[axis][axis]=1;
+  scene.scene.models.push_back(model); scene.scene.placements.push_back(placement);
+}
+void Pad(WorldDefinition& scene,double x,double z,double height,double yaw=0) {
+  Quad(scene,Local(x-.45,height,z-.45,yaw),Local(x-.45,height,z+.45,yaw),
+      Local(x+.45,height,z+.45,yaw),Local(x+.45,height,z-.45,yaw));
+}
+std::shared_ptr<WorldDefinition> Scene(double floor=0) {
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->identity="chassis-ground-fit-independent-v1";
+  scene->bounds={{-20,-10,-40},{40,20,20}};
+  Quad(*scene,{-15,floor,-35},{-15,floor,15},{35,floor,15},{35,floor,-35});
+  return scene;
+}
+SpawnRequest Chassis(MotionKind kind,double yaw=0,bool threeAxles=false) {
+  SpawnRequest request;
+  request.body.unit=1; request.body.motion=kind;
+  request.body.dimensions={1,0.4,2}; request.body.mass=1500;
+  request.body.chassis.wheelRadius=.3;
+  request.body.chassis.axles={{.85,-.3,-1.5},{.85,-.3,1.5}};
+  if (threeAxles) request.body.chassis.axles.insert(request.body.chassis.axles.begin()+1,{.85,-.3,0});
+  request.pose.position=Local(0,99,0); request.pose.rotation=Yaw(yaw);
+  request.supportMinimumY=-.1; request.supportMaximumY=.7;
+  return request;
+}
+void IdleAndReplay(PhysicsWorld& world,const SpawnRequest& request,unsigned expectedContacts,bool nonuniform,
+                   const std::string& context) {
+  const auto unchanged=world.Capture();
+  const auto first=world.CheckPlacement(request),second=world.CheckPlacement(request);
+  if (first.status!=SpawnStatus::Created)
+    std::cerr << context << " placement-status=" << static_cast<int>(first.status) << '\n';
+  Require(first.status==SpawnStatus::Created && second.status==first.status &&
+      first.pose.position.y==second.pose.position.y && world.SamePhysicalState(unchanged),
+      context+" placement did not produce a repeatable read-only accepted pose");
+  const auto created=world.Spawn(request);
+  Require(created.status==SpawnStatus::Created,context+" spawn differs from placement query");
+  std::vector<WheelState> wheels;
+  Require(world.ReadWheels(world.Find(1),wheels),context+" first-frame wheel state missing");
+  unsigned contactCount=0;
+  double shortest=10,longest=0;
+  for (const auto& wheel:wheels) {
+    contactCount+=wheel.contact ? 1u : 0u;
+    Require(wheel.suspensionLength>=request.body.chassis.suspensionMinimum-.001 &&
+        wheel.suspensionLength<=request.body.chassis.suspensionMaximum+.001,
+        context+" native wheel is outside its suspension travel");
+    if (wheel.contact) { shortest=(std::min)(shortest,wheel.suspensionLength); longest=(std::max)(longest,wheel.suspensionLength); }
+  }
+  Require(contactCount==expectedContacts,context+" native initial support count differs");
+  Require(!nonuniform || longest-shortest>.02,context+" uneven ground was flattened to one wheel length");
+  const auto start=Read(world);
+  const auto saved=world.Capture();
+  auto rest=[&]() {
+    double drift=0;
+    for (unsigned tick=0; tick<80; ++tick) {
+      world.Tick();
+      const auto state=Read(world);
+      drift=(std::max)(drift,std::abs(state.pose.position.y-start.pose.position.y));
+      Require(world.ReadWheels(world.Find(1),wheels),context+" settled wheel state missing");
+      for (const auto& wheel:wheels) Require(std::abs(wheel.angularVelocity)<.05,context+" resting wheel started spinning");
+    }
+    std::cout << context << " idle-max-dy=" << drift << '\n';
+    Require(drift<.02,context+" accepted spawn needs visible settling");
+  };
+  rest(); const auto expected=world.Capture();
+  Require(world.Restore(saved) && world.SamePhysicalState(saved),context+" initial contact restore failed");
+  rest(); Require(world.SamePhysicalState(expected),context+" uneven-ground continuation differs");
+}
+void Uneven(MotionKind kind,double yaw,bool singleCorner,bool wet=false) {
+  auto scene=Scene();
+  if (wet) {
+    scene->scene.models.clear(); scene->scene.placements.clear();
+    scene->terrain.width=scene->terrain.height=4; scene->terrain.cellSize=8;
+    scene->terrain.heightRatio=1; scene->terrain.samples.resize(16,0);
+    scene->scene.waterHeight=.9;
+  }
+  Pad(*scene,.85,1.5,singleCorner ? .08 : .06,yaw);
+  if (!singleCorner) Pad(*scene,-.85,-1.5,.06,yaw);
+  PhysicsWorld world(scene);
+  auto request=Chassis(kind,yaw); request.body.swim.enabled=wet;
+  const std::string context="ground-fit kind="+std::to_string(static_cast<int>(kind))+
+      (singleCorner ? " one-corner" : " diagonal")+" yaw="+std::to_string(yaw)+(wet ? " wet" : " dry");
+  IdleAndReplay(world,request,4,true,context);
+}
+void UnsupportedMiddle(MotionKind kind) {
+  auto scene=Scene(-2);
+  for (const double x:{-.85,.85}) for (const double z:{-1.5,0.0,1.5}) {
+    if (x>.0 && z==0) continue;
+    Pad(*scene,x,z,0);
+  }
+  PhysicsWorld world(scene);
+  auto request=Chassis(kind,0,true); request.supportMaximumY=.1;
+  IdleAndReplay(world,request,5,true,"ground-fit unsupported-middle kind="+std::to_string(static_cast<int>(kind)));
+}
+void UnsupportedMiddlePairZeroSlope(MotionKind kind) {
+  auto scene=Scene(-2);
+  for (const double x:{-.85,.85}) for (const double z:{-1.5,1.5}) Pad(*scene,x,z,0);
+  PhysicsWorld world(scene);
+  auto request=Chassis(kind,0,true);
+  request.maximumSlopeRadians=0;
+  request.supportMaximumY=.1;
+  // Six equal springs, but only the four corner wheels touch. Each supported
+  // spring bears 1/4 of the weight: c=.15*(6/4)=.225 and length=.225.
+  // Upright heave alone solves this; angular derivative probes must not reject
+  // it merely because the admissible chassis tilt is exactly zero.
+  const auto placement=world.CheckPlacement(request);
+  Require(placement.status==SpawnStatus::Created && std::abs(placement.pose.position.y-.825)<.003,
+      "ground-fit zero-slope 4-of-6 support rejected its height-only equilibrium");
+  const auto up=Point3{2*(placement.pose.rotation.x*placement.pose.rotation.y-placement.pose.rotation.w*placement.pose.rotation.z),
+      1-2*(placement.pose.rotation.x*placement.pose.rotation.x+placement.pose.rotation.z*placement.pose.rotation.z),
+      2*(placement.pose.rotation.y*placement.pose.rotation.z+placement.pose.rotation.w*placement.pose.rotation.x)};
+  Require(std::hypot(up.x,up.z)<1e-6,"ground-fit zero-slope accepted a tilted chassis");
+  IdleAndReplay(world,request,4,false,"ground-fit zero-slope-four-of-six kind="+std::to_string(static_cast<int>(kind)));
+  std::vector<WheelState> wheels;
+  Require(world.ReadWheels(world.Find(1),wheels) && wheels.size()==6,"ground-fit 4-of-6 wheels unavailable");
+  for (unsigned i=0; i<wheels.size(); ++i) {
+    const bool middle=i==2 || i==3;
+    Require(wheels[i].contact!=middle &&
+        std::abs(wheels[i].suspensionLength-(middle ? .45 : .225))<.003,
+        "ground-fit 4-of-6 native suspension does not match the independent load calculation");
+  }
+}
+void Refusals(MotionKind kind) {
+  {
+    auto scene=Scene();
+    Pad(*scene,.85,1.5,.5); Pad(*scene,-.85,-1.5,.5);
+    PhysicsWorld world(scene); const auto before=world.Capture();
+    Require(world.CheckPlacement(Chassis(kind)).status==SpawnStatus::NoSupport && world.SamePhysicalState(before),
+        "ground-fit impossible diagonal warp was accepted or mutated the world");
+  }
+  {
+    auto scene=Scene();
+    Quad(*scene,Local(-.3,.8,-.3),Local(-.3,.8,.3),Local(.3,.8,.3),Local(.3,.8,-.3));
+    PhysicsWorld world(scene); const auto before=world.Capture();
+    Require(world.Spawn(Chassis(kind)).status==SpawnStatus::Occupied && world.SamePhysicalState(before),
+        "ground-fit belly obstacle was ignored or failed spawn changed state");
+  }
+  {
+    auto scene=Scene(-2);
+    Pad(*scene,-.85,-1.5,0); Pad(*scene,-.85,1.5,0);
+    PhysicsWorld world(scene); const auto before=world.Capture();
+    Require(world.CheckPlacement(Chassis(kind)).status==SpawnStatus::NoSupport && world.SamePhysicalState(before),
+        "ground-fit collinear support outside COM was accepted");
+  }
+  {
+    auto scene=Scene();
+    Quad(*scene,Local(-5,3,-5),Local(-5,3,5),Local(5,3,5),Local(5,3,-5));
+    PhysicsWorld world(scene);
+    auto request=Chassis(kind); request.supportMinimumY=2.8; request.supportMaximumY=3.2;
+    request.requiredSurface=world.SurfaceForPlacement(0);
+    const auto before=world.Capture();
+    Require(world.CheckPlacement(request).status==SpawnStatus::NoSupport && world.SamePhysicalState(before),
+        "ground-fit selected a different bridge layer");
+    request.requiredSurface=world.SurfaceForPlacement(1);
+    Require(world.Spawn(request).status==SpawnStatus::Created,"ground-fit explicit upper bridge support failed");
+  }
+  {
+    auto scene=Scene();
+    // Below the hull, above the final tire at its radial edge. The wheel's
+    // suspension sweep hits this ledge before the floor, although its final
+    // volume would be clear. Runtime must not discover a different support.
+    Quad(*scene,Local(-.9,.45,-1.202),Local(-.9,.45,-1.201),
+        Local(-.8,.45,-1.201),Local(-.8,.45,-1.202));
+    PhysicsWorld world(scene);
+    const auto before=world.Capture();
+    for (const bool explicitSurface:{false,true}) {
+      auto request=Chassis(kind);
+      if (explicitSurface) request.requiredSurface=world.SurfaceForPlacement(0);
+      else request.supportMaximumY=.1;
+      Require(world.CheckPlacement(request).status==SpawnStatus::NoSupport && world.SamePhysicalState(before),
+          "ground-fit filtered an earlier native wheel hit and admitted different runtime suspension");
+    }
+  }
+}
+double RiseHeight(double z) {
+  if (z<=-4 || z>=4) return 0;
+  return .12*(1-std::abs(z)/4);
+}
+Point3 Rotate(Quaternion q,Point3 v) {
+  const Point3 t{2*(q.y*v.z-q.z*v.y),2*(q.z*v.x-q.x*v.z),2*(q.x*v.y-q.y*v.x)};
+  return {v.x+q.w*t.x+q.y*t.z-q.z*t.y,v.y+q.w*t.y+q.z*t.x-q.x*t.z,
+      v.z+q.w*t.z+q.x*t.y-q.y*t.x};
+}
+void CheckAffineTransforms() {
+  const Quaternion cases[]={
+      {-.004844553768634796,.0049766129814088345,.7165327668190002,.6975189447402954},
+      {0,0,0,1},{.13,-.21,.31,.92},{.6,.2,-.7,.3},{0,.7071067811865476,0,.7071067811865476}};
+  const JPH::RVec3 translation(12345.125,.123456789,-1234.25);
+  for (auto q:cases) {
+    const double length=std::sqrt(q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w);
+    q={q.x/length,q.y/length,q.z/length,q.w/length};
+    const JPH::Quat native(float(q.x),float(q.y),float(q.z),float(q.w));
+    const auto matrix=RotationMatrix(native);
+    const auto transform=RigidTransform(native,translation);
+    Require(transform.GetTranslation()==translation,"rigid transform lost double translation precision");
+    for (unsigned column=0; column<3; ++column) {
+      Require(matrix.GetColumn4(column).GetW()==0 && transform.GetColumn4(column).GetW()==0,
+          "rigid rotation retained a nonzero homogeneous lane");
+      Point3 axis{0,0,0};
+      if (column==0) axis.x=1; else if (column==1) axis.y=1; else axis.z=1;
+      const auto expected=Rotate(q,axis);
+      const auto actual=matrix.GetColumn3(column);
+      Require(std::abs(actual.GetX()-expected.x)<2e-6 && std::abs(actual.GetY()-expected.y)<2e-6 &&
+          std::abs(actual.GetZ()-expected.z)<2e-6,"rigid transform changed its quaternion-derived basis");
+    }
+  }
+  std::cout << "PASS rigid-transform homogeneous-lanes double-quaternion double-translation\n";
+}
+void DriveRise(MotionKind kind) {
+  auto scene=Scene(); scene->scene.models.clear(); scene->scene.placements.clear();
+  const double sections[]={-12,-4,0,4,12};
+  for (unsigned i=0; i<4; ++i) {
+    const double a=sections[i],b=sections[i+1];
+    Quad(*scene,Local(-8,RiseHeight(a),a),Local(-8,RiseHeight(b),b),
+        Local(8,RiseHeight(b),b),Local(8,RiseHeight(a),a));
+  }
+  PhysicsWorld world(scene);
+  auto request=Chassis(kind); request.pose.position=Local(0,99,-6);
+  Require(world.Spawn(request).status==SpawnStatus::Created,"ground-fit drive-rise spawn failed");
+  Require(world.Drive(world.Find(1),3,0),"ground-fit drive-rise command rejected");
+  for (unsigned tick=0; tick<200; ++tick) {
+    world.Tick(); const auto state=Read(world);
+    for (const double x:{-1.0,1.0}) for (const double z:{-2.0,2.0}) {
+      const auto corner=Rotate(state.pose.rotation,{x,-.4,z});
+      Require(state.pose.position.y+corner.y>=RiseHeight(state.pose.position.z+corner.z-kZ)-.005,
+          "ground-fit chassis hull penetrated the analytic rise");
+    }
+    Require(state.pose.position.y<1.3,"ground-fit small rise launched the chassis");
+  }
+  Require(Read(world).pose.position.z>kZ+6,"ground-fit chassis failed to cross the small rise");
+}
+void LowFrictionCrossSlopeDiagnostic() {
+  constexpr double slope=0.17453292519943295; // 10 degrees, local lateral direction.
+  auto scene=Scene();
+  for (auto& point:scene->scene.models[0].mesh.vertices) point.y=(point.x-kX)*std::tan(slope);
+  PhysicsWorld world(scene);
+  auto request=Chassis(MotionKind::Tracked);
+  request.body.chassis.trackLateralFriction=.01;
+  request.maximumSlopeRadians=.3;
+  request.supportMinimumY=-2; request.supportMaximumY=2;
+  Require(world.Spawn(request).status==SpawnStatus::Created,
+      "ground-fit low-friction diagnostic has no geometrically valid support");
+  const auto initial=Read(world);
+  for (unsigned i=0; i<80; ++i) world.Tick();
+  const auto final=Read(world);
+  const double available=std::sqrt(.01*.8),required=std::tan(slope);
+  const double downhill=initial.pose.position.x-final.pose.position.x;
+  Require(required>available && std::isfinite(downhill) && downhill>.1,
+      "ground-fit insufficient lateral friction was hidden by a hold/pose correction");
+  std::cout << "ground-fit low-friction-diagnostic required-mu=" << required
+            << " native-mu=" << available << " downhill-x=" << downhill
+            << " dy=" << final.pose.position.y-initial.pose.position.y
+            << " supported-but-sliding=1\n";
+}
+}
+
+void CheckChassisGroundFit() {
+  CheckAffineTransforms();
+  for (const auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) {
+    Uneven(kind,0,false);
+    Uneven(kind,0,true);
+    Uneven(kind,.7,false);
+    Uneven(kind,.7,true);
+    Uneven(kind,0,false,true);
+    UnsupportedMiddle(kind);
+    UnsupportedMiddlePairZeroSlope(kind);
+    Refusals(kind);
+    DriveRise(kind);
+  }
+  LowFrictionCrossSlopeDiagnostic();
+  std::cout << "ground-fit independent wheel-support pure-query stability exact-replay drive-rise PASS\n";
+}

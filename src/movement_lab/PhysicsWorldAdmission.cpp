@@ -449,7 +449,8 @@ void ChassisNeighboursAndRestore() {
   std::cout << "PASS chassis-neighbours brake back-away no-climbing multi-constraint-restore\n";
 }
 }
+void CheckChassisGroundFit();
 int main() {
-  try { SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); CharacterSlopeLanding(); Characters(); CharacterSteps(); CharacterUnitSupport(); ChassisMotionTest(); ChassisPlacement(); ChassisSlopeAndPivot(); ChassisNeighboursAndRestore(); return 0; }
+  try { CheckChassisGroundFit(); SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); CharacterSlopeLanding(); Characters(); CharacterSteps(); CharacterUnitSupport(); ChassisMotionTest(); ChassisPlacement(); ChassisSlopeAndPivot(); ChassisNeighboursAndRestore(); return 0; }
   catch (const std::exception& error) { std::cerr << "physics-owner FAIL " << error.what() << '\n'; return 1; }
 }

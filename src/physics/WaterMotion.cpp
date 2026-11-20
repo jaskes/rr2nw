@@ -1,4 +1,5 @@
 #include "WaterMotion.h"
+#include "PhysicsTransform.h"
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Body/MotionProperties.h>
 #include <Jolt/Physics/Collision/Shape/Shape.h>
@@ -38,7 +39,7 @@ double HullImmersion(const JPH::Shape& shape,const Pose& pose,double waterHeight
   const auto surface=JPH::Plane::sFromPointAndNormal(JPH::Vec3(0,float(waterHeight-pose.position.y),0),JPH::Vec3::sAxisY());
   float total=0,submerged=0;
   JPH::Vec3 center;
-  shape.GetSubmergedVolume(JPH::Mat44::sRotation(rotation),JPH::Vec3::sOne(),surface,total,submerged,center
+  shape.GetSubmergedVolume(RotationMatrix(rotation),JPH::Vec3::sOne(),surface,total,submerged,center
       JPH_IF_DEBUG_RENDERER(, JPH::RVec3(pose.position.x,pose.position.y,pose.position.z)));
   if (!std::isfinite(total) || total<=0 || !std::isfinite(submerged))
     throw std::runtime_error("invalid amphibian submerged volume");

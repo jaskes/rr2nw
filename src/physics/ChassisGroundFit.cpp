@@ -1,0 +1,322 @@
+#include "ChassisGroundFit.h"
+#include "ChassisMotion.h"
+#include "WaterMotion.h"
+#include "PhysicsTransform.h"
+#include <Jolt/Physics/PhysicsSystem.h>
+#include <Jolt/Physics/Collision/Shape/CylinderShape.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <vector>
+
+namespace rr2nw::physics {
+namespace {
+constexpr unsigned kMaximumWheels=12;
+struct StaticOnly final:JPH::ObjectLayerFilter {
+  bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer==0; }
+};
+struct SupportOnly final:JPH::BodyFilter {
+  explicit SupportOnly(JPH::BodyID id):required(id) {}
+  bool ShouldCollide(const JPH::BodyID& id) const override { return required.IsInvalid() || required==id; }
+  JPH::BodyID required;
+};
+JPH::RVec3 R(Point3 p) { return {p.x,p.y,p.z}; }
+Point3 P(JPH::RVec3Arg p) { return {p.GetX(),p.GetY(),p.GetZ()}; }
+JPH::Quat Q(Quaternion q) { return {float(q.x),float(q.y),float(q.z),float(q.w)}; }
+Quaternion Q(JPH::QuatArg q) { return {q.GetX(),q.GetY(),q.GetZ(),q.GetW()}; }
+
+// Small fixed systems only: support-plane seed and the three pose derivatives.
+bool Solve(double a[3][3],double b[3],double result[3]) {
+  for (unsigned column=0; column<3; ++column) {
+    unsigned pivot=column;
+    for (unsigned row=column+1; row<3; ++row)
+      if (std::abs(a[row][column])>std::abs(a[pivot][column])) pivot=row;
+    if (!std::isfinite(a[pivot][column]) || std::abs(a[pivot][column])<1e-10) return false;
+    for (unsigned c=column; c<3; ++c) std::swap(a[column][c],a[pivot][c]);
+    std::swap(b[column],b[pivot]);
+    const double divisor=a[column][column];
+    for (unsigned c=column; c<3; ++c) a[column][c]/=divisor;
+    b[column]/=divisor;
+    for (unsigned row=0; row<3; ++row) if (row!=column) {
+      const double scale=a[row][column];
+      for (unsigned c=column; c<3; ++c) a[row][c]-=scale*a[column][c];
+      b[row]-=scale*b[column];
+    }
+  }
+  for (unsigned i=0; i<3; ++i) {
+    result[i]=b[i];
+    if (!std::isfinite(result[i])) return false;
+  }
+  return true;
+}
+struct WheelContact {
+  JPH::BodyID body;
+  JPH::RVec3 point=JPH::RVec3::sZero();
+  JPH::RVec3 forcePoint=JPH::RVec3::sZero();
+  JPH::Vec3 normal=JPH::Vec3::sAxisY();
+  double length=0,load=0;
+};
+struct Evaluation {
+  Pose pose;
+  std::array<WheelContact,kMaximumWheels> wheels;
+  std::array<double,3> residual{};
+  double immersion=0;
+  double Error() const {
+    return residual[0]*residual[0]+residual[1]*residual[1]+residual[2]*residual[2];
+  }
+};
+struct Fit {
+  const JPH::PhysicsSystem& physics;
+  const SpawnRequest& request;
+  const JPH::Shape& hull;
+  SupportOnly filter;
+  std::optional<double> water;
+  JPH::Quat heading;
+  std::array<JPH::Vec3,kMaximumWheels> attachments;
+  unsigned count=0;
+  double halfTrack=0,halfBase=0;
+
+  Fit(const JPH::PhysicsSystem& world,const SpawnRequest& input,const JPH::Shape& shape,
+      JPH::BodyID required,std::optional<double> height)
+      :physics(world),request(input),hull(shape),filter(required),water(height),heading(Q(input.pose.rotation).Normalized()) {
+    for (const auto& axle:input.body.chassis.axles) for (const float side:{-1.0f,1.0f}) {
+      attachments[count++]={float(axle.x)*side,float(axle.y),float(axle.z)};
+      halfTrack=(std::max)(halfTrack,axle.x);
+      halfBase=(std::max)(halfBase,std::abs(axle.z));
+    }
+  }
+  bool Seed(double parameters[3]) const {
+    double matrix[3][3]={},rhs[3]={};
+    unsigned contacts=0;
+    for (unsigned i=0; i<count; ++i) {
+      const auto site=R(request.pose.position)+heading*attachments[i];
+      const JPH::RRayCast ray({site.GetX(),request.supportMaximumY,site.GetZ()},
+          JPH::Vec3(0,float(request.supportMinimumY-request.supportMaximumY),0));
+      JPH::RayCastResult hit;
+      if (!physics.GetNarrowPhaseQuery().CastRay(ray,hit,{},StaticOnly{},filter)) continue;
+      const double row[3]={1,attachments[i].GetX(),attachments[i].GetZ()};
+      const double height=ray.GetPointOnRay(hit.mFraction).GetY();
+      for (unsigned r=0; r<3; ++r) {
+        rhs[r]+=row[r]*height;
+        for (unsigned c=0; c<3; ++c) matrix[r][c]+=row[r]*row[c];
+      }
+      ++contacts;
+    }
+    double plane[3];
+    if (contacts<3 || !Solve(matrix,rhs,plane)) return false;
+    const double normalLength=std::sqrt(1+plane[1]*plane[1]+plane[2]*plane[2]);
+    parameters[1]=std::asin(plane[1]/normalLength); // roll
+    parameters[2]=std::atan2(-plane[2],1.0);        // pitch
+    const auto& p=request.body.chassis;
+    const double upY=1/normalLength;
+    parameters[0]=plane[0]+(p.suspensionMaximum-p.restCompression*upY+
+        p.wheelRadius-p.axles.front().y)/upY;
+    return true;
+  }
+  bool QueryWheel(const Pose& pose,unsigned index,double distance,WheelContact& contact) const {
+    const auto& p=request.body.chassis;
+    const auto rotation=Q(pose.rotation);
+    const auto origin=R(pose.position);
+    contact={};
+    contact.length=p.suspensionMaximum;
+    contact.forcePoint=origin+rotation*ChassisForcePoint(p,attachments[index]);
+    const auto start=origin+rotation*attachments[index];
+    const JPH::CylinderShape probe(float(p.wheelWidth*0.5),float(p.wheelRadius),0);
+    const auto wheelRotation=rotation*JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),JPH::JPH_PI*0.5f);
+    const JPH::RShapeCast cast(&probe,JPH::Vec3::sReplicate(1),
+        RigidTransform(wheelRotation,start),
+        -(rotation*JPH::Vec3::sAxisY())*float(distance));
+    JPH::ShapeCastSettings settings;
+    settings.mUseShrunkenShapeAndConvexRadius=true;
+    settings.mReturnDeepestPoint=true;
+    JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hit;
+    // Choose the same nearest static hit as the native runtime tester BEFORE
+    // applying spawn policy. Filtering an earlier ledge out of the cast would
+    // admit a pose whose actual initial suspension rests on another surface.
+    physics.GetNarrowPhaseQuery().CastShape(cast,settings,start,hit,{},StaticOnly{});
+    if (!hit.HadHit()) return true;
+    const auto& found=hit.mHit;
+    contact.point=start+found.mContactPointOn2;
+    if (!filter.ShouldCollide(found.mBodyID2) ||
+        contact.point.GetY()<request.supportMinimumY-0.0001 ||
+        contact.point.GetY()>request.supportMaximumY+0.0001 ||
+        found.mPenetrationAxis.LengthSq()<1e-12f) return false;
+    contact.normal=-found.mPenetrationAxis.Normalized();
+    if (contact.normal.GetY()<std::cos(request.maximumSlopeRadians)) return false;
+    contact.body=found.mBodyID2;
+    contact.length=float(distance)*found.mFraction;
+    return true;
+  }
+  bool Evaluate(const double parameters[3],Evaluation& result,bool enforceAttitude=true) const {
+    const auto& p=request.body.chassis;
+    const auto rotation=(heading*JPH::Quat::sRotation(JPH::Vec3::sAxisX(),float(parameters[2]))*
+        JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),float(parameters[1]))).Normalized();
+    const auto up=rotation*JPH::Vec3::sAxisY();
+    const double minimumNormalY=std::cos(request.maximumSlopeRadians);
+    if (!std::isfinite(parameters[0]) || !std::isfinite(parameters[1]) ||
+        !std::isfinite(parameters[2]) || up.GetY()<=0 ||
+        (enforceAttitude && up.GetY()<minimumNormalY)) return false;
+    result={};
+    result.pose={{request.pose.position.x,parameters[0],request.pose.position.z},Q(rotation)};
+    const auto origin=R(result.pose.position);
+    const double weight=request.body.mass*9.81;
+    const double stiffness=weight/(count*p.restCompression);
+    for (unsigned i=0; i<count; ++i) {
+      auto& contact=result.wheels[i];
+      if (!QueryWheel(result.pose,i,p.suspensionMaximum,contact)) return false;
+      if (contact.body.IsInvalid()) continue;
+      // Native spring stiffness is divided by cos(suspension, normal). A
+      // stationary tire's friction completes that normal reaction to a vertical
+      // load. This is a static placement model, not another runtime solver.
+      const double compression=std::clamp(p.suspensionMaximum-contact.length,0.0,
+          p.suspensionMaximum-p.suspensionMinimum);
+      contact.load=stiffness*compression/((std::max)(0.1,double(up.Dot(contact.normal)))*contact.normal.GetY());
+      const auto arm=contact.forcePoint-origin;
+      result.residual[0]+=contact.load/weight;
+      result.residual[1]+=contact.load*arm.GetX()/(weight*halfTrack);
+      result.residual[2]+=contact.load*arm.GetZ()/(weight*halfBase);
+    }
+    if (water && request.body.swim.enabled) result.immersion=HullImmersion(hull,result.pose,*water);
+    result.residual[0]-=1-result.immersion;
+    return std::isfinite(result.Error());
+  }
+};
+
+bool Stable(const Evaluation& state,unsigned count,double weight) {
+  // A submerged neutral hull does not require a load-bearing support polygon.
+  if (state.immersion>=1-1e-6) return true;
+  struct Point { double x,z; };
+  std::vector<Point> points;
+  for (unsigned i=0; i<count; ++i) if (state.wheels[i].load>weight*1e-6) {
+    // The controller deliberately applies forces at each neutral wheel center,
+    // so stability uses those force sites, not a non-unique cylinder contact.
+    const auto p=state.wheels[i].forcePoint-R(state.pose.position);
+    points.push_back({p.GetX(),p.GetZ()});
+  }
+  if (points.size()<3) return false;
+  std::sort(points.begin(),points.end(),[](Point a,Point b) { return a.x!=b.x ? a.x<b.x : a.z<b.z; });
+  const auto turn=[](Point a,Point b,Point c) { return (b.x-a.x)*(c.z-a.z)-(b.z-a.z)*(c.x-a.x); };
+  std::vector<Point> polygon;
+  for (const auto point:points) {
+    while (polygon.size()>1 && turn(polygon[polygon.size()-2],polygon.back(),point)<=0) polygon.pop_back();
+    polygon.push_back(point);
+  }
+  const auto lower=polygon.size();
+  for (std::size_t i=points.size()-1; i>0; --i) {
+    const auto point=points[i-1];
+    while (polygon.size()>lower && turn(polygon[polygon.size()-2],polygon.back(),point)<=0) polygon.pop_back();
+    polygon.push_back(point);
+  }
+  polygon.pop_back();
+  if (polygon.size()<3) return false;
+  for (std::size_t i=0; i<polygon.size(); ++i) {
+    const auto a=polygon[i],b=polygon[(i+1)%polygon.size()];
+    if (turn(a,b,{0,0})<=0.0005*std::hypot(b.x-a.x,b.z-a.z)) return false;
+  }
+  return true;
+}
+SpawnStatus Clear(const JPH::PhysicsSystem& physics,const JPH::Shape& shape,const Pose& pose,
+                  const Bounds& bounds,JPH::BodyID ignore) {
+  const auto transform=RigidTransform(Q(pose.rotation),R(pose.position));
+  const auto box=shape.GetWorldSpaceBounds(transform,JPH::Vec3::sReplicate(1));
+  const auto low=P(JPH::RVec3(box.mMin)),high=P(JPH::RVec3(box.mMax));
+  if (low.x<bounds.minimum.x || low.y<bounds.minimum.y || low.z<bounds.minimum.z ||
+      high.x>bounds.maximum.x || high.y>bounds.maximum.y || high.z>bounds.maximum.z) return SpawnStatus::OutOfBounds;
+  JPH::CollideShapeSettings settings;
+  settings.mBackFaceMode=JPH::EBackFaceMode::CollideWithBackFaces;
+  JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+  physics.GetNarrowPhaseQuery().CollideShape(&shape,JPH::Vec3::sReplicate(1),transform,
+      settings,R(pose.position),hits,{},{},JPH::IgnoreSingleBodyFilter(ignore));
+  for (const auto& hit:hits.mHits) if (hit.mPenetrationDepth>0.0005f) return SpawnStatus::Occupied;
+  return SpawnStatus::Created;
+}
+}
+
+ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
+    const SpawnRequest& request,const JPH::Shape& hull,const Bounds& bounds,
+    JPH::BodyID requiredSupport,JPH::BodyID ignoredUnit,std::optional<double> waterHeight) {
+  ChassisGroundResult result;
+  if (!IsChassis(request.body.motion) || !ValidChassis(request.body) ||
+      (Q(request.pose.rotation).Normalized()*JPH::Vec3::sAxisY()).GetY()<0.99999f) {
+    result.status=SpawnStatus::Invalid; return result;
+  }
+  const Fit fit(physics,request,hull,requiredSupport,waterHeight);
+  double parameters[3];
+  if (!fit.Seed(parameters)) return result;
+  Evaluation state;
+  if (!fit.Evaluate(parameters,state)) return result;
+  for (unsigned iteration=0; iteration<12 && state.Error()>1e-8; ++iteration) {
+    double derivative[3][3],rhs[3],step[3];
+    for (unsigned variable=0; variable<3; ++variable) {
+      double perturbed[3]={parameters[0],parameters[1],parameters[2]};
+      const double delta=variable==0 ? 0.002 : 0.001;
+      perturbed[variable]+=delta;
+      Evaluation sample;
+      // A derivative may be measured outside the admissible attitude set. It
+      // is never an accepted pose: every line-search trial still enforces the
+      // slope bound. Contact/layer/surface-normal filters remain unchanged.
+      if (!fit.Evaluate(perturbed,sample,false)) return result;
+      for (unsigned row=0; row<3; ++row)
+        derivative[row][variable]=(sample.residual[row]-state.residual[row])/delta;
+    }
+    for (unsigned row=0; row<3; ++row) rhs[row]=-state.residual[row];
+    if (!Solve(derivative,rhs,step)) return result;
+    // Trust bounds limit trial steps, never alter a committed position or a
+    // wheel's final travel. Every trial queries the actual scene again.
+    double scale=1;
+    if (std::abs(step[0])>0.25) scale=(std::min)(scale,0.25/std::abs(step[0]));
+    for (unsigned i=1; i<3; ++i) if (std::abs(step[i])>0.1) scale=(std::min)(scale,0.1/std::abs(step[i]));
+    bool improved=false;
+    for (unsigned trial=0; trial<7; ++trial,scale*=0.5) {
+      double candidate[3];
+      for (unsigned i=0; i<3; ++i) candidate[i]=parameters[i]+step[i]*scale;
+      Evaluation next;
+      if (fit.Evaluate(candidate,next) && next.Error()<state.Error()) {
+        std::copy(candidate,candidate+3,parameters); state=next; improved=true; break;
+      }
+    }
+    if (!improved) return result;
+  }
+  if (state.Error()>1e-8 || !Stable(state,fit.count,request.body.mass*9.81)) return result;
+  const auto& p=request.body.chassis;
+  for (unsigned i=0; i<fit.count; ++i) {
+    const auto& wheel=state.wheels[i];
+    if (!wheel.body.IsInvalid()) {
+      if (wheel.length<p.suspensionMinimum-0.0001 || wheel.length>p.suspensionMaximum+0.0001) return result;
+      if (result.support.IsInvalid()) result.support=wheel.body;
+    }
+  }
+  if (result.support.IsInvalid()) {
+    // A fully submerged neutral hull needs no spring load. Its free wheel may
+    // stop just short of the ground at the cast endpoint. Prove nearby ground
+    // within the request's explicit gap without inventing a runtime contact,
+    // preload, changed suspension length or pose correction.
+    if (state.immersion<1-1e-6) return result;
+    for (unsigned i=0; i<fit.count; ++i) {
+      WheelContact witness;
+      if (fit.QueryWheel(state.pose,i,p.suspensionMaximum+request.maximumSupportGap,witness) &&
+          !witness.body.IsInvalid()) { result.support=witness.body; break; }
+    }
+    if (result.support.IsInvalid()) return result;
+  }
+  result.status=Clear(physics,hull,state.pose,bounds,ignoredUnit);
+  if (result.status!=SpawnStatus::Created) return result;
+  const JPH::CylinderShape tire(float(p.wheelWidth*0.5),float(p.wheelRadius),0);
+  const auto rotation=Q(state.pose.rotation);
+  for (unsigned i=0; i<fit.count; ++i) {
+    Pose wheel;
+    wheel.position=P(R(state.pose.position)+rotation*(fit.attachments[i]-
+        JPH::Vec3(0,float(state.wheels[i].length),0)));
+    wheel.rotation=Q(rotation*JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),JPH::JPH_PI*0.5f));
+    result.status=Clear(physics,tire,wheel,bounds,ignoredUnit);
+    if (result.status!=SpawnStatus::Created) return result;
+  }
+  result.pose=state.pose;
+  return result;
+}
+}
