@@ -210,6 +210,8 @@ void Characters() {
     }
   };
   advance(160);
+  std::cout << "character-head-on left_x=" << Read(world,left.body).pose.position.x
+            << " right_x=" << Read(world,right.body).pose.position.x << '\n';
   Require(Read(world,left.body).pose.position.x>-0.5,"character made no progress");
   const auto saved=world.Capture();
   advance(2000);
@@ -450,7 +452,9 @@ void ChassisNeighboursAndRestore() {
 }
 void CheckChassisGroundFit();
 void CheckPerAxleChassis();
+void CheckPlacementPoses();
+void CheckCharacterVelocities();
 int main() {
-  try { CheckChassisGroundFit(); CheckPerAxleChassis(); SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); CharacterSlopeLanding(); Characters(); CharacterSteps(); CharacterUnitSupport(); ChassisMotionTest(); ChassisPlacement(); ChassisSlopeAndPivot(); ChassisNeighboursAndRestore(); return 0; }
+  try { CheckPlacementPoses(); CheckCharacterVelocities(); CheckChassisGroundFit(); CheckPerAxleChassis(); SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); CharacterSlopeLanding(); Characters(); CharacterSteps(); CharacterUnitSupport(); ChassisMotionTest(); ChassisPlacement(); ChassisSlopeAndPivot(); ChassisNeighboursAndRestore(); return 0; }
   catch (const std::exception& error) { std::cerr << "physics-owner FAIL " << error.what() << '\n'; return 1; }
 }

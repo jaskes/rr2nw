@@ -1,0 +1,25 @@
+#pragma once
+#include "LegacyUnitProfiles.h"
+#include "PhysicsWorld.h"
+#include <optional>
+
+namespace rr2nw::physics {
+struct LegacyMovementProfile {
+  const char* name;
+  BodyDefinition body;
+  Point3 modelCOM; // Chosen physical center in the legacy model's local basis.
+};
+
+// Initial, explicitly selected real-model profiles. Call against the decoded
+// baseline before renderer animation mutates its shared vertices. This maps
+// geometry/control settings only; it never activates a hidden/dead legacy unit.
+// Unknown identities return nullopt; changed known assets/settings throw.
+std::optional<LegacyMovementProfile> SelectLegacyMovementProfile(
+    const LegacyUnitProfile& source,UnitId unit);
+
+// Exact model(-Z forward) <-> body(+Z forward) mapping. Grounded placement may
+// subsequently change body height; publish the accepted body pose through the
+// inverse mapping, never by copying the old subject position over physics.
+Pose PhysicsPoseForLegacyModel(const LegacyUnitProfile& source,Point3 modelCOM);
+StaticPlacement LegacyModelPlacement(const Pose& bodyPose,Point3 modelCOM);
+}

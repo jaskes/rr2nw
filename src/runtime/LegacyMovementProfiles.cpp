@@ -1,0 +1,95 @@
+#include "LegacyMovementProfiles.h"
+#include <cmath>
+#include <stdexcept>
+
+namespace rr2nw::physics {
+namespace {
+struct CharacterChoice {
+  const char* attribute;
+  const char* model;
+  const char* name;
+  std::uint64_t vertexFingerprint;
+  std::uint32_t profile;
+  Point3 dimensions,modelCOM;
+  double mass;
+  CharacterProfile movement;
+};
+// Capsule silhouettes deliberately omit firearms/arms. Their lower pole
+// matches the baseline model's feet. Mass/acceleration/slope/step are explicit
+// arcade choices; source m_speed and decoded geometry are checked below.
+constexpr CharacterChoice kCharacters[]={
+  {"peop.attr.man_hc","sk.peop.man_hc","soldier_man_hc",15529413922873402686ULL,1001,
+      {.35,.7,.35},{0,1.028235794619879,0},85,{3.5,14,.6981317007977318,.3,.2}},
+  {"peop.attr.war_t05","sk.peop.war_t05","walker_war_t05",12505544085284951636ULL,1002,
+      {1.95,1.05,1.95},{0,3,-.45},2500,{8,12,.6108652381980153,.55,.35}}
+};
+Point3 Rotate(Quaternion q,Point3 v) {
+  const Point3 t{2*(q.y*v.z-q.z*v.y),2*(q.z*v.x-q.x*v.z),2*(q.x*v.y-q.y*v.x)};
+  return {v.x+q.w*t.x+q.y*t.z-q.z*t.y,v.y+q.w*t.y+q.z*t.x-q.x*t.z,
+      v.z+q.w*t.z+q.x*t.y-q.y*t.x};
+}
+void Column(StaticPlacement& placement,unsigned column,Point3 value) {
+  placement.transform[0][column]=value.x;
+  placement.transform[1][column]=value.y;
+  placement.transform[2][column]=value.z;
+}
+Point3 Negate(Point3 value) { return {-value.x,-value.y,-value.z}; }
+double SourceSpeed(const LegacyUnitProfile& source) {
+  const LegacySourceNumber* found=nullptr;
+  for (const auto& number:source.numbers) if (number.name=="m_speed") {
+    if (found) throw std::runtime_error("duplicate source movement speed");
+    found=&number;
+  }
+  if (!found) throw std::runtime_error("source movement speed is absent");
+  return found->value;
+}
+}
+
+std::optional<LegacyMovementProfile> SelectLegacyMovementProfile(const LegacyUnitProfile& source,UnitId unit) {
+  if (source.key.family!=LegacyUnitFamily::People) return std::nullopt;
+  for (const auto& choice:kCharacters) {
+    if (source.attribute!=choice.attribute) continue;
+    if (source.model!=choice.model || source.motionSource!="People.ON_OBJ" ||
+        unit==0 || !source.modelOriginKnown || !source.bounds.available ||
+        source.bounds.vertexFingerprint!=choice.vertexFingerprint || SourceSpeed(source)!=choice.movement.speed)
+      throw std::runtime_error(std::string("movement profile baseline mismatch: ")+choice.name);
+    LegacyMovementProfile result{choice.name,{},choice.modelCOM};
+    result.body.unit=unit;
+    result.body.profile=choice.profile;
+    result.body.shape=ShapeKind::Capsule;
+    result.body.motion=MotionKind::Character;
+    result.body.dimensions=choice.dimensions;
+    result.body.mass=choice.mass;
+    result.body.friction=.6;
+    result.body.character=choice.movement;
+    return result;
+  }
+  return std::nullopt;
+}
+
+Pose PhysicsPoseForLegacyModel(const LegacyUnitProfile& source,Point3 modelCOM) {
+  if (!source.modelOriginKnown) throw std::runtime_error("source has no proved model origin");
+  StaticPlacement model{};
+  Column(model,0,source.modelRight); Column(model,1,source.modelUp); Column(model,2,source.modelBack);
+  Column(model,3,source.modelOrigin);
+  ValidatePlacement(model);
+  const auto center=TransformPoint(model,modelCOM);
+  auto body=model;
+  Column(body,0,Negate(source.modelRight)); Column(body,2,Negate(source.modelBack));
+  Column(body,3,center);
+  return PoseForPlacement(body);
+}
+
+StaticPlacement LegacyModelPlacement(const Pose& bodyPose,Point3 modelCOM) {
+  const auto q=bodyPose.rotation;
+  const double norm=q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w;
+  if (!std::isfinite(norm) || std::abs(norm-1)>1e-6)
+    throw std::runtime_error("model publication requires a unit body quaternion");
+  StaticPlacement model{};
+  Column(model,0,Rotate(q,{-1,0,0})); Column(model,1,Rotate(q,{0,1,0})); Column(model,2,Rotate(q,{0,0,-1}));
+  const auto offset=TransformPoint(model,modelCOM);
+  Column(model,3,{bodyPose.position.x-offset.x,bodyPose.position.y-offset.y,bodyPose.position.z-offset.z});
+  ValidatePlacement(model);
+  return model;
+}
+}

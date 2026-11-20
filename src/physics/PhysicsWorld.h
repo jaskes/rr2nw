@@ -105,6 +105,10 @@ struct SpawnRequest {
 };
 struct SpawnResult { SpawnStatus status=SpawnStatus::Invalid; BodyHandle body; SurfaceId surface=0; };
 struct PlacementResult { SpawnStatus status=SpawnStatus::Invalid; Pose pose; SurfaceId surface=0; };
+// Rigid velocities are instantaneous native values. Character linearVelocity
+// is observed world displacement / TickSeconds for the last completed tick,
+// zero before its first tick; impulses do not rewrite this historical sample.
+// It includes platform carry and stair corrections, not ballistic momentum.
 struct BodyState { Pose pose; Point3 linearVelocity, angularVelocity; };
 struct WheelState { double rotation, angularVelocity, steering, suspensionLength; bool contact; };
 struct WorldLimits { unsigned bodies=16384, pairs=32768, contacts=16384; };

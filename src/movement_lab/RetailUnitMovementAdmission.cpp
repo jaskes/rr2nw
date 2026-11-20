@@ -1,0 +1,491 @@
+#include "LegacyMovementProfiles.h"
+#include "LegacyAnimatedWorld.h"
+#include "LegacyTerrain.h"
+#include "RecoveredDrawableSceneRuntime.h"
+#include "GameEntryRuntimeState.h"
+#include "RecoveredGameServicesRuntime.h"
+#include "RecoveredModRuntime.h"
+#include "ZavShutdownState.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#define LAST_H__SCENE
+#include "game.h"
+#include "h/super.h"
+#include "suavik.h"
+
+namespace {
+using namespace rr2nw::physics;
+constexpr double kTick=PhysicsWorld::TickSeconds;
+constexpr double kStripLength=48;
+constexpr unsigned kMaximumStripCandidates=8192;
+constexpr unsigned kMaximumWallCandidates=32768;
+constexpr double kFlatTolerance=.03;
+
+void Require(bool condition,const std::string& message) {
+  if (!condition) throw std::runtime_error(message);
+}
+Point3 Add(Point3 a,Point3 b) { return {a.x+b.x,a.y+b.y,a.z+b.z}; }
+Point3 Sub(Point3 a,Point3 b) { return {a.x-b.x,a.y-b.y,a.z-b.z}; }
+Point3 Scale(Point3 a,double n) { return {a.x*n,a.y*n,a.z*n}; }
+double Dot(Point3 a,Point3 b) { return a.x*b.x+a.y*b.y+a.z*b.z; }
+Point3 Cross(Point3 a,Point3 b) { return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x}; }
+double Length(Point3 a) { return std::sqrt(Dot(a,a)); }
+double Horizontal(Point3 a) { return std::hypot(a.x,a.z); }
+double PenetrationEpsilon(const LegacyMovementProfile& profile) {
+  const double height=2*(profile.body.dimensions.x+profile.body.dimensions.y);
+  return std::clamp(.005*height,.001,.02);
+}
+void PrintPoint(Point3 p) { std::cout << p.x << ',' << p.y << ',' << p.z; }
+Quaternion Heading(Point3 forward) {
+  const double yaw=std::atan2(forward.x,forward.z);
+  return {0,std::sin(yaw*.5),0,std::cos(yaw*.5)};
+}
+std::vector<std::uint8_t> Continuation() {
+  std::vector<std::uint8_t> bytes;
+  SLevelContinuationSummary summary;
+  Require(RecoveredGameServices_CaptureLevelContinuation(&bytes,&summary) && summary.ready,
+      RecoveredGameServices_LastLevelContinuationError());
+  return bytes;
+}
+
+struct Course {
+  Point3 start{},direction{};
+  double floor=0,length=0;
+  unsigned candidates=0;
+  // Collision course references one immutable imported vertical triangle.
+  bool wall=false;
+  std::size_t placement=0,triangle=0;
+  std::array<Point3,3> wallVertices{};
+  Point3 normal{},planePoint{};
+};
+
+SpawnRequest Request(const LegacyMovementProfile& profile,Point3 point,Point3 direction,double floor) {
+  SpawnRequest request;
+  request.body=profile.body;
+  request.pose.position=point;
+  request.pose.position.y=floor+profile.body.dimensions.x+profile.body.dimensions.y;
+  request.pose.rotation=Heading(direction);
+  request.supportMinimumY=floor-.08;
+  request.supportMaximumY=floor+.08;
+  request.maximumSlopeRadians=profile.body.character.slopeRadians;
+  request.maximumSupportGap=.02;
+  return request;
+}
+
+bool FlatFootprint(const WorldDefinition& definition,const LegacyMovementProfile& profile,
+                   Point3 point,double floor) {
+  const double radius=profile.body.dimensions.x+.04;
+  for (const Point3 offset : {Point3{0,0,0},Point3{radius,0,0},Point3{-radius,0,0},
+                             Point3{0,0,radius},Point3{0,0,-radius}}) {
+    double h=0;
+    if (!SampleTerrainHeight(definition.terrain,point.x+offset.x,point.z+offset.z,h) ||
+        std::abs(h-floor)>kFlatTolerance) return false;
+  }
+  return !definition.scene.waterHeight || floor>*definition.scene.waterHeight+.1;
+}
+
+bool ClearLine(PhysicsWorld& world,const WorldDefinition& definition,const LegacyMovementProfile& profile,
+               Point3 start,Point3 direction,double floor,double length) {
+  // Sampled fixture selection, not proof of continuous clearance. Check the
+  // exact end and capsule occupancy at no more than .5 m spacing. Terrain
+  // footprint probes are also discrete; the subsequent run is checked apart.
+  const unsigned steps=static_cast<unsigned>(std::ceil(length/.5));
+  for (unsigned i=0;i<=steps;++i) {
+    const auto point=Add(start,Scale(direction,length*i/(steps ? steps : 1)));
+    if (!FlatFootprint(definition,profile,point,floor)) return false;
+  }
+  for (unsigned i=0;i<=steps;++i) {
+    const auto point=Add(start,Scale(direction,length*i/(steps ? steps : 1)));
+    const auto result=world.CheckPlacement(Request(profile,point,direction,floor));
+    if (result.status!=SpawnStatus::Created ||
+        std::abs(result.pose.position.y-floor-profile.body.dimensions.x-profile.body.dimensions.y)>.05)
+      return false;
+  }
+  return true;
+}
+
+Course SelectStrip(PhysicsWorld& world,const WorldDefinition& definition,const LegacyMovementProfile& profile) {
+  unsigned candidates=0;
+  for (double x=64;x<definition.bounds.maximum.x-64;x+=32)
+    for (double z=-64;z>definition.bounds.minimum.z+64;z-=32)
+      for (const Point3 direction : {Point3{0,0,1},Point3{1,0,0}}) {
+        if (++candidates>kMaximumStripCandidates)
+          throw std::runtime_error("bounded flat strip preflight exhausted");
+        double floor=0;
+        if (!SampleTerrainHeight(definition.terrain,x,z,floor)) continue;
+        const Point3 start{x,floor,z};
+        if (ClearLine(world,definition,profile,start,direction,floor,kStripLength))
+          return {start,direction,floor,kStripLength,candidates};
+      }
+  throw std::runtime_error("no flat open terrain strip in imported Level");
+}
+
+bool InTriangle(Point3 p,const std::array<Point3,3>& vertices) {
+  const auto a=Sub(vertices[1],vertices[0]),b=Sub(vertices[2],vertices[0]),v=Sub(p,vertices[0]);
+  const double aa=Dot(a,a),bb=Dot(b,b),ab=Dot(a,b),av=Dot(a,v),bv=Dot(b,v);
+  const double denominator=aa*bb-ab*ab;
+  if (denominator<=1e-12) return false;
+  const double u=(bb*av-ab*bv)/denominator,w=(aa*bv-ab*av)/denominator;
+  return u>=1e-6 && w>=1e-6 && u+w<=1-1e-6;
+}
+
+bool CoversCapsule(const Course& course,const LegacyMovementProfile& profile,Point3 center) {
+  const auto tangent=Cross(Point3{0,1,0},course.normal);
+  const double halfHeight=profile.body.dimensions.x+profile.body.dimensions.y;
+  // A rectangle slightly larger than the capsule guarantees the static
+  // triangle covers every possible first-contact point on this approach.
+  for (const double y : {-halfHeight+.04,halfHeight+.04})
+    for (const double x : {-profile.body.dimensions.x-.1,profile.body.dimensions.x+.1}) {
+      auto point=Add(center,Add(Scale(tangent,x),Point3{0,y,0}));
+      point=Sub(point,Scale(course.normal,Dot(Sub(point,course.planePoint),course.normal)));
+      if (!InTriangle(point,course.wallVertices)) return false;
+    }
+  return true;
+}
+
+Course SelectWall(PhysicsWorld& world,const WorldDefinition& definition,const LegacyMovementProfile& profile) {
+  unsigned candidates=0;
+  const double approach=(std::max)(10.0,profile.body.character.speed*2+profile.body.dimensions.x);
+  for (std::size_t p=0;p<definition.scene.placements.size();++p) {
+    const auto& placement=definition.scene.placements[p];
+    if (placement.kinematic) continue;
+    const auto& mesh=definition.scene.models.at(placement.model).mesh;
+    for (std::size_t t=0;t<mesh.triangles.size();++t) {
+      const auto indices=mesh.triangles[t];
+      const std::array<Point3,3> vertices={TransformPoint(placement,mesh.vertices[indices.a]),
+          TransformPoint(placement,mesh.vertices[indices.b]),TransformPoint(placement,mesh.vertices[indices.c])};
+      auto normal=Cross(Sub(vertices[1],vertices[0]),Sub(vertices[2],vertices[0]));
+      const double norm=Length(normal);
+      if (norm<1e-6) continue;
+      normal=Scale(normal,1/norm);
+      if (std::abs(normal.y)>1e-4) continue;
+      const auto centroid=Scale(Add(Add(vertices[0],vertices[1]),vertices[2]),1.0/3);
+      for (const double side : {1.0,-1.0}) {
+        if (++candidates>kMaximumWallCandidates)
+          throw std::runtime_error("bounded imported-wall preflight exhausted");
+        Course course;
+        course.wall=true; course.placement=p; course.triangle=t; course.wallVertices=vertices;
+        course.normal=Scale(normal,side); course.planePoint=centroid; course.candidates=candidates;
+        course.direction=Scale(course.normal,-1); course.direction.y=0;
+        course.direction=Scale(course.direction,1/Length(course.direction));
+        course.start=Add(centroid,Scale(course.direction,-approach)); course.length=approach;
+        if (!SampleTerrainHeight(definition.terrain,course.start.x,course.start.z,course.floor)) continue;
+        course.start.y=course.floor;
+        auto center=centroid; center.y=course.floor+profile.body.dimensions.x+profile.body.dimensions.y;
+        if (!CoversCapsule(course,profile,center)) continue;
+        if (!ClearLine(world,definition,profile,course.start,course.direction,course.floor,
+                       approach-profile.body.dimensions.x-.15)) continue;
+        // A floor exists but the actual wall forbids occupancy at its plane.
+        if (world.CheckPlacement(Request(profile,center,course.direction,course.floor)).status!=SpawnStatus::Occupied)
+          continue;
+        return course;
+      }
+    }
+  }
+  throw std::runtime_error("no imported vertical wall with a flat capsule approach");
+}
+
+void CheckRoundtrip(const LegacyUnitProfile& source,const LegacyMovementProfile& profile) {
+  auto check=[&](const LegacyUnitProfile& input,const std::string& orientation) {
+    const auto pose=PhysicsPoseForLegacyModel(input,profile.modelCOM);
+    const auto model=LegacyModelPlacement(pose,profile.modelCOM);
+    const std::array<Point3,4> columns={input.modelRight,input.modelUp,input.modelBack,input.modelOrigin};
+    double maximumError=0;
+    for (unsigned column=0;column<4;++column) {
+      const Point3 actual{model.transform[0][column],model.transform[1][column],model.transform[2][column]};
+      const double error=Length(Sub(actual,columns[column]));
+      maximumError=(std::max)(maximumError,error);
+    }
+    const auto& q=pose.rotation;
+    std::cout << "roundtrip profile=" << profile.name << " orientation=" << orientation
+              << " max_error=" << maximumError << " q=" << q.x << ',' << q.y << ',' << q.z << ',' << q.w << '\n';
+    Require(maximumError<1e-7,"model/COM roundtrip changed source transform");
+    const auto physicalForward=TransformPoint(LegacyModelPlacement(pose,{0,0,0}),{0,0,-1});
+    Require(Length(Sub(Sub(physicalForward,pose.position),input.forward))<1e-7,"model forward mapping changed direction");
+  };
+  check(source,"source");
+  for (unsigned cardinal=0;cardinal<4;++cardinal) {
+    auto input=source;
+    const double yaw=cardinal*3.14159265358979323846*.5;
+    input.modelRight={std::cos(yaw),0,-std::sin(yaw)};
+    input.modelUp={0,1,0}; input.modelBack={std::sin(yaw),0,std::cos(yaw)};
+    input.forward=Scale(input.modelBack,-1);
+    check(input,"cardinal"+std::to_string(cardinal));
+  }
+}
+
+struct Trace {
+  std::ofstream output;
+  const LegacyTerrain& terrain;
+  Trace(const std::filesystem::path& path,const LegacyTerrain& terrainSource)
+      : output(path,std::ios::trunc),terrain(terrainSource) {
+    Require(bool(output),"cannot open requested trace CSV");
+    output << "profile,phase,tick,phase_tick,x,y,z,owner_vx,owner_vy,owner_vz,"
+              "qx,qy,qz,qw,command_x,command_z,wall_distance,floor_gap,measured_vx,measured_vy,measured_vz\n"
+           << std::setprecision(17);
+  }
+  double FloorGap(const LegacyMovementProfile& profile,const BodyState& state) const {
+    double floor=0;
+    Require(SampleTerrainHeight(terrain,state.pose.position.x,state.pose.position.z,floor),
+        "lab body left independently sampled terrain");
+    return state.pose.position.y-profile.body.dimensions.x-profile.body.dimensions.y-floor;
+  }
+  void Write(const LegacyMovementProfile& profile,const char* phase,unsigned phaseTick,
+             const PhysicsWorld& world,const BodyState& state,Point3 intent,const Course& course,double floorGap,
+             std::optional<Point3> measuredVelocity=std::nullopt) {
+    const auto& p=state.pose.position; const auto& v=state.linearVelocity; const auto& q=state.pose.rotation;
+    output << profile.name << ',' << phase << ',' << world.TickNumber() << ',' << phaseTick << ','
+           << p.x << ',' << p.y << ',' << p.z << ',' << v.x << ',' << v.y << ',' << v.z << ','
+           << q.x << ',' << q.y << ',' << q.z << ',' << q.w << ',' << intent.x << ',' << intent.z << ',';
+    if (course.wall) output << Dot(Sub(p,course.planePoint),course.normal);
+    output << ',' << floorGap << ',';
+    if (measuredVelocity)
+      output << measuredVelocity->x << ',' << measuredVelocity->y << ',' << measuredVelocity->z;
+    else output << ",,"; // Spawn has no preceding motion interval.
+    output << '\n';
+    Require(bool(output),"trace CSV write failed");
+  }
+};
+
+BodyState Read(const PhysicsWorld& world,UnitId id) {
+  BodyState state;
+  Require(world.Read(world.Find(id),state),"lab copy disappeared");
+  for (const double value : {state.pose.position.x,state.pose.position.y,state.pose.position.z,
+      state.linearVelocity.x,state.linearVelocity.y,state.linearVelocity.z,
+      state.pose.rotation.x,state.pose.rotation.y,state.pose.rotation.z,state.pose.rotation.w})
+    Require(std::isfinite(value),"nonfinite lab body state");
+  return state;
+}
+
+struct TickMeasurement { BodyState state; Point3 measuredVelocity; };
+TickMeasurement Tick(PhysicsWorld& world,const LegacyMovementProfile& profile,const Course& course,
+                     Point3 intent,const char* phase,unsigned tick,Trace& trace) {
+  const auto before=Read(world,profile.body.unit);
+  Require(world.MoveCharacter(world.Find(profile.body.unit),intent),"character intent rejected");
+  world.Tick();
+  const auto after=Read(world,profile.body.unit);
+  // CharacterVirtual retains its requested velocity against a blocking wall.
+  // Measure this tick locally, including the first tick after native restore;
+  // never difference unrelated CSV rows across a spawn/restore boundary.
+  const auto measuredVelocity=Scale(Sub(after.pose.position,before.pose.position),1/kTick);
+  const double floorGap=trace.FloorGap(profile,after);
+  trace.Write(profile,phase,tick,world,after,intent,course,floorGap,measuredVelocity);
+  Require(Length(Sub(after.linearVelocity,measuredVelocity))<=1e-9,
+      "published character velocity differs from independently measured tick displacement");
+  Require(Length(Sub(after.pose.position,before.pose.position))<=profile.body.character.speed*kTick+.04,
+      "body exceeded nonteleport displacement bound");
+  Require(floorGap>=-PenetrationEpsilon(profile) && floorGap<=.05,
+      "body exceeded independent terrain penetration/support-gap bound");
+  Require(std::abs(after.pose.position.y-course.floor-profile.body.dimensions.x-profile.body.dimensions.y)<.08,
+      "body left the selected nearly-flat vertical region");
+  const Point3 lateral{course.direction.z,0,-course.direction.x};
+  Require(std::abs(Dot(Sub(after.pose.position,course.start),lateral))<.15,"body left frozen straight corridor");
+  return {after,measuredVelocity};
+}
+
+void Spawn(PhysicsWorld& world,const LegacyMovementProfile& profile,const Course& course) {
+  const auto result=world.Spawn(Request(profile,course.start,course.direction,course.floor));
+  Require(result.status==SpawnStatus::Created,"preselected lab copy spawn failed");
+  const auto state=Read(world,profile.body.unit);
+  Require(Horizontal(Sub(state.pose.position,course.start))<1e-6,"ground placement changed horizontal start");
+  Require(std::abs(state.pose.position.y-course.floor-profile.body.dimensions.x-profile.body.dimensions.y)<.05,
+      "ground placement did not align capsule foot");
+}
+
+void Straight(PhysicsWorld& world,const LegacyMovementProfile& profile,const Course& course,Trace& trace) {
+  Spawn(world,profile,course);
+  const auto initial=Read(world,profile.body.unit);
+  trace.Write(profile,"straight_spawn",0,world,initial,{0,0,0},course,trace.FloorGap(profile,initial));
+  const auto checkpoint=world.Capture();
+  auto run=[&](bool replay) {
+    const double speed=profile.body.character.speed;
+    const bool soldier=profile.body.profile==1001;
+    for (unsigned tick=1;tick<=80;++tick) {
+      const auto measured=Tick(world,profile,course,Scale(course.direction,speed),replay ? "drive_replay" : "drive",tick,trace);
+      if (tick==(soldier ? 20u : 40u))
+        // Both deadlines follow completion of the acceleration ramp, so the
+        // full-tick average must already match terminal speed. No a*dt slack.
+        Require(std::abs(Dot(measured.measuredVelocity,course.direction)-speed)<=(soldier ? .1 : .4),
+            "real capsule missed fixed acceleration target");
+    }
+    const auto driven=Read(world,profile.body.unit);
+    const double progress=Dot(Sub(driven.pose.position,course.start),course.direction);
+    Require(progress>speed*(2-speed/profile.body.character.acceleration),"insufficient straight progress");
+    for (unsigned tick=1;tick<=40;++tick) {
+      const auto measured=Tick(world,profile,course,{0,0,0},replay ? "stop_replay" : "stop",tick,trace);
+      if (tick==(soldier ? 14u : 32u))
+        Require(Horizontal(measured.measuredVelocity)<=(soldier ? .05 : .1),
+            "real capsule missed fixed braking target");
+    }
+    const auto stopped=Read(world,profile.body.unit);
+    Require(Dot(Sub(stopped.pose.position,course.start),course.direction)<course.length-2,
+        "movement escaped preflight strip");
+    // Equal constant acceleration/deceleration cancel the ramp's lost distance
+    // with stopping distance: after a complete stop, expected progress is V*T.
+    // This independently bounds the actual terminal position as well as speed.
+    const double expectedDistance=speed*80*kTick;
+    const double terminalError=std::abs(Dot(Sub(stopped.pose.position,initial.pose.position),course.direction)-expectedDistance);
+    Require(terminalError<=PenetrationEpsilon(profile),"straight terminal position differs from acceleration/braking expectation");
+  };
+  run(false);
+  const auto expected=world.Capture();
+  Require(world.Restore(checkpoint),"straight checkpoint restore rejected");
+  run(true);
+  Require(world.SamePhysicalState(expected),"straight native replay differs after restore");
+  Require(world.Remove(world.Find(profile.body.unit)),"lab straight copy cleanup failed");
+}
+
+void Collision(PhysicsWorld& world,const LegacyMovementProfile& profile,const Course& course,Trace& trace) {
+  Spawn(world,profile,course);
+  const auto initial=Read(world,profile.body.unit);
+  trace.Write(profile,"wall_spawn",0,world,initial,{0,0,0},course,trace.FloorGap(profile,initial));
+  const auto checkpoint=world.Capture();
+  auto run=[&](bool replay) {
+    const double speed=profile.body.character.speed;
+    const auto ticks=static_cast<unsigned>(std::ceil((course.length/speed+3)/kTick));
+    unsigned consecutiveBlockedTicks=0;
+    for (unsigned tick=1;tick<=ticks;++tick) {
+      const auto measured=Tick(world,profile,course,Scale(course.direction,speed),replay ? "wall_replay" : "wall",tick,trace);
+      const auto& state=measured.state;
+      const double distance=Dot(Sub(state.pose.position,course.planePoint),course.normal);
+      Require(distance>=profile.body.dimensions.x-PenetrationEpsilon(profile),"capsule crossed imported wall plane");
+      if (distance<profile.body.dimensions.x+.08 && Horizontal(measured.measuredVelocity)<.15)
+        ++consecutiveBlockedTicks;
+      else consecutiveBlockedTicks=0;
+    }
+    Require(consecutiveBlockedTicks>=40,"imported wall did not continuously block powered capsule for the final second");
+    Require(CoversCapsule(course,profile,Read(world,profile.body.unit).pose.position),
+        "capsule reached an unproved triangle edge");
+  };
+  run(false);
+  const auto expected=world.Capture();
+  Require(world.Restore(checkpoint),"wall checkpoint restore rejected");
+  run(true);
+  Require(world.SamePhysicalState(expected),"wall native replay differs after restore");
+}
+
+void PrintCourse(const char* name,const char* phase,const Course& course) {
+  std::cout << "fixture profile=" << name << " phase=" << phase << " start="; PrintPoint(course.start);
+  std::cout << " direction="; PrintPoint(course.direction);
+  std::cout << " floor=" << course.floor << " length=" << course.length << " preflight_candidates=" << course.candidates;
+  if (course.wall) {
+    std::cout << " placement=" << course.placement << " triangle=" << course.triangle << " normal="; PrintPoint(course.normal);
+    std::cout << " wall_a="; PrintPoint(course.wallVertices[0]);
+    std::cout << " wall_b="; PrintPoint(course.wallVertices[1]);
+    std::cout << " wall_c="; PrintPoint(course.wallVertices[2]);
+  }
+  std::cout << '\n';
+}
+} // namespace
+
+int main(int argc,char** argv) {
+  if (argc!=3) {
+    std::cerr << "expected retail Level.03N directory and output CSV path\n";
+    return 1;
+  }
+  struct Lifetime { ~Lifetime() { ZAV_Deinit(); RecoveredModRuntime_Release(); } } lifetime;
+  try {
+    // Legacy level initialization changes the process working directory.
+    // Resolve caller paths first so diagnostics never land in retail assets.
+    const auto directory=std::filesystem::absolute(argv[1]);
+    const auto csv=std::filesystem::absolute(argv[2]);
+    std::cout << std::setprecision(17);
+    RecoveredGameServices_UseRuntime();
+    Require(ZAV_InitGraph(nullptr) && ZAV_InitLevel(directory.string().c_str()),"Level initialization failed");
+    PIN_InitEverything(); SUA_InitEverything(); ZAV_BeginLoop();
+    Require(RecoveredGameServices_IsReady() && g_super.m_context,"services not ready");
+    const auto before=Continuation();
+    const auto sources=BuildLegacyUnitProfiles(*g_super.m_context);
+    struct Plan { LegacyMovementProfile profile; Course strip,wall; };
+    std::vector<Plan> plans;
+    std::set<std::uint32_t> selected;
+    auto& scene=*RecoveredDrawableScene_Get();
+    LegacyAnimatedGeometry animation(scene);
+    auto exported=ExportLegacyAnimatedWorld(scene,animation,Session::m_viewTime,
+        LegacyFlagSheetPolicy::DecorativeNonColliding,20);
+    auto definition=std::make_shared<WorldDefinition>();
+    definition->scene=std::move(exported.scene);
+    definition->boxSurfaces=std::move(exported.boxSurfaces);
+    definition->terrain=LoadLegacyTerrain(directory/"1.sce",directory/"covh7.spr");
+    definition->identity=directory.string()+"/real-unit-lab-frozen-authored-pose";
+    definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
+        {definition->terrain.width*definition->terrain.cellSize,4096,0}};
+    {
+      PhysicsWorld preflight(definition);
+      for (const auto& source:sources) {
+        auto profile=SelectLegacyMovementProfile(source,10000+selected.size());
+        if (!profile || selected.count(profile->body.profile)) continue;
+        CheckRoundtrip(source,*profile);
+        auto altered=source;
+        altered.bounds.vertexFingerprint^=1;
+        bool driftRejected=false;
+        try { (void)SelectLegacyMovementProfile(altered,profile->body.unit); }
+        catch (const std::runtime_error&) { driftRejected=true; }
+        Require(driftRejected,"changed known geometry was silently accepted");
+        altered=source;
+        altered.model+=".unexpected_model";
+        bool changedModelRejected=false;
+        try { (void)SelectLegacyMovementProfile(altered,profile->body.unit); }
+        catch (const std::runtime_error&) { changedModelRejected=true; }
+        Require(changedModelRejected,"known attribute with changed model was silently ignored or accepted");
+        altered=source;
+        altered.motionSource="People.ON_WATER";
+        bool changedMotionRejected=false;
+        try { (void)SelectLegacyMovementProfile(altered,profile->body.unit); }
+        catch (const std::runtime_error&) { changedMotionRejected=true; }
+        Require(changedMotionRejected,"known attribute with changed motion class was silently accepted");
+        std::cout << "source profile=" << profile->name << " owner=" << std::quoted(source.key.name)
+                  << " occurrence=" << source.key.occurrence << " attribute=" << source.attribute << " model=" << source.model
+                  << " fingerprint=" << source.bounds.vertexFingerprint << " not_created=" << source.notCreated
+                  << " dead=" << source.dead << " lab_copy_only=1 model_origin="; PrintPoint(source.modelOrigin);
+        std::cout << " source_forward="; PrintPoint(source.forward);
+        std::cout << " model_com="; PrintPoint(profile->modelCOM);
+        std::cout << " dimensions="; PrintPoint(profile->body.dimensions);
+        std::cout << " mass=" << profile->body.mass << " speed=" << profile->body.character.speed
+                  << " acceleration=" << profile->body.character.acceleration << " step_up=" << profile->body.character.stepUp
+                  << " step_down=" << profile->body.character.stepDown << " friction=" << profile->body.friction
+                  << " slope_rad=" << profile->body.character.slopeRadians << " owner_skin=.001"
+                  << " penetration_epsilon=" << PenetrationEpsilon(*profile) << '\n';
+        const auto strip=SelectStrip(preflight,*definition,*profile);
+        const auto wall=SelectWall(preflight,*definition,*profile);
+        PrintCourse(profile->name,"straight",strip); PrintCourse(profile->name,"collision",wall);
+        plans.push_back({*profile,strip,wall}); selected.insert(profile->body.profile);
+      }
+    }
+    Require(plans.size()==2,"Level must supply both exact real soldier and walker baseline profiles");
+    Require(before==Continuation(),"profile/geometry preflight changed live continuation");
+    std::cout << "fixtures_frozen=1 preflight=sampled_fixture_selection continuous_clearance_proof=0"
+                 " reselection_after_motion=forbidden animated_geometry=frozen_at_authored_start\n" << std::flush;
+    if (!csv.parent_path().empty()) std::filesystem::create_directories(csv.parent_path());
+    Trace trace(csv,definition->terrain);
+    for (const auto& plan:plans) {
+      PhysicsWorld world(definition);
+      Straight(world,plan.profile,plan.strip,trace);
+      Collision(world,plan.profile,plan.wall,trace);
+      std::cout << "real-unit PASS profile=" << plan.profile.name
+                << " roundtrip=source+4_cardinals drive=pass stop=pass imported_wall=pass restore=exact\n";
+    }
+    trace.output.flush(); Require(bool(trace.output),"trace flush failed");
+    Require(before==Continuation(),"lab copies changed live campaign continuation");
+    std::cout << "retail-unit-movement PASS profiles=2 live_state=unchanged trace=" << std::quoted(csv.string())
+              << " scope=lab_copies_not_campaign_navigation_or_visual_animation_acceptance\n";
+    return 0;
+  } catch (const std::exception& error) {
+    std::cerr << "retail-unit-movement FAIL " << error.what() << '\n';
+    return 1;
+  }
+}
