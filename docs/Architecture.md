@@ -1,5 +1,19 @@
 # Architecture
 
+## Действующее решение по физике и навигации — 2026-11-20
+
+Новая физическая основа и навигация описаны в
+[design/physics-navigation](design/physics-navigation/README.md).
+Это проект для ревью: Jolt, игровые контроллеры и Recast/Detour с одним
+владельцем физической позы. Он заменяет прежний принцип сохранения старых
+movement kernels. Требования к renderer, данным и платформенной оболочке
+остаются; полная замена игрового движка не планируется. x64 допускается
+предварительно при доказанной необходимости, а не запрещается ради x86.
+
+Ниже — общая архитектура модернизации и исторические этапы. Для новой физики,
+порядка внедрения, совместимости сохранений и приёмки приоритет имеет связанный
+design-комплект. Его целевое поведение пока не реализовано.
+
 ## Цели
 
 Архитектура RR2NW 1.0 должна:
@@ -9,7 +23,8 @@
 - работать с включенными защитами ОС;
 - отделить read-only game data от user data;
 - поддержать versioned saves, replay и mods;
-- оставить ясные seams для post-1.0 x64, Linux/macOS и authoritative host.
+- оставить ясные границы для x64 при необходимости, поздней поддержки
+  Linux/macOS и authoritative host.
 
 ## Не-цели 1.0
 
@@ -129,8 +144,8 @@ CI конфигурирует, собирает, тестирует и запу�
 - Raw struct writes постепенно заменяются named/versioned fields.
 - Legacy readers изолированы и никогда не являются current writers.
 
-1.0 остается x86, но эти правила не позволяют создавать новые x86-only
-форматы.
+Текущая сборка остаётся x86; необходимость предварительного x64 проверяется
+в P0 нового design. В обоих случаях новые форматы не зависят от размера указателя.
 
 ## ASM, ANG и generated code
 
@@ -151,8 +166,9 @@ Generated code никогда не исполняется из обычного 
 
 ## Timing
 
-Текущая архитектура опрашивает `GetTickCount()` в frame loop. Это связывает
-simulation, input и rendering.
+Исходный frame loop зависел от host timer. В текущем порте уже есть
+`SimulationCadence`: production tick 25 ms и ограниченное догоняние. Новая
+физика использует этот clock owner, а не вводит независимый timer.
 
 Целевая модель:
 
@@ -160,8 +176,9 @@ simulation, input и rendering.
 OS events -> input state -> N fixed simulation ticks -> render interpolation
 ```
 
-Tick rate определяется измерением retail поведения. Long frame может выполнить
-ограниченное число catch-up ticks; spiral-of-death ограничивается и логируется.
+Текущие 40 Hz являются политикой порта, а не измеренным retail tick rate.
+Long frame может выполнить ограниченное число catch-up ticks;
+spiral-of-death ограничивается и логируется.
 Pause, focus loss и alt-tab имеют явные lifecycle transitions.
 
 ## In-game shell and settings ownership

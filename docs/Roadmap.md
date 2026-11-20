@@ -1,14 +1,40 @@
 # RR2NW: Windows-first roadmap до 1.0
 
+## Текущий порядок разработки
+
+Первый этап — новая простая аркадная физическая основа: правильный спавн,
+единый владелец позы, опора и столкновения. На ней строится надёжная навигация
+любого поддерживаемого юнита между произвольными достижимыми для него точками.
+Архитектура, допуск библиотек, условие предварительного x64 и этапы внедрения:
+[design/physics-navigation](design/physics-navigation/README.md).
+Это проект замены старого движения, а не очередная локальная правка катка.
+Последние пользовательские прогоны выявляют телепортации солдат, налезание
+роботов друг на друга, застревание катков на малых подъёмах и провал маршрутов
+проводников. Эти дефекты не закрыты прежними автоматическими тестами.
+
+Второй приоритет после навигации — рабочая кампания с умными противниками и
+интересным боем; небольшие расширения возможны по результатам её проверки.
+CTI, покупаемые армии, стратегический режим и отдельный скирмиш отложены.
+Это порядок этапов, а не назначение версии 2.0. Критерии и границы находятся в
+[NavigationAndCampaignPlan.md](NavigationAndCampaignPlan.md).
+
+Ниже сохранены история восстановления и требования к выпуску. Старые указания
+сохранить May movement kernels заменены новым design; исторические результаты
+не переименовываются в приёмку новой физики. Сентябрьский
+кандидат 0.1.0 подтверждает технические проверки; к новой упаковке и релизной
+приёмке возвращаемся после устранения выявленных игровых дефектов.
+
 ## Цель продукта
 
 RR2NW 1.0 — полный Windows-порт официальной retail-кампании, запускающийся на
-актуальных 64-битных Windows 10 и Windows 11 как современное 32-битное
-приложение без обязательного CD, старого setup, Intel RSX, dgVoodoo и
+актуальных 64-битных Windows 10 и Windows 11 как современное приложение
+(сейчас x86; x64 при доказанной необходимости) без обязательного CD, старого setup, Intel RSX, dgVoodoo и
 отключения защит ОС. Версия 1.0 должна поддерживать внешние mod-пакеты,
 совместимые сохранения и воспроизводимую диагностику.
 
-Native Windows x64, Linux, macOS и multiplayer не являются блокерами 1.0.
+При успешном допуске Win32 native x64 не блокирует 1.0; при доказанном
+ограничении физики/памяти перенос выполняется предварительно. Linux, macOS
+и multiplayer остаются за пределами обязательного выпуска 1.0.
 
 ## Принцип выполнения
 
@@ -922,6 +948,10 @@ Lua, native plugin ABI и новые C++ object classes откладываютс
 - Save с отсутствующим обязательным mod не открывается под другим content set.
 
 ## M6. Первый публичный Windows release candidate — 0.1.0
+
+Текущая работа сначала закрывает навигационные дефекты по
+[активному плану](NavigationAndCampaignPlan.md). Этот release gate не заменяет
+проверку нормального движения и боевого поведения в игре.
 
 `0.1.0` — честный ранний modern Windows x86 release. Он доказывает пригодный
 для распространения portable package, все девять загружаемых миров и основные
@@ -2374,7 +2404,9 @@ packaged Windows 10/11 manual gates have not yet passed.
 | M5 modding | 97% | discovery, dependencies/conflicts, deterministic mount order, validator, data/script overlays, bounded player profiles, restart-only in-frame selector, 128-candidate pagination, activation, bounded ASCII create/rename, confirmed deletion, compatibility keys and extracted-package identity parity | translated strings/general UTF text and final Win10/Win11 package campaign remain |
 | M6 first public 0.1.0 candidate | 80% | CI configurations, schema-2 reproducible clean package with exact EXE/validator/PDB/MAP identity, portable first-run retail selection, frozen-archive verifier, archive-bound pending ledger, diagnostics and support/privacy/known-limit docs | exact post-policy package plus nine Windows 10 and nine Windows 11 human rows |
 
-The shortest critical path to `0.1.0` is:
+The release sequence at that historical snapshot was as follows. Current
+navigation and campaign priorities in [NavigationAndCampaignPlan.md](NavigationAndCampaignPlan.md)
+supersede this sequence as the next development task:
 
 1. complete packaged multi-monitor Win10/Win11 soak for the closed M2.5 shell,
    Controls, Video rollback and explicit Developer capability;

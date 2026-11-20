@@ -4,6 +4,13 @@ This is the repeatable Windows-first gate between renderer recovery and the
 versioned active-world save/load frontier. Retail data is always read-only;
 logs and checklists are written under the ignored `manual-logs/` directory.
 
+Current development first follows the [physics/navigation design and acceptance gates](design/physics-navigation/Delivery.md)
+and [NavigationAndCampaignPlan.md](NavigationAndCampaignPlan.md).
+Reported airborne ground-vehicle spawns, soldier position jumps, robot overlap, Roller slope stalls and failed
+guide routes remain open. Historical route-completion and combat counters below
+do not supersede these visible failures. Reproduce and close the actual gameplay
+cases before using a new package ledger as release acceptance.
+
 ## Select and start one Level
 
 `rr2nw.exe` accepts either the `game.cfg` slot (`0` through `8`) or the exact

@@ -20,6 +20,11 @@ Regression contract: file manifest и [RetailParity.md](RetailParity.md).
 
 Status: accepted on 2026-07-26.
 
+Current qualification (2026-11-20): the user permits preliminary x64 migration
+if the new physics integration proves it necessary. See the
+[P0 gate](design/physics-navigation/Delivery.md). x86 remains valid when that
+gate passes; the original rationale below does not prohibit a needed port.
+
 Версия 1.0 может быть современным 32-битным процессом на 64-битных Windows
 10/11. Native x64 не должен задерживать стабильность, retail parity или mods.
 Это уменьшает риск, связанный с pointer sizes, `long`, raw saves и assembler.
@@ -5335,6 +5340,12 @@ present without requiring a synthetic particle representative.
 ### BD-150: refactor People and guide AI behind preserved May behavior kernels
 
 Status: accepted as staged technical debt on 2026-08-04.
+
+Superseded for physics and movement on 2026-11-20 by the user-directed
+[new physics/navigation design](design/physics-navigation/README.md).
+Preserving old movement kernels and patching them before replacement is no
+longer the active requirement. Mission identities and transactional state
+remain integration constraints. The text below records the historical decision.
 
 People and guide AI needs structural cleanup, but a wholesale replacement is
 not safe while remaining retail behavior is still being recovered. The

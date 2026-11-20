@@ -18,14 +18,15 @@ Version 1.0 is Windows-first:
 
 - modern reproducible CMake build;
 - stable operation on current 64-bit Windows 10/11;
-- complete official retail campaign parity;
+- a playable official retail campaign with reliable navigation and capable enemies;
 - no required CD mount, legacy setup, Intel RSX, dgVoodoo or disabled OS
   protections;
 - compatible saves, deterministic replay foundations and crash diagnostics;
 - external data-driven mod packages.
 
-The first shipping executable may remain modern x86. Native Windows x64,
-Linux, macOS and multiplayer follow after Windows 1.0.
+The first shipping executable may remain modern x86. A preliminary x64 port is
+allowed if the physics integration gate establishes a concrete need. Linux,
+macOS and multiplayer remain later work.
 
 The project uses a **modernization-first** plan. Automated manifests, retail
 diffs and clean fixtures are the initial reference gate; PCem/Windows 98 manual
@@ -36,6 +37,16 @@ See the detailed [Windows-first roadmap](docs/Roadmap.md) and
 [documentation index](docs/README.md).
 
 ## Current status
+
+Current development first designs a new arcade physics foundation with correct
+spawning and collision, then general navigation for all unit types, followed by
+campaign and combat quality. See the [architecture and design](docs/design/physics-navigation/README.md)
+for the selected approach, migration gates and acceptance criteria; it is not
+implemented yet. The latest user playtests report airborne ground-vehicle spawns,
+soldier position jumps, robot overlap, Rollers stuck on small hills, failed
+guide routes and ineffective enemy resistance. These gameplay failures remain
+open despite earlier automated passes. CTI and skirmish are long-term ideas,
+not the next milestone. See [NavigationAndCampaignPlan.md](docs/NavigationAndCampaignPlan.md).
 
 The current `develop` frontier produces a modern MSVC Win32 `rr2nw.exe` that
 loads all nine May retail Levels from an installation or mounted CD, constructs
@@ -58,9 +69,10 @@ Versioned LCN1 continuation, deterministic Vehicle controls and eight atomic
 RR2SLOT1 files survive a destroyed and recreated Level. Deterministic schema-1
 mod stacks and restart-applied profiles bind complete content identity to saves.
 Full retail-world save import, broader manual campaign acceptance and final
-visual parity remain open. The first public milestone is 0.1.0; its frozen
-package still needs the Windows 10/11 manual ledger. Linux/macOS and multiplayer
-remain post-1.0 work.
+visual parity remain open. The frozen 0.1.0 package is a historical technical
+candidate, not accepted gameplay. Navigation failures must be resolved before
+returning to a new package and its Windows 10/11 manual ledger. Linux/macOS and
+multiplayer remain post-1.0 work.
 
 The latest review, verified development checkpoint and next acceptance gate are
 recorded in [DevelopmentCheckpoint.md](docs/DevelopmentCheckpoint.md).

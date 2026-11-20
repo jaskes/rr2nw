@@ -7,11 +7,18 @@
 
 ## Основные документы
 
-- [DevelopmentCheckpoint.md](DevelopmentCheckpoint.md) — последняя проверенная
-  точка разработки, результаты ревью и следующий шаг приемки.
+- [Новая физика и навигация: architecture/design](design/physics-navigation/README.md) —
+  текущее решение, требования, аркадная модель на Jolt, маршрутные запросы
+  Recast/Detour, этапы замены, критерии приёмки и первичные референсы. Пока проект,
+  не реализация.
+- [NavigationAndCampaignPlan.md](NavigationAndCampaignPlan.md) — текущие
+  приоритеты: новая физика и навигация всех типов юнитов, затем кампания и боевой ИИ;
+  незакрытые игровые дефекты и критерии приёмки.
+- [DevelopmentCheckpoint.md](DevelopmentCheckpoint.md) — проверенный
+  технический checkpoint, результаты ревью и текущий порядок продолжения.
 - [Roadmap.md](Roadmap.md) — Windows-first план до версии 1.0.
-- [Architecture.md](Architecture.md) — целевая архитектура и порядок
-  осовременивания без большого переписывания.
+- [Architecture.md](Architecture.md) — общая архитектура модернизации и ссылка
+  на действующий design замены физики/движения.
 - [BuildPortAudit.md](BuildPortAudit.md) — измеренный legacy build graph,
   compiler blockers и порядок подключения модулей к CMake.
 - [RetailParity.md](RetailParity.md) — измеренный разрыв между январским

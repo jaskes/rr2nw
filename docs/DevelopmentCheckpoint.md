@@ -1,6 +1,30 @@
-# Development checkpoint - 2026-09-06
+# Development checkpoint
 
-## Verified starting point
+## Current continuation - 2026-11-20
+
+The active architecture is [the physics/navigation design](design/physics-navigation/README.md),
+with priorities in [NavigationAndCampaignPlan.md](NavigationAndCampaignPlan.md):
+new arcade physics and correct spawn/contact ownership, general navigation for
+all supported units, then capable campaign opponents. CTI and standalone skirmish
+are deferred. The user confirms the tested build still has broken movement and
+airborne ground-vehicle spawns. Position jumps, robot overlap, slope/guide failures
+and ineffective enemies remain open; earlier automated passes do not close them.
+
+The user explicitly resumed implementation on 2026-11-20 and requested an active
+goal through the finished solution. Work now continues on `codex/physics-navigation`;
+see [Progress.md](design/physics-navigation/Progress.md) for measured results.
+The selected direction is Jolt plus small gameplay controllers and Recast/Detour,
+subject to P0 verification. The user permits preliminary x64 migration if needed;
+there is no current evidence that it is required. Preserve the game's feel and
+measure cost instead of optimizing for the fewest lines or building a framework.
+
+The last committed technical baseline is `4e6b282f104a` (2026-09-06).
+Its frozen package and unchanged archive hash were rechecked on 2026-11-17;
+the manual ledger had eighteen pending rows at that check. That package remains local
+historical evidence. No new gameplay reproduction or fix is claimed by this
+plan update. The review evidence below is the 2026-09-06 snapshot.
+
+## Historical review: verified starting point (2026-09-06)
 
 Work resumed in `C:\Users\jaskes\rr2nw` on `develop` at
 `35341e3f4f16a9cf32c066140d70f84a76b3d81f`. A live remote comparison found
@@ -95,20 +119,16 @@ These are local automated results, not a new remote CI run or human Windows
 10/11 acceptance. The existing source-encoding compiler warnings also remain;
 this slice does not claim a warning-free full build.
 
-## Next bounded step
+## Next implementation gate after design review
 
-Prepare a clean post-review 0.1.0 package, verify its frozen archive and bind
-the manual acceptance ledger to that exact ZIP. Windows 10 LTSC is available
-locally; Windows 11 acceptance remains pending until a suitable host is
-available.
+P0 in [Delivery.md](design/physics-navigation/Delivery.md): pin and validate the
+backend on the actual toolchain, inventory movement profiles and collision geometry,
+establish scale and whole-motion measurements, and prove the small integration
+fixture. PHY-01 and NAV-01…04 are mandatory regressions for the replacement.
+Implementation is authorized by the user's active goal, not merely by this list.
 
-Use the frozen package to repeat the visible Level.03N loop:
-finish a mission, read its result, pick up the moving reward, drop it near the
-Portal, deposit four Artifacts and verify the Level transition. Include title
-New Game/Continue and pause-menu readability during that pass.
-
-Run that same frozen archive through the nine Windows 10 and nine Windows 11
-manual rows described in
-[WindowsPackage.md](WindowsPackage.md) and [ReleaseProcess.md](ReleaseProcess.md).
-Earlier package hashes and manual rows do not carry forward. This checkpoint
-does not assert a completed human playthrough, a frozen RC or a release.
+The clean post-review archive was prepared under `build/rc-20260906/`; its
+`CANDIDATE.md` and verifier output under `build/rc-20260906-verify/` preserve
+the earlier package identity and all-pending manual ledger. Do not overwrite
+that evidence. New runtime changes require a new frozen package and fresh
+acceptance under [WindowsPackage.md](WindowsPackage.md).
