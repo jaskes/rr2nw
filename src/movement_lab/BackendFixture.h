@@ -8,6 +8,7 @@
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <stdexcept>
+#include <algorithm>
 #include <vector>
 
 namespace rr2nw::admission {
@@ -90,9 +91,16 @@ class World {
     owned.push_back(id);
     return id;
   }
-  void Step(unsigned count = 1) {
+  void Remove(JPH::BodyID id) {
+    const auto found = std::find(owned.begin(), owned.end(), id);
+    Require(found != owned.end(), "removing unowned admission body");
+    physics.GetBodyInterface().RemoveBody(id);
+    physics.GetBodyInterface().DestroyBody(id);
+    owned.erase(found);
+  }
+  void Step(unsigned count = 1, float dt = kStep) {
     for (unsigned i = 0; i < count; ++i)
-      Require(physics.Update(kStep, 1, &allocator, &jobs) ==
+      Require(physics.Update(dt, 1, &allocator, &jobs) ==
                   JPH::EPhysicsUpdateError::None,
               "physics capacity/update error");
   }

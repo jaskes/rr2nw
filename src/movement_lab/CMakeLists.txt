@@ -7,7 +7,7 @@ if(MSVC)
   target_compile_options(rr2nw_world_geometry PRIVATE /W4 /permissive- /fp:precise)
 endif()
 
-add_executable(rr2nw_scene_geometry_admission SceneGeometryAdmission.cpp SceneGeometryProbe.cpp)
+add_executable(rr2nw_scene_geometry_admission SceneGeometryAdmission.cpp SceneGeometryProbe.cpp RetailMotionAdmission.cpp)
 target_compile_features(rr2nw_scene_geometry_admission PRIVATE cxx_std_17)
 add_library(rr2nw_scene_geometry_adapter STATIC ../runtime/LegacySceneGeometry.cpp)
 target_link_libraries(rr2nw_scene_geometry_adapter PUBLIC rr2nw_world_geometry rr2nw_recovered_drawable_scene_runtime)
@@ -28,7 +28,8 @@ if(MSVC)
   target_compile_options(rr2nw_movement_admission PRIVATE /W4 /permissive- /fp:precise)
 endif()
 
-add_executable(rr2nw_live_profile_admission LiveProfileAdmission.cpp LiveProfilePeople.cpp LiveProfileTank.cpp)
+add_executable(rr2nw_live_profile_admission LiveProfileAdmission.cpp LiveProfilePeople.cpp
+  LiveProfileTank.cpp AnimatedGeometryAdmission.cpp)
 target_compile_features(rr2nw_live_profile_admission PRIVATE cxx_std_17)
 target_link_libraries(rr2nw_live_profile_admission PRIVATE rr2nw_recovered_game_services_runtime)
 target_compile_definitions(rr2nw_live_profile_admission PRIVATE

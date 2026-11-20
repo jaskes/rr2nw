@@ -4,6 +4,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -22,6 +23,8 @@
 #include "RecoveredDrawableSceneRuntime.h"
 #include "RecoveredModRuntime.h"
 #include "ZavShutdownState.h"
+
+void PortalCallback(CViewObjectBaseSet*,CViewObjectBase*,CViewObjectRef*);
 
 namespace {
 struct Roster { std::vector<KR_ObjectID> ids; };
@@ -110,15 +113,28 @@ int main(int argc, char** argv) {
     std::cout << std::setprecision(12) << "live-catalog\tscope=after_40_fixed_ticks_current_pose_bounds\tlevel=" << std::quoted(argv[1]) << '\n';
     for (const char* table : {"PeopleAttr","TankAttr","VehicleAttr","TaxiAttr","People","Tank","Taxi","Vehicle"})
       Table(table);
-    unsigned animated = 0, extraCollisionModels = 0;
+    unsigned animated = 0, portalCallbacks = 0, extraCollisionModels = 0;
     auto& scene = *RecoveredDrawableScene_Get();
     for (const auto& placement : scene.StaticPlacements()) {
       if (placement.object->GetAnimationCallback()) ++animated;
+      if (placement.object->GetAnimationCallback() == PortalCallback) ++portalCallbacks;
       auto* model = placement.object->Model();
       for (int set = 0; set < model->NumBaseSets(); ++set)
         if (model->BaseSet(set).Base(0).BumpFiguresCount()) { ++extraCollisionModels; break; }
     }
-    std::cout << "static-live\tanimated_placements=" << animated << "\textra_collision_placements=" << extraCollisionModels << '\n';
+    std::cout << "static-live\tanimated_placements=" << animated << "\tportal_noop_callbacks=" << portalCallbacks
+              << "\textra_collision_placements=" << extraCollisionModels << '\n';
+    auto& names = scene.ObjRefNames();
+    for (int i = 0; i < names.Count(); ++i) {
+      auto& declaration = names[i];
+      unsigned count = 0;
+      for (int j = 0; j < declaration.Count(); ++j) {
+        auto* object = static_cast<CViewObjectRef*>(declaration[j]);
+        if (object && object->GetAnimationCallback() && object->GetAnimationCallback() != PortalCallback) ++count;
+      }
+      if (count) std::cout << "static-animation\tname=" << std::quoted(declaration.Name()) << "\tcount=" << count << '\n';
+    }
+    InspectAnimatedGeometry(scene);
     std::cout << "live-catalog PASS (startup roster, not maximum campaign population)\n";
     return EXIT_SUCCESS;
   } catch (const std::exception& error) {

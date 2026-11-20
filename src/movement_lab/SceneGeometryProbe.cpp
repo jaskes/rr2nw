@@ -1,5 +1,6 @@
 #include "SceneGeometryProbe.h"
 #include "BackendFixture.h"
+#include "RetailMotionAdmission.h"
 
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/RayCast.h>
@@ -74,7 +75,7 @@ JPH::Quat Rotation(const StaticPlacement& placement) {
 }
 
 void ProbeSceneGeometry(const rr2nw::physics::StaticScene& scene,
-                        const rr2nw::physics::LegacyTerrain& terrain) {
+                        const rr2nw::physics::LegacyTerrain& terrain, bool motion) {
   const auto started = std::chrono::steady_clock::now();
   const auto privateBefore = PrivateBytes();
   Registration registration;
@@ -157,4 +158,5 @@ void ProbeSceneGeometry(const rr2nw::physics::StaticScene& scene,
             << " query_ms=" << std::chrono::duration<double,std::milli>(ended-built).count()
             << " private_delta_mib=" << (double(privateAfter)-privateBefore)/mib
             << " free_va_mib=" << freeBytes/mib << " largest_free_va_mib=" << largestFree/mib << '\n';
+  if (motion) ProbeRetailMotion(world, terrain);
 }

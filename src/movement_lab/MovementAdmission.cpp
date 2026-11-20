@@ -14,6 +14,7 @@
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Vehicle/VehicleCollisionTester.h>
 #include <Jolt/Physics/Vehicle/WheeledVehicleController.h>
+#include <Jolt/Physics/Vehicle/TrackedVehicleController.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/StateRecorderImpl.h>
 
@@ -219,6 +220,107 @@ void ChassisAdmission() {
   w.physics.SaveState(actual);
   Require(expected.IsEqual(actual), "chassis/controller continuation differs after restore");
   std::cout << "PASS chassis-drive-and-restore distance=" << position.GetZ() << '\n';
+}
+
+void TrackedAdmission() {
+  World world;
+  world.Add(new JPH::BoxShape(JPH::Vec3(100,1,100)),JPH::RVec3(0,-1,0));
+  const auto body = world.Add(new JPH::BoxShape(JPH::Vec3(2.5f,0.7f,4.5f)),
+      JPH::RVec3(0,1.5,0),JPH::EMotionType::Dynamic,JPH::EMotionQuality::LinearCast,4000);
+  JPH::VehicleConstraintSettings settings;
+  settings.mMaxPitchRollAngle = JPH::DegreesToRadians(45.0f);
+  auto* drive = new JPH::TrackedVehicleControllerSettings;
+  settings.mController = drive;
+  for (unsigned side = 0; side < 2; ++side) {
+    auto& track = drive->mTracks[side];
+    for (unsigned i = 0; i < 3; ++i) {
+      auto* wheel = new JPH::WheelSettingsTV;
+      wheel->mPosition = JPH::Vec3(side == 0 ? 2.4f : -2.4f,-0.5f,3.5f*(float(i)-1));
+      wheel->mRadius = 0.7f;
+      wheel->mWidth = 0.3f;
+      wheel->mSuspensionMinLength = 0.15f;
+      wheel->mSuspensionMaxLength = 0.45f;
+      wheel->mSuspensionSpring.mDamping = 1.0f;
+      track.mWheels.push_back(static_cast<JPH::uint>(settings.mWheels.size()));
+      settings.mWheels.push_back(wheel);
+    }
+    track.mDrivenWheel = track.mWheels.back();
+  }
+  JPH::Ref<JPH::VehicleConstraint> vehicle;
+  {
+    JPH::BodyLockWrite lock(world.physics.GetBodyLockInterface(),body);
+    Require(lock.Succeeded(),"tracked body lock failed");
+    vehicle = new JPH::VehicleConstraint(lock.GetBody(),settings);
+  }
+  vehicle->SetVehicleCollisionTester(new JPH::VehicleCollisionTesterCastSphere(kDynamic,0.15f));
+  world.physics.AddConstraint(vehicle);
+  world.physics.AddStepListener(vehicle);
+  struct Lifetime {
+    World& world; JPH::VehicleConstraint* vehicle;
+    ~Lifetime() { world.physics.RemoveStepListener(vehicle); world.physics.RemoveConstraint(vehicle); }
+  } lifetime{world,vehicle};
+  world.Step(320);
+  for (const auto* wheel : vehicle->GetWheels()) Require(wheel->HasContact(),"track lacks support");
+  auto* controller = static_cast<JPH::TrackedVehicleController*>(vehicle->GetController());
+  controller->SetDriverInput(1,1,1,0);
+  world.Step(320);
+  const auto forward = world.physics.GetBodyInterface().GetPosition(body);
+  Require(forward.GetZ() > 3 && forward.GetY() > 1.1 && forward.GetY() < 1.8,
+          "tracked chassis failed to drive with support");
+  controller->SetDriverInput(1,0.5f,1,0);
+  JPH::StateRecorderImpl saved;
+  world.physics.SaveState(saved);
+  world.Step(160);
+  const auto facing = world.physics.GetBodyInterface().GetRotation(body)*JPH::Vec3::sAxisZ();
+  Require(std::abs(facing.GetX()) > 0.01f,"differential tracks did not turn chassis");
+  JPH::StateRecorderImpl expected;
+  world.physics.SaveState(expected);
+  saved.Rewind();
+  Require(world.physics.RestoreState(saved),"tracked restore failed");
+  world.Step(160);
+  JPH::StateRecorderImpl actual;
+  world.physics.SaveState(actual);
+  Require(expected.IsEqual(actual),"tracked differential continuation changed after restore");
+  std::cout << "PASS tracked-drive-turn-restore distance=" << forward.GetZ() << '\n';
+}
+
+void FlightAdmission() {
+  World world;
+  world.Add(new JPH::BoxShape(JPH::Vec3(20,1,20)),JPH::RVec3(0,-1,0));
+  world.Add(new JPH::BoxShape(JPH::Vec3(10,10,0.05f),0.01f),JPH::RVec3(0,10,12));
+  constexpr float mass = 5000;
+  const auto body = world.Add(new JPH::BoxShape(JPH::Vec3(3.5f,1,2.5f)),
+      JPH::RVec3(0,8,0),JPH::EMotionType::Dynamic,JPH::EMotionQuality::LinearCast,mass);
+  auto& bodies = world.physics.GetBodyInterface();
+  auto advance = [&](unsigned steps) {
+    for (unsigned i = 0; i < steps; ++i) {
+      const auto position = bodies.GetPosition(body);
+      const auto velocity = bodies.GetLinearVelocity(body);
+      // Minimal arcade thrust: requested velocity plus altitude hold. The
+      // collision solver retains ownership of position and contact impulses.
+      const auto desired = JPH::Vec3(0,float(8-position.GetY())*2,5);
+      const auto acceleration = (desired-velocity)*2-world.physics.GetGravity();
+      bodies.AddForce(body,mass*acceleration);
+      world.Step();
+      const auto accepted = bodies.GetPosition(body);
+      Require(std::abs(accepted.GetY()-8) < 0.1 && accepted.GetZ() < 9.55,
+              "flying body lost altitude or crossed a wall");
+    }
+  };
+  advance(400);
+  Require(bodies.GetPosition(body).GetZ() > 9.3,"flying body never reached wall contact");
+  JPH::StateRecorderImpl saved;
+  world.physics.SaveState(saved);
+  advance(160);
+  JPH::StateRecorderImpl expected;
+  world.physics.SaveState(expected);
+  saved.Rewind();
+  Require(world.physics.RestoreState(saved),"flying restore failed");
+  advance(160);
+  JPH::StateRecorderImpl actual;
+  world.physics.SaveState(actual);
+  Require(expected.IsEqual(actual),"flying contact continuation changed after restore");
+  std::cout << "PASS flight-thrust-hover-wall-restore\n";
 }
 
 void AddTerrain(World& world, const rr2nw::physics::TriangleMesh& mesh) {
@@ -444,6 +546,8 @@ int wmain(int argc, wchar_t** argv) {
     ContinuousCollision();
     CharacterContactAndRestore();
     ChassisAdmission();
+    TrackedAdmission();
+    FlightAdmission();
     TerrainAdmission();
     TerrainDecoderAdmission();
     NavigationAdmission();

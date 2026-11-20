@@ -38,3 +38,10 @@ Pinned sources/options are in `cmake/MovementDependencies.cmake`; redistribution
 must include `third_party/notices`. Source-level parser tests intentionally cover
 malformed binary boundaries and comment/string ambiguity. They do not execute
 the retail script language and do not replace the live catalog.
+# Прогон движения на полной геометрии
+
+`rr2nw_scene_geometry_admission.exe "E:\Games\The Next Worlds\Level.03N" --motion`
+дополнительно выбирает пустой ровный коридор по collision queries и печатает
+его координаты. Это исследовательский P0-прогон пяти семейств с одним/двумя
+подшагами, не проверка заданного миссионного маршрута. Каталоги запуска и
+сборка исполняемых файлов приведены ниже.

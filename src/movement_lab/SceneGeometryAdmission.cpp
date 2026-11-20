@@ -71,7 +71,9 @@ void Inventory(CViewScene& scene) {
 }
 
 int main(int argc, char** argv) {
-  if (argc != 2) { std::fputs("expected retail level directory\n", stderr); return EXIT_FAILURE; }
+  if (argc < 2 || argc > 3 || (argc == 3 && std::string(argv[2]) != "--motion")) {
+    std::fputs("expected retail level directory [--motion]\n", stderr); return EXIT_FAILURE;
+  }
   // Software buffer only; no desktop window or retail file mutation.
   struct Lifetime { ~Lifetime() { ZAV_Deinit(); } } lifetime;
   try {
@@ -100,7 +102,7 @@ int main(int argc, char** argv) {
     }
     const auto directory = std::filesystem::path(RecoveredLevelRuntime_Directory());
     const auto terrain = rr2nw::physics::LoadLegacyTerrain(directory/"1.sce",directory/"covh7.spr");
-    ProbeSceneGeometry(geometry,terrain);
+    ProbeSceneGeometry(geometry,terrain,argc == 3);
     return EXIT_SUCCESS;
   } catch (const std::exception& error) {
     std::fprintf(stderr, "scene-geometry-admission: %s\n", error.what());

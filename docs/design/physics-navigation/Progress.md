@@ -25,6 +25,19 @@ PHY-01, NAV-01…04, COMBAT-01 остаются открытыми. Нет но�
   подшагов, для chassis/controller — через 160 подшагов.
 - Recast/Detour отличает достижимую цель от частичного пути между двумя
   разобщёнными островами. Это ещё не игровая навигация.
+- Дополнительно: tracked controller проходит движение/раздельный привод и
+  exact restore; flying body — тягу, hover и контакт со стеной с restore.
+  Синтетическая часть повторно прошла Debug/Release/RelWithDebInfo.
+- На полном static-мире 03N выполнен `--motion`: пять семейств в обоих режимах
+  (1×25 ms и 2×12.5 ms). Проверенный пустой коридор: x=128, ground y=318.75,
+  start z=-158, ширина 12, длина 100. Пехота/шагатель проходят 24 m,
+  колёсное шасси 17.3–17.8 m, гусеничное 27.5 m, air 27.0 m. Для ground
+  controllers проверено точное повторение после restore. Это один ровный
+  участок, не NAV-приёмка и не финальные параметры поведения техники.
+- Все девять live-сцен проверены в семи позах animation callbacks. Изменяемые
+  вершины есть в 01D/01N/05D. В 01D полотно `pol_03` укорачивается снизу
+  вверх на 9 m: его нельзя считать одним rigid body по `CViewBody`. Также
+  деформируются флаги и `wtr_f04`; политика их коллизий ещё требует реализации.
 - C++ decoder terrain отклоняет семь вариантов повреждения/некорректных
   значений; проверяются rigid transforms, scale/reflection/NaN и нормали terrain.
 - Каталог девяти Levels: 153 декларации People, 60 Vehicle, 288 записей
@@ -61,6 +74,8 @@ PHY-01, NAV-01…04, COMBAT-01 остаются открытыми. Нет но�
 Локальные доказательства: `build/physics-admission/retail-inventory.json`,
 `backend-debug.log`, `backend-release.log`, `backend-relwithdebinfo.log`, `scene-Level.*.log`, `live-Level.*.log`,
 `ctest-playtest.log`, `ctest-package-retry.log`, `build-*.log`.
+Прогон реального движения: `motion-Level.03N.log`. Время p95 в нём относится
+к одному контроллеру на полной static-сцене, а не ко всему населению/навигации.
 Каталог содержит hashes исходников; retail assets в Git не добавляются.
 
 ## Следующее
