@@ -11,9 +11,22 @@ struct Pose { Point3 position{0,0,0}; Quaternion rotation; };
 struct BodyHandle { UnitId unit=0; std::uint64_t generation=0; };
 struct Bounds { Point3 minimum, maximum; };
 
+// A proved box whose caps may move in its fixed local basis. Zero extent on
+// any axis means no collision, while retaining the surface's stable identity.
+struct BoxSurfaceDefinition {
+  Pose pose;
+  Point3 halfExtents{0,0,0};
+  double maximumPointSpeed=20;
+};
+struct BoxSurfaceUpdate { SurfaceId surface=0; Pose pose; Point3 halfExtents{0,0,0}; };
+struct RigidSurfaceUpdate { SurfaceId surface=0; Pose pose; };
+// Shared validated matrix-to-pose conversion at the legacy boundary.
+Pose PoseForPlacement(const StaticPlacement& placement);
+
 struct WorldDefinition {
   StaticScene scene;
   LegacyTerrain terrain; // Empty for analytic fixtures.
+  std::vector<BoxSurfaceDefinition> boxSurfaces;
   Bounds bounds{{0,-10000,-10000},{10000,10000,0}};
   std::string identity;
 };
@@ -131,7 +144,19 @@ class PhysicsWorld {
   bool Swim(BodyHandle handle,Point3 localVelocity,double steering);
   bool ReadSwimming(BodyHandle handle,bool& swimming) const;
   SurfaceId SurfaceForPlacement(std::size_t placement) const;
+  SurfaceId SurfaceForBox(std::size_t box) const;
   bool ReadSurface(SurfaceId surface,BodyState& state) const;
+  bool ReadSurfaceBox(SurfaceId surface,Point3& halfExtents) const;
+  // Atomic guarded geometry change between ticks, at most once per surface
+  // per tick. Fixed orientation; growth/motion requires a clear swept box.
+  // Resizing never pushes a passenger/crushes an occupant. A refused authored
+  // mechanism holds its clock. Shrinking support releases bodies to gravity.
+  // Exact zero extents use a non-colliding shape, never a thin solid slab.
+  bool TryResizeSurfaces(const std::vector<BoxSurfaceUpdate>& updates);
+  // One mechanism's parts are accepted together, or none are changed. Rigid
+  // parts receive next-tick targets; guarded box changes occur at this boundary.
+  bool TryAnimateSurfaces(const std::vector<RigidSurfaceUpdate>& rigid,
+                          const std::vector<BoxSurfaceUpdate>& boxes);
   // Authored endpoint for the next fixed tick, interpolated through kinematic
   // velocity. Bounds surface-point speed by the placement's maximumPointSpeed
   // and angular speed by 20 rad/s; absent commands stop the surface.

@@ -12,6 +12,7 @@
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
+#include <Jolt/Physics/Collision/Shape/EmptyShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
@@ -24,6 +25,7 @@
 #include <atomic>
 #include <cmath>
 #include <map>
+#include <set>
 #include <limits>
 #include <stdexcept>
 
@@ -48,6 +50,18 @@ bool Contains(const Bounds& bounds,Point3 p) {
   return p.x>=bounds.minimum.x && p.x<=bounds.maximum.x &&
       p.y>=bounds.minimum.y && p.y<=bounds.maximum.y && p.z>=bounds.minimum.z && p.z<=bounds.maximum.z;
 }
+bool ValidBox(Point3 half) {
+  return Finite(half) && half.x>=0 && half.y>=0 && half.z>=0 &&
+      half.x<=1e5 && half.y<=1e5 && half.z<=1e5;
+}
+JPH::RefConst<JPH::Shape> SurfaceBox(Point3 half) {
+  if (half.x==0 || half.y==0 || half.z==0) return new JPH::EmptyShape;
+  return new JPH::BoxShape(V(half),0);
+}
+struct BoxSurfaceState {
+  Point3 halfExtents;
+  std::optional<std::uint64_t> updatedAt;
+};
 
 void InitializeBackend() {
   struct Lifetime {
@@ -215,6 +229,11 @@ class IndexedCharacters final : public JPH::CharacterVsCharacterCollision {
 };
 }
 
+Pose PoseForPlacement(const StaticPlacement& placement) {
+  ValidatePlacement(placement);
+  return {TransformPoint(placement,{0,0,0}),Q(Rotation(placement))};
+}
+
 struct WorldSnapshot::Data {
   std::shared_ptr<const WorldDefinition> definition;
   WorldLimits limits;
@@ -223,6 +242,7 @@ struct WorldSnapshot::Data {
   std::vector<SavedCharacter> characters;
   std::vector<SavedChassis> chassis;
   std::map<SurfaceId,std::optional<Pose>> surfaceTargets;
+  std::map<SurfaceId,BoxSurfaceState> boxSurfaces;
   std::string backend;
   std::uint64_t tick=0;
 };
@@ -242,6 +262,8 @@ struct PhysicsWorld::Impl {
   std::map<UnitId,std::unique_ptr<ChassisMotion>> chassis;
   std::vector<JPH::BodyID> statics;
   std::vector<SurfaceId> placementSurfaces;
+  std::vector<SurfaceId> boxSurfaceIds;
+  std::map<SurfaceId,BoxSurfaceState> boxSurfaces;
   std::map<SurfaceId,std::optional<Pose>> surfaceTargets;
   std::map<SurfaceId,double> surfaceSpeedLimits;
   float incomingSurfaceDistance=0;
@@ -267,6 +289,12 @@ struct PhysicsWorld::Impl {
       ValidatePlacement(placement);
       if (placement.kinematic) incomingSurfaceDistance=(std::max)(incomingSurfaceDistance,float(placement.maximumPointSpeed)*kSubstep);
     }
+    for (const auto& box : definition->boxSurfaces) {
+      Check(Finite(box.pose.position) && Valid(box.pose.rotation) && ValidBox(box.halfExtents) &&
+          std::isfinite(box.maximumPointSpeed) && box.maximumPointSpeed>0 && box.maximumPointSpeed<=100,
+          "invalid resizable surface definition");
+      incomingSurfaceDistance=(std::max)(incomingSurfaceDistance,float(box.maximumPointSpeed)*kSubstep);
+    }
     // Kinematic bodies do not stop for CCD. Generate speculative constraints
     // before a moving surface can cross a stationary dynamic body in one step.
     tuning.mSpeculativeContactDistance=(std::max)(tuning.mSpeculativeContactDistance,incomingSurfaceDistance+float(kSkin));
@@ -284,6 +312,14 @@ struct PhysicsWorld::Impl {
       const auto shape=shapes.at(placement.model);
       if (shape) AddStatic(shape,R(TransformPoint(placement,{0,0,0})),Rotation(placement),placement.kinematic ? placement.maximumPointSpeed : 0);
       placementSurfaces.push_back(shape ? Surface(statics.back()) : 0);
+    }
+    for (const auto& box : definition->boxSurfaces) {
+      const auto shape=SurfaceBox(box.halfExtents);
+      Check(Fits(*shape,box.pose),"resizable surface outside world bounds");
+      AddStatic(shape,R(box.pose.position),Q(box.pose.rotation).Normalized(),box.maximumPointSpeed);
+      const auto surface=Surface(statics.back());
+      boxSurfaceIds.push_back(surface);
+      boxSurfaces.emplace(surface,BoxSurfaceState{box.halfExtents,std::nullopt});
     }
     const auto& terrain=definition->terrain;
     for (std::uint32_t row=0; row<terrain.height; row+=64)
@@ -524,6 +560,22 @@ struct PhysicsWorld::Impl {
           unit.GetBody().GetWorldSpaceBounds().mMin.GetY()<current.mMax.GetY()-2*float(kSkin)) return false;
     }
     return true;
+  }
+  bool CanMoveSurface(SurfaceId surface,const Pose& target) const {
+    const auto found=surfaceTargets.find(surface);
+    if (failed || found==surfaceTargets.end() || !Finite(target.position) || !Valid(target.rotation)) return false;
+    const auto box=boxSurfaces.find(surface);
+    if (box!=boxSurfaces.end() && box->second.updatedAt==tick) return false;
+    const auto id=SurfaceBody(surface);
+    const auto& bodies=physics.GetBodyInterface();
+    if (!Fits(*bodies.GetShape(id),target)) return false;
+    const auto displacement=R(target.position)-bodies.GetPosition(id);
+    const auto delta=Q(target.rotation).Normalized()*bodies.GetRotation(id).Conjugated();
+    const auto turn=2*std::atan2(delta.GetXYZ().Length(),std::abs(delta.GetW()));
+    const auto local=bodies.GetShape(id)->GetLocalBounds();
+    const double radius=JPH::Vec3::sMax(local.mMin.Abs(),local.mMax.Abs()).Length();
+    if (displacement.Length()+radius*turn>surfaceSpeedLimits.at(surface)*(2*kSubstep) || turn>20.0*(2*kSubstep)) return false;
+    return RotationClear(id,target,radius,turn,delta);
   }
   bool Occupied(const JPH::Shape& shape,const Pose& pose,UnitId ignore=0) const {
     JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
@@ -842,6 +894,91 @@ bool PhysicsWorld::ReadSwimming(BodyHandle handle,bool& swimming) const {
 SurfaceId PhysicsWorld::SurfaceForPlacement(std::size_t placement) const {
   return placement<impl_->placementSurfaces.size() ? impl_->placementSurfaces[placement] : 0;
 }
+SurfaceId PhysicsWorld::SurfaceForBox(std::size_t box) const {
+  return box<impl_->boxSurfaceIds.size() ? impl_->boxSurfaceIds[box] : 0;
+}
+bool PhysicsWorld::ReadSurfaceBox(SurfaceId surface,Point3& halfExtents) const {
+  const auto found=impl_->boxSurfaces.find(surface);
+  if (found==impl_->boxSurfaces.end()) return false;
+  halfExtents=found->second.halfExtents;
+  return true;
+}
+bool PhysicsWorld::TryResizeSurfaces(const std::vector<BoxSurfaceUpdate>& updates) {
+  return TryAnimateSurfaces({},updates);
+}
+bool PhysicsWorld::TryAnimateSurfaces(const std::vector<RigidSurfaceUpdate>& rigid,
+                                     const std::vector<BoxSurfaceUpdate>& updates) {
+  if (impl_->failed) return false;
+  auto& bodies=impl_->physics.GetBodyInterface();
+  struct Prepared { BoxSurfaceUpdate update; JPH::RefConst<JPH::Shape> shape; };
+  std::vector<Prepared> prepared;
+  std::set<SurfaceId> seen;
+  std::set<JPH::uint32> wake;
+  for (const auto& update : rigid)
+    if (!seen.insert(update.surface).second || !impl_->CanMoveSurface(update.surface,update.pose)) return false;
+  for (const auto& update : updates) {
+    const auto found=impl_->boxSurfaces.find(update.surface);
+    if (found==impl_->boxSurfaces.end() || !seen.insert(update.surface).second ||
+        !Finite(update.pose.position) || !Valid(update.pose.rotation) || !ValidBox(update.halfExtents) ||
+        found->second.updatedAt==impl_->tick || impl_->surfaceTargets.at(update.surface)) return false;
+    const auto id=impl_->SurfaceBody(update.surface);
+    const auto rotation=bodies.GetRotation(id);
+    const auto delta=Q(update.pose.rotation).Normalized()*rotation.Conjugated();
+    if (delta.GetXYZ().Length()>1e-7f) return false;
+    auto accepted=update;
+    accepted.pose.rotation=Q(rotation); // Equivalence tolerance cannot accumulate a turn.
+    const auto displacement=rotation.Conjugated()*JPH::Vec3(R(update.pose.position)-bodies.GetPosition(id));
+    const auto oldHalf=V(found->second.halfExtents),newHalf=V(update.halfExtents);
+    const auto halfChange=newHalf-oldHalf;
+    double travel=0;
+    for (unsigned corner=0; corner<8; ++corner) {
+      const JPH::Vec3 signs((corner&1) ? 1.0f : -1.0f,(corner&2) ? 1.0f : -1.0f,(corner&4) ? 1.0f : -1.0f);
+      travel=(std::max)(travel,double((displacement+signs*halfChange).Length()));
+    }
+    if (travel>impl_->surfaceSpeedLimits.at(update.surface)*(2*kSubstep)+1e-7) return false;
+    const auto shape=SurfaceBox(update.halfExtents);
+    if (!impl_->Fits(*shape,accepted.pose)) return false;
+    // Every corner follows a straight segment in the unchanged local basis.
+    // Their coordinate union bounds the entire changing solid, including an
+    // empty endpoint. Query that oriented box, not a large world-axis AABB.
+    const auto low=JPH::Vec3::sMin(-oldHalf,displacement-newHalf);
+    const auto high=JPH::Vec3::sMax(oldHalf,displacement+newHalf);
+    const bool removesOnly=update.halfExtents.x==0 || update.halfExtents.y==0 || update.halfExtents.z==0 ||
+        (JPH::Vec3::sLessOrEqual(-oldHalf,displacement-newHalf).TestAllTrue() &&
+         JPH::Vec3::sLessOrEqual(displacement+newHalf,oldHalf).TestAllTrue());
+    const auto half=JPH::Vec3::sMax((high-low)*0.5f,JPH::Vec3::sReplicate(0.00001f));
+    const JPH::BoxShape swept(half,0);
+    const auto center=bodies.GetPosition(id)+rotation*((high+low)*0.5f);
+    JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+    impl_->physics.GetNarrowPhaseQuery().CollideShape(&swept,JPH::Vec3::sReplicate(1),
+        JPH::RMat44::sRotationTranslation(rotation,center),{},center,hits,{},UnitsOnly{});
+    for (const auto& hit : hits.mHits) {
+      if (!removesOnly && hit.mPenetrationDepth>0.0005f) return false;
+      wake.insert(hit.mBodyID2.GetIndexAndSequenceNumber());
+    }
+    // Suspension wheels are query geometry, outside the hull's Unit body.
+    // Include their actual volumes before allowing a cap to enter that gap.
+    if (!removesOnly)
+      for (const auto& chassis : impl_->chassis)
+        if (chassis.second->OverlapsWheels(swept,JPH::RMat44::sRotationTranslation(rotation,center),
+              impl_->units.at(chassis.first).createdTick==impl_->tick)) return false;
+    prepared.push_back({accepted,shape});
+  }
+  // All validation and allocations precede the first mutation. SetShape also
+  // invalidates old contact caches. A changed cap is geometry, not a rigid
+  // center velocity: it must never impart false motion to a fixed top face.
+  for (const auto& entry : prepared) {
+    const auto& update=entry.update;
+    const auto id=impl_->SurfaceBody(update.surface);
+    bodies.SetShape(id,entry.shape,false,JPH::EActivation::Activate);
+    bodies.SetPositionAndRotation(id,R(update.pose.position),Q(update.pose.rotation).Normalized(),JPH::EActivation::Activate);
+    bodies.SetLinearAndAngularVelocity(id,JPH::Vec3::sZero(),JPH::Vec3::sZero());
+    impl_->boxSurfaces.at(update.surface)={update.halfExtents,impl_->tick};
+  }
+  for (const auto id : wake) bodies.ActivateBody(JPH::BodyID(id));
+  for (const auto& update : rigid) impl_->surfaceTargets.at(update.surface)=update.pose;
+  return true;
+}
 bool PhysicsWorld::ReadSurface(SurfaceId surface,BodyState& state) const {
   const auto id=impl_->SurfaceBody(surface);
   if (id.IsInvalid()) return false;
@@ -851,20 +988,7 @@ bool PhysicsWorld::ReadSurface(SurfaceId surface,BodyState& state) const {
   return true;
 }
 bool PhysicsWorld::MoveSurface(SurfaceId surface,const Pose& target) {
-  const auto found=impl_->surfaceTargets.find(surface);
-  if (impl_->failed || found==impl_->surfaceTargets.end() || !Finite(target.position) || !Valid(target.rotation)) return false;
-  const auto id=impl_->SurfaceBody(surface);
-  const auto& bodies=impl_->physics.GetBodyInterface();
-  if (!impl_->Fits(*bodies.GetShape(id),target)) return false;
-  const auto displacement=R(target.position)-bodies.GetPosition(id);
-  const auto delta=Q(target.rotation).Normalized()*bodies.GetRotation(id).Conjugated();
-  const auto turn=2*std::atan2(delta.GetXYZ().Length(),std::abs(delta.GetW()));
-  const auto local=bodies.GetShape(id)->GetLocalBounds();
-  const double radius=JPH::Vec3::sMax(local.mMin.Abs(),local.mMax.Abs()).Length();
-  if (displacement.Length()+radius*turn>impl_->surfaceSpeedLimits.at(surface)*(2*kSubstep) || turn>20.0*(2*kSubstep)) return false;
-  if (!impl_->RotationClear(id,target,radius,turn,delta)) return false;
-  found->second=target;
-  return true;
+  return TryAnimateSurfaces({{surface,target}},{});
 }
 void PhysicsWorld::Tick() {
   Check(!impl_->failed,"physics world stopped after solver failure");
@@ -915,6 +1039,7 @@ WorldSnapshot PhysicsWorld::Capture() const {
   data->characters=impl_->CharacterStates();
   data->chassis=impl_->ChassisStates();
   data->surfaceTargets=impl_->surfaceTargets;
+  data->boxSurfaces=impl_->boxSurfaces;
   data->backend=impl_->State();
   WorldSnapshot snapshot; snapshot.data_=std::move(data); return snapshot;
 }
@@ -924,6 +1049,9 @@ bool PhysicsWorld::Restore(const WorldSnapshot& snapshot) {
   // No mutation of the live world before this independent replacement passes.
   auto replacement=std::make_unique<Impl>(data.definition,data.limits);
   auto& bodies=replacement->physics.GetBodyInterface();
+  replacement->boxSurfaces=data.boxSurfaces;
+  for (const auto& box : data.boxSurfaces)
+    bodies.SetShape(replacement->SurfaceBody(box.first),SurfaceBox(box.second.halfExtents),false,JPH::EActivation::Activate);
   for (const auto& record : data.units) {
     auto insertion=replacement->units.emplace(record.definition.unit,record);
     auto& restored=insertion.first->second;
@@ -966,6 +1094,14 @@ bool PhysicsWorld::Restore(const WorldSnapshot& snapshot) {
 bool PhysicsWorld::SamePhysicalState(const WorldSnapshot& snapshot) const {
   if (!snapshot.data_ || impl_->failed || snapshot.data_->definition!=impl_->definition ||
       snapshot.data_->tick!=impl_->tick || snapshot.data_->units.size()!=impl_->units.size()) return false;
+  if (snapshot.data_->boxSurfaces.size()!=impl_->boxSurfaces.size()) return false;
+  for (const auto& box : impl_->boxSurfaces) {
+    const auto found=snapshot.data_->boxSurfaces.find(box.first);
+    if (found==snapshot.data_->boxSurfaces.end()) return false;
+    const auto& a=box.second; const auto& b=found->second;
+    if (a.halfExtents.x!=b.halfExtents.x || a.halfExtents.y!=b.halfExtents.y ||
+        a.halfExtents.z!=b.halfExtents.z || a.updatedAt!=b.updatedAt) return false;
+  }
   for (const auto& entry : impl_->surfaceTargets) {
     const auto found=snapshot.data_->surfaceTargets.find(entry.first);
     if (found==snapshot.data_->surfaceTargets.end() || bool(entry.second)!=bool(found->second)) return false;

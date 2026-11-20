@@ -9,6 +9,7 @@
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Collision/CollisionDispatch.h>
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -151,6 +152,53 @@ void ChassisMotion::ReadWheels(std::vector<WheelState>& output,bool beforeFirstT
     }
     output.push_back({wheel->GetRotationAngle(),wheel->GetAngularVelocity(),wheel->GetSteerAngle(),length,contact});
   }
+}
+
+bool ChassisMotion::OverlapsWheels(const JPH::Shape& shape,const JPH::RMat44& transform,bool beforeFirstTick) const {
+  const auto* body=vehicle->GetVehicleBody();
+  const auto bodyTransform=body->GetWorldTransform();
+  const auto base=bodyTransform.GetTranslation();
+  const auto scale=JPH::Vec3::sReplicate(1);
+  // Dispatch uses float transforms. Subtract a shared nearby origin before
+  // conversion, retaining world-coordinate precision on double-precision builds.
+  auto relativeShape=transform.GetRotation();
+  relativeShape.SetTranslation(JPH::Vec3(transform.GetTranslation()-base));
+  const auto shapeBounds=shape.GetWorldSpaceBounds(relativeShape,scale);
+
+  // Reject distant mechanisms before any suspension casts or cylinder tests.
+  // Every possible wheel center is on its suspension segment; a sphere about
+  // that segment bounds the cylinder for every steering and spin angle.
+  JPH::AABox wheelRange;
+  for (const auto* wheel:vehicle->GetWheels()) {
+    const auto* settings=wheel->GetSettings();
+    wheelRange.Encapsulate(settings->mPosition);
+    wheelRange.Encapsulate(settings->mPosition+settings->mSuspensionDirection*settings->mSuspensionMaxLength);
+  }
+  const auto& p=profile.chassis;
+  wheelRange.ExpandBy(JPH::Vec3::sReplicate(float(std::hypot(p.wheelRadius,p.wheelWidth*0.5))));
+  if (!shapeBounds.Overlaps(wheelRange.Transformed(bodyTransform.GetRotation()))) return false;
+
+  std::vector<WheelState> initial;
+  if (beforeFirstTick) ReadWheels(initial,true);
+  const JPH::CylinderShape cylinder(float(p.wheelWidth*0.5),float(p.wheelRadius),0);
+  for (unsigned index=0; index<vehicle->GetWheels().size(); ++index) {
+    // Jolt's native transform includes chassis tilt, wheel steering and spin.
+    // The cylinder's Y axis is the wheel axle, matching Jolt's vehicle samples.
+    auto wheelTransform=vehicle->GetWheelWorldTransform(index,JPH::Vec3::sAxisY(),JPH::Vec3::sAxisX());
+    if (beforeFirstTick) {
+      const auto* settings=vehicle->GetWheel(index)->GetSettings();
+      wheelTransform.SetTranslation(bodyTransform*(settings->mPosition+
+          settings->mSuspensionDirection*float(initial[index].suspensionLength)));
+    }
+    auto relativeWheel=wheelTransform.GetRotation();
+    relativeWheel.SetTranslation(JPH::Vec3(wheelTransform.GetTranslation()-base));
+    if (!shapeBounds.Overlaps(cylinder.GetWorldSpaceBounds(relativeWheel,scale))) continue;
+    JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> hit;
+    JPH::CollisionDispatch::sCollideShapeVsShape(&shape,&cylinder,scale,scale,
+        relativeShape,relativeWheel,{},{},{},hit);
+    if (hit.HadHit() && hit.mHit.mPenetrationDepth>0.0005f) return true;
+  }
+  return false;
 }
 
 double ChassisMotion::ClearSpeed(double requested) const {

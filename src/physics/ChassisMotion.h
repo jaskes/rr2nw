@@ -13,6 +13,10 @@ class ChassisMotion {
   ChassisMotion& operator=(const ChassisMotion&)=delete;
   void PrepareStep(bool groundDrive=true);
   void ReadWheels(std::vector<WheelState>& output,bool beforeFirstTick) const;
+  // Query a shape at its world COM transform against the actual wheel volumes.
+  // Before the first step, resolve suspension just as the initial wheel read
+  // does; native wheel lengths still contain the unloaded constructor values.
+  bool OverlapsWheels(const JPH::Shape& shape,const JPH::RMat44& transform,bool beforeFirstTick) const;
   double speed=0,steering=0;
   const JPH::VehicleConstraint& Constraint() const { return *vehicle; }
  private:

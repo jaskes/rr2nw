@@ -4,6 +4,8 @@
 #include <limits>
 #include <stdexcept>
 
+void CheckResizableSurfaces();
+void CheckResizableSurfaceReview();
 namespace {
 using namespace rr2nw::physics;
 void Require(bool value,const char* message) { if (!value) throw std::runtime_error(message); }
@@ -163,6 +165,8 @@ void AngledWall() {
 }
 int main() {
   try {
+    CheckResizableSurfaces();
+    CheckResizableSurfaceReview();
     Refusals();
     for (auto kind : {MotionKind::Rigid,MotionKind::Character,MotionKind::Wheeled,MotionKind::Tracked}) Platform(kind);
     MovingWall(MotionKind::Rigid); MovingWall(MotionKind::Character);
