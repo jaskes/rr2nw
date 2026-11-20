@@ -136,8 +136,9 @@ class PhysicsWorld {
   // velocity. Bounds surface-point speed by the placement's maximumPointSpeed
   // and angular speed by 20 rad/s; absent commands stop the surface.
   // Accepts only placements explicitly marked kinematic in WorldDefinition.
-  // Rotation is refused when its conservative swept bounds would deepen Unit
-  // overlap. An authored mechanism must hold its animation on this refusal.
+  // Rotation is refused when its conservative swept bounds are occupied by a
+  // Unit below the surface's highest plane. An authored mechanism must hold its
+  // animation on this refusal; horizontal yaw can carry top-plane passengers.
   bool MoveSurface(SurfaceId surface,const Pose& target);
   void Tick(); // Always two 12.5 ms substeps; throws on solver capacity failure.
   std::uint64_t TickNumber() const;

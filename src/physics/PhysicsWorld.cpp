@@ -373,7 +373,8 @@ struct PhysicsWorld::Impl {
         update.mWalkStairsStepUp=update.mStickToFloorStepDown=JPH::Vec3::sZero();
       } else {
         character.UpdateGroundVelocity();
-        const bool supported=character.IsSupported() && Surface(character.GetGroundBodyID())!=0;
+        const bool supported=character.GetGroundState()==JPH::CharacterVirtual::EGroundState::OnGround &&
+            Surface(character.GetGroundBodyID())!=0;
         const auto ground=supported ? character.GetGroundVelocity() : JPH::Vec3::sZero();
         auto horizontal=JPH::Vec3(velocity.GetX(),0,velocity.GetZ());
         auto change=desired+JPH::Vec3(ground.GetX(),0,ground.GetZ())-horizontal;
@@ -511,11 +512,16 @@ struct PhysicsWorld::Impl {
     const auto padding=JPH::Vec3(std::sqrt((std::max)(0.0f,1-axis.GetX()*axis.GetX())),
         std::sqrt((std::max)(0.0f,1-axis.GetY()*axis.GetY())),std::sqrt((std::max)(0.0f,1-axis.GetZ()*axis.GetZ()))) * float(radius*(1-std::cos(angle*0.5)));
     swept.ExpandBy(padding);
-    const auto before=UnitDepths(current);
+    const bool horizontalYaw=std::abs(axis.GetY())>0.99999f &&
+        std::abs(target.position.y-bodies.GetPosition(id).GetY())<1e-7;
     for (const auto& hit : UnitDepths(swept)) {
-      const auto existing=before.find(hit.first);
-      const float depth=existing==before.end() ? 0 : existing->second;
-      if (hit.second>depth+0.0005f) return false;
+      if (hit.second<=0.0005f) continue;
+      // A yaw cannot enter a passenger that is entirely above the highest
+      // world plane of this surface. Do not exempt overlap with the old AABB:
+      // that box may contain empty space beside an inclined/concave mesh.
+      JPH::BodyLockRead unit(physics.GetBodyLockInterface(),JPH::BodyID(hit.first));
+      if (!horizontalYaw || !unit.Succeeded() ||
+          unit.GetBody().GetWorldSpaceBounds().mMin.GetY()<current.mMax.GetY()-2*float(kSkin)) return false;
     }
     return true;
   }
@@ -592,10 +598,28 @@ struct PhysicsWorld::Impl {
         (request.body.shape==ShapeKind::Capsule ? request.body.dimensions.x : 0);
     const auto& suspension=request.body.chassis;
     double compression=vehicle ? suspension.restCompression*normal.GetY() : 0;
-    if (vehicle && request.body.swim.enabled) {
+    if (vehicle && request.body.swim.enabled && definition->scene.waterHeight) {
       const double height=suspension.suspensionMaximum+suspension.wheelRadius-suspension.axles.front().y;
-      const Pose unloaded{P(point+normal*float(height+kSkin)),Q(rotation)};
-      if (Swimming(request.body,unloaded,false)) compression=0;
+      double floor=0;
+      if (SampleTerrainHeight(definition->terrain,point.GetX(),point.GetZ(),floor)) {
+        // Spring load is dry weight minus actual immersed-volume buoyancy.
+        // Lowering along an upward normal increases immersion monotonically;
+        // c - dryCompression * (1 - immersion(c)) therefore has one root.
+        const double dryCompression=compression;
+        const auto loadAt=[&](double candidate) {
+          const Pose atCompression{P(point+normal*float(height-candidate+kSkin)),Q(rotation)};
+          return dryCompression*(1-HullImmersion(shape,atCompression,*definition->scene.waterHeight));
+        };
+        if (loadAt(0)==0) compression=0;
+        else if (loadAt(dryCompression)<dryCompression) {
+          double low=0,high=dryCompression;
+          for (unsigned iteration=0; iteration<24; ++iteration) {
+            const double candidate=(low+high)*0.5;
+            if (candidate<loadAt(candidate)) low=candidate; else high=candidate;
+          }
+          compression=(low+high)*0.5;
+        }
+      }
     }
     if (vehicle && compression>suspension.suspensionMaximum-suspension.suspensionMinimum) return SpawnStatus::NoSupport;
     const double suspensionLength=vehicle ? suspension.suspensionMaximum-compression : 0;
@@ -848,9 +872,17 @@ void PhysicsWorld::Tick() {
   for (unsigned substep=0; substep<2; ++substep) {
     impl_->StepSurfaces(substep);
     for (auto& unit : impl_->units) {
-      if (unit.second.definition.swim.enabled) {
-        if (unit.second.swimming && IsChassis(unit.second.definition.motion))
+      if (unit.second.definition.swim.enabled && IsChassis(unit.second.definition.motion)) {
+        if (unit.second.swimming)
           StepSwimmer(impl_->physics,unit.second.body,unit.second.definition,unit.second.swim);
+        if (impl_->definition->scene.waterHeight) {
+          const auto position=impl_->physics.GetBodyInterface().GetPosition(unit.second.body);
+          double floor=0;
+          // Solid terrain excludes the hull from dry ground. A hull straddling
+          // the shore can remain partly immersed even with its center on land.
+          if (SampleTerrainHeight(impl_->definition->terrain,position.GetX(),position.GetZ(),floor))
+            StepAmphibianBuoyancy(impl_->physics,unit.second.body,unit.second.definition,*impl_->definition->scene.waterHeight);
+        }
       }
       if (IsFlight(unit.second.definition.motion)) StepFlight(impl_->physics,unit.second.body,unit.second.definition,unit.second.flight);
       if (unit.second.definition.motion==MotionKind::Boat && impl_->definition->scene.waterHeight) {

@@ -1,4 +1,5 @@
 #include "PhysicsWorld.h"
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -184,6 +185,37 @@ void SubmergedContact() {
   }
   std::cout << "PASS amphibian submerged-placement opposing-contact no-climbing\n";
 }
+void ShallowSubmergedPlacement() {
+  for (const auto kind : {MotionKind::Wheeled,MotionKind::Tracked}) for (const double water : {0.4,0.7,1.0,1.3,1.6}) {
+    auto definition=Lake(); definition->scene.waterHeight=water;
+    PhysicsWorld world(definition);
+    auto request=Amphibian(35,kind,32);
+    request.mode=SpawnMode::Grounded;
+    request.supportMinimumY=-1; request.supportMaximumY=1;
+    const auto spawned=world.Spawn(request);
+    Require(spawned.status==SpawnStatus::Created,"shallow amphibian ground placement failed");
+    const double initialY=Read(world,spawned.body).pose.position.y;
+    double maximumDrift=0;
+    unsigned modeChanges=0;
+    bool swimming=Swimming(world,spawned.body);
+    WorldSnapshot midway;
+    for (unsigned tick=0; tick<80; ++tick) {
+      world.Tick();
+      maximumDrift=(std::max)(maximumDrift,std::abs(Read(world,spawned.body).pose.position.y-initialY));
+      const bool next=Swimming(world,spawned.body);
+      if (next!=swimming) ++modeChanges;
+      swimming=next;
+      if (tick==39) midway=world.Capture();
+    }
+    std::cout << "shallow-ground kind=" << int(kind) << " water=" << water << " initial_y=" << initialY
+              << " maximum_drift=" << maximumDrift << " mode_changes=" << modeChanges << '\n';
+    Require(maximumDrift<0.02,"shallow spawn mixes loaded suspension with weightless swimming");
+    const auto expected=world.Capture();
+    Require(world.Restore(midway),"shallow contact restore failed"); Ticks(world,40);
+    Require(world.SamePhysicalState(expected),"shallow buoyancy continuation differs");
+  }
+  std::cout << "PASS amphibian shallow-water spawn-equilibrium\n";
+}
 void ShoreTransitions() {
   for (const auto kind : {MotionKind::Character,MotionKind::Wheeled,MotionKind::Tracked}) {
     PhysicsWorld world(Lake());
@@ -221,6 +253,6 @@ void ShoreTransitions() {
 }
 }
 int main() {
-  try { TerrainSampling(); Placement(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShoreTransitions(); return 0; }
+  try { TerrainSampling(); Placement(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShallowSubmergedPlacement(); ShoreTransitions(); return 0; }
   catch (const std::exception& e) { std::cerr << "water FAIL " << e.what() << '\n'; return 1; }
 }

@@ -1,6 +1,8 @@
 #include "WaterMotion.h"
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Body/MotionProperties.h>
+#include <Jolt/Physics/Collision/Shape/Shape.h>
+#include <Jolt/Geometry/Plane.h>
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -28,6 +30,32 @@ bool SameSwim(const SwimProfile& a,const SwimProfile& b) {
       a.verticalSpeed==b.verticalSpeed && a.acceleration==b.acceleration && a.response==b.response &&
       a.turnRate==b.turnRate && a.angularAcceleration==b.angularAcceleration &&
       a.referenceHeight==b.referenceHeight && a.hysteresis==b.hysteresis));
+}
+double HullImmersion(const JPH::Shape& shape,const Pose& pose,double waterHeight) {
+  // Keep the fluid plane near the body's origin, as Body::GetSubmergedVolume
+  // does, rather than reducing world positions to single precision.
+  const JPH::Quat rotation(float(pose.rotation.x),float(pose.rotation.y),float(pose.rotation.z),float(pose.rotation.w));
+  const auto surface=JPH::Plane::sFromPointAndNormal(JPH::Vec3(0,float(waterHeight-pose.position.y),0),JPH::Vec3::sAxisY());
+  float total=0,submerged=0;
+  JPH::Vec3 center;
+  shape.GetSubmergedVolume(JPH::Mat44::sRotation(rotation),JPH::Vec3::sOne(),surface,total,submerged,center
+      JPH_IF_DEBUG_RENDERER(, JPH::RVec3(pose.position.x,pose.position.y,pose.position.z)));
+  if (!std::isfinite(total) || total<=0 || !std::isfinite(submerged))
+    throw std::runtime_error("invalid amphibian submerged volume");
+  return std::clamp(double(submerged)/total,0.0,1.0);
+}
+void StepAmphibianBuoyancy(JPH::PhysicsSystem& world,JPH::BodyID id,
+    const BodyDefinition& definition,double waterHeight) {
+  JPH::BodyLockWrite lock(world.GetBodyLockInterface(),id);
+  if (!lock.Succeeded()) throw std::runtime_error("amphibian body unavailable");
+  auto& body=lock.GetBody();
+  const auto position=body.GetPosition();
+  const auto rotation=body.GetRotation();
+  const Pose pose{{position.GetX(),position.GetY(),position.GetZ()},
+      {rotation.GetX(),rotation.GetY(),rotation.GetZ(),rotation.GetW()}};
+  const double fraction=HullImmersion(*body.GetShape(),pose,waterHeight);
+  const auto gravity=world.GetGravity()*body.GetMotionProperties()->GetGravityFactor();
+  body.AddForce(-gravity*float(definition.mass*fraction));
 }
 bool ValidBoat(const BodyDefinition& definition) {
   const auto& p=definition.boat;
@@ -70,8 +98,7 @@ void StepSwimmer(JPH::PhysicsSystem& world,JPH::BodyID id,const BodyDefinition& 
   const auto rotation=body.GetRotation();
   const auto desired=rotation*JPH::Vec3(float(intent.velocity.x),float(intent.velocity.y),float(intent.velocity.z));
   const auto acceleration=Limit((desired-body.GetLinearVelocity())*float(p.response),p.acceleration);
-  const auto gravity=world.GetGravity()*body.GetMotionProperties()->GetGravityFactor();
-  body.AddForce(float(definition.mass)*(acceleration-gravity));
+  body.AddForce(float(definition.mass)*acceleration);
   // Neutral underwater propulsion follows the legacy swimming capability.
   // Restore upright attitude through bounded torque, including upside-down entry.
   const auto correction=JPH::Quat::sFromTo(rotation*JPH::Vec3::sAxisY(),JPH::Vec3::sAxisY());

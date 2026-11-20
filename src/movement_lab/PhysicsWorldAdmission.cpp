@@ -168,6 +168,32 @@ SpawnRequest Person(UnitId id,double x,double z=8) {
   request.body.mass=80;
   return request;
 }
+void CharacterSlopeLanding() {
+  for (const double slope : {0.3,0.9}) {
+    auto scene=Scene();
+    scene->scene.placements.resize(1);
+    scene->bounds.minimum.y=-50;
+    for (auto& p : scene->scene.models[0].mesh.vertices) p.y=p.x*std::tan(slope);
+    PhysicsWorld world(scene);
+    auto request=Person(55,0);
+    request.mode=SpawnMode::Airborne; request.pose.position.y=5;
+    request.body.character.slopeRadians=0.4;
+    const auto person=world.Spawn(request);
+    Require(person.status==SpawnStatus::Created,"slope landing fixture failed");
+    for (unsigned i=0; i<80; ++i) world.Tick();
+    const auto landed=Read(world,person.body).pose.position;
+    for (unsigned i=0; i<20; ++i) world.Tick();
+    const auto later=Read(world,person.body).pose.position;
+    // Independent analytic capsule clearance above y=x*tan(slope).
+    const double clearance=request.body.dimensions.y+request.body.dimensions.x/std::cos(slope);
+    Require(std::abs(later.y-later.x*std::tan(slope)-clearance)<0.05,"character lost slope contact after landing");
+    if (slope<request.body.character.slopeRadians)
+      Require(std::hypot(later.x-landed.x,later.y-landed.y)<0.02,"character drifts on a walkable slope");
+    else
+      Require(later.x<landed.x-0.2 && later.y<landed.y-0.2,"character remains suspended on an unwalkable slope");
+  }
+  std::cout << "PASS character airborne-slope-landing walkable-rest steep-slide\n";
+}
 void Characters() {
   PhysicsWorld world(Scene());
   auto left=world.Spawn(Person(61,-3));
@@ -424,6 +450,6 @@ void ChassisNeighboursAndRestore() {
 }
 }
 int main() {
-  try { SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); Characters(); CharacterSteps(); CharacterUnitSupport(); ChassisMotionTest(); ChassisPlacement(); ChassisSlopeAndPivot(); ChassisNeighboursAndRestore(); return 0; }
+  try { SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); CharacterSlopeLanding(); Characters(); CharacterSteps(); CharacterUnitSupport(); ChassisMotionTest(); ChassisPlacement(); ChassisSlopeAndPivot(); ChassisNeighboursAndRestore(); return 0; }
   catch (const std::exception& error) { std::cerr << "physics-owner FAIL " << error.what() << '\n'; return 1; }
 }

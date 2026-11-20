@@ -145,6 +145,21 @@ void RotatingWall() {
   }
   Require(blocked,"occupied rotating sweep was not stopped");
 }
+void AngledWall() {
+  auto definition=Scene(true);
+  auto& placement=definition->scene.placements[1];
+  const double angle=0.7853981633974483;
+  placement.transform[0][0]=placement.transform[2][2]=std::cos(angle);
+  placement.transform[0][2]=std::sin(angle); placement.transform[2][0]=-std::sin(angle);
+  placement.maximumPointSpeed=100;
+  PhysicsWorld world(definition);
+  auto request=Unit(MotionKind::Character,0); request.pose.position={3,0,0};
+  Require(world.Spawn(request).status==SpawnStatus::Created,"angled-wall empty-AABB fixture failed");
+  const auto before=world.Capture();
+  Pose target; target.rotation={0,std::sin((angle+0.1)/2),0,std::cos((angle+0.1)/2)};
+  Require(!world.MoveSurface(world.SurfaceForPlacement(1),target) && world.SamePhysicalState(before),
+      "empty space in current AABB bypasses rotating occupancy guard");
+}
 }
 int main() {
   try {
@@ -153,7 +168,7 @@ int main() {
     MovingWall(MotionKind::Rigid); MovingWall(MotionKind::Character);
     MovingWall(MotionKind::Rigid,18); MovingWall(MotionKind::Character,18);
     MovingWall(MotionKind::Rigid,100); MovingWall(MotionKind::Character,100);
-    RotatingPlatform(); RotatingWall();
+    RotatingPlatform(); RotatingWall(); AngledWall();
     std::cout << "PASS moving-surfaces carry stop push command-refusal exact-restore\n";
     return 0;
   } catch (const std::exception& error) { std::cerr << "surface FAIL " << error.what() << '\n'; return 1; }
