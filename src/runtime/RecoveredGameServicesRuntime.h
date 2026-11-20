@@ -736,7 +736,10 @@ struct SRecoveredInGameShellState {
   std::string lastError;
 };
 
-void RecoveredGameServices_UseRuntime();
+// Call before graph/session initialization. Destructive startup self-tests are
+// opt-in for disposable diagnostic processes; ordinary gameplay leaves them off.
+void RecoveredGameServices_UseRuntime(bool runStartupDiagnostics=false);
+bool RecoveredGameServices_StartupDiagnosticsEnabled();
 void RecoveredGameServices_Release();
 bool RecoveredGameServices_PlatformReady();
 bool RecoveredGameServices_SessionReady();

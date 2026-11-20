@@ -72,13 +72,18 @@ enum ERecoveredGameplayTuningIssue {
 // Vehicle/Bullet/People/Tank attribute rosters exist and before references
 // resolve or live subjects are created.
 // An active mod without that exact manifest target is a valid no-tuning case.
-bool RecoveredGameplayTuning_Apply(SimulationContext* context);
+// Lifecycle exercises are opt-in for a disposable diagnostic session; applying
+// a mod in the game validates and publishes its data without spawning probes.
+bool RecoveredGameplayTuning_Apply(SimulationContext* context,
+                                   bool runStartupDiagnostics = false);
 bool RecoveredGameplayTuning_FinalizeVehicleReferences(
-    SimulationContext* context);
+    SimulationContext* context, bool runStartupDiagnostics = false);
 bool RecoveredGameplayTuning_FinalizeTankLifecycle(
-    SimulationContext* context, double timeStamp);
+    SimulationContext* context, double timeStamp,
+    bool runStartupDiagnostics = false);
 bool RecoveredGameplayTuning_FinalizePeopleLifecycle(
-    SimulationContext* context, double timeStamp);
+    SimulationContext* context, double timeStamp,
+    bool runStartupDiagnostics = false);
 void RecoveredGameplayTuning_Release(SimulationContext* context);
 bool RecoveredGameplayTuning_IsActive();
 unsigned int RecoveredGameplayTuning_Issues();

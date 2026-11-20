@@ -141,7 +141,11 @@ enum ERecoveredArenaSeanceExtendedIssue : unsigned long long {
 };
 
 int RecoveredArenaSeance_Initialize(SimulationContext* context,
-                                    double startTime);
+                                    double startTime,
+                                    bool runStartupDiagnostics = false);
+// Destructive lifecycle/restore exercises are opt-in for disposable tests.
+bool RecoveredArenaSeance_StartupDiagnosticsEnabled();
+long RecoveredArenaSeance_BootstrapVehicleID();
 void RecoveredArenaSeance_Release();
 bool RecoveredArenaSeance_IsOpen();
 bool RecoveredArenaSeance_ScriptCompleted();

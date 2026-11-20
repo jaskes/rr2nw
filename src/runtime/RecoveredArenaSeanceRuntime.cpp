@@ -1836,6 +1836,8 @@ int InspectVehicleAttributeCapacity(const std::string& source) {
 }
 
 struct RecoveredArenaSeanceState {
+  bool startupDiagnostics;
+  long bootstrapVehicleID;
   unsigned long long issues;
   unsigned long long extendedIssues;
   bool arenaOpen;
@@ -3353,6 +3355,7 @@ bool PublishVehicle(SimulationContext* context) {
   }
 
   KR_ObjectID vehicleID = context->searchObject("Vehicle.Default");
+  g_state.bootstrapVehicleID = vehicleID.id;
   if (vehicleID.isNUL()) {
     Report(RECOVERED_ARENA_SEANCE_VEHICLE_OBJECT_MISSING,
            "script did not create Vehicle.Default");
@@ -3387,63 +3390,66 @@ bool PublishVehicle(SimulationContext* context) {
     return false;
   }
 
-  std::vector<KR_ObjectID> removed(1, vehicleID);
-  VehicleActiveWorldState_RemoveStableOwners(context, &removed);
-  if (g_vehicle != nullptr || VehicleActiveWorldState_LiveCount(context) != 0) {
-    ReportExtended(RECOVERED_ARENA_SEANCE_EXT_ACTIVE_WORLD_RESTORE_FAILURE,
-                   "Vehicle.Default owner teardown left live runtime state");
-    return false;
-  }
+  if (g_state.startupDiagnostics) {
+    std::vector<KR_ObjectID> removed(1, vehicleID);
+    VehicleActiveWorldState_RemoveStableOwners(context, &removed);
+    if (g_vehicle != nullptr || VehicleActiveWorldState_LiveCount(context) != 0) {
+      ReportExtended(RECOVERED_ARENA_SEANCE_EXT_ACTIVE_WORLD_RESTORE_FAILURE,
+                     "Vehicle.Default owner teardown left live runtime state");
+      return false;
+    }
 
-  std::vector<KR_ObjectID> staged;
-  if (!VehicleActiveWorldState_CreateStableOwners(context, vehicleState,
-                                                   &staged) ||
-      staged.size() != 1 || staged.front() == vehicleID) {
+    std::vector<KR_ObjectID> staged;
+    if (!VehicleActiveWorldState_CreateStableOwners(context, vehicleState,
+                                                     &staged) ||
+        staged.size() != 1 || staged.front() == vehicleID) {
+      VehicleActiveWorldState_RemoveStableOwners(context, &staged);
+      ReportExtended(RECOVERED_ARENA_SEANCE_EXT_ACTIVE_WORLD_RESTORE_FAILURE,
+                     "Vehicle.Default staging did not allocate a fresh owner");
+      return false;
+    }
+    const KR_ObjectID stagedID = staged.front();
     VehicleActiveWorldState_RemoveStableOwners(context, &staged);
-    ReportExtended(RECOVERED_ARENA_SEANCE_EXT_ACTIVE_WORLD_RESTORE_FAILURE,
-                   "Vehicle.Default staging did not allocate a fresh owner");
-    return false;
-  }
-  const KR_ObjectID stagedID = staged.front();
-  VehicleActiveWorldState_RemoveStableOwners(context, &staged);
-  if (g_vehicle != nullptr || VehicleActiveWorldState_LiveCount(context) != 0 ||
-      context->isExist(stagedID)) {
-    ReportExtended(RECOVERED_ARENA_SEANCE_EXT_ACTIVE_WORLD_RESTORE_FAILURE,
-                   "Vehicle.Default staged-owner rollback leaked state");
-    return false;
-  }
+    if (g_vehicle != nullptr || VehicleActiveWorldState_LiveCount(context) != 0 ||
+        context->isExist(stagedID)) {
+      ReportExtended(RECOVERED_ARENA_SEANCE_EXT_ACTIVE_WORLD_RESTORE_FAILURE,
+                     "Vehicle.Default staged-owner rollback leaked state");
+      return false;
+    }
 
-  std::vector<KR_ObjectID> restored;
-  if (!VehicleActiveWorldState_CreateStableOwners(context, vehicleState,
-                                                   &restored) ||
-      restored.size() != 1 || restored.front() == vehicleID ||
-      restored.front() == stagedID ||
-      !VehicleActiveWorldState_ApplyStableReferences(context, vehicleState) ||
-      !VehicleActiveWorldState_MatchesStable(context, vehicleState) ||
-      VehicleActiveWorldState_Fingerprint(context) != vehicleFingerprint) {
-    VehicleActiveWorldState_RemoveStableOwners(context, &restored);
-    ReportExtended(RECOVERED_ARENA_SEANCE_EXT_ACTIVE_WORLD_RESTORE_FAILURE,
-                   "Vehicle.Default did not survive fresh owner restoration");
-    return false;
-  }
+    std::vector<KR_ObjectID> restored;
+    if (!VehicleActiveWorldState_CreateStableOwners(context, vehicleState,
+                                                     &restored) ||
+        restored.size() != 1 || restored.front() == vehicleID ||
+        restored.front() == stagedID ||
+        !VehicleActiveWorldState_ApplyStableReferences(context, vehicleState) ||
+        !VehicleActiveWorldState_MatchesStable(context, vehicleState) ||
+        VehicleActiveWorldState_Fingerprint(context) != vehicleFingerprint) {
+      VehicleActiveWorldState_RemoveStableOwners(context, &restored);
+      ReportExtended(RECOVERED_ARENA_SEANCE_EXT_ACTIVE_WORLD_RESTORE_FAILURE,
+                     "Vehicle.Default did not survive fresh owner restoration");
+      return false;
+    }
 
-  vehicleID = restored.front();
-  g_vehicle = static_cast<Vehicle*>(
-      context->queryInterface(vehicleID, IVehicleIID));
-  if (g_vehicle == nullptr || g_vehicle->getObjectID() != vehicleID) {
-    VehicleActiveWorldState_RemoveStableOwners(context, &restored);
-    ReportExtended(RECOVERED_ARENA_SEANCE_EXT_ACTIVE_WORLD_RESTORE_FAILURE,
-                   "restored Vehicle.Default did not publish IVehicleIID");
-    return false;
+    vehicleID = restored.front();
+    g_vehicle = static_cast<Vehicle*>(
+        context->queryInterface(vehicleID, IVehicleIID));
+    if (g_vehicle == nullptr || g_vehicle->getObjectID() != vehicleID) {
+      VehicleActiveWorldState_RemoveStableOwners(context, &restored);
+      ReportExtended(RECOVERED_ARENA_SEANCE_EXT_ACTIVE_WORLD_RESTORE_FAILURE,
+                     "restored Vehicle.Default did not publish IVehicleIID");
+      return false;
+    }
+    g_state.vehicleActiveWorldReconstructedIDs = 1;
+    g_state.vehicleActiveWorldRollbacks = 1;
+    g_state.vehicleActiveWorldFingerprint = vehicleFingerprint;
   }
-  g_state.vehicleActiveWorldReconstructedIDs = 1;
-  g_state.vehicleActiveWorldRollbacks = 1;
-  g_state.vehicleActiveWorldFingerprint = vehicleFingerprint;
 
   const double mass = g_vehicle->VesselMass();
   const CFVector3 speedBefore = g_vehicle->Speed();
   if (!std::isfinite(mass) || mass <= 0.0 ||
-      !g_vehicle->ApplyExplosionImpulse(CFVector3(0.0, 0.0, 0.0), 5.0)) {
+      (g_state.startupDiagnostics &&
+       !g_vehicle->ApplyExplosionImpulse(CFVector3(0.0, 0.0, 0.0), 5.0))) {
     ReportExtended(
         RECOVERED_ARENA_SEANCE_EXT_EXPLOSION_IMPULSE_BINDING_FAILURE,
         "Vehicle.Default did not expose a finite positive vessel mass");
@@ -3474,6 +3480,7 @@ bool PublishVehicle(SimulationContext* context) {
 
 bool PublishBulletActiveWorld(SimulationContext* context,
                               double startTime) {
+  if (!g_state.startupDiagnostics) return true;
   const char* attribute = BulletAttributeState_FirstAttributeName(context);
   KR_ObjectID master = context == nullptr
       ? KR_ObjectID::NUL()
@@ -3520,6 +3527,7 @@ bool PublishBulletActiveWorld(SimulationContext* context,
 
 bool PublishExplosionActiveWorld(SimulationContext* context,
                                  double startTime) {
+  if (!g_state.startupDiagnostics) return true;
   const char* attribute =
       ExplosionSubjectState_SoundProbeAttributeName(context);
   ExplosionActiveWorldProbeSummary summary = {};
@@ -3568,6 +3576,7 @@ bool PublishExplosionActiveWorld(SimulationContext* context,
 
 bool PublishSparkActiveWorld(SimulationContext* context,
                              double startTime) {
+  if (!g_state.startupDiagnostics) return true;
   // The January source-only fixture has no sprite resources. Its canonical
   // empty SPK1 section is still part of the envelope, but the live phase
   // reconstruction proof can only run after Spark.Flash resolves its sprite.
@@ -3606,6 +3615,7 @@ bool PublishSparkActiveWorld(SimulationContext* context,
 
 bool PublishSmokeActiveWorld(SimulationContext* context,
                              double startTime) {
+  if (!g_state.startupDiagnostics) return true;
   // The source-only fixture deliberately has no Smoke sprite resources. Its
   // canonical empty SMK1 section is still admitted by the envelope; the live
   // two-owner blob reconstruction proof is retail-only.
@@ -3647,6 +3657,7 @@ bool PublishSmokeActiveWorld(SimulationContext* context,
 
 bool PublishCorpseActiveWorld(SimulationContext* context,
                               double startTime) {
+  if (!g_state.startupDiagnostics) return true;
   // The source-only fixture has no resolved Corpse skin graph. It still owns
   // a canonical empty COR1 section; the live parent/child proof is retail-only.
   if (!g_state.corpseRuntimeReady) return true;
@@ -3749,11 +3760,11 @@ bool PublishSparkAttributes(SimulationContext* context) {
   }
 
   SparkLifecycleProbeSummary probe = {};
-  if (!SparkSubjectState_ProbeLifecycle(
+  if (g_state.startupDiagnostics && (!SparkSubjectState_ProbeLifecycle(
           context, Session::m_moment, &probe) ||
       probe.invalidStarts != 2 || probe.queuedCreates != 1 ||
       probe.queueRollbacks != 1 || probe.phaseTransitions != 5 ||
-      probe.expirations != 1 || SparkSubjectState_LiveCount() != 0) {
+      probe.expirations != 1 || SparkSubjectState_LiveCount() != 0)) {
     SparkAttributeState_ClearVisualResources(context);
     ReportExtended(
         RECOVERED_ARENA_SEANCE_EXT_SPARK_SUBJECT_LIFECYCLE_FAILURE,
@@ -3851,7 +3862,8 @@ bool PublishTeleportRoutes(SimulationContext* context, double startTime,
     return false;
   }
   TeleportLifecycleProbeSummary probe = {};
-  if (!TeleportSubjectState_ProbeLifecycle(context, startTime, &probe)) {
+  if (g_state.startupDiagnostics &&
+      !TeleportSubjectState_ProbeLifecycle(context, startTime, &probe)) {
     ReportExtended(RECOVERED_ARENA_SEANCE_EXT_STATIC_MECHANISM_FAILURE,
                    TeleportSubjectState_LastError());
     return false;
@@ -3971,7 +3983,7 @@ bool PublishSmokeSubject(SimulationContext* context) {
            "could not create the retail Smoke subject table");
     return false;
   }
-  if (!SmokeSubjectState_ProbeLifecycle(context) ||
+  if ((g_state.startupDiagnostics && !SmokeSubjectState_ProbeLifecycle(context)) ||
       !SmokeSubjectState_SimulationSupported(
           context, "Smoke.Attr.Trace") ||
       SmokeSubjectState_LiveCount() != 0) {
@@ -4055,7 +4067,7 @@ bool PublishExplosionSmokeVisualResources(SimulationContext* context) {
     return false;
   }
   if (fingerprint == 0 ||
-      !ExplosionAttributeState_ProbeSmokeVisualAtomicity(context) ||
+      (g_state.startupDiagnostics && !ExplosionAttributeState_ProbeSmokeVisualAtomicity(context)) ||
       !ExplosionAttributeState_ResolveSmokeVisuals(context) ||
       !ExplosionAttributeState_SmokeVisualsResolved(context)) {
     ReportExtended(
@@ -4081,14 +4093,14 @@ bool PublishExplosionSmokeVisualResources(SimulationContext* context) {
   const char* probeAttribute =
       ExplosionSubjectState_SoundProbeAttributeName(context);
   ExplosionSmokeProbeSummary probe = {};
-  if (probeAttribute == nullptr ||
+  if (g_state.startupDiagnostics && (probeAttribute == nullptr ||
       !ExplosionSubjectState_ProbeSmokeLifecycle(
           context, probeAttribute, Session::m_moment, &probe) ||
       probe.startedSprites <= 0 || probe.dependencyGateSkips != 1 ||
       probe.moveSteps <= 0 || probe.expiredParents != 1 ||
       probe.rolledBackSprites != probe.startedSprites ||
       ExplosionSubjectState_LiveCount() != 0 ||
-      ExplosionSubjectState_ParticleBranchLiveCount() != 0) {
+      ExplosionSubjectState_ParticleBranchLiveCount() != 0)) {
     ReportExtended(
         RECOVERED_ARENA_SEANCE_EXT_EXPLOSION_SMOKE_LIFECYCLE_FAILURE,
         "Explosion smoke start/gate/move/expiry/rollback probe failed");
@@ -4136,8 +4148,8 @@ bool PublishDynSmokerSubject(SimulationContext* context, double startTime) {
            "could not create the retail DynSmoker subject table");
     return false;
   }
-  if (!SmokerSubjectState_ProbeDynLifecycle(
-          context, "Smoker.Attr.Corpse", startTime) ||
+  if ((g_state.startupDiagnostics && !SmokerSubjectState_ProbeDynLifecycle(
+          context, "Smoker.Attr.Corpse", startTime)) ||
       SmokerSubjectState_DynLiveCount() != 0) {
     Report(RECOVERED_ARENA_SEANCE_DYN_SMOKER_LIFECYCLE_FAILURE,
            "DynSmoker create/start/remove lifecycle probe failed");
@@ -4185,13 +4197,13 @@ bool PublishExplosionAttributes(SimulationContext* context) {
   const char* probeAttribute =
       ExplosionAttributeState_FirstAttributeName(context);
   ExplosionImpactProbeSummary probe = {};
-  if (probeAttribute == nullptr ||
+  if (g_state.startupDiagnostics && (probeAttribute == nullptr ||
       !ExplosionSubjectState_ProbeLifecycle(
           context, probeAttribute, Session::m_moment, &probe) ||
       probe.invalidStarts != 2 || probe.allocationRollbacks != 1 ||
       probe.queuedCommands != 1 || probe.queueRollbacks != 1 ||
       probe.executedCommands != 1 || probe.damageApplications != 0 ||
-      ExplosionSubjectState_LiveCount() != 0) {
+      ExplosionSubjectState_LiveCount() != 0)) {
     ReportExtended(
         RECOVERED_ARENA_SEANCE_EXT_EXPLOSION_SUBJECT_LIFECYCLE_FAILURE,
         "bounded Explosion validation/allocation/queue/execute probe failed");
@@ -4201,8 +4213,8 @@ bool PublishExplosionAttributes(SimulationContext* context) {
       ExplosionSubjectState_LightProbeAttributeName(context);
   if (!ExplosionSubjectState_LightRosterReady(context) ||
       lightProbeAttribute == nullptr ||
-      !ExplosionSubjectState_ProbeLightLifecycle(
-          context, lightProbeAttribute, Session::m_moment) ||
+      (g_state.startupDiagnostics && !ExplosionSubjectState_ProbeLightLifecycle(
+          context, lightProbeAttribute, Session::m_moment)) ||
       ExplosionSubjectState_LiveCount() != 0) {
     ReportExtended(
         RECOVERED_ARENA_SEANCE_EXT_EXPLOSION_LIGHT_LIFECYCLE_FAILURE,
@@ -4316,17 +4328,17 @@ bool PublishBulletAttributes(SimulationContext* context) {
   const char* probeAttribute =
       BulletAttributeState_FirstAttributeName(context);
   int probeMoveCount = 0;
-  if (probeAttribute == nullptr ||
+  if (g_state.startupDiagnostics && (probeAttribute == nullptr ||
       !BulletSubjectState_ProbeBallisticLifecycle(
           context, probeAttribute, Session::m_moment, &probeMoveCount) ||
-      probeMoveCount != 2 || BulletSubjectState_LiveCount() != 0) {
+      probeMoveCount != 2 || BulletSubjectState_LiveCount() != 0)) {
     ReportExtended(
         RECOVERED_ARENA_SEANCE_EXT_BULLET_SUBJECT_LIFECYCLE_FAILURE,
         "bounded Bullet start/move/ground-removal/rollback probe failed");
     return false;
   }
   BulletCollisionProbeSummary collisionSummary = {};
-  if (!BulletSubjectState_ProbeCollisionLifecycle(
+  if (g_state.startupDiagnostics && (!BulletSubjectState_ProbeCollisionLifecycle(
           context, probeAttribute, Session::m_moment,
           &collisionSummary) ||
       collisionSummary.scheduledChecks != 2 ||
@@ -4336,7 +4348,7 @@ bool PublishBulletAttributes(SimulationContext* context) {
       collisionSummary.waterlineCases != 4 ||
       (collisionSummary.sceneQueries != 0 &&
        collisionSummary.sceneQueries != 1) ||
-      BulletSubjectState_LiveCount() != 0) {
+      BulletSubjectState_LiveCount() != 0)) {
     ReportExtended(
         RECOVERED_ARENA_SEANCE_EXT_BULLET_COLLISION_LIFECYCLE_FAILURE,
         "bounded Bullet collision scheduling/query/rollback probe failed");
@@ -4414,7 +4426,8 @@ bool PublishBulletReferences(SimulationContext* context) {
   const int bulletPresentationRoster =
       BulletAttributeState_RosterSize(context);
   int bulletPresentationAdmissions = 0;
-  for (int index = 0; index < bulletPresentationRoster; ++index) {
+  for (int index = 0;
+       g_state.startupDiagnostics && index < bulletPresentationRoster; ++index) {
     const char* attributeName =
         BulletAttributeState_AttributeNameAt(context, index);
     const int usesSkin =
@@ -4436,7 +4449,8 @@ bool PublishBulletReferences(SimulationContext* context) {
     ++bulletPresentationAdmissions;
   }
   if (bulletPresentationRoster <= 0 ||
-      bulletPresentationAdmissions != bulletPresentationRoster) {
+      (g_state.startupDiagnostics &&
+       bulletPresentationAdmissions != bulletPresentationRoster)) {
     char message[192] = {};
     std::snprintf(message, sizeof(message),
                   "Bullet presentation roster admission failed (%d/%d)",
@@ -4449,26 +4463,26 @@ bool PublishBulletReferences(SimulationContext* context) {
   const char* probeAttribute =
       BulletAttributeState_FirstAttributeName(context);
   BulletEffectProbeSummary effectSummary = {};
-  if (probeAttribute == nullptr ||
+  if (g_state.startupDiagnostics && (probeAttribute == nullptr ||
       !BulletSubjectState_ProbeImpactEffectLifecycle(
           context, probeAttribute, Session::m_moment, &effectSummary) ||
       effectSummary.queuedBatches != 2 ||
       effectSummary.queuedChildren != 3 ||
       effectSummary.splashFirstCases != 1 ||
       effectSummary.rolledBackChildren != 3 ||
-      ExplosionSubjectState_LiveCount() != 0) {
+      ExplosionSubjectState_LiveCount() != 0)) {
     ReportExtended(
         RECOVERED_ARENA_SEANCE_EXT_BULLET_EFFECT_TRANSACTION_FAILURE,
         "Bullet splash/impact allocation, ordering, or rollback probe failed");
     return false;
   }
   BulletGroundSparkProbeSummary sparkSummary = {};
-  if (!BulletSubjectState_ProbeGroundSparkLifecycle(
+  if (g_state.startupDiagnostics && (!BulletSubjectState_ProbeGroundSparkLifecycle(
           context, probeAttribute, Session::m_moment, &sparkSummary) ||
       sparkSummary.queuedSparks != 1 ||
       sparkSummary.rolledBackSparks != 1 ||
       BulletSubjectState_LiveCount() != 0 ||
-      SparkSubjectState_LiveCount() != 0) {
+      SparkSubjectState_LiveCount() != 0)) {
     ReportExtended(
         RECOVERED_ARENA_SEANCE_EXT_BULLET_GROUND_SPARK_FAILURE,
         "Bullet ground removal did not queue/rollback one self-owned Spark");
@@ -4477,7 +4491,7 @@ bool PublishBulletReferences(SimulationContext* context) {
   const char* barrelSmokeAttribute =
       BulletAttributeState_FirstBarrelSmokeAttributeName(context);
   BulletBarrelSmokeProbeSummary barrelSmokeSummary = {};
-  if (barrelSmokeAttribute == nullptr ||
+  if (g_state.startupDiagnostics && (barrelSmokeAttribute == nullptr ||
       !BulletSubjectState_ProbeBarrelSmokeLifecycle(
           context, barrelSmokeAttribute, Session::m_moment,
           &barrelSmokeSummary) ||
@@ -4486,7 +4500,7 @@ bool PublishBulletReferences(SimulationContext* context) {
       barrelSmokeSummary.attributeGateSkips != 1 ||
       barrelSmokeSummary.rolledBackSmokes != 1 ||
       BulletSubjectState_LiveCount() != 0 ||
-      SmokeSubjectState_LiveCount() != 0) {
+      SmokeSubjectState_LiveCount() != 0)) {
     ReportExtended(
         RECOVERED_ARENA_SEANCE_EXT_BULLET_BARREL_SMOKE_FAILURE,
         "Bullet barrel Smoke threshold/gates/rollback probe failed");
@@ -4522,7 +4536,7 @@ bool PublishVehicleReferences(SimulationContext* context) {
                    "VehicleAttr dependencies are not ready for resolution");
     return false;
   }
-  if (!VehicleAttributeState_ProbeReferenceAtomicity(context) ||
+  if ((g_state.startupDiagnostics && !VehicleAttributeState_ProbeReferenceAtomicity(context)) ||
       !VehicleAttributeState_ResolveReferences(context) ||
       !VehicleAttributeState_ReferencesResolved(context)) {
     char message[256] = {};
@@ -4534,7 +4548,8 @@ bool PublishVehicleReferences(SimulationContext* context) {
                    message);
     return false;
   }
-  if (!RecoveredGameplayTuning_FinalizeVehicleReferences(context)) {
+  if (!RecoveredGameplayTuning_FinalizeVehicleReferences(
+          context, g_state.startupDiagnostics)) {
     ReportExtended(
         RECOVERED_ARENA_SEANCE_EXT_GAMEPLAY_TUNING_FAILURE,
         RecoveredGameplayTuning_LastError());
@@ -4580,11 +4595,11 @@ bool PublishTaxiSubject(SimulationContext* context, double startTime,
   }
 
   STaxiSubjectLifecycleProbeSummary probe = {};
-  if (!TaxiSubjectState_ProbeLifecycle(
+  if (g_state.startupDiagnostics && (!TaxiSubjectState_ProbeLifecycle(
           context, startTime < 0.1 ? 0.1 : startTime, &probe) ||
       TaxiSubjectState_LiveCount() != count ||
       TaxiSubjectState_SoundCount() != sounds ||
-      TaxiSubjectState_Fingerprint(context) != fingerprint) {
+      TaxiSubjectState_Fingerprint(context) != fingerprint)) {
     char message[256] = {};
     std::snprintf(message, sizeof(message),
                   "Taxi create/render/sound rollback probe failed "
@@ -4695,8 +4710,8 @@ bool PublishSoundObject(SimulationContext* context, double startTime) {
            "could not create the device-free retail SoundObj table");
     return false;
   }
-  if (!SoundObjectState_ProbeLifecycle(
-          context, "wav.Explosion", startTime) ||
+  if ((g_state.startupDiagnostics && !SoundObjectState_ProbeLifecycle(
+          context, "wav.Explosion", startTime)) ||
       SoundObjectState_LiveCount() != 0) {
     Report(RECOVERED_ARENA_SEANCE_SOUND_OBJECT_LIFECYCLE_FAILURE,
            "SoundObj WAV/move/start/end/reuse lifecycle probe failed");
@@ -4868,7 +4883,7 @@ bool PublishSkinAnimations(SimulationContext* context, double startTime) {
   const unsigned long long stateFingerprint =
       SkinResourceState_AnimationFingerprint(context);
   SSkinAnimationPoseProbeSummary poseProbe = {};
-  if (animatedModels > 0 &&
+  if (g_state.startupDiagnostics && animatedModels > 0 &&
       (!SkinResourceState_ProbeAnimationPoses(context, startTime, &poseProbe) ||
        poseProbe.animatedModels != animatedModels ||
        poseProbe.temporalModels <= 0 ||
@@ -4922,41 +4937,36 @@ bool PublishStaticMechanisms(double startTime) {
   SRecoveredStaticMechanismSummary summary = {};
   if (!RecoveredStaticMechanism_Initialize(
           ZAV_Scene(), RecoveredLevelRuntime_Directory(), startTime,
-          &summary)) {
+          &summary, g_state.startupDiagnostics)) {
     ReportExtended(
         RECOVERED_ARENA_SEANCE_EXT_STATIC_MECHANISM_FAILURE,
         RecoveredStaticMechanism_LastError());
     return false;
   }
-  if (!summary.initialized || summary.bindingCount < 0 ||
-      summary.waterwheelBindings < 0 || summary.flagBindings < 0 ||
-      summary.rotatingBindings < 0 || summary.doorBindings < 0 ||
-      summary.pol16Bindings < 0 ||
-      summary.changedBindings < 0 || summary.sampledPoses < 0 ||
-      summary.restoredModifiers < 0 ||
-      (summary.levelOne &&
-       (!summary.targetLevel || summary.levelFive ||
-        summary.bindingCount != 97 || summary.waterwheelBindings != 0 ||
-        summary.flagBindings != 3 || summary.rotatingBindings != 27 ||
-        summary.doorBindings != 17 || summary.pol16Bindings != 50 ||
-        summary.changedBindings != summary.bindingCount ||
-        summary.sampledPoses != summary.bindingCount * 5 ||
-        summary.restoredModifiers != 209 || summary.fingerprint == 0)) ||
-      (summary.levelFive &&
-       (!summary.targetLevel || summary.levelOne ||
-        summary.bindingCount != 13 || summary.waterwheelBindings != 11 ||
-        summary.flagBindings != 2 || summary.rotatingBindings != 0 ||
-        summary.doorBindings != 0 || summary.pol16Bindings != 0 ||
-        summary.changedBindings != summary.bindingCount ||
-        summary.sampledPoses != summary.bindingCount * 5 ||
-        summary.restoredModifiers != 84 || summary.fingerprint == 0)) ||
-      (!summary.targetLevel &&
-       (summary.levelOne || summary.levelFive || summary.bindingCount != 0 ||
-        summary.waterwheelBindings != 0 || summary.flagBindings != 0 ||
-        summary.rotatingBindings != 0 || summary.doorBindings != 0 ||
-        summary.pol16Bindings != 0 || summary.changedBindings != 0 ||
-        summary.sampledPoses != 0 || summary.restoredModifiers != 0 ||
-        summary.fingerprint != 0))) {
+  const bool bindingsReady = summary.levelOne
+      ? summary.targetLevel && !summary.levelFive &&
+            summary.bindingCount == 97 && summary.waterwheelBindings == 0 &&
+            summary.flagBindings == 3 && summary.rotatingBindings == 27 &&
+            summary.doorBindings == 17 && summary.pol16Bindings == 50
+      : summary.levelFive
+          ? summary.targetLevel && summary.bindingCount == 13 &&
+                summary.waterwheelBindings == 11 && summary.flagBindings == 2 &&
+                summary.rotatingBindings == 0 && summary.doorBindings == 0 &&
+                summary.pol16Bindings == 0
+          : !summary.targetLevel && summary.bindingCount == 0 &&
+                summary.waterwheelBindings == 0 && summary.flagBindings == 0 &&
+                summary.rotatingBindings == 0 && summary.doorBindings == 0 &&
+                summary.pol16Bindings == 0;
+  const bool sampled = g_state.startupDiagnostics && summary.targetLevel;
+  const bool diagnosticsReady = summary.diagnosticsRan == sampled &&
+      (sampled
+          ? summary.changedBindings == summary.bindingCount &&
+                summary.sampledPoses == summary.bindingCount * 5 &&
+                summary.restoredModifiers == (summary.levelOne ? 209 : 84) &&
+                summary.fingerprint != 0
+          : summary.changedBindings == 0 && summary.sampledPoses == 0 &&
+                summary.restoredModifiers == 0 && summary.fingerprint == 0);
+  if (!summary.initialized || !bindingsReady || !diagnosticsReady) {
     RecoveredStaticMechanism_Release();
     ReportExtended(
         RECOVERED_ARENA_SEANCE_EXT_STATIC_MECHANISM_FAILURE,
@@ -5101,7 +5111,7 @@ bool PublishDependentAttributeReferences(SimulationContext* context) {
       return false;
     }
   } else {
-    if (!ExplosionAttributeState_ProbePieceReferenceAtomicity(context) ||
+    if ((g_state.startupDiagnostics && !ExplosionAttributeState_ProbePieceReferenceAtomicity(context)) ||
         !ExplosionAttributeState_ResolvePieceReferences(context) ||
         !ExplosionAttributeState_PieceReferencesResolved(context)) {
       ReportExtended(
@@ -5126,7 +5136,7 @@ bool PublishDependentAttributeReferences(SimulationContext* context) {
     const char* pieceProbeAttribute =
         ExplosionSubjectState_PieceProbeAttributeName(context);
     ExplosionPieceProbeSummary pieceProbe = {};
-    if (pieceProbeAttribute == nullptr ||
+    if (g_state.startupDiagnostics && (pieceProbeAttribute == nullptr ||
         !ExplosionSubjectState_ProbePieceLifecycle(
             context, pieceProbeAttribute, Session::m_moment, &pieceProbe) ||
         pieceProbe.startedPieces <= 0 ||
@@ -5134,7 +5144,7 @@ bool PublishDependentAttributeReferences(SimulationContext* context) {
         pieceProbe.moveSteps <= 0 || pieceProbe.expiredParents != 1 ||
         pieceProbe.rolledBackPieces != pieceProbe.startedPieces ||
         ExplosionSubjectState_LiveCount() != 0 ||
-        ExplosionSubjectState_ParticleBranchLiveCount() != 0) {
+        ExplosionSubjectState_ParticleBranchLiveCount() != 0)) {
       char message[256] = {};
       std::snprintf(
           message, sizeof(message),
@@ -5159,7 +5169,7 @@ bool PublishDependentAttributeReferences(SimulationContext* context) {
     g_state.explosionPieceReady = true;
   }
 
-  if (!ExplosionAttributeState_ProbeParticleVisualAtomicity(context) ||
+  if ((g_state.startupDiagnostics && !ExplosionAttributeState_ProbeParticleVisualAtomicity(context)) ||
       !ExplosionAttributeState_ResolveParticleVisuals(context) ||
       !ExplosionAttributeState_ParticleVisualsResolved(context)) {
     ReportExtended(
@@ -5177,7 +5187,7 @@ bool PublishDependentAttributeReferences(SimulationContext* context) {
     return false;
   }
 
-  if (!ExplosionAttributeState_ProbeSoundReferenceAtomicity(context) ||
+  if ((g_state.startupDiagnostics && !ExplosionAttributeState_ProbeSoundReferenceAtomicity(context)) ||
       !ExplosionAttributeState_ResolveSoundReferences(context) ||
       !ExplosionAttributeState_SoundReferencesResolved(context)) {
     ReportExtended(
@@ -5203,7 +5213,7 @@ bool PublishDependentAttributeReferences(SimulationContext* context) {
   const char* soundProbeAttribute =
       ExplosionSubjectState_SoundProbeAttributeName(context);
   ExplosionParticleProbeSummary particleProbe = {};
-  if (soundProbeAttribute == nullptr ||
+  if (g_state.startupDiagnostics && (soundProbeAttribute == nullptr ||
       !ExplosionSubjectState_ProbeParticleLifecycle(
           context, soundProbeAttribute, Session::m_moment,
           &particleProbe) ||
@@ -5216,7 +5226,7 @@ bool PublishDependentAttributeReferences(SimulationContext* context) {
       particleProbe.rolledBackBranches !=
           particleProbe.startedBranches ||
       ExplosionSubjectState_LiveCount() != 0 ||
-      ExplosionSubjectState_ParticleBranchLiveCount() != 0) {
+      ExplosionSubjectState_ParticleBranchLiveCount() != 0)) {
     ReportExtended(
         RECOVERED_ARENA_SEANCE_EXT_EXPLOSION_PARTICLE_LIFECYCLE_FAILURE,
         "Explosion simple/snake/ray start/gate/move/expiry/rollback probe "
@@ -5240,14 +5250,14 @@ bool PublishDependentAttributeReferences(SimulationContext* context) {
   g_state.explosionParticlesReady = true;
 
   ExplosionSoundProbeSummary soundProbe = {};
-  if (soundProbeAttribute == nullptr ||
+  if (g_state.startupDiagnostics && (soundProbeAttribute == nullptr ||
       !ExplosionSubjectState_ProbeSoundLifecycle(
           context, soundProbeAttribute, Session::m_moment, &soundProbe) ||
       soundProbe.startedSounds != 1 ||
       soundProbe.dependencyGateSkips != 1 ||
       soundProbe.rolledBackSounds != 1 ||
       ExplosionSubjectState_LiveCount() != 0 ||
-      SoundObjectState_LiveCount() != 0) {
+      SoundObjectState_LiveCount() != 0)) {
     ReportExtended(
         RECOVERED_ARENA_SEANCE_EXT_EXPLOSION_SOUND_LIFECYCLE_FAILURE,
         "Explosion one-shot start/dependency-gate/parent rollback probe "
@@ -5269,7 +5279,7 @@ bool PublishDependentAttributeReferences(SimulationContext* context) {
       return false;
     }
   } else {
-    if (!ExplosionAttributeState_ProbeTraceReferenceAtomicity(context) ||
+    if ((g_state.startupDiagnostics && !ExplosionAttributeState_ProbeTraceReferenceAtomicity(context)) ||
         !ExplosionAttributeState_ResolveTraceReferences(context) ||
         !ExplosionAttributeState_TraceReferencesResolved(context)) {
       ReportExtended(
@@ -5295,7 +5305,7 @@ bool PublishDependentAttributeReferences(SimulationContext* context) {
     const char* traceProbeAttribute =
         ExplosionSubjectState_TraceProbeAttributeName(context);
     ExplosionTraceProbeSummary traceProbe = {};
-    if (traceProbeAttribute == nullptr ||
+    if (g_state.startupDiagnostics && (traceProbeAttribute == nullptr ||
         !ExplosionSubjectState_ProbeTraceLifecycle(
             context, traceProbeAttribute, Session::m_moment, &traceProbe) ||
         traceProbe.startedPieces <= 0 ||
@@ -5306,7 +5316,7 @@ bool PublishDependentAttributeReferences(SimulationContext* context) {
         ExplosionSubjectState_LiveCount() != 0 ||
         ExplosionSubjectState_ParticleBranchLiveCount() != 0 ||
         ExplosionSubjectState_TracedParentCount() != 0 ||
-        SmokeSubjectState_LiveCount() != 0) {
+        SmokeSubjectState_LiveCount() != 0)) {
       char message[320] = {};
       std::snprintf(
           message, sizeof(message),
@@ -5432,15 +5442,15 @@ bool PublishFarterSubject(SimulationContext* context, double startTime) {
   // empty-table coverage only; injecting it into a nearly full capacity-25
   // retail table is neither necessary nor representative.
   if ((rosterSize > 0 && script.objectCount == 0 &&
-       !FarterSubjectState_ProbeLifecycle(
-           context, "Farter.Attr.Factory", startTime)) ||
+       (g_state.startupDiagnostics && !FarterSubjectState_ProbeLifecycle(
+           context, "Farter.Attr.Factory", startTime))) ||
       FarterSubjectState_LiveCount() != script.objectCount ||
       SoundObjectState_LiveCount() != script.objectCount) {
     Report(RECOVERED_ARENA_SEANCE_FARTER_SUBJECT_FAILURE,
            "Farter START/audible/SoundObj lifecycle probe failed");
     return false;
   }
-  if (script.objectCount > 0) {
+  if (g_state.startupDiagnostics && script.objectCount > 0) {
     if (!g_state.soundDistanceReady ||
         !FarterSubjectState_ProbeAudibleFrames(
             context, g_state.soundDistance,
@@ -5592,14 +5602,16 @@ bool PublishCommander(SimulationContext* context,
   const int hostileLinks = CommanderState_HostileLinkCount(context);
   const unsigned long long fingerprint =
       CommanderState_Fingerprint(context);
+  const bool roundTrip = !g_state.startupDiagnostics ||
+      CommanderState_StableRoundTrip(context);
   if (count != script.count || hostileLinks != script.hostilePairs * 2 ||
-      fingerprint == 0 || !CommanderState_StableRoundTrip(context)) {
+      fingerprint == 0 || !roundTrip) {
     char message[256] = {};
     std::snprintf(message, sizeof(message),
                   "Commander cap/count/hostile/fingerprint/roundtrip="
                   "%d/%d/%d/%llu/%d expected=%d/%d/%d",
                   script.capacity, count, hostileLinks, fingerprint,
-                  CommanderState_StableRoundTrip(context) ? 1 : 0,
+                  g_state.startupDiagnostics ? (roundTrip ? 1 : 0) : -1,
                   script.capacity, script.count, script.hostilePairs * 2);
     ReportExtended(
         RECOVERED_ARENA_SEANCE_EXT_COMMANDER_SOURCE_OR_ROSTER_INVALID,
@@ -5685,7 +5697,7 @@ bool PublishTankLifecycle(SimulationContext* context, double startTime) {
       audioBefore == nullptr ? 0u : audioBefore->emitterMoveUpdates;
   const unsigned int stopsBefore =
       audioBefore == nullptr ? 0u : audioBefore->stops;
-  if (g_state.tankAttributeCount > 0) {
+  if (g_state.startupDiagnostics && g_state.tankAttributeCount > 0) {
     if (!TankSubjectState_ProbeLifecycle(context, startTime, &probe)) {
       char message[256] = {};
       std::snprintf(
@@ -5703,12 +5715,13 @@ bool PublishTankLifecycle(SimulationContext* context, double startTime) {
                      message);
       return false;
     }
-  } else {
+  } else if (g_state.startupDiagnostics) {
     // Retail Level.06 creates an empty TankAttr owner; Level.07 omits the
     // entire Tank/Cannon layer. Both are exact not-applicable outcomes.
     probe.rollbacks = 1;
   }
-  if (!RecoveredGameplayTuning_FinalizeTankLifecycle(context, startTime)) {
+  if (!RecoveredGameplayTuning_FinalizeTankLifecycle(
+          context, startTime, g_state.startupDiagnostics)) {
     ReportExtended(RECOVERED_ARENA_SEANCE_EXT_GAMEPLAY_TUNING_FAILURE,
                    RecoveredGameplayTuning_LastError());
     return false;
@@ -5906,6 +5919,7 @@ bool ValidateAER00TankOwnership(SimulationContext* context,
 
 bool PublishMissionTankLifecycle(SimulationContext* context,
                                  double startTime) {
+  if (!g_state.startupDiagnostics) return true;
   if (!g_state.commanderReady || !g_state.tankCannonSubjectTablesReady) {
     ReportExtended(
         RECOVERED_ARENA_SEANCE_EXT_MISSION_TANK_LIFECYCLE_FAILURE,
@@ -6174,6 +6188,7 @@ bool PublishPeopleReferences(SimulationContext* context, double startTime) {
 bool ProbePeopleActiveWorldPersistence(
     SimulationContext* context, int expectedCount, int expectedSounds,
     unsigned long long expectedSubjectFingerprint) {
+  if (!g_state.startupDiagnostics) return true;
   std::vector<unsigned char> bytes;
   const int baselineSounds = SoundObjectState_LiveCount();
   if (context == nullptr || expectedCount < 0 || expectedSounds < 0 ||
@@ -6316,7 +6331,7 @@ bool PublishPeopleSubject(SimulationContext* context, double startTime,
     return false;
   }
 
-  if (script.subjectCount > 0) {
+  if (g_state.startupDiagnostics && script.subjectCount > 0) {
     SPeopleLifecycleProbeSummary probe = {};
     if (!PeopleSubjectState_ProbeLifecycle(context, startTime, &probe)) {
       char message[256] = {};
@@ -6409,13 +6424,13 @@ bool PublishPeopleSubject(SimulationContext* context, double startTime,
                    message);
     return false;
   }
-  if (!RecoveredGameplayTuning_FinalizePeopleLifecycle(context, startTime)) {
+  if (!RecoveredGameplayTuning_FinalizePeopleLifecycle(
+          context, startTime, g_state.startupDiagnostics)) {
     ReportExtended(RECOVERED_ARENA_SEANCE_EXT_GAMEPLAY_TUNING_FAILURE,
                    RecoveredGameplayTuning_LastError());
     return false;
   }
-  // Startup probes intentionally mutate temporary People.  Live telemetry
-  // begins only after every proof and rollback has completed.
+  // Live telemetry starts after optional diagnostics and real publication.
   PeopleSubjectState_ResetLiveCombatTelemetry();
   g_state.peopleSubjectFingerprint = fingerprint;
   g_state.peopleSubjectReady = true;
@@ -6425,9 +6440,11 @@ bool PublishPeopleSubject(SimulationContext* context, double startTime,
 }  // namespace
 
 int RecoveredArenaSeance_Initialize(SimulationContext* context,
-                                    double startTime) {
+                                    double startTime,
+                                    bool runStartupDiagnostics) {
   RecoveredArenaSeance_Release();
   g_state = {};
+  g_state.startupDiagnostics = runStartupDiagnostics;
 
   if (context == nullptr) {
     Report(RECOVERED_ARENA_SEANCE_INVALID_CONTEXT,
@@ -6605,7 +6622,7 @@ int RecoveredArenaSeance_Initialize(SimulationContext* context,
       RecoveredArenaSeance_Release();
       return FALSE;
     }
-    if (!RecoveredGameplayTuning_Apply(context)) {
+    if (!RecoveredGameplayTuning_Apply(context, g_state.startupDiagnostics)) {
       ReportExtended(
           RECOVERED_ARENA_SEANCE_EXT_GAMEPLAY_TUNING_FAILURE,
           RecoveredGameplayTuning_LastError());
@@ -6767,10 +6784,8 @@ int RecoveredArenaSeance_Initialize(SimulationContext* context,
       RecoveredArenaSeance_Release();
       return FALSE;
     }
-    // All recovered lifecycle admission probes deliberately own a pristine
-    // transient graph. Public events enter only after those probes complete;
-    // Apply still performs canonical EVT1 capture, while product save/load
-    // exercises the full transactional replacement path.
+    // Optional destructive diagnostics finish before public script events
+    // enter the live graph. Apply performs canonical EVT1 capture in both modes.
     if (!RecoveredScriptEvents_Apply(context, startTime)) {
       ReportExtended(
           RECOVERED_ARENA_SEANCE_EXT_SCRIPT_EVENT_FAILURE,
@@ -6791,6 +6806,14 @@ int RecoveredArenaSeance_Initialize(SimulationContext* context,
   }
 
   return TRUE;
+}
+
+bool RecoveredArenaSeance_StartupDiagnosticsEnabled() {
+  return g_state.startupDiagnostics;
+}
+
+long RecoveredArenaSeance_BootstrapVehicleID() {
+  return g_state.bootstrapVehicleID;
 }
 
 void RecoveredArenaSeance_Release() {
@@ -7214,6 +7237,8 @@ void RecoveredArenaSeance_Release() {
   g_state.vehicleEngineSoundReady = false;
   g_state.previousVehicleEngineEnabled = 0;
   g_state.previousVehicleEngineIntensity = 0.0;
+  g_state.startupDiagnostics = false;
+  g_state.bootstrapVehicleID = 0;
 }
 
 bool RecoveredArenaSeance_IsOpen() { return g_state.arenaOpen; }

@@ -535,7 +535,6 @@ bool BindNamedReferences(CViewScene& scene, const char* name,
       return false;
     }
     binding->baselineFingerprint = PoseFingerprint(*binding);
-    g_summary.restoredModifiers += binding->modifierCount;
     if (kind == MECHANISM_WTR_B05 || kind == MECHANISM_WTR_F04)
       ++g_summary.waterwheelBindings;
     else if (kind == MECHANISM_FLG_CIV || kind == MECHANISM_FLG_VILL ||
@@ -611,6 +610,9 @@ bool Probe(double startTime) {
                        static_cast<int>(g_bindings.size()))
     return Fail("static mechanism live-pose or rollback proof failed");
   g_summary.fingerprint = fingerprint;
+  for (const auto& binding : g_bindings)
+    g_summary.restoredModifiers += binding->modifierCount;
+  g_summary.diagnosticsRan = true;
   return fingerprint != 0;
 }
 
@@ -618,7 +620,8 @@ bool Probe(double startTime) {
 
 bool RecoveredStaticMechanism_Initialize(
     CViewScene* scene, const char* levelDirectory, double startTime,
-    SRecoveredStaticMechanismSummary* summary) {
+    SRecoveredStaticMechanismSummary* summary,
+    bool runStartupDiagnostics) {
   RecoveredStaticMechanism_Release();
   g_lastError.clear();
   if (summary == nullptr) return Fail("mechanism summary is unavailable");
@@ -670,7 +673,7 @@ bool RecoveredStaticMechanism_Initialize(
     return false;
   }
   AttachAll();
-  if (!Probe(startTime)) {
+  if (runStartupDiagnostics && !Probe(startTime)) {
     if (g_lastError.empty()) g_lastError = "bounded mechanism proof failed";
     const std::string error = g_lastError;
     RecoveredStaticMechanism_Release();

@@ -5673,7 +5673,7 @@ int main(int argc, char** argv) {
     return Fail("observer axis overlap/release contract failed");
   }
 
-  RecoveredGameServices_UseRuntime();
+  RecoveredGameServices_UseRuntime(true); // Disposable diagnostic process.
   const double initialSoundDistance = snd_distMax;
   const double initialSoundDistanceSquared = snd_distMax2;
   const int initialVehicleEngineEnabled = snd_engine;

@@ -18,6 +18,7 @@
 #include <mutex>
 #include <new>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -1092,6 +1093,7 @@ bool g_sessionAttached = false;
 bool g_loopReady = false;
 bool g_hardwareReady = false;
 bool g_windowQuitRequested = false;
+bool g_runStartupDiagnostics = false;
 bool g_vehicleMovementReady = false;
 bool g_vehicleDeathCameraReady = false;
 bool g_taxiVehicleTransitionReady = false;
@@ -5164,6 +5166,39 @@ void InitializePlatform() {
   Report(RECOVERED_GAME_SERVICES_COM_FAILURE);
 }
 
+bool RunVehicleStartupDiagnostics(SimulationContext* context,
+                                 KR_ObjectID vehicle,
+                                 const CFVector3& position,double startTime) {
+  if (!VehicleRuntimeState_ProbeMovement(context,vehicle,position,startTime,
+                                        &g_vehicleMovementProbe) ||
+      !VehicleRuntimeState_IsClean(context)) {
+    Report(RECOVERED_GAME_SERVICES_VEHICLE_MOVEMENT_FAILURE);
+    return false;
+  }
+  g_vehicleMovementReady=true;
+  if (!VehicleRuntimeState_ProbeDeathCamera(context,vehicle,position,startTime,
+                                           &g_vehicleDeathCameraProbe) ||
+      !VehicleRuntimeState_IsClean(context)) {
+    Report(RECOVERED_GAME_SERVICES_VEHICLE_DEATH_CAMERA_FAILURE);
+    return false;
+  }
+  g_vehicleDeathCameraReady=true;
+  if (!VehicleControlReplayProbe_Run(context,vehicle,position,startTime,
+                                     ContinuationContentFingerprint(),
+                                     &g_vehicleControlReplayProbe)) {
+    Report(RECOVERED_GAME_SERVICES_VEHICLE_CONTROL_REPLAY_FAILURE);
+    return false;
+  }
+  g_vehicleControlReplayReady=true;
+  if (!TaxiSubjectState_ProbeVehicleTransition(context,vehicle,startTime,
+                                              &g_taxiVehicleTransitionProbe)) {
+    Report(RECOVERED_GAME_SERVICES_TAXI_VEHICLE_TRANSITION_FAILURE);
+    return false;
+  }
+  g_taxiVehicleTransitionReady=true;
+  return true;
+}
+
 void InitializeSession() {
   if (g_sessionReady) return;
   if (!g_platformReady) {
@@ -5322,7 +5357,8 @@ void InitializeSession() {
     g_sessionAttached = true;
     SUA_BindSession(&g_super.m_session);
     if (!RecoveredArenaSeance_Initialize(g_super.m_context,
-                                         Session::m_moment)) {
+                                         Session::m_moment,
+                                         g_runStartupDiagnostics)) {
       EndBoundedSession();
       Report(RECOVERED_GAME_SERVICES_SEANCE_FAILURE);
       return;
@@ -5339,44 +5375,17 @@ void InitializeSession() {
         !VehicleRuntimeState_IsKnownRetailIdentity(
             g_super.m_context, vehicle) ||
         !VehicleRuntimeState_Inspect(
-            g_super.m_context, vehicle, &vehicleState) ||
-        !VehicleRuntimeState_ProbeMovement(
-            g_super.m_context, vehicle, observerPosition,
-            vehicleStartTime, &g_vehicleMovementProbe) ||
-        !VehicleRuntimeState_IsClean(g_super.m_context)) {
+            g_super.m_context, vehicle, &vehicleState)) {
       EndBoundedSession();
       Report(RECOVERED_GAME_SERVICES_VEHICLE_MOVEMENT_FAILURE);
       return;
     }
     g_vehicleVesselKind = vehicleState.vesselKind;
-    g_vehicleMovementReady = true;
-    if (!VehicleRuntimeState_ProbeDeathCamera(
-            g_super.m_context, vehicle, observerPosition,
-            vehicleStartTime, &g_vehicleDeathCameraProbe) ||
-        !VehicleRuntimeState_IsClean(g_super.m_context)) {
+    if (g_runStartupDiagnostics && !RunVehicleStartupDiagnostics(
+            g_super.m_context,vehicle,observerPosition,vehicleStartTime)) {
       EndBoundedSession();
-      Report(RECOVERED_GAME_SERVICES_VEHICLE_DEATH_CAMERA_FAILURE);
       return;
     }
-    g_vehicleDeathCameraReady = true;
-    const bool replayProbeReady = VehicleControlReplayProbe_Run(
-            g_super.m_context, vehicle, observerPosition,
-            vehicleStartTime, ContinuationContentFingerprint(),
-            &g_vehicleControlReplayProbe);
-    if (!replayProbeReady) {
-      EndBoundedSession();
-      Report(RECOVERED_GAME_SERVICES_VEHICLE_CONTROL_REPLAY_FAILURE);
-      return;
-    }
-    g_vehicleControlReplayReady = true;
-    if (!TaxiSubjectState_ProbeVehicleTransition(
-            g_super.m_context, vehicle, vehicleStartTime,
-            &g_taxiVehicleTransitionProbe)) {
-      EndBoundedSession();
-      Report(RECOVERED_GAME_SERVICES_TAXI_VEHICLE_TRANSITION_FAILURE);
-      return;
-    }
-    g_taxiVehicleTransitionReady = true;
     if (!BeginVehicleControl(g_super.m_context, vehicle,
                              observerPosition)) {
       EndBoundedSession();
@@ -5608,7 +5617,10 @@ bool RecoveredObserverAxes_IsNeutral(
          axes.vertical == 0.0 && axes.turn == 0.0 && axes.look == 0.0;
 }
 
-void RecoveredGameServices_UseRuntime() {
+void RecoveredGameServices_UseRuntime(bool runStartupDiagnostics) {
+  if (g_platformReady || g_sessionReady)
+    throw std::logic_error("startup diagnostics must be configured before initialization");
+  g_runStartupDiagnostics=runStartupDiagnostics;
   SGameEntryRuntimeHooks hooks = GameEntry_RecoveredRuntimeHooks();
   hooks.initLevel = InitializeComposedLevel;
   hooks.deinitLevel = ReleaseComposedLevel;
@@ -5618,6 +5630,10 @@ void RecoveredGameServices_UseRuntime() {
   hooks.drawDebugMap = DrawDebugMap;
   hooks.levelEvent = ReceiveLevelEvent;
   GameEntry_ConfigureRuntime(hooks);
+}
+
+bool RecoveredGameServices_StartupDiagnosticsEnabled() {
+  return g_runStartupDiagnostics;
 }
 
 void RecoveredGameServices_Release() {
@@ -8927,7 +8943,7 @@ bool RecoveredGameServices_IsReady() {
          RecoveredGameServices_TaxiAttributesReady() &&
          RecoveredGameServices_TaxiReferencesReady() &&
          RecoveredGameServices_TaxiSubjectReady() &&
-         RecoveredGameServices_TaxiVehicleTransitionReady() &&
+         (!g_runStartupDiagnostics || RecoveredGameServices_TaxiVehicleTransitionReady()) &&
          RecoveredGameServices_BulletAttributesReady() &&
          RecoveredGameServices_BulletReferencesReady() &&
          RecoveredGameServices_BulletSubjectRegistrationReady() &&
@@ -8963,8 +8979,8 @@ bool RecoveredGameServices_IsReady() {
          RecoveredGameServices_TankReferencesReady() &&
          RecoveredGameServices_TankCannonSubjectTablesReady() &&
          RecoveredGameServices_VehicleReady() &&
-         RecoveredGameServices_VehicleMovementReady() &&
-         RecoveredGameServices_VehicleControlReplayReady() &&
+         (!g_runStartupDiagnostics || (RecoveredGameServices_VehicleMovementReady() &&
+                                      RecoveredGameServices_VehicleControlReplayReady())) &&
          (RecoveredGameServices_VehicleControlReady() ||
           RecoveredGameServices_VehicleFallbackActive()) &&
          RecoveredGameLevel_IsReady() && Frame_RuntimeReady(false);

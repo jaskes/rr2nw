@@ -2734,7 +2734,8 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
     return kRuntimeNotReady;
   }
 
-  RecoveredGameServices_UseRuntime();
+  RecoveredGameServices_UseRuntime(options.runtimeSmoke);
+  log.Line(std::string("startup_diagnostics=") + (options.runtimeSmoke ? "1" : "0"));
   const bool graphInitialized = ZAV_InitGraph(instance) != FALSE;
   log.Line(std::string("graph_initialized=") +
            (graphInitialized ? "1" : "0"));
@@ -4261,7 +4262,8 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
     log.Line(std::string("audio_interactive_device_boundary=") + boundary);
     log.Line("audio_interactive_device_enable=" +
              std::to_string(audioDeviceReady ? 1 : 0));
-    log.Line("audio_startup_probe_output=deferred-device-closed");
+    log.Line(options.runtimeSmoke ? "audio_startup_probe_output=deferred-device-closed" :
+                                   "audio_startup_probe_output=not-run");
     if (!audioDeviceReady && activatedAudio != nullptr &&
         activatedAudio->lastError[0] != 0)
       log.Line(std::string("audio_interactive_device_error=") +
@@ -4276,7 +4278,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                        ? ELevelBriefingPolicy::ValidateOnly
                        : ELevelBriefingPolicy::Suppress)
                 : ELevelBriefingPolicy::Present;
-  // Startup-only reconstruction probes ran with the device closed.  A real
+  // Any explicitly enabled startup probes use a closed device. A real
   // synchronous intro, however, must own physical output before its first
   // authored Sound action; otherwise the stream is deferred and starts only
   // after control has already returned to the Level.

@@ -4,6 +4,7 @@ class CViewScene;
 
 struct SRecoveredStaticMechanismSummary {
   bool initialized;
+  bool diagnosticsRan;
   bool targetLevel;
   bool levelOne;
   bool levelFive;
@@ -21,7 +22,8 @@ struct SRecoveredStaticMechanismSummary {
 
 bool RecoveredStaticMechanism_Initialize(
     CViewScene* scene, const char* levelDirectory, double startTime,
-    SRecoveredStaticMechanismSummary* summary);
+    SRecoveredStaticMechanismSummary* summary,
+    bool runStartupDiagnostics = false);
 void RecoveredStaticMechanism_Release();
 const SRecoveredStaticMechanismSummary* RecoveredStaticMechanism_State();
 const char* RecoveredStaticMechanism_LastError();

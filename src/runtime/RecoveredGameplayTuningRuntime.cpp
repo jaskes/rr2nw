@@ -917,7 +917,8 @@ void CaptureObservations(SimulationContext* context) {
 
 }  // namespace
 
-bool RecoveredGameplayTuning_Apply(SimulationContext* context) {
+bool RecoveredGameplayTuning_Apply(SimulationContext* context,
+                                   bool runStartupDiagnostics) {
   RecoveredGameplayTuning_Release(context);
   if (context == nullptr) {
     Fail(RECOVERED_GAMEPLAY_TUNING_TRANSACTION_FAILURE,
@@ -1128,19 +1129,21 @@ bool RecoveredGameplayTuning_Apply(SimulationContext* context) {
 
     unsigned int ballisticProofs = 0;
     unsigned int ballisticMoves = 0;
-    for (const ProjectilePatch& patch : document.projectiles) {
-      int moveCount = 0;
-      if (!BulletSubjectState_ProbeBallisticLifecycle(
-              context, patch.id.c_str(), Session::m_moment, &moveCount) ||
-          moveCount != 2 || BulletSubjectState_LiveCount() != 0) {
-        Fail(RECOVERED_GAMEPLAY_TUNING_TRANSACTION_FAILURE,
-             "tuned projectile failed real ballistic lifecycle: " +
-                 patch.id);
-        RestoreTransaction(context);
-        return false;
+    if (runStartupDiagnostics) {
+      for (const ProjectilePatch& patch : document.projectiles) {
+        int moveCount = 0;
+        if (!BulletSubjectState_ProbeBallisticLifecycle(
+                context, patch.id.c_str(), Session::m_moment, &moveCount) ||
+            moveCount != 2 || BulletSubjectState_LiveCount() != 0) {
+          Fail(RECOVERED_GAMEPLAY_TUNING_TRANSACTION_FAILURE,
+               "tuned projectile failed real ballistic lifecycle: " +
+                   patch.id);
+          RestoreTransaction(context);
+          return false;
+        }
+        ++ballisticProofs;
+        ballisticMoves += static_cast<unsigned int>(moveCount);
       }
-      ++ballisticProofs;
-      ballisticMoves += static_cast<unsigned int>(moveCount);
     }
 
     const std::uint64_t vehicleFingerprint =
@@ -1193,7 +1196,7 @@ bool RecoveredGameplayTuning_Apply(SimulationContext* context) {
 }
 
 bool RecoveredGameplayTuning_FinalizeVehicleReferences(
-    SimulationContext* context) {
+    SimulationContext* context, bool runStartupDiagnostics) {
   if (!g_active) return true;
   if (context == nullptr || context != g_context) {
     Fail(RECOVERED_GAMEPLAY_TUNING_TRANSACTION_FAILURE,
@@ -1244,7 +1247,8 @@ bool RecoveredGameplayTuning_FinalizeVehicleReferences(
 
   unsigned int ballisticProofs = 0;
   unsigned int ballisticMoves = 0;
-  for (std::size_t index = 0; index < lifecycleTargetCount; ++index) {
+  for (std::size_t index = 0;
+       runStartupDiagnostics && index < lifecycleTargetCount; ++index) {
     AttributeBullet* target = lifecycleTargets[index];
     const char* name = context->searchObject(target->getObjectID());
     int moveCount = 0;
@@ -1277,7 +1281,8 @@ bool RecoveredGameplayTuning_FinalizeVehicleReferences(
 }
 
 bool RecoveredGameplayTuning_FinalizeTankLifecycle(
-    SimulationContext* context, double timeStamp) {
+    SimulationContext* context, double timeStamp,
+    bool runStartupDiagnostics) {
   if (!g_active) return true;
   if (context == nullptr || context != g_context) {
     Fail(RECOVERED_GAMEPLAY_TUNING_TRANSACTION_FAILURE,
@@ -1301,7 +1306,8 @@ bool RecoveredGameplayTuning_FinalizeTankLifecycle(
   unsigned int massProofs = 0;
   unsigned int referenceProofs = 0;
   unsigned int projectileStarts = 0;
-  for (std::size_t index = 0; index < g_tankRollback.size(); ++index) {
+  for (std::size_t index = 0;
+       runStartupDiagnostics && index < g_tankRollback.size(); ++index) {
     const STankGameplayTuningState& state = g_tankRollback[index];
     const bool requireMass = index < g_tankMassProofs.size() &&
         g_tankMassProofs[index];
@@ -1344,7 +1350,8 @@ bool RecoveredGameplayTuning_FinalizeTankLifecycle(
 }
 
 bool RecoveredGameplayTuning_FinalizePeopleLifecycle(
-    SimulationContext* context, double timeStamp) {
+    SimulationContext* context, double timeStamp,
+    bool runStartupDiagnostics) {
   if (!g_active) return true;
   if (context == nullptr || context != g_context) {
     Fail(RECOVERED_GAMEPLAY_TUNING_TRANSACTION_FAILURE,
@@ -1367,7 +1374,8 @@ bool RecoveredGameplayTuning_FinalizePeopleLifecycle(
   unsigned int proofs = 0;
   unsigned int referenceProofs = 0;
   unsigned int projectileStarts = 0;
-  for (std::size_t index = 0; index < g_peopleRollback.size(); ++index) {
+  for (std::size_t index = 0;
+       runStartupDiagnostics && index < g_peopleRollback.size(); ++index) {
     const SPeopleGameplayTuningState& state = g_peopleRollback[index];
     const char* expectedProjectile =
         index < g_peopleExpectedProjectiles.size() &&

@@ -176,13 +176,28 @@ CTest прошли (`build-surface-*.log`, `ctest-surface-*.log`).
 
 ## Обнаруженные ограничения старого запуска
 
-`RecoveredGameServicesRuntime::InitializeSession` безусловно вызывает
-`TaxiSubjectState_ProbeVehicleTransition`; probe удаляет настоящее Taxi и
-восстанавливает payload в новом объекте `Taxi.VehicleTransition.Rollback`.
-Это видно в live-каталоге. Совпадение payload fingerprint не означает сохранение
-сценарного имени/ID. В P4 проверки такого рода нужно отделить от обычного запуска;
-эта проблема пока не исправлена. Live-каталог отражает текущий runtime с его
-проверками, а не заведомо чистую реконструкцию retail-сценария.
+Выявлено, что `InitializeSession` безусловно запускал destructive probes:
+`TaxiSubjectState_ProbeVehicleTransition` удалял настоящее Taxi и создавал
+`Taxi.VehicleTransition.Rollback`; Arena также пересоздавала Vehicle.Default,
+проверяла damage/death/save/restore и проигрывала будущие animation poses.
+Совпадение payload fingerprint не сохраняло сценарное имя/ID.
+
+Обычный запуск теперь отключает эти упражнения. Реальные bootstrap, привязка
+анимаций и read-only проверки ресурсов/ссылок сохранены. Diagnostics включаются
+явно только в disposable smoke executables и CLI `--runtime-smoke`; обычная
+игра и live-каталог их не выполняют. Пропущенные probe counters не выдаются за
+успешные проверки, а общая готовность игры не зависит от destructive self-tests.
+Настройку нельзя включить уже после инициализации платформы/сессии.
+
+`rr2nw_startup_admission` прошёл все девять настоящих Levels: исходный ID
+Vehicle.Default сохранён, замены Taxi нет, diagnostic counters не выполнялись,
+переход в loop сохраняет roster/time, затем проходят 40 обычных fixed frames.
+Начальные количества юнитов: 193/209/209/177/139/103/74/92/2 для
+03N/02D/02N/05D/04D/01D/06N/01N/07N. Arena smoke дополнен двумя обычными
+циклами с проверкой исходного ID/имени и чистого teardown; диагностические
+циклы smoke сохранены. Логи: `startup-Level.*.log`, `ctest-startup-fixture.log`.
+Это исправление старого запуска и техническое доказательство; новые движение
+и навигация ещё не заменили игровой runtime, видимая кампания не принята.
 
 Локальные доказательства: `build/physics-admission/retail-inventory.json`,
 `backend-debug.log`, `backend-release.log`, `backend-relwithdebinfo.log`, `scene-Level.*.log`, `live-Level.*.log`,

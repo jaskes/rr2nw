@@ -23,8 +23,9 @@ python tools/physics/inventory_retail.py --retail-root 'E:\Games\The Next Worlds
 
 Repeat both retail tools for the nine directories listed in the installation's
 `game.cfg [Levels]`. They allocate software render buffers but do not open a game
-window. The live catalog runs the **existing** startup, including its diagnostic
-probes; it is not a certificate of an unmodified retail population. Attributes
+window. The live catalog runs the **existing** startup with destructive startup
+diagnostics disabled. Its separate animation analysis happens afterwards in the
+disposable process; it does not certify the maximum campaign population. Attributes
 are effective values from the engine's reflection; model bounds are the current
 LOD 0 pose. `uncreated=1` means that a script object is not an active physical unit.
 `vessel-profile` rows include initialized defaults from the real legacy reader,
@@ -96,3 +97,18 @@ occupied-rotation refusal. These are rigid surfaces, not legacy vertex morphs.
 compares the same mixed 209/418 population before and after adding a synthetic
 moving surface above the map with a 20 m/s bound. This measures the cost of
 contact prediction; it does not certify the campaign's animated machinery.
+
+## Ordinary startup without destructive self-tests
+
+`rr2nw_startup_admission.exe "E:\Games\The Next Worlds\Level.03N"` runs the
+production initialization path, verifies the original bootstrap Vehicle ID,
+absence of the Taxi probe replacement, unexecuted diagnostic counters, unchanged
+roster/time across begin-loop, and 40 real fixed frames. Repeat on all nine Levels.
+Retail data are read-only and required separately; this is not an unconditional
+CTest fixture or a visible gameplay test.
+
+`RecoveredGameServices_UseRuntime()` defaults to production. Explicit `true`
+enables destructive startup probes in disposable smoke executables; the game CLI
+does this only with `--runtime-smoke`. Changing this mode after platform/session
+initialization is rejected. Resource/reference validation and actual animation
+binding remain active in production; only synthetic exercises are skipped.

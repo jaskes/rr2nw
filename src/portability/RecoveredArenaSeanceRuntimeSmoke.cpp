@@ -853,7 +853,8 @@ bool RunCycle(bool expectVisualResources) {
   const int previousVehicleEngineEnabled = snd_engine;
   const double previousVehicleEngineIntensity = snd_engineIntensity;
   SimulationContext context(64, 128);
-  if (!RecoveredArenaSeance_Initialize(&context, Session::m_moment) ||
+  if (!RecoveredArenaSeance_Initialize(&context, Session::m_moment, true) ||
+      !RecoveredArenaSeance_StartupDiagnosticsEnabled() ||
       !RecoveredArenaSeance_IsOpen() ||
       !RecoveredArenaSeance_ScriptCompleted() ||
       !RecoveredArenaSeance_BirdAttributesReady() ||
@@ -1589,6 +1590,76 @@ bool RunCycle(bool expectVisualResources) {
          snd_engineIntensity == previousVehicleEngineIntensity;
 }
 
+// Exercise the default production API in the same fixture after diagnostic
+// runs. In particular, Vehicle.Default must keep the owner created by bootstrap
+// rather than a replacement with a generated stable-restore name or ID.
+bool RunProductionCycle() {
+  const double previousSoundDistance = snd_distMax;
+  const double previousSoundDistanceSquared = snd_distMax2;
+  const int previousVehicleEngineEnabled = snd_engine;
+  const double previousVehicleEngineIntensity = snd_engineIntensity;
+  SimulationContext context(64, 128);
+  const bool initialized =
+      RecoveredArenaSeance_Initialize(&context, Session::m_moment) != FALSE;
+  KR_ObjectID originalVehicle = context.searchObject("Vehicle.Default");
+  const char* vehicleName = context.searchObject(originalVehicle);
+  bool preserved = true;
+  const auto check = [&preserved](bool condition, const char* name) {
+    if (!condition) {
+      std::fprintf(stderr, "production startup check failed: %s\n", name);
+      preserved = false;
+    }
+  };
+  check(initialized, RecoveredArenaSeance_LastError());
+  check(!RecoveredArenaSeance_StartupDiagnosticsEnabled(), "diagnostics disabled");
+  check(RecoveredArenaSeance_IsOpen(), "arena open");
+  check(RecoveredArenaSeance_ScriptCompleted(), "script completed");
+  check(RecoveredArenaSeance_VehicleReady(), "vehicle ready");
+  check(RecoveredArenaSeance_VehicleReferencesReady(), "vehicle references ready");
+  check(RecoveredArenaSeance_ExplosionImpulseReady(), "impulse binding ready");
+  check(!originalVehicle.isNUL() && vehicleName != nullptr &&
+        std::strcmp(vehicleName, "Vehicle.Default") == 0,
+        "authored Vehicle.Default name retained");
+  check(RecoveredArenaSeance_BootstrapVehicleID() == originalVehicle.id &&
+        g_vehicle != nullptr && g_vehicle->getObjectID() == originalVehicle,
+        "original vehicle owner retained");
+  check(RecoveredArenaSeance_VehicleActiveWorldReconstructedIDs() == 0, "no vehicle owner reconstruction");
+  check(RecoveredArenaSeance_VehicleActiveWorldRollbacks() == 0, "no vehicle owner rollback");
+  check(RecoveredArenaSeance_BulletSubjectProbeMoveCount() == 0, "no ballistic probe");
+  check(RecoveredArenaSeance_BulletCollisionExecutedChecks() == 0, "no bullet collision probe");
+  check(RecoveredArenaSeance_ExplosionProbeExecutedCommands() == 0, "no explosion command probe");
+  check(RecoveredArenaSeance_ExplosionProbeDamageApplications() == 0, "no explosion damage probe");
+  check(RecoveredArenaSeance_PeopleProbeScheduledMoves() == 0, "no People movement probe");
+  check(RecoveredArenaSeance_PeopleProbeRollbacks() == 0, "no People lifecycle rollback");
+  check(RecoveredArenaSeance_TankProbeScheduledMoves() == 0, "no Tank movement probe");
+  check(RecoveredArenaSeance_TankProbeRollbacks() == 0, "no Tank lifecycle rollback");
+  check(RecoveredArenaSeance_StaticMechanismPoseSampleCount() == 0, "no static mechanism sampling");
+  check(RecoveredArenaSeance_SkinAnimationPoseSampleCount() == 0, "no skin pose sampling");
+  // This fixture deliberately omits Spark visual assets. Its public counters
+  // use -1 for an unavailable frontier, including in diagnostic mode.
+  check(!RecoveredArenaSeance_SparkVisualResourcesReady(), "Spark visuals deferred");
+  check(RecoveredArenaSeance_SparkProbeQueuedCreates() == -1,
+        "Spark probe unavailable without visuals");
+  check(!RecoveredArenaSeance_BulletActiveWorldReady(), "BulletActiveWorldReady not claimed");
+  check(!RecoveredArenaSeance_ExplosionActiveWorldReady(), "ExplosionActiveWorldReady not claimed");
+  check(!RecoveredArenaSeance_SparkActiveWorldReady(), "SparkActiveWorldReady not claimed");
+  check(!RecoveredArenaSeance_SmokeActiveWorldReady(), "SmokeActiveWorldReady not claimed");
+  check(!RecoveredArenaSeance_CorpseActiveWorldReady(), "CorpseActiveWorldReady not claimed");
+  check(!RecoveredArenaSeance_MissionTankLifecycleReady(), "MissionTankLifecycleReady not claimed");
+  check(!RecoveredArenaSeance_ActiveWorldPersistenceReady(), "ActiveWorldPersistenceReady not claimed");
+  RecoveredArenaSeance_Release();
+  check(IsReleased(context), "released arena state");
+  check(!RecoveredArenaSeance_StartupDiagnosticsEnabled(), "released diagnostic mode");
+  check(RecoveredArenaSeance_BootstrapVehicleID() == 0, "released vehicle identity");
+  check(snd_distMax == previousSoundDistance &&
+        snd_distMax2 == previousSoundDistanceSquared,
+        "sound distance restored");
+  check(snd_engine == previousVehicleEngineEnabled &&
+        snd_engineIntensity == previousVehicleEngineIntensity,
+        "vehicle engine sound restored");
+  return preserved;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1600,7 +1671,7 @@ int main(int argc, char** argv) {
   if (!ValidateWavPayloadCompatibility()) {
     return Fail("January/May WAV event payload compatibility failed");
   }
-  if (RecoveredArenaSeance_Initialize(nullptr, 0.0) != FALSE ||
+  if (RecoveredArenaSeance_Initialize(nullptr, 0.0, true) != FALSE ||
       RecoveredArenaSeance_Issues() !=
           RECOVERED_ARENA_SEANCE_INVALID_CONTEXT ||
       RecoveredArenaSeance_ExtendedIssues() != 0 ||
@@ -1781,7 +1852,7 @@ int main(int argc, char** argv) {
   Session::m_moment = 0.0;
   SimulationContext missingWavSourceContext(64, 128);
   const bool missingWavSourceRejected =
-      RecoveredArenaSeance_Initialize(&missingWavSourceContext, 0.0) ==
+      RecoveredArenaSeance_Initialize(&missingWavSourceContext, 0.0, true) ==
           FALSE &&
       (RecoveredArenaSeance_Issues() &
        RECOVERED_ARENA_SEANCE_WAV_SOURCE_UNAVAILABLE) != 0 &&
@@ -1805,7 +1876,7 @@ int main(int argc, char** argv) {
 
   SimulationContext missingSetTankContext(64, 128);
   const bool missingSetTankRejected =
-      RecoveredArenaSeance_Initialize(&missingSetTankContext, 0.0) == FALSE &&
+      RecoveredArenaSeance_Initialize(&missingSetTankContext, 0.0, true) == FALSE &&
       (RecoveredArenaSeance_ExtendedIssues() &
        RECOVERED_ARENA_SEANCE_EXT_TANK_CANNON_SOURCE_UNAVAILABLE) != 0 &&
       RecoveredArenaSeance_Issues() == 0 && IsReleased(missingSetTankContext);
@@ -1816,7 +1887,7 @@ int main(int argc, char** argv) {
 
   SimulationContext missingVehicleContext(64, 128);
   const bool missingVehicleRejected =
-      RecoveredArenaSeance_Initialize(&missingVehicleContext, 0.0) == FALSE &&
+      RecoveredArenaSeance_Initialize(&missingVehicleContext, 0.0, true) == FALSE &&
       (RecoveredArenaSeance_ExtendedIssues() &
        RECOVERED_ARENA_SEANCE_EXT_VEHICLE_ATTRIBUTE_SOURCE_UNAVAILABLE) != 0 &&
       RecoveredArenaSeance_Issues() == 0 && IsReleased(missingVehicleContext);
@@ -1827,7 +1898,7 @@ int main(int argc, char** argv) {
 
   SimulationContext missingSourceContext(64, 128);
   const bool missingSourceRejected =
-      RecoveredArenaSeance_Initialize(&missingSourceContext, 0.0) == FALSE &&
+      RecoveredArenaSeance_Initialize(&missingSourceContext, 0.0, true) == FALSE &&
       (RecoveredArenaSeance_Issues() &
        RECOVERED_ARENA_SEANCE_SMOKE_ATTRIBUTE_SOURCE_UNAVAILABLE) != 0 &&
       IsReleased(missingSourceContext);
@@ -1838,7 +1909,7 @@ int main(int argc, char** argv) {
 
   SimulationContext missingExplosionRootContext(64, 128);
   const bool missingExplosionRootRejected =
-      RecoveredArenaSeance_Initialize(&missingExplosionRootContext, 0.0) ==
+      RecoveredArenaSeance_Initialize(&missingExplosionRootContext, 0.0, true) ==
           FALSE &&
       (RecoveredArenaSeance_Issues() &
        RECOVERED_ARENA_SEANCE_EXPLOSION_ATTRIBUTE_SOURCE_UNAVAILABLE) != 0 &&
@@ -1850,7 +1921,7 @@ int main(int argc, char** argv) {
 
   SimulationContext missingExplosionLocalContext(64, 128);
   const bool missingExplosionLocalRejected =
-      RecoveredArenaSeance_Initialize(&missingExplosionLocalContext, 0.0) ==
+      RecoveredArenaSeance_Initialize(&missingExplosionLocalContext, 0.0, true) ==
           FALSE &&
       (RecoveredArenaSeance_Issues() &
        RECOVERED_ARENA_SEANCE_EXPLOSION_ATTRIBUTE_SOURCE_UNAVAILABLE) != 0 &&
@@ -1862,7 +1933,7 @@ int main(int argc, char** argv) {
 
   SimulationContext missingTaxiContext(64, 128);
   const bool missingTaxiRejected =
-      RecoveredArenaSeance_Initialize(&missingTaxiContext, 0.0) == FALSE &&
+      RecoveredArenaSeance_Initialize(&missingTaxiContext, 0.0, true) == FALSE &&
       (RecoveredArenaSeance_ExtendedIssues() &
        RECOVERED_ARENA_SEANCE_EXT_TAXI_ATTRIBUTE_SOURCE_UNAVAILABLE) != 0 &&
       RecoveredArenaSeance_Issues() == 0 && IsReleased(missingTaxiContext);
@@ -1873,7 +1944,7 @@ int main(int argc, char** argv) {
 
   SimulationContext missingFarterRootContext(64, 128);
   const bool missingFarterRootRejected =
-      RecoveredArenaSeance_Initialize(&missingFarterRootContext, 0.0) ==
+      RecoveredArenaSeance_Initialize(&missingFarterRootContext, 0.0, true) ==
           FALSE &&
       (RecoveredArenaSeance_Issues() &
        RECOVERED_ARENA_SEANCE_FARTER_ATTRIBUTE_SOURCE_UNAVAILABLE) != 0 &&
@@ -1885,7 +1956,7 @@ int main(int argc, char** argv) {
 
   SimulationContext missingFarterLocalContext(64, 128);
   const bool missingFarterLocalRejected =
-      RecoveredArenaSeance_Initialize(&missingFarterLocalContext, 0.0) ==
+      RecoveredArenaSeance_Initialize(&missingFarterLocalContext, 0.0, true) ==
           FALSE &&
       (RecoveredArenaSeance_Issues() &
        RECOVERED_ARENA_SEANCE_FARTER_ATTRIBUTE_SOURCE_UNAVAILABLE) != 0 &&
@@ -1897,7 +1968,7 @@ int main(int argc, char** argv) {
 
   SimulationContext missingLampContext(64, 128);
   const bool missingLampRejected =
-      RecoveredArenaSeance_Initialize(&missingLampContext, 0.0) == FALSE &&
+      RecoveredArenaSeance_Initialize(&missingLampContext, 0.0, true) == FALSE &&
       (RecoveredArenaSeance_Issues() &
        RECOVERED_ARENA_SEANCE_LAMP_ATTRIBUTE_SOURCE_UNAVAILABLE) != 0 &&
       IsReleased(missingLampContext);
@@ -1908,7 +1979,7 @@ int main(int argc, char** argv) {
 
   SimulationContext missingCorpseContext(64, 128);
   const bool missingCorpseRejected =
-      RecoveredArenaSeance_Initialize(&missingCorpseContext, 0.0) == FALSE &&
+      RecoveredArenaSeance_Initialize(&missingCorpseContext, 0.0, true) == FALSE &&
       (RecoveredArenaSeance_Issues() &
        RECOVERED_ARENA_SEANCE_CORPSE_ATTRIBUTE_SOURCE_UNAVAILABLE) != 0 &&
       IsReleased(missingCorpseContext);
@@ -1919,7 +1990,7 @@ int main(int argc, char** argv) {
 
   SimulationContext missingBulletRootContext(64, 128);
   const bool missingBulletRootRejected =
-      RecoveredArenaSeance_Initialize(&missingBulletRootContext, 0.0) ==
+      RecoveredArenaSeance_Initialize(&missingBulletRootContext, 0.0, true) ==
           FALSE &&
       (RecoveredArenaSeance_ExtendedIssues() &
        RECOVERED_ARENA_SEANCE_EXT_BULLET_ATTRIBUTE_SOURCE_UNAVAILABLE) != 0 &&
@@ -1932,7 +2003,7 @@ int main(int argc, char** argv) {
 
   SimulationContext missingBulletLocalContext(64, 128);
   const bool missingBulletLocalRejected =
-      RecoveredArenaSeance_Initialize(&missingBulletLocalContext, 0.0) ==
+      RecoveredArenaSeance_Initialize(&missingBulletLocalContext, 0.0, true) ==
           FALSE &&
       (RecoveredArenaSeance_ExtendedIssues() &
        RECOVERED_ARENA_SEANCE_EXT_BULLET_ATTRIBUTE_SOURCE_UNAVAILABLE) != 0 &&
@@ -1945,7 +2016,7 @@ int main(int argc, char** argv) {
 
   SimulationContext missingSkinCatalogContext(64, 128);
   const bool missingSkinCatalogRejected =
-      RecoveredArenaSeance_Initialize(&missingSkinCatalogContext, 0.0) ==
+      RecoveredArenaSeance_Initialize(&missingSkinCatalogContext, 0.0, true) ==
           FALSE &&
       (RecoveredArenaSeance_Issues() &
        RECOVERED_ARENA_SEANCE_SKIN_CATALOG_INVALID) != 0 &&
@@ -1956,7 +2027,7 @@ int main(int argc, char** argv) {
   }
   SimulationContext invalidSkinCatalogContext(64, 128);
   const bool invalidSkinCatalogRejected =
-      RecoveredArenaSeance_Initialize(&invalidSkinCatalogContext, 0.0) ==
+      RecoveredArenaSeance_Initialize(&invalidSkinCatalogContext, 0.0, true) ==
           FALSE &&
       (RecoveredArenaSeance_Issues() &
        RECOVERED_ARENA_SEANCE_SKIN_RESOURCE_ROSTER_INVALID) != 0 &&
@@ -1968,7 +2039,7 @@ int main(int argc, char** argv) {
 
   SimulationContext missingFarterSubjectContext(64, 128);
   const bool missingFarterSubjectRejected =
-      RecoveredArenaSeance_Initialize(&missingFarterSubjectContext, 0.0) ==
+      RecoveredArenaSeance_Initialize(&missingFarterSubjectContext, 0.0, true) ==
           FALSE &&
       (RecoveredArenaSeance_Issues() &
        RECOVERED_ARENA_SEANCE_FARTER_SUBJECT_FAILURE) != 0 &&
@@ -1992,7 +2063,7 @@ int main(int argc, char** argv) {
   const double preInvalidFarterDistanceSquared = snd_distMax2;
   SimulationContext invalidFarterSubjectContext(64, 128);
   const bool invalidFarterSubjectRejected =
-      RecoveredArenaSeance_Initialize(&invalidFarterSubjectContext, 0.0) ==
+      RecoveredArenaSeance_Initialize(&invalidFarterSubjectContext, 0.0, true) ==
           FALSE &&
       (RecoveredArenaSeance_Issues() &
        RECOVERED_ARENA_SEANCE_FARTER_SUBJECT_FAILURE) != 0 &&
@@ -2025,7 +2096,7 @@ int main(int argc, char** argv) {
   }
   SimulationContext invalidBulletRosterContext(64, 128);
   const bool invalidBulletRosterRejected =
-      RecoveredArenaSeance_Initialize(&invalidBulletRosterContext, 0.0) ==
+      RecoveredArenaSeance_Initialize(&invalidBulletRosterContext, 0.0, true) ==
           FALSE &&
       (RecoveredArenaSeance_ExtendedIssues() &
        RECOVERED_ARENA_SEANCE_EXT_BULLET_ATTRIBUTE_ROSTER_INVALID) != 0 &&
@@ -2046,7 +2117,7 @@ int main(int argc, char** argv) {
   }
   SimulationContext tablelessBulletContext(64, 128);
   const bool tablelessBulletRejected =
-      RecoveredArenaSeance_Initialize(&tablelessBulletContext, 0.0) == FALSE &&
+      RecoveredArenaSeance_Initialize(&tablelessBulletContext, 0.0, true) == FALSE &&
       (RecoveredArenaSeance_ExtendedIssues() &
        RECOVERED_ARENA_SEANCE_EXT_BULLET_ATTRIBUTE_TABLE_MISSING) != 0 &&
       RecoveredArenaSeance_Issues() == 0 &&
@@ -2070,7 +2141,7 @@ int main(int argc, char** argv) {
   }
   SimulationContext invalidExplosionRosterContext(64, 128);
   const bool invalidExplosionRosterRejected =
-      RecoveredArenaSeance_Initialize(&invalidExplosionRosterContext, 0.0) ==
+      RecoveredArenaSeance_Initialize(&invalidExplosionRosterContext, 0.0, true) ==
           FALSE &&
       (RecoveredArenaSeance_Issues() &
        RECOVERED_ARENA_SEANCE_EXPLOSION_ATTRIBUTE_ROSTER_INVALID) != 0 &&
@@ -2098,7 +2169,7 @@ int main(int argc, char** argv) {
   }
   SimulationContext invalidTaxiRosterContext(64, 128);
   const bool invalidTaxiRosterRejected =
-      RecoveredArenaSeance_Initialize(&invalidTaxiRosterContext, 0.0) ==
+      RecoveredArenaSeance_Initialize(&invalidTaxiRosterContext, 0.0, true) ==
           FALSE &&
       (RecoveredArenaSeance_ExtendedIssues() &
        RECOVERED_ARENA_SEANCE_EXT_TAXI_ATTRIBUTE_ROSTER_INVALID) != 0 &&
@@ -2119,7 +2190,7 @@ int main(int argc, char** argv) {
   }
   SimulationContext tablelessTaxiContext(64, 128);
   const bool tablelessTaxiRejected =
-      RecoveredArenaSeance_Initialize(&tablelessTaxiContext, 0.0) == FALSE &&
+      RecoveredArenaSeance_Initialize(&tablelessTaxiContext, 0.0, true) == FALSE &&
       (RecoveredArenaSeance_ExtendedIssues() &
        RECOVERED_ARENA_SEANCE_EXT_TAXI_ATTRIBUTE_TABLE_MISSING) != 0 &&
       RecoveredArenaSeance_Issues() == 0 && IsReleased(tablelessTaxiContext);
@@ -2147,7 +2218,7 @@ int main(int argc, char** argv) {
   }
   SimulationContext invalidVehicleRosterContext(64, 128);
   const bool invalidVehicleRosterRejected =
-      RecoveredArenaSeance_Initialize(&invalidVehicleRosterContext, 0.0) ==
+      RecoveredArenaSeance_Initialize(&invalidVehicleRosterContext, 0.0, true) ==
           FALSE &&
       (RecoveredArenaSeance_ExtendedIssues() &
        RECOVERED_ARENA_SEANCE_EXT_VEHICLE_ATTRIBUTE_ROSTER_INVALID) != 0 &&
@@ -2171,7 +2242,7 @@ int main(int argc, char** argv) {
   }
   SimulationContext tablelessVehicleContext(64, 128);
   const bool tablelessVehicleRejected =
-      RecoveredArenaSeance_Initialize(&tablelessVehicleContext, 0.0) == FALSE &&
+      RecoveredArenaSeance_Initialize(&tablelessVehicleContext, 0.0, true) == FALSE &&
       (RecoveredArenaSeance_ExtendedIssues() &
        RECOVERED_ARENA_SEANCE_EXT_VEHICLE_ATTRIBUTE_TABLE_MISSING) != 0 &&
       RecoveredArenaSeance_Issues() == 0 &&
@@ -2200,7 +2271,7 @@ int main(int argc, char** argv) {
   }
   SimulationContext invalidLampRosterContext(64, 128);
   const bool invalidLampRosterRejected =
-      RecoveredArenaSeance_Initialize(&invalidLampRosterContext, 0.0) ==
+      RecoveredArenaSeance_Initialize(&invalidLampRosterContext, 0.0, true) ==
           FALSE &&
       (RecoveredArenaSeance_Issues() &
        RECOVERED_ARENA_SEANCE_LAMP_ATTRIBUTE_ROSTER_INVALID) != 0 &&
@@ -2230,7 +2301,7 @@ int main(int argc, char** argv) {
   }
   SimulationContext invalidSmokerRosterContext(64, 128);
   const bool invalidSmokerRosterRejected =
-      RecoveredArenaSeance_Initialize(&invalidSmokerRosterContext, 0.0) ==
+      RecoveredArenaSeance_Initialize(&invalidSmokerRosterContext, 0.0, true) ==
           FALSE &&
       (RecoveredArenaSeance_Issues() &
        RECOVERED_ARENA_SEANCE_SMOKER_ATTRIBUTE_ROSTER_INVALID) != 0 &&
@@ -2258,7 +2329,7 @@ int main(int argc, char** argv) {
   }
   SimulationContext invalidWavRosterContext(64, 128);
   const bool invalidWavRosterRejected =
-      RecoveredArenaSeance_Initialize(&invalidWavRosterContext, 0.0) ==
+      RecoveredArenaSeance_Initialize(&invalidWavRosterContext, 0.0, true) ==
           FALSE &&
       (RecoveredArenaSeance_Issues() &
        RECOVERED_ARENA_SEANCE_WAV_ROSTER_INVALID) != 0 &&
@@ -2275,7 +2346,7 @@ int main(int argc, char** argv) {
   }
   SimulationContext partialSmokeVisualContext(64, 128);
   const bool partialSmokeVisualRejected =
-      RecoveredArenaSeance_Initialize(&partialSmokeVisualContext, 0.0) ==
+      RecoveredArenaSeance_Initialize(&partialSmokeVisualContext, 0.0, true) ==
           FALSE &&
       (RecoveredArenaSeance_Issues() &
        RECOVERED_ARENA_SEANCE_SMOKE_VISUAL_RESOURCE_INVALID) != 0 &&
@@ -2288,7 +2359,7 @@ int main(int argc, char** argv) {
   }
   SimulationContext invalidSmokeVisualContext(64, 128);
   const bool invalidSmokeVisualRejected =
-      RecoveredArenaSeance_Initialize(&invalidSmokeVisualContext, 0.0) ==
+      RecoveredArenaSeance_Initialize(&invalidSmokeVisualContext, 0.0, true) ==
           FALSE &&
       (RecoveredArenaSeance_Issues() &
        RECOVERED_ARENA_SEANCE_SMOKE_VISUAL_RESOURCE_INVALID) != 0 &&
@@ -2306,7 +2377,7 @@ int main(int argc, char** argv) {
   _pGRLoadTextureToDB = nullptr;
   SimulationContext failedSmokeVisualLoadContext(64, 128);
   const bool failedSmokeVisualLoadRejected =
-      RecoveredArenaSeance_Initialize(&failedSmokeVisualLoadContext, 0.0) ==
+      RecoveredArenaSeance_Initialize(&failedSmokeVisualLoadContext, 0.0, true) ==
           FALSE &&
       (RecoveredArenaSeance_Issues() &
        RECOVERED_ARENA_SEANCE_SMOKE_VISUAL_RESOURCE_LOAD_FAILURE) != 0 &&
@@ -2314,6 +2385,8 @@ int main(int argc, char** argv) {
   _pGRLoadTextureToDB = previousTextureLoader;
   const bool firstCycle = RunCycle(true);
   const bool secondCycle = firstCycle && RunCycle(true);
+  const bool productionCycle = RunProductionCycle();
+  const bool repeatedProductionCycle = productionCycle && RunProductionCycle();
   _dL.currDevice = previousDevice;
   const bool restored =
       SetCurrentDirectoryA(originalDirectory.c_str()) != FALSE;
@@ -2432,9 +2505,12 @@ int main(int argc, char** argv) {
   }
   if (!firstCycle) return Fail("first real Vehicle seance failed");
   if (!secondCycle) return Fail("Vehicle seance reconstruction failed");
+  if (!productionCycle || !repeatedProductionCycle)
+    return Fail("production startup mutated owners or ran diagnostics");
   if (!restored) return Fail("working directory was not restored");
 
-  std::printf("bounded arena seance cycles=3 source-only-visual=deferred "
+  std::printf("bounded arena seance diagnostic-cycles=3 production-cycles=2 "
+              "production-vehicle-id=preserved source-only-visual=deferred "
               "missing-smoke=rollback "
               "missing-wav=rollback "
               "missing-set-tank=rollback "
