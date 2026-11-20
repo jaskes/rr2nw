@@ -24,7 +24,7 @@ if(MSVC)
   target_compile_options(rr2nw_movement_admission PRIVATE /W4 /permissive- /fp:precise)
 endif()
 
-add_library(rr2nw_animated_geometry_adapter STATIC ../runtime/LegacyAnimatedGeometry.cpp ../runtime/LegacyAnimatedWorld.cpp)
+add_library(rr2nw_animated_geometry_adapter STATIC ../runtime/LegacyAnimatedGeometry.cpp ../runtime/LegacyAnimatedWorld.cpp ../runtime/LegacyAnimatedClock.cpp)
 target_compile_features(rr2nw_animated_geometry_adapter PUBLIC cxx_std_17)
 target_link_libraries(rr2nw_animated_geometry_adapter PUBLIC rr2nw_physics rr2nw_scene_geometry_adapter rr2nw_recovered_game_services_runtime)
 target_compile_definitions(rr2nw_animated_geometry_adapter PRIVATE
@@ -33,7 +33,7 @@ if(MSVC)
   target_compile_options(rr2nw_animated_geometry_adapter PRIVATE /W4 /permissive- /wd4081 /fp:precise)
 endif()
 add_executable(rr2nw_live_profile_admission LiveProfileAdmission.cpp LiveProfilePeople.cpp
-  LiveProfileTank.cpp AnimatedGeometryAdmission.cpp AnimatedGeometryDescriptorAdmission.cpp AnimatedWorldAdmission.cpp LiveProfileDynamics.cpp)
+  LiveProfileTank.cpp AnimatedGeometryAdmission.cpp AnimatedGeometryDescriptorAdmission.cpp AnimatedWorldAdmission.cpp AnimatedClockAdmission.cpp LiveProfileDynamics.cpp)
 add_executable(rr2nw_startup_admission StartupAdmission.cpp)
 
 add_library(rr2nw_unit_profile_adapter STATIC

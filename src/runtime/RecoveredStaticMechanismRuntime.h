@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <vector>
@@ -37,6 +38,23 @@ const SRecoveredMechanismGeometry* RecoveredStaticMechanism_Geometry(
     const CViewObjectRef* reference);
 std::vector<SRecoveredMechanismVertex> RecoveredStaticMechanism_SampleVertices(
     const CViewObjectRef* reference, double authoredTime);
+
+struct SRecoveredMechanismClockLease {
+  std::uint64_t generation=0, owner=0;
+};
+struct SRecoveredMechanismClockAssignment {
+  const CViewObjectRef* reference=nullptr;
+  double time=0;
+};
+// One exclusive Level owner supplies the complete binding roster. Acquisition
+// and publication validate every entry before changing any renderer clock.
+bool RecoveredStaticMechanism_AcquireClock(
+    const std::vector<SRecoveredMechanismClockAssignment>& assignments,
+    SRecoveredMechanismClockLease* lease);
+bool RecoveredStaticMechanism_ClockValid(SRecoveredMechanismClockLease lease) noexcept;
+bool RecoveredStaticMechanism_PublishClock(SRecoveredMechanismClockLease lease,
+    const double* times,std::size_t count) noexcept;
+void RecoveredStaticMechanism_ReleaseClock(SRecoveredMechanismClockLease lease) noexcept;
 
 struct SRecoveredStaticMechanismSummary {
   bool initialized;

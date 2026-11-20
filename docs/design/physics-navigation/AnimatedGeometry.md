@@ -1,8 +1,9 @@
 # Анимированная геометрия: контракт адаптера
 
-Реализованы описание частей механизма и чистое вычисление их позы по времени.
-Это допуск геометрии к физике; движение механизма среди юнитов, синхронизация
-с renderer и игровая приёмка остаются отдельными проверками.
+Реализованы описание частей механизма, чистое вычисление их позы по времени,
+экспорт в physics owner и coordinator принятой фазы. Прогоны coordinator на
+геометрии retail 01D/05D прошли; обычная игра по-прежнему использует прежнюю
+физику. Игровая приёмка не выполнена.
 
 ## Владение и координаты
 
@@ -153,22 +154,79 @@ cmake --build build/windows-msvc-x86 --config RelWithDebInfo --target rr2nw_live
 Флаг `--animations` включает world-проверку и автоматически добавляет два
 окна двери на 01D/01N. Без него выполняется descriptor/callback admission.
 
-Physics owner уже принимает rigid targets и box updates одним
-`TryAnimateSurfaces`, а checkpoint восстанавливает shapes и pending targets.
-Для включения в игру ещё требуются: привязка принятого batch к времени всего
-placement; сохранение/восстановление его animation clock;
-проверки блокировки юнитом, прохода через дверь, вращения около юнитов и
-совпадения физики с видимым состоянием.
-Renderer должен рисовать принятую физикой фазу того же placement. Реализация
-чистого sampler сама по себе этого контракта не обеспечивает.
+## Принятая фаза и renderer
+
+[LegacyAnimatedClock](../../../src/runtime/LegacyAnimatedClock.h) принадлежит
+одному Level и живёт меньше его scene, immutable geometry/mapping и physics
+owner. Конструктор проверяет начальные physical poses и размеры против
+`initialTime` до получения renderer lease. У каждого placement — целое число
+принятых шагов; authored time равен `initialTime + acceptedSteps × 1/40`.
+Отклонённый из-за `Occupied` mixed batch удерживает всю фазу механизма.
+`Invalid`, `SpeedLimit`, `OutOfBounds` — ошибки, а не бессрочное ожидание.
+
+Один fixed tick выполняется как `PrepareTick → PhysicsWorld::Tick → CommitTick`.
+Prepare сначала строит все proposals; затем передаёт каждый механизм отдельным
+атомарным batch. Между разными механизмами общей атомарности нет: поздняя
+ошибка может оставить ранние box updates и rigid targets в physics owner.
+Commit публикует все принятые времена только после ровно одного завершённого
+physical tick. Callback читает опубликованное время своего binding;
+`Session::m_viewTime` не меняется, видимость не участвует в принятии фазы.
+
+**После любого исключения Level обязан прекратить и рисование, и тики до
+успешного paired Restore либо teardown.** Во время Prepare/Tick/Commit рисование
+также запрещено. Catch вызывает `FailTick`; продолжать кадр нельзя. Сохранённая
+предыдущая renderer phase — не rollback физики и не разрешение скрыть ошибку
+старой картинкой. Callback не бросает исключение ради этого контроля: draw gate
+принадлежит будущему владельцу Level. `Read` возвращает предыдущую committed
+phase и в Faulted только для диагностики.
+
+Checkpoint содержит physics snapshot, binding generation/owner, начальное время
+и счётчики шагов. Capture разрешён только на committed boundary. Restore сначала
+проверяет/выделяет данные и собирает physics replacement, затем публикует времена
+без allocation или callback. Snapshot другого owner/generation отклоняется.
+Binding reset инвалидирует lease до уничтожения ссылок; stale release/destructor
+не снимает нового owner. Без lease тот же callback использует прежний Session clock.
+
+[Clock admission](../../../src/movement_lab/AnimatedClockAdmission.cpp) содержит
+реальную дверь с grounded blocker, mixed WTR с blocker, удержание всей фазы,
+освобождение и exact replay, сравнение всех физических частей и renderer vertices.
+Также проверяются поздний fatal batch после ранних принятых batches, failed publication
+после завершённого Tick, invalid last entry без частичной записи, stale lease и
+runtime release/reinitialize.
+
+21.11.2026 этот admission прошёл на полной scene/terrain 01D и 05D:
+
+| Level / механизм | Placement | Удержание | Принятая фаза при блокировке | После удаления blocker |
+| --- | ---: | ---: | ---: | --- |
+| 01D / `pol_03` | 3486 | 45 ticks | 39.875 s | 40 последовательных принятых шагов |
+| 05D / `wtr_f04` | 619 | 30 ticks | 0.1 s | 40 последовательных принятых шагов |
+
+В обоих случаях checkpoint восстановлен точно, повторное освобождение/продолжение
+дало то же физическое состояние; callback vertices совпали с принятой фазой всех
+bindings, caller Session clock не изменился. Protocol cases выше также прошли.
+Логи: `build/physics-admission/animation-clock-Level.01D.log` и
+`build/physics-admission/animation-clock-Level.05D.log`; оба содержат
+`animation-clock-protocol PASS` и завершаются `live-catalog PASS`.
+
+Blockers синтетические: grounded box в проёме реальной двери и маленький airborne
+box над реальной крышкой WTR. Это проверка взаимодействия с настоящей геометрией
+механизмов в physics owner, не игровой playtest. Проход игрового юнита через дверь,
+движение рядом с вращающимися деталями, draw gate полноценного Level и видимая
+игровая синхронизация остаются непроверенными. Отдельный benchmark нового
+coordinator пока не снят; timings выше относятся к предыдущему world admission.
+
+```powershell
+& .\build\windows-msvc-x86\src\movement_lab\RelWithDebInfo\rr2nw_live_profile_admission.exe "E:\Games\The Next Worlds\Level.01D" --animation-clock
+& .\build\windows-msvc-x86\src\movement_lab\RelWithDebInfo\rr2nw_live_profile_admission.exe "E:\Games\The Next Worlds\Level.05D" --animation-clock
+```
 
 Для backend достаточно стандартных Jolt shapes: rigid части и точный Box
 для доказанных cap morphs. Изменение shape поддерживает
 [BodyInterface::SetShape, закреплённый Jolt 5.7](https://github.com/jrouwe/JoltPhysics/blob/cf16769bb0ede9c45d57d06068ff0689e9702f5c/Jolt/Physics/Body/BodyInterface.h).
 Нулевой объём требует явного отсутствия solid shape: нулевой scale запрещён
 в [ScaledShape](https://github.com/jrouwe/JoltPhysics/blob/cf16769bb0ede9c45d57d06068ff0689e9702f5c/Jolt/Physics/Collision/Shape/ScaledShape.h).
-Проверку вновь занимаемого объёма выполняет physics owner. Остановка времени
-всего механизма при отказе требует ещё не подключённого clock adapter.
+Проверку вновь занимаемого объёма выполняет physics owner. Clock adapter,
+удерживающий время всего механизма, пока не подключён к обычной игре.
 Surface velocity из Jolt нельзя считать решением
 нормального движения крышки: она участвует в касательных friction constraints
 в [ContactConstraintManager](https://github.com/jrouwe/JoltPhysics/blob/cf16769bb0ede9c45d57d06068ff0689e9702f5c/Jolt/Physics/Constraints/ContactConstraintManager.cpp).

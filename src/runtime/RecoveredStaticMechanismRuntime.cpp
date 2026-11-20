@@ -54,10 +54,14 @@ struct MechanismBinding {
   std::vector<ModifierSnapshot> snapshots;
   unsigned long long baselineFingerprint = 0;
   SRecoveredMechanismGeometry geometry;
+  bool clockOverride=false;
+  double committedTime=0;
 };
 
 std::vector<std::unique_ptr<MechanismBinding>> g_bindings;
 std::map<CViewObjectBase*,std::shared_ptr<const SRecoveredMechanismSourceGeometry>> g_geometrySources;
+std::uint64_t g_bindingGeneration=1, g_nextClockOwner=1, g_clockOwner=0;
+std::vector<MechanismBinding*> g_clockBindings;
 SRecoveredStaticMechanismSummary g_summary = {};
 std::string g_lastError;
 
@@ -372,7 +376,7 @@ void ApplyPose(MechanismBinding& data,double time) {
 
 void MechanismCallback(CViewObjectBaseSet*,CViewObjectBase*,CViewObjectRef* reference) {
   auto* binding=static_cast<MechanismBinding*>(reference->GetUserAttrib());
-  if (binding) ApplyPose(*binding,Session::m_viewTime);
+  if (binding) ApplyPose(*binding,binding->clockOverride ? binding->committedTime : Session::m_viewTime);
 }
 
 bool ConfigureBinding(MechanismBinding& binding) {
@@ -767,6 +771,11 @@ bool RecoveredStaticMechanism_Initialize(
 }
 
 void RecoveredStaticMechanism_Release() {
+  // Expire leases before any reference or binding can be destroyed. Exhausted
+  // generation zero stays invalid instead of permitting an ABA token reuse.
+  if (g_bindingGeneration) ++g_bindingGeneration;
+  g_clockOwner=0;
+  g_clockBindings.clear();
   for (std::size_t index = 0; index < g_bindings.size(); ++index) {
     MechanismBinding& binding = *g_bindings[index];
     RestoreBinding(binding);
@@ -792,6 +801,60 @@ std::vector<SRecoveredMechanismVertex> RecoveredStaticMechanism_SampleVertices(
   const auto* binding=FindBinding(reference);
   if (!binding) throw std::runtime_error("unknown recovered mechanism reference");
   return SampleVertices(*binding,authoredTime);
+}
+
+bool RecoveredStaticMechanism_AcquireClock(
+    const std::vector<SRecoveredMechanismClockAssignment>& assignments,
+    SRecoveredMechanismClockLease* lease) {
+  if (!lease || !g_summary.initialized || !g_bindingGeneration || !g_nextClockOwner ||
+      g_clockOwner || assignments.size()!=g_bindings.size()) return false;
+  std::vector<MechanismBinding*> bindings;
+  bindings.reserve(assignments.size());
+  for (const auto& assignment:assignments) {
+    if (!std::isfinite(assignment.time)) return false;
+    MechanismBinding* found=nullptr;
+    for (const auto& binding:g_bindings)
+      if (binding->reference==assignment.reference) { found=binding.get(); break; }
+    if (!found || found->clockOverride || found->reference->GetUserAttrib()!=found ||
+        found->reference->GetAnimationCallback()!=MechanismCallback) return false;
+    for (const auto* existing:bindings) if (existing==found) return false;
+    bindings.push_back(found);
+  }
+  // Every allocation/check precedes publication; swap and scalar stores cannot
+  // fail. Bindings keep their original callback and userdata ownership.
+  g_clockBindings.swap(bindings);
+  g_clockOwner=g_nextClockOwner++;
+  for (std::size_t i=0; i<g_clockBindings.size(); ++i) {
+    g_clockBindings[i]->committedTime=assignments[i].time;
+    g_clockBindings[i]->clockOverride=true;
+  }
+  *lease={g_bindingGeneration,g_clockOwner};
+  return true;
+}
+
+bool RecoveredStaticMechanism_ClockValid(SRecoveredMechanismClockLease lease) noexcept {
+  if (!lease.generation || !lease.owner || !g_summary.initialized ||
+      lease.generation!=g_bindingGeneration || lease.owner!=g_clockOwner ||
+      g_clockBindings.size()!=g_bindings.size()) return false;
+  for (const auto* binding:g_clockBindings)
+    if (!binding->clockOverride || binding->reference->GetUserAttrib()!=binding ||
+        binding->reference->GetAnimationCallback()!=MechanismCallback) return false;
+  return true;
+}
+
+bool RecoveredStaticMechanism_PublishClock(SRecoveredMechanismClockLease lease,
+    const double* times,std::size_t count) noexcept {
+  if (!RecoveredStaticMechanism_ClockValid(lease) || count!=g_clockBindings.size() ||
+      (count && !times)) return false;
+  for (std::size_t i=0; i<count; ++i) if (!std::isfinite(times[i])) return false;
+  for (std::size_t i=0; i<count; ++i) g_clockBindings[i]->committedTime=times[i];
+  return true;
+}
+
+void RecoveredStaticMechanism_ReleaseClock(SRecoveredMechanismClockLease lease) noexcept {
+  if (!lease.generation || !lease.owner || lease.generation!=g_bindingGeneration || lease.owner!=g_clockOwner) return;
+  for (auto* binding:g_clockBindings) binding->clockOverride=false;
+  g_clockBindings.clear(); g_clockOwner=0;
 }
 
 const SRecoveredStaticMechanismSummary* RecoveredStaticMechanism_State() {

@@ -12,6 +12,7 @@
 #include "LiveProfileDetails.h"
 #include "AnimatedGeometryDescriptorAdmission.h"
 #include "AnimatedWorldAdmission.h"
+#include "AnimatedClockAdmission.h"
 #include "LegacyTerrain.h"
 
 #define LAST_H__SCENE
@@ -102,8 +103,8 @@ void Table(const char* name) {
 void PrintProfileBounds(CViewObjectModel* model) { Bounds(model); }
 
 int main(int argc, char** argv) {
-  if (argc<2 || argc>3 || (argc==3 && std::string(argv[2])!="--animations")) {
-    std::fputs("expected retail level directory [--animations]\n",stderr); return EXIT_FAILURE;
+  if (argc<2 || argc>3 || (argc==3 && std::string(argv[2])!="--animations" && std::string(argv[2])!="--animation-clock")) {
+    std::fputs("expected retail level directory [--animations|--animation-clock]\n",stderr); return EXIT_FAILURE;
   }
   struct Lifetime { ~Lifetime() { ZAV_Deinit(); RecoveredModRuntime_Release(); } } lifetime;
   try {
@@ -144,14 +145,18 @@ int main(int argc, char** argv) {
       if (count) std::cout << "static-animation\tname=" << std::quoted(declaration.Name()) << "\tcount=" << count << '\n';
       if (count && std::string(declaration.Name())=="pol_03") retractingDoors=true;
     }
-    InspectAnimatedGeometryDescriptors(scene);
+    const bool clockOnly=argc==3 && std::string(argv[2])=="--animation-clock";
+    if (!clockOnly) InspectAnimatedGeometryDescriptors(scene);
     if (argc==3) {
       const auto directory=std::filesystem::path(argv[1]);
       const auto terrain=rr2nw::physics::LoadLegacyTerrain(directory/"1.sce",directory/"covh7.spr");
-      InspectAnimatedWorld(scene,terrain,directory.string());
-      if (retractingDoors) {
-        InspectAnimatedWorld(scene,terrain,directory.string(),9.5,40);
-        InspectAnimatedWorld(scene,terrain,directory.string(),39.0,40);
+      if (clockOnly) InspectAnimatedClock(scene,terrain,directory.string());
+      else {
+        InspectAnimatedWorld(scene,terrain,directory.string());
+        if (retractingDoors) {
+          InspectAnimatedWorld(scene,terrain,directory.string(),9.5,40);
+          InspectAnimatedWorld(scene,terrain,directory.string(),39.0,40);
+        }
       }
     }
     InspectAnimatedGeometry(scene);
