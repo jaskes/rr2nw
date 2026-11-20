@@ -39,6 +39,7 @@ Jolt отвечает за геометрию столкновений и физ
 | [Delivery.md](Delivery.md) | Последовательность внедрения, измерения, приёмка и проверка другим ревьюером |
 | [Decisions.md](Decisions.md) | Обоснование выбора, альтернативы, проверенные исходники и первичные источники |
 | [Progress.md](Progress.md) | Checkpoint реализации и фактические проверки |
+| [PhysicsOwner.md](PhysicsOwner.md) | Реализованный owner API, его проверки и незавершённые границы |
 | [Dependencies.md](Dependencies.md) | Точные версии, hashes и параметры сборки библиотек |
 | [GeometryImport.md](GeometryImport.md) | Реализованный импорт, численные соглашения и границы покрытия |
 

@@ -18,7 +18,7 @@ subject to P0 verification. The user permits preliminary x64 migration if needed
 there is no current evidence that it is required. Preserve the game's feel and
 measure cost instead of optimizing for the fewest lines or building a framework.
 
-The last committed technical baseline is `4e6b282f104a` (2026-09-06).
+The historical game-runtime baseline is `4e6b282f104a` (2026-09-06).
 Its frozen package and unchanged archive hash were rechecked on 2026-11-17;
 the manual ledger had eighteen pending rows at that check. That package remains local
 historical evidence. No new gameplay reproduction or fix is claimed by this

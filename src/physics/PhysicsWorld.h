@@ -1,0 +1,84 @@
+#pragma once
+#include "LegacyTerrain.h"
+#include <memory>
+#include <string>
+
+namespace rr2nw::physics {
+using UnitId = std::uint64_t;
+using SurfaceId = std::uint32_t;
+struct Quaternion { double x=0, y=0, z=0, w=1; };
+struct Pose { Point3 position{0,0,0}; Quaternion rotation; };
+struct BodyHandle { UnitId unit=0; std::uint64_t generation=0; };
+struct Bounds { Point3 minimum, maximum; };
+
+struct WorldDefinition {
+  StaticScene scene;
+  LegacyTerrain terrain; // Empty for analytic fixtures.
+  Bounds bounds{{0,-10000,-10000},{10000,10000,0}};
+  std::string identity;
+};
+
+enum class ShapeKind { Box, Capsule };
+struct BodyDefinition {
+  UnitId unit=0;
+  std::uint32_t profile=0;
+  ShapeKind shape=ShapeKind::Box;
+  // Box: half extents. Capsule: x=radius, y=half cylinder, z=radius.
+  Point3 dimensions{0.5,0.5,0.5};
+  double mass=100, friction=0.6;
+};
+enum class SpawnMode { Grounded, Airborne };
+enum class SpawnStatus { Created, Invalid, DuplicateUnit, OutOfBounds, NoSupport, Occupied, Capacity };
+struct SpawnRequest {
+  BodyDefinition body;
+  Pose pose;
+  SpawnMode mode=SpawnMode::Grounded;
+  // Explicit search band; marker height alone never selects a bridge layer.
+  double supportMinimumY=0, supportMaximumY=0;
+  double maximumSlopeRadians=0.6981317007977318;
+  double maximumSupportGap=0.02;
+  SurfaceId requiredSurface=0;
+};
+struct SpawnResult { SpawnStatus status=SpawnStatus::Invalid; BodyHandle body; SurfaceId surface=0; };
+struct BodyState { Pose pose; Point3 linearVelocity, angularVelocity; };
+struct WorldLimits { unsigned bodies=16384, pairs=32768, contacts=16384; };
+
+// Opaque exact-backend checkpoint for this process/geometry identity. Disk save
+// serialization and legacy gameplay transactions are separate integration work.
+class WorldSnapshot {
+ public:
+  bool Empty() const { return !data_; }
+ private:
+  struct Data;
+  std::shared_ptr<const Data> data_;
+  friend class PhysicsWorld;
+};
+
+// Single-threaded simulation owner. All mutations occur between fixed ticks.
+// No legacy pointers, Jolt types or unrestricted SetPosition escape this API.
+class PhysicsWorld {
+ public:
+  explicit PhysicsWorld(std::shared_ptr<const WorldDefinition> definition, WorldLimits limits={});
+  ~PhysicsWorld();
+  PhysicsWorld(const PhysicsWorld&)=delete;
+  PhysicsWorld& operator=(const PhysicsWorld&)=delete;
+
+  SpawnResult Spawn(const SpawnRequest& request);
+  bool Remove(BodyHandle handle);
+  BodyHandle Find(UnitId unit) const;
+  bool Read(BodyHandle handle, BodyState& state) const;
+  bool ApplyImpulse(BodyHandle handle, Point3 impulse);
+  void Tick(); // Always two 12.5 ms substeps; throws on solver capacity failure.
+  std::uint64_t TickNumber() const;
+  std::size_t UnitCount() const;
+  WorldSnapshot Capture() const;
+  // Builds and validates a replacement before committing. Invalidates handles;
+  // stable UnitIds remain and adapters must resolve them through Find().
+  bool Restore(const WorldSnapshot& snapshot);
+  bool SamePhysicalState(const WorldSnapshot& snapshot) const;
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+}

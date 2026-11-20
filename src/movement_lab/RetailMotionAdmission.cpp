@@ -183,8 +183,8 @@ void Chassis(World& world,JPH::RVec3 ground,unsigned substeps,bool tracked) {
     for (unsigned s=0; s<substeps; ++s) {
       const float speed=bodies.GetLinearVelocity(body).GetZ();
       const float throttle=move ? std::clamp((5.0f-speed)*0.3f,0.0f,1.0f) : 0;
-      if (tracked) static_cast<JPH::TrackedVehicleController*>(vehicle->GetController())->SetDriverInput(throttle,1,1,move ? 0 : 1);
-      else static_cast<JPH::WheeledVehicleController*>(vehicle->GetController())->SetDriverInput(throttle,0,move ? 0 : 1,0);
+      if (tracked) static_cast<JPH::TrackedVehicleController*>(vehicle->GetController())->SetDriverInput(throttle,1,1,move ? 0.0f : 1.0f);
+      else static_cast<JPH::WheeledVehicleController*>(vehicle->GetController())->SetDriverInput(throttle,0,move ? 0.0f : 1.0f,0);
       world.Step(1,dt);
       const auto p=bodies.GetPosition(body);
       Require(std::isfinite(p.GetY()) && p.GetY()>ground.GetY()+halfHeight && p.GetY()<start.GetY()+0.2,

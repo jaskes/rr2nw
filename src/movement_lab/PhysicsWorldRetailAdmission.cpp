@@ -1,0 +1,84 @@
+#include "PhysicsWorld.h"
+#include "LegacySceneGeometry.h"
+#include "RecoveredDrawableSceneRuntime.h"
+#include "RecoveredLevelRuntime.h"
+#include "RecoveredLevelAssets.h"
+#include "RecoveredSoftwareGraph.h"
+#include "GameEntryRuntimeState.h"
+#include "ZavShutdownState.h"
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+#include <vector>
+
+namespace {
+using namespace rr2nw::physics;
+using Clock=std::chrono::steady_clock;
+void Require(bool condition,const char* message) { if (!condition) throw std::runtime_error(message); }
+void Run(std::shared_ptr<const WorldDefinition> definition,unsigned count) {
+  PhysicsWorld world(definition);
+  // Explicitly a rigid-body load baseline. This does not substitute for the
+  // final CharacterVirtual/vehicle/navigation population benchmark.
+  unsigned created=0,rejected=0;
+  std::vector<BodyHandle> bodies;
+  for (double x=128; x<definition->bounds.maximum.x-128 && created<count; x+=8)
+    for (double z=-128; z>definition->bounds.minimum.z+128 && created<count; z-=8) {
+      SpawnRequest request;
+      request.body.unit=created+1;
+      const bool large=created%5==0;
+      request.body.dimensions=large ? Point3{2.5,1.5,3} : Point3{0.335,1.04,0.335};
+      request.body.mass=large ? 5000 : 80;
+      request.pose.position={x,1000,z};
+      request.supportMinimumY=40;
+      request.supportMaximumY=1000;
+      const auto result=world.Spawn(request);
+      if (result.status!=SpawnStatus::Created) { ++rejected; continue; }
+      ++created;
+      bodies.push_back(result.body);
+    }
+  Require(created==count,"insufficient supported baseline placements");
+  for (unsigned i=0; i<40; ++i) world.Tick();
+  for (const auto body : bodies) Require(world.ApplyImpulse(body,{10,0,0}),"baseline impulse failed");
+  const auto checkpoint=world.Capture();
+  std::vector<double> times;
+  for (unsigned tick=0; tick<400; ++tick) {
+    const auto before=Clock::now();
+    world.Tick();
+    times.push_back(std::chrono::duration<double,std::milli>(Clock::now()-before).count());
+  }
+  const auto expected=world.Capture();
+  Require(world.Restore(checkpoint),"retail owner restore failed");
+  for (unsigned tick=0; tick<400; ++tick) world.Tick();
+  Require(world.SamePhysicalState(expected),"retail owner continuation differs");
+  for (unsigned unit=1; unit<=created; ++unit) {
+    BodyState state;
+    Require(world.Read(world.Find(unit),state),"retail unit missing after restore");
+    Require(state.pose.position.y>38,"retail baseline body fell through support");
+  }
+  std::sort(times.begin(),times.end());
+  std::cout << "retail-owner PASS rigid_bodies=" << created << " candidate_refusals=" << rejected
+            << " ticks=400 restore=exact p95_ms=" << times[times.size()*95/100]
+            << " p99_ms=" << times[times.size()*99/100] << '\n';
+}
+}
+int main(int argc,char** argv) {
+  if (argc!=2) { std::cerr << "expected retail Level directory\n"; return 1; }
+  struct Lifetime { ~Lifetime() { ZAV_Deinit(); } } lifetime;
+  try {
+    if (!RecoveredSoftwareGraph_Initialize(nullptr)) throw std::runtime_error("graph initialization failed");
+    GameEntry_UseRecoveredRuntime();
+    if (!RecoveredLevelRuntime_Prepare(argv[1]) || !RecoveredLevelAssets_Initialize() || !RecoveredDrawableScene_Initialize())
+      throw std::runtime_error("scene initialization failed");
+    auto definition=std::make_shared<WorldDefinition>();
+    definition->scene=ExportLegacySceneGeometry(*RecoveredDrawableScene_Get());
+    const auto directory=std::filesystem::path(RecoveredLevelRuntime_Directory());
+    definition->terrain=LoadLegacyTerrain(directory/"1.sce",directory/"covh7.spr");
+    definition->identity=directory.string();
+    definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
+        {definition->terrain.width*definition->terrain.cellSize,4096,0}};
+    for (unsigned count : {209u,418u}) Run(definition,count);
+    return 0;
+  } catch (const std::exception& error) { std::cerr << "retail-owner FAIL " << error.what() << '\n'; return 1; }
+}

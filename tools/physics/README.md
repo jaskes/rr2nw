@@ -38,10 +38,23 @@ Pinned sources/options are in `cmake/MovementDependencies.cmake`; redistribution
 must include `third_party/notices`. Source-level parser tests intentionally cover
 malformed binary boundaries and comment/string ambiguity. They do not execute
 the retail script language and do not replace the live catalog.
-# Прогон движения на полной геометрии
+
+## Прогон движения на полной геометрии
 
 `rr2nw_scene_geometry_admission.exe "E:\Games\The Next Worlds\Level.03N" --motion`
 дополнительно выбирает пустой ровный коридор по collision queries и печатает
 его координаты. Это исследовательский P0-прогон пяти семейств с одним/двумя
 подшагами, не проверка заданного миссионного маршрута. Каталоги запуска и
-сборка исполняемых файлов приведены ниже.
+сборка исполняемых файлов приведены выше.
+
+## Physics owner
+
+`rr2nw_physics_world_admission` / CTest `physics-world-admission` checks the
+new owner API: atomic spawn refusals, ground/bridge selection, footprint and
+ceiling, slopes, handle invalidation, topology restore, allocation history and
+2000-tick exact continuation. Repeat in Debug/Release/RelWithDebInfo.
+
+`rr2nw_physics_retail_admission.exe "E:\Games\The Next Worlds\Level.03N"`
+loads the full imported world and measures 209/418 active rigid bodies, then
+repeats 400 ticks after restore. This is a rigid-body load baseline, not the
+final mixed character/vehicle/navigation benchmark or gameplay acceptance.
