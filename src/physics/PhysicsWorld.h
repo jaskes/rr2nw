@@ -130,6 +130,15 @@ class PhysicsWorld {
   // MoveCharacter in world coordinates. Commands never move the body directly.
   bool Swim(BodyHandle handle,Point3 localVelocity,double steering);
   bool ReadSwimming(BodyHandle handle,bool& swimming) const;
+  SurfaceId SurfaceForPlacement(std::size_t placement) const;
+  bool ReadSurface(SurfaceId surface,BodyState& state) const;
+  // Authored endpoint for the next fixed tick, interpolated through kinematic
+  // velocity. Bounds surface-point speed by the placement's maximumPointSpeed
+  // and angular speed by 20 rad/s; absent commands stop the surface.
+  // Accepts only placements explicitly marked kinematic in WorldDefinition.
+  // Rotation is refused when its conservative swept bounds would deepen Unit
+  // overlap. An authored mechanism must hold its animation on this refusal.
+  bool MoveSurface(SurfaceId surface,const Pose& target);
   void Tick(); // Always two 12.5 ms substeps; throws on solver capacity failure.
   std::uint64_t TickNumber() const;
   std::size_t UnitCount() const;

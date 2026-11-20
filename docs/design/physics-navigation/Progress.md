@@ -153,6 +153,27 @@ restore. Airborne участники стартуют на высоте 1000 m; 
 Owner/flight/water проходят Debug и Release; общая RelWithDebInfo сборка и
 80/80 CTest прошли одним запуском. Новый модуль всё ещё не подключён к игре.
 
+## Подвижные опоры
+
+Перед игровой интеграцией добавлены kinematic surfaces в standalone owner:
+скорость опоры, ограниченные targets, перенос пассажиров, остановка и restore.
+Синтетические проверки обнаружили и устранили два случая пропуска контакта:
+floor constraint персонажа мешал ответу на приближающуюся стену; dynamic body
+не видел быстрое kinematic движение вне speculative contact band. Скорость
+поверхности теперь определяет необходимую дальность предварительного поиска.
+Повороты через занятое пространство отклоняются по swept bounds; взаимодействие
+с Unit, входящим в дугу после принятия команды, ещё требует проверки/решения.
+
+На 03N при одинаковых 209/418 character+chassis p95 без moving surface:
+2.90/6.06 ms; с тестовой поверхностью и лимитом 20 m/s: 3.08/6.27 ms,
+p99 3.23/6.89 ms. По 400 ticks, exact restore; поверхность над картой,
+поэтому это замер цены contact prediction, не настоящих animated mechanisms.
+Лог: `surface-retail.log`. Static export пока не разделяет анимированные
+модели и не передаёт их callbacks в owner. Деформации, animation/gameplay
+clock и безопасное закрытие двери на занятом проходе остаются открытыми.
+Movement tests проходят Debug/Release; общая RelWithDebInfo сборка и 81/81
+CTest прошли (`build-surface-*.log`, `ctest-surface-*.log`).
+
 ## Обнаруженные ограничения старого запуска
 
 `RecoveredGameServicesRuntime::InitializeSession` безусловно вызывает

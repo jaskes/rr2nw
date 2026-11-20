@@ -11,6 +11,9 @@ Point3 TransformPoint(const StaticPlacement& placement, Point3 point) {
 }
 
 void ValidatePlacement(const StaticPlacement& placement) {
+  if (placement.kinematic && (!std::isfinite(placement.maximumPointSpeed) ||
+      placement.maximumPointSpeed<=0 || placement.maximumPointSpeed>100))
+    throw std::runtime_error("invalid moving surface speed limit");
   const auto& m = placement.transform;
   for (int row = 0; row < 3; ++row)
     for (int col = 0; col < 4; ++col)

@@ -222,6 +222,7 @@ struct WorldSnapshot::Data {
   std::vector<std::uint8_t> sequences;
   std::vector<SavedCharacter> characters;
   std::vector<SavedChassis> chassis;
+  std::map<SurfaceId,std::optional<Pose>> surfaceTargets;
   std::string backend;
   std::uint64_t tick=0;
 };
@@ -240,6 +241,10 @@ struct PhysicsWorld::Impl {
   std::map<UnitId,CharacterRecord> characters;
   std::map<UnitId,std::unique_ptr<ChassisMotion>> chassis;
   std::vector<JPH::BodyID> statics;
+  std::vector<SurfaceId> placementSurfaces;
+  std::map<SurfaceId,std::optional<Pose>> surfaceTargets;
+  std::map<SurfaceId,double> surfaceSpeedLimits;
+  float incomingSurfaceDistance=0;
   std::map<UnitId,UnitRecord> units;
   std::vector<UnitId> slots;
   std::vector<std::uint8_t> sequences;
@@ -258,6 +263,13 @@ struct PhysicsWorld::Impl {
     physics.Init(limits.bodies,0,limits.pairs,limits.contacts,layers,broadFilter,pairs);
     characterCollisions.Initialize(physics,limits.bodies);
     auto tuning=physics.GetPhysicsSettings();
+    for (const auto& placement : definition->scene.placements) {
+      ValidatePlacement(placement);
+      if (placement.kinematic) incomingSurfaceDistance=(std::max)(incomingSurfaceDistance,float(placement.maximumPointSpeed)*kSubstep);
+    }
+    // Kinematic bodies do not stop for CCD. Generate speculative constraints
+    // before a moving surface can cross a stationary dynamic body in one step.
+    tuning.mSpeculativeContactDistance=(std::max)(tuning.mSpeculativeContactDistance,incomingSurfaceDistance+float(kSkin));
     tuning.mPenetrationSlop=0.001f;
     // The backend default waits until one body moves 75% of its inner radius.
     // Two approaching units can already overlap visibly below that threshold.
@@ -270,7 +282,8 @@ struct PhysicsWorld::Impl {
     for (const auto& placement : definition->scene.placements) {
       ValidatePlacement(placement);
       const auto shape=shapes.at(placement.model);
-      if (shape) AddStatic(shape,R(TransformPoint(placement,{0,0,0})),Rotation(placement));
+      if (shape) AddStatic(shape,R(TransformPoint(placement,{0,0,0})),Rotation(placement),placement.kinematic ? placement.maximumPointSpeed : 0);
+      placementSurfaces.push_back(shape ? Surface(statics.back()) : 0);
     }
     const auto& terrain=definition->terrain;
     for (std::uint32_t row=0; row<terrain.height; row+=64)
@@ -318,6 +331,9 @@ struct PhysicsWorld::Impl {
     settings.mMaxStrength=0; // Units never bulldoze neighbouring units.
     settings.mMaxSlopeAngle=float(unit.character.slopeRadians);
     settings.mCharacterPadding=float(kSkin);
+    // Include the entire possible incoming surface displacement. A stationary
+    // character's own sweep cannot discover a fast wall outside its contact band.
+    settings.mPredictiveContactDistance=(std::max)(settings.mPredictiveContactDistance,incomingSurfaceDistance+float(kSkin));
     settings.mSupportingVolume=JPH::Plane(JPH::Vec3::sAxisY(),float(unit.dimensions.y));
     auto insertion=characters.emplace(unit.unit,CharacterRecord{});
     try {
@@ -356,14 +372,19 @@ struct PhysicsWorld::Impl {
         character.SetLinearVelocity(velocity+change);
         update.mWalkStairsStepUp=update.mStickToFloorStepDown=JPH::Vec3::sZero();
       } else {
+        character.UpdateGroundVelocity();
+        const bool supported=character.IsSupported() && Surface(character.GetGroundBodyID())!=0;
+        const auto ground=supported ? character.GetGroundVelocity() : JPH::Vec3::sZero();
         auto horizontal=JPH::Vec3(velocity.GetX(),0,velocity.GetZ());
-        auto change=desired-horizontal;
+        auto change=desired+JPH::Vec3(ground.GetX(),0,ground.GetZ())-horizontal;
         const auto maximumChange=float(profile.acceleration)*kSubstep;
         if (change.LengthSq()>maximumChange*maximumChange) change=change.Normalized()*maximumChange;
         horizontal+=change;
-        const bool supported=character.IsSupported() && Surface(character.GetGroundBodyID())!=0;
-        const float vertical=supported && velocity.GetY()<=0 ? 0 : velocity.GetY();
-        character.SetLinearVelocity(horizontal+JPH::Vec3(0,vertical-9.81f*kSubstep,0));
+        // A supported character is already balanced by its contact. Driving
+        // downward into a resting floor makes the virtual solver stop at a
+        // zero-distance constraint before an approaching wall's time of impact.
+        const float vertical=supported && velocity.GetY()-ground.GetY()<0.1f ? ground.GetY() : velocity.GetY()-9.81f*kSubstep;
+        character.SetLinearVelocity(horizontal+JPH::Vec3(0,vertical,0));
         update.mWalkStairsStepUp=JPH::Vec3(0,float(profile.stepUp),0);
         update.mStickToFloorStepDown=JPH::Vec3(0,-float(profile.stepDown),0);
       }
@@ -405,13 +426,42 @@ struct PhysicsWorld::Impl {
       unit.swimming=Swimming(unit.definition,pose,unit.swimming);
     }
   }
-  void AddStatic(const JPH::Shape* shape,JPH::RVec3 position,JPH::Quat rotation) {
-    JPH::BodyCreationSettings settings(shape,position,rotation,JPH::EMotionType::Static,kStatic);
+  void AddStatic(const JPH::Shape* shape,JPH::RVec3 position,JPH::Quat rotation,double maximumSpeed=0) {
+    const bool kinematic=maximumSpeed>0;
+    JPH::BodyCreationSettings settings(shape,position,rotation,
+        kinematic ? JPH::EMotionType::Kinematic : JPH::EMotionType::Static,kStatic);
     // Explicit dry-ground baseline; do not inherit the backend's slippery 0.2.
     settings.mFriction=0.8f;
-    const auto id=physics.GetBodyInterface().CreateAndAddBody(settings,JPH::EActivation::DontActivate);
+    if (kinematic) {
+      // A mesh has no computable volume/inertia. Kinematic movement does not
+      // use mass, but the backend requires valid motion properties.
+      settings.mOverrideMassProperties=JPH::EOverrideMassProperties::MassAndInertiaProvided;
+      settings.mMassPropertiesOverride.mMass=1;
+      settings.mMassPropertiesOverride.mInertia=JPH::Mat44::sIdentity();
+      settings.mAllowSleeping=false;
+    }
+    const auto id=physics.GetBodyInterface().CreateAndAddBody(settings,
+        kinematic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
     Check(!id.IsInvalid(),"static geometry exceeds body capacity");
     statics.push_back(id);
+    if (kinematic) {
+      surfaceTargets.emplace(Surface(id),std::nullopt);
+      surfaceSpeedLimits.emplace(Surface(id),maximumSpeed);
+    }
+  }
+  void StepSurfaces(unsigned substep) {
+    auto& bodies=physics.GetBodyInterface();
+    for (auto& entry : surfaceTargets) {
+      const auto id=SurfaceBody(entry.first);
+      auto position=bodies.GetPosition(id);
+      auto rotation=bodies.GetRotation(id);
+      if (entry.second) {
+        const float fraction=substep==0 ? 0.5f : 1.0f;
+        position+=(R(entry.second->position)-position)*fraction;
+        rotation=rotation.SLERP(Q(entry.second->rotation).Normalized(),fraction);
+      }
+      bodies.MoveKinematic(id,position,rotation,kSubstep);
+    }
   }
   SurfaceId Surface(JPH::BodyID body) const {
     const auto index=body.GetIndex();
@@ -433,6 +483,41 @@ struct PhysicsWorld::Impl {
   bool Fits(const JPH::Shape& shape,const Pose& pose) const {
     const auto box=shape.GetWorldSpaceBounds(JPH::RMat44::sRotationTranslation(Q(pose.rotation),R(pose.position)),JPH::Vec3::sReplicate(1));
     return Contains(definition->bounds,P(JPH::RVec3(box.mMin))) && Contains(definition->bounds,P(JPH::RVec3(box.mMax)));
+  }
+  std::map<JPH::uint32,float> UnitDepths(const JPH::AABox& box) const {
+    const auto half=JPH::Vec3::sMax(box.GetExtent(),JPH::Vec3::sReplicate(0.00001f));
+    const JPH::BoxShape shape(half,0);
+    const auto center=JPH::RVec3(box.GetCenter());
+    JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+    physics.GetNarrowPhaseQuery().CollideShape(&shape,JPH::Vec3::sReplicate(1),
+        JPH::RMat44::sTranslation(center),{},center,hits,{},UnitsOnly{});
+    std::map<JPH::uint32,float> result;
+    for (const auto& hit : hits.mHits) {
+      auto& depth=result[hit.mBodyID2.GetIndexAndSequenceNumber()];
+      depth=(std::max)(depth,hit.mPenetrationDepth);
+    }
+    return result;
+  }
+  bool RotationClear(JPH::BodyID id,const Pose& target,double radius,double angle,JPH::Quat delta) const {
+    if (angle<1e-7) return true;
+    const auto& bodies=physics.GetBodyInterface();
+    const auto shape=bodies.GetShape(id);
+    const auto current=shape->GetWorldSpaceBounds(bodies.GetCenterOfMassTransform(id),JPH::Vec3::sReplicate(1));
+    auto swept=current;
+    swept.Encapsulate(shape->GetWorldSpaceBounds(JPH::RMat44::sRotationTranslation(Q(target.rotation),R(target.position)),JPH::Vec3::sReplicate(1)));
+    const auto axis=delta.GetXYZ().Normalized();
+    // The arc lies within the endpoint chord plus its sagitta. Bound each
+    // coordinate separately, so a yawing horizontal platform keeps a flat top.
+    const auto padding=JPH::Vec3(std::sqrt((std::max)(0.0f,1-axis.GetX()*axis.GetX())),
+        std::sqrt((std::max)(0.0f,1-axis.GetY()*axis.GetY())),std::sqrt((std::max)(0.0f,1-axis.GetZ()*axis.GetZ()))) * float(radius*(1-std::cos(angle*0.5)));
+    swept.ExpandBy(padding);
+    const auto before=UnitDepths(current);
+    for (const auto& hit : UnitDepths(swept)) {
+      const auto existing=before.find(hit.first);
+      const float depth=existing==before.end() ? 0 : existing->second;
+      if (hit.second>depth+0.0005f) return false;
+    }
+    return true;
   }
   bool Occupied(const JPH::Shape& shape,const Pose& pose,UnitId ignore=0) const {
     JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
@@ -730,10 +815,38 @@ bool PhysicsWorld::ReadSwimming(BodyHandle handle,bool& swimming) const {
   swimming=record->swimming;
   return true;
 }
+SurfaceId PhysicsWorld::SurfaceForPlacement(std::size_t placement) const {
+  return placement<impl_->placementSurfaces.size() ? impl_->placementSurfaces[placement] : 0;
+}
+bool PhysicsWorld::ReadSurface(SurfaceId surface,BodyState& state) const {
+  const auto id=impl_->SurfaceBody(surface);
+  if (id.IsInvalid()) return false;
+  const auto& bodies=impl_->physics.GetBodyInterface();
+  state={{P(bodies.GetPosition(id)),Q(bodies.GetRotation(id))},
+      P(JPH::RVec3(bodies.GetLinearVelocity(id))),P(JPH::RVec3(bodies.GetAngularVelocity(id)))};
+  return true;
+}
+bool PhysicsWorld::MoveSurface(SurfaceId surface,const Pose& target) {
+  const auto found=impl_->surfaceTargets.find(surface);
+  if (impl_->failed || found==impl_->surfaceTargets.end() || !Finite(target.position) || !Valid(target.rotation)) return false;
+  const auto id=impl_->SurfaceBody(surface);
+  const auto& bodies=impl_->physics.GetBodyInterface();
+  if (!impl_->Fits(*bodies.GetShape(id),target)) return false;
+  const auto displacement=R(target.position)-bodies.GetPosition(id);
+  const auto delta=Q(target.rotation).Normalized()*bodies.GetRotation(id).Conjugated();
+  const auto turn=2*std::atan2(delta.GetXYZ().Length(),std::abs(delta.GetW()));
+  const auto local=bodies.GetShape(id)->GetLocalBounds();
+  const double radius=JPH::Vec3::sMax(local.mMin.Abs(),local.mMax.Abs()).Length();
+  if (displacement.Length()+radius*turn>impl_->surfaceSpeedLimits.at(surface)*(2*kSubstep) || turn>20.0*(2*kSubstep)) return false;
+  if (!impl_->RotationClear(id,target,radius,turn,delta)) return false;
+  found->second=target;
+  return true;
+}
 void PhysicsWorld::Tick() {
   Check(!impl_->failed,"physics world stopped after solver failure");
   impl_->RefreshSwimming();
   for (unsigned substep=0; substep<2; ++substep) {
+    impl_->StepSurfaces(substep);
     for (auto& unit : impl_->units) {
       if (unit.second.definition.swim.enabled) {
         if (unit.second.swimming && IsChassis(unit.second.definition.motion))
@@ -756,6 +869,7 @@ void PhysicsWorld::Tick() {
     }
     impl_->RefreshSwimming();
   }
+  for (auto& entry : impl_->surfaceTargets) entry.second.reset();
   ++impl_->tick;
 }
 std::uint64_t PhysicsWorld::TickNumber() const { return impl_->tick; }
@@ -768,6 +882,7 @@ WorldSnapshot PhysicsWorld::Capture() const {
   data->sequences=impl_->sequences;
   data->characters=impl_->CharacterStates();
   data->chassis=impl_->ChassisStates();
+  data->surfaceTargets=impl_->surfaceTargets;
   data->backend=impl_->State();
   WorldSnapshot snapshot; snapshot.data_=std::move(data); return snapshot;
 }
@@ -791,6 +906,7 @@ bool PhysicsWorld::Restore(const WorldSnapshot& snapshot) {
     replacement->slots[record.body.GetIndex()-replacement->statics.size()]=record.definition.unit;
   }
   replacement->sequences=data.sequences;
+  replacement->surfaceTargets=data.surfaceTargets;
   for (const auto& state : data.chassis) {
     replacement->CreateChassis(replacement->units.at(state.unit));
     auto& motion=*replacement->chassis.at(state.unit);
@@ -818,6 +934,15 @@ bool PhysicsWorld::Restore(const WorldSnapshot& snapshot) {
 bool PhysicsWorld::SamePhysicalState(const WorldSnapshot& snapshot) const {
   if (!snapshot.data_ || impl_->failed || snapshot.data_->definition!=impl_->definition ||
       snapshot.data_->tick!=impl_->tick || snapshot.data_->units.size()!=impl_->units.size()) return false;
+  for (const auto& entry : impl_->surfaceTargets) {
+    const auto found=snapshot.data_->surfaceTargets.find(entry.first);
+    if (found==snapshot.data_->surfaceTargets.end() || bool(entry.second)!=bool(found->second)) return false;
+    if (entry.second) {
+      const auto& a=*entry.second; const auto& b=*found->second;
+      if (a.position.x!=b.position.x || a.position.y!=b.position.y || a.position.z!=b.position.z ||
+          a.rotation.x!=b.rotation.x || a.rotation.y!=b.rotation.y || a.rotation.z!=b.rotation.z || a.rotation.w!=b.rotation.w) return false;
+    }
+  }
   for (const auto& expected : snapshot.data_->units) {
     const auto found=impl_->units.find(expected.definition.unit);
     if (found==impl_->units.end() || found->second.body!=expected.body || found->second.createdTick!=expected.createdTick) return false;

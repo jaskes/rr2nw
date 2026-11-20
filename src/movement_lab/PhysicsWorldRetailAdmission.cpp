@@ -9,6 +9,7 @@
 #include "ZavShutdownState.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -18,7 +19,7 @@ namespace {
 using namespace rr2nw::physics;
 using Clock=std::chrono::steady_clock;
 void Require(bool condition,const char* message) { if (!condition) throw std::runtime_error(message); }
-void Run(std::shared_ptr<const WorldDefinition> definition,unsigned count,unsigned mode) {
+void Run(std::shared_ptr<const WorldDefinition> definition,unsigned count,unsigned mode,bool movingSurface=false) {
   PhysicsWorld world(definition);
   // Controller load on imported geometry; this is not a campaign route test.
   unsigned created=0,rejected=0;
@@ -60,15 +61,22 @@ void Run(std::shared_ptr<const WorldDefinition> definition,unsigned count,unsign
     if (!world.MoveCharacter(body,{0,0,3.5}) && !world.Drive(body,3.5,0) && !world.Fly(body,flight))
       Require(world.ApplyImpulse(body,{10,0,0}),"baseline impulse failed");
   const auto checkpoint=world.Capture();
+  auto advance=[&](unsigned tick) {
+    if (movingSurface) {
+      Pose target; target.position={512+20*std::sin((tick+1)*0.025),1000,-512};
+      Require(world.MoveSurface(world.SurfaceForPlacement(definition->scene.placements.size()-1),target),"retail moving surface command failed");
+    }
+    world.Tick();
+  };
   std::vector<double> times;
   for (unsigned tick=0; tick<400; ++tick) {
     const auto before=Clock::now();
-    world.Tick();
+    advance(tick);
     times.push_back(std::chrono::duration<double,std::milli>(Clock::now()-before).count());
   }
   const auto expected=world.Capture();
   Require(world.Restore(checkpoint),"retail owner restore failed");
-  for (unsigned tick=0; tick<400; ++tick) world.Tick();
+  for (unsigned tick=0; tick<400; ++tick) advance(tick);
   Require(world.SamePhysicalState(expected),"retail owner continuation differs");
   for (unsigned unit=1; unit<=created; ++unit) {
     BodyState state;
@@ -77,6 +85,7 @@ void Run(std::shared_ptr<const WorldDefinition> definition,unsigned count,unsign
   }
   std::sort(times.begin(),times.end());
   std::cout << "retail-owner PASS population=" << created << " controller_mode=" << mode << " candidate_refusals=" << rejected
+            << " moving_surface=" << movingSurface
             << " ticks=400 restore=exact p95_ms=" << times[times.size()*95/100]
             << " p99_ms=" << times[times.size()*99/100] << '\n';
 }
@@ -121,8 +130,8 @@ void WaterRun(std::shared_ptr<const WorldDefinition> definition) {
 }
 }
 int main(int argc,char** argv) {
-  if (argc<2 || argc>3 || (argc==3 && std::string(argv[2])!="--water" && std::string(argv[2])!="--amphibious")) {
-    std::cerr << "expected retail Level directory [--water|--amphibious]\n"; return 1;
+  if (argc<2 || argc>3 || (argc==3 && std::string(argv[2])!="--water" && std::string(argv[2])!="--amphibious" && std::string(argv[2])!="--surfaces")) {
+    std::cerr << "expected retail Level directory [--water|--amphibious|--surfaces]\n"; return 1;
   }
   struct Lifetime { ~Lifetime() { ZAV_Deinit(); } } lifetime;
   try {
@@ -137,7 +146,20 @@ int main(int argc,char** argv) {
     definition->identity=directory.string();
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
-    if (argc==3 && std::string(argv[2])=="--amphibious") RunRetailAmphibians(definition);
+    if (argc==3 && std::string(argv[2])=="--surfaces") {
+      // Compare the contact-prediction cost, with the same unit placements.
+      for (unsigned count : {209u,418u}) Run(definition,count,2);
+      StaticModel platform;
+      platform.mesh.vertices={{-8,0,-8},{-8,0,8},{8,0,8},{8,0,-8}};
+      platform.mesh.triangles={{0,1,2},{0,2,3}};
+      StaticPlacement placement{};
+      placement.model=unsigned(definition->scene.models.size()); placement.kinematic=true;
+      for (unsigned axis=0; axis<3; ++axis) placement.transform[axis][axis]=1;
+      placement.transform[0][3]=512; placement.transform[1][3]=1000; placement.transform[2][3]=-512;
+      definition->scene.models.push_back(platform); definition->scene.placements.push_back(placement);
+      for (unsigned count : {209u,418u}) Run(definition,count,2,true);
+    }
+    else if (argc==3 && std::string(argv[2])=="--amphibious") RunRetailAmphibians(definition);
     else if (argc==3) WaterRun(definition);
     else for (unsigned mode : {0u,1u,2u,3u}) for (unsigned count : {209u,418u}) Run(definition,count,mode);
     return 0;

@@ -88,3 +88,11 @@ selects a clear moderate shore course, moves all three generic profiles out of
 water and back, then repeats the complete exercise after restore. It reports the
 coordinates and elapsed ticks. The course selector is a fixture picker, not a
 general navigation planner or proof that an arbitrary mission route is passable.
+
+`rr2nw_surface_admission` / CTest `surface-admission` covers moving supports,
+bounded surface targets, queued-target restore, fast translating walls and
+occupied-rotation refusal. These are rigid surfaces, not legacy vertex morphs.
+`rr2nw_physics_retail_admission.exe "E:\Games\The Next Worlds\Level.03N" --surfaces`
+compares the same mixed 209/418 population before and after adding a synthetic
+moving surface above the map with a 20 m/s bound. This measures the cost of
+contact prediction; it does not certify the campaign's animated machinery.

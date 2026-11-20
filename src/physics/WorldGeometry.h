@@ -24,6 +24,8 @@ struct StaticModel {
 struct StaticPlacement {
   std::uint32_t model;
   double transform[3][4];
+  bool kinematic=false; // Authored rigid motion; never a gameplay Unit.
+  double maximumPointSpeed=20; // Includes rotation; controls contact prediction.
 };
 
 struct StaticScene {
