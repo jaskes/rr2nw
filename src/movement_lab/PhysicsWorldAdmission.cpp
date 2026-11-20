@@ -160,8 +160,100 @@ void SlopesAndCapsule() {
   Require(flat.Spawn(spawn).status==SpawnStatus::NoSupport,"center-supported overhang accepted");
   std::cout << "PASS slope-limit alignment capsule full-footprint\n";
 }
+SpawnRequest Person(UnitId id,double x,double z=8) {
+  auto request=Ground(id,x,z);
+  request.body.motion=MotionKind::Character;
+  request.body.shape=ShapeKind::Capsule;
+  request.body.dimensions={0.335,0.705,0.335};
+  request.body.mass=80;
+  return request;
+}
+void Characters() {
+  PhysicsWorld world(Scene());
+  auto left=world.Spawn(Person(61,-3));
+  auto right=world.Spawn(Person(62,3));
+  Require(left.status==SpawnStatus::Created && right.status==SpawnStatus::Created,"character spawn failed");
+  Require(world.MoveCharacter(left.body,{3.5,0,0}) && world.MoveCharacter(right.body,{-3.5,0,0}),"character command rejected");
+  const auto advance=[&](unsigned ticks) {
+    for (unsigned i=0; i<ticks; ++i) {
+      world.Tick();
+      const auto a=Read(world,world.Find(61)).pose.position;
+      const auto b=Read(world,world.Find(62)).pose.position;
+      Require(b.x-a.x>=0.668,"characters overlap or pass through");
+      Require(std::abs(a.y-1.04)<0.01 && std::abs(b.y-1.04)<0.01,"characters climb one another or lose support");
+    }
+  };
+  advance(160);
+  Require(Read(world,left.body).pose.position.x>-0.5,"character made no progress");
+  const auto saved=world.Capture();
+  advance(2000);
+  const auto expected=world.Capture();
+  Require(world.Remove(right.body),"character remove failed");
+  Require(world.Restore(saved),"character topology restore failed");
+  advance(2000);
+  Require(world.SamePhysicalState(expected),"character contact continuation differs");
+  Require(!world.MoveCharacter(left.body,{0,0,0}),"stale character command accepted");
+  Require(world.Remove(world.Find(62)),"remove colliding neighbour failed");
+  for (unsigned i=0; i<40; ++i) world.Tick();
+  Require(Read(world,world.Find(61)).pose.position.x>2,"deleted character left a blocking contact");
+  std::cout << "PASS character-head-on no-climbing topology-restore-2000-ticks\n";
+}
+void AddBox(WorldDefinition& scene,Point3 center,Point3 half) {
+  StaticModel model;
+  for (unsigned i=0; i<8; ++i)
+    model.mesh.vertices.push_back({center.x+(i&1 ? half.x : -half.x),center.y+(i&2 ? half.y : -half.y),center.z+(i&4 ? half.z : -half.z)});
+  model.mesh.triangles={{0,2,1},{1,2,3},{4,5,6},{5,7,6},{0,4,2},{2,4,6},
+      {1,3,5},{3,7,5},{0,1,4},{1,5,4},{2,6,3},{3,6,7}};
+  StaticPlacement placement{};
+  placement.model=static_cast<std::uint32_t>(scene.scene.models.size());
+  for (int i=0; i<3; ++i) placement.transform[i][i]=1;
+  scene.scene.models.push_back(std::move(model));
+  scene.scene.placements.push_back(placement);
+}
+void CharacterSteps() {
+  for (const double height : {0.2,0.7}) {
+    auto scene=Scene();
+    AddBox(*scene,{1,height*0.5,8},{1,height*0.5,2});
+    PhysicsWorld world(scene);
+    const auto character=world.Spawn(Person(71,-2));
+    Require(character.status==SpawnStatus::Created,"step character spawn failed");
+    Require(world.MoveCharacter(character.body,{3.5,0,0}),"step movement rejected");
+    bool crossed=false;
+    for (unsigned i=0; i<100; ++i) {
+      world.Tick();
+      const auto position=Read(world,character.body).pose.position;
+      if (position.x>0.5 && position.x<1.5) {
+        Require(height==0.2 && std::abs(position.y-(1.04+height))<0.015,"step height invalid");
+        crossed=true;
+        break;
+      }
+      if (height==0.7) Require(position.x<0 && position.y<1.08,"character climbed forbidden step");
+    }
+    Require(crossed==(height==0.2),"character step result wrong");
+  }
+  std::cout << "PASS character-step allowed-0.2 forbidden-0.7\n";
+}
+void CharacterUnitSupport() {
+  PhysicsWorld world(Scene());
+  auto obstacle=Ground(81,0,8);
+  obstacle.body.dimensions={0.6,0.1,0.6};
+  obstacle.body.mass=5000;
+  const auto unit=world.Spawn(obstacle);
+  const auto person=world.Spawn(Person(82,-2));
+  Require(unit.status==SpawnStatus::Created && person.status==SpawnStatus::Created,"unit-support fixture spawn");
+  Require(world.MoveCharacter(person.body,{3.5,0,0}),"unit-support command");
+  for (unsigned i=0; i<240; ++i) {
+    world.Tick();
+    const auto p=Read(world,person.body).pose.position;
+    Require(p.y<1.055 && p.x<-0.65,"character used another unit as a low step");
+  }
+  Require(world.MoveCharacter(person.body,{-3.5,0,0}),"back-away command");
+  for (unsigned i=0; i<40; ++i) world.Tick();
+  Require(Read(world,person.body).pose.position.x<-2,"unit avoidance prevents backing away");
+  std::cout << "PASS character-unit-no-support back-away\n";
+}
 }
 int main() {
-  try { SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); return 0; }
+  try { SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); Characters(); CharacterSteps(); CharacterUnitSupport(); return 0; }
   catch (const std::exception& error) { std::cerr << "physics-owner FAIL " << error.what() << '\n'; return 1; }
 }

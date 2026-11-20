@@ -41,7 +41,8 @@ void Fields(ct_Attribute& attribute) {
     "m_enableRadius","m_maxRadius","m_radius","m_radius0","m_centerOffsetY","m_bornY",
     "m_viewDist","m_maxOutDist","m_cannonSpeed","m_stopIfAttack","m_initialDamage",
     "m_isRaceCar","m_axel0","m_axel1","m_axel2","m_axel3","massa","maxPower",
-    "maxSpeed","maxRotSpeed","m_obstH","m_maxViewDist","m_isCannon"};
+    "maxSpeed","maxRotSpeed","m_obstH","m_maxViewDist","m_isCannon",
+    "m_attrForVehicleName","m_taxiName","m_yOffset"};
   for (const auto* name : fields) {
     auto* item = attribute.searchItem(name);
     if (!item) continue;
@@ -111,6 +112,7 @@ int main(int argc, char** argv) {
       if (!RecoveredGameServices_RunFrameAt(start+tick*0.025))
         throw std::runtime_error(std::string("fixed startup frame failed: ")+RecoveredGameServices_LastFrameFailure());
     std::cout << std::setprecision(12) << "live-catalog\tscope=after_40_fixed_ticks_current_pose_bounds\tlevel=" << std::quoted(argv[1]) << '\n';
+    PrintVehicleDynamics();
     for (const char* table : {"PeopleAttr","TankAttr","VehicleAttr","TaxiAttr","People","Tank","Taxi","Vehicle"})
       Table(table);
     unsigned animated = 0, portalCallbacks = 0, extraCollisionModels = 0;

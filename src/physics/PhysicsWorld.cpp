@@ -14,15 +14,18 @@
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/StateRecorderImpl.h>
+#include <Jolt/Physics/Character/CharacterVirtual.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <map>
+#include <limits>
 #include <stdexcept>
 
 namespace rr2nw::physics {
 namespace {
-constexpr JPH::ObjectLayer kStatic=0,kUnit=1;
+constexpr JPH::ObjectLayer kStatic=0,kUnit=1,kCharacterProxy=2;
 constexpr float kSubstep=0.0125f;
 constexpr double kSkin=0.001;
 void Check(bool valid,const char* message) { if (!valid) throw std::runtime_error(message); }
@@ -62,10 +65,18 @@ struct BroadFilter final : JPH::ObjectVsBroadPhaseLayerFilter {
   bool ShouldCollide(JPH::ObjectLayer a,JPH::BroadPhaseLayer b) const override { return a!=kStatic || b==JPH::BroadPhaseLayer(1); }
 };
 struct PairFilter final : JPH::ObjectLayerPairFilter {
-  bool ShouldCollide(JPH::ObjectLayer a,JPH::ObjectLayer b) const override { return a!=kStatic || b!=kStatic; }
+  bool ShouldCollide(JPH::ObjectLayer a,JPH::ObjectLayer b) const override {
+    return !(a==kCharacterProxy && b==kCharacterProxy) && (a!=kStatic || b!=kStatic);
+  }
 };
 struct StaticOnly final : JPH::ObjectLayerFilter {
   bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer==kStatic; }
+};
+struct CharacterQuery final : JPH::ObjectLayerFilter {
+  bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer!=kCharacterProxy; }
+};
+struct UnitsOnly final : JPH::ObjectLayerFilter {
+  bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer!=kStatic; }
 };
 struct OnlySurface final : JPH::BodyFilter {
   explicit OnlySurface(JPH::BodyID value) : id(value) {}
@@ -94,6 +105,12 @@ JPH::Quat Rotation(const StaticPlacement& placement) {
 }
 bool Valid(const BodyDefinition& body) {
   const auto d=body.dimensions;
+  const auto& c=body.character;
+  if (body.motion!=MotionKind::Rigid && body.motion!=MotionKind::Character) return false;
+  if (body.motion==MotionKind::Character && (body.shape!=ShapeKind::Capsule ||
+      !Finite(c.speed) || c.speed<=0 || c.speed>100 || !Finite(c.acceleration) || c.acceleration<=0 || c.acceleration>1000 ||
+      !Finite(c.slopeRadians) || c.slopeRadians<0 || c.slopeRadians>1.4 ||
+      !Finite(c.stepUp) || c.stepUp<0 || c.stepUp>d.x+d.y || !Finite(c.stepDown) || c.stepDown<0 || c.stepDown>d.x+d.y)) return false;
   return body.unit!=0 && Finite(d) && d.x>=0.02 && d.y>=0.02 && d.z>=0.02 &&
       d.x<=100 && d.y<=100 && d.z<=100 && std::isfinite(body.mass) && body.mass>0 && body.mass<=1e7 &&
       std::isfinite(body.friction) && body.friction>=0 && body.friction<=4 &&
@@ -120,6 +137,58 @@ std::uint64_t NextHandleGeneration() {
   return result;
 }
 struct UnitRecord { BodyDefinition definition; JPH::BodyID body; std::uint64_t generation; };
+struct CharacterRecord {
+  std::unique_ptr<JPH::CharacterVirtual> character;
+  Point3 desired{0,0,0};
+};
+struct SavedCharacter { UnitId unit; Point3 desired; std::string state; };
+
+// Reuse the inner bodies already indexed by Jolt instead of maintaining a
+// second spatial tree or doing N*N character scans. Exact collision remains
+// upstream CharacterVsCharacterCollisionSimple on the small candidate set.
+class IndexedCharacters final : public JPH::CharacterVsCharacterCollision {
+ public:
+  void Initialize(const JPH::PhysicsSystem& system,unsigned capacity) { physics=&system; byBody.resize(capacity,nullptr); }
+  void Add(JPH::CharacterVirtual* character) { byBody.at(character->GetInnerBodyID().GetIndex())=character; }
+  void Remove(const JPH::CharacterVirtual* character) { byBody.at(character->GetInnerBodyID().GetIndex())=nullptr; }
+  void CollideCharacter(const JPH::CharacterVirtual* character,JPH::RMat44Arg transform,
+      const JPH::CollideShapeSettings& settings,JPH::RVec3Arg offset,JPH::CollideShapeCollector& hits) const override {
+    auto bounds=character->GetShape()->GetWorldSpaceBounds(transform,JPH::Vec3::sReplicate(1));
+    bounds.ExpandBy(JPH::Vec3::sReplicate(settings.mMaxSeparationDistance+float(kSkin)));
+    JPH::CharacterVsCharacterCollisionSimple candidates;
+    Collect(bounds,candidates);
+    candidates.CollideCharacter(character,transform,settings,offset,hits);
+  }
+  void CastCharacter(const JPH::CharacterVirtual* character,JPH::RMat44Arg transform,JPH::Vec3Arg direction,
+      const JPH::ShapeCastSettings& settings,JPH::RVec3Arg offset,JPH::CastShapeCollector& hits) const override {
+    auto bounds=character->GetShape()->GetWorldSpaceBounds(transform,JPH::Vec3::sReplicate(1));
+    const auto translated=JPH::AABox(bounds.mMin+direction,bounds.mMax+direction);
+    bounds.Encapsulate(translated);
+    bounds.ExpandBy(JPH::Vec3::sReplicate(settings.mExtraConvexRadius+float(kSkin)));
+    JPH::CharacterVsCharacterCollisionSimple candidates;
+    Collect(bounds,candidates);
+    candidates.CastCharacter(character,transform,direction,settings,offset,hits);
+  }
+ private:
+  void Collect(JPH::AABox bounds,JPH::CharacterVsCharacterCollisionSimple& output) const {
+    // Broadphase stores float bounds. Expand outward for world-coordinate
+    // rounding; this only admits extra candidates, never changes exact shapes.
+    const float magnitude=(std::max)(bounds.mMin.Abs().ReduceMax(),bounds.mMax.Abs().ReduceMax());
+    bounds.ExpandBy(JPH::Vec3::sReplicate(4*std::numeric_limits<float>::epsilon()*(magnitude+1)));
+    struct ProxiesOnly final : JPH::ObjectLayerFilter {
+      bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer==kCharacterProxy; }
+    } filter;
+    JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> hits;
+    physics->GetBroadPhaseQuery().CollideAABox(bounds,hits,{},filter);
+    for (const auto id : hits.mHits) {
+      auto* character=byBody.at(id.GetIndex());
+      if (character && character->GetInnerBodyID()==id) output.Add(character);
+    }
+    std::sort(output.mCharacters.begin(),output.mCharacters.end(),[](const auto* a,const auto* b){ return a->GetID()<b->GetID(); });
+  }
+  const JPH::PhysicsSystem* physics=nullptr;
+  std::vector<JPH::CharacterVirtual*> byBody;
+};
 }
 
 struct WorldSnapshot::Data {
@@ -127,6 +196,7 @@ struct WorldSnapshot::Data {
   WorldLimits limits;
   std::vector<UnitRecord> units;
   std::vector<std::uint8_t> sequences;
+  std::vector<SavedCharacter> characters;
   std::string backend;
   std::uint64_t tick=0;
 };
@@ -140,6 +210,9 @@ struct PhysicsWorld::Impl {
   JPH::TempAllocatorImpl allocator{16*1024*1024};
   JPH::JobSystemSingleThreaded jobs{JPH::cMaxPhysicsJobs};
   JPH::PhysicsSystem physics;
+  // Registry must outlive every CharacterVirtual registered in it.
+  IndexedCharacters characterCollisions;
+  std::map<UnitId,CharacterRecord> characters;
   std::vector<JPH::BodyID> statics;
   std::map<UnitId,UnitRecord> units;
   std::vector<UnitId> slots;
@@ -155,6 +228,7 @@ struct PhysicsWorld::Impl {
     Check(limits.bodies>0 && limits.bodies<=262144 && limits.pairs>0 && limits.pairs<=1048576 &&
           limits.contacts>0 && limits.contacts<=1048576,"invalid physics capacity");
     physics.Init(limits.bodies,0,limits.pairs,limits.contacts,layers,broadFilter,pairs);
+    characterCollisions.Initialize(physics,limits.bodies);
     auto tuning=physics.GetPhysicsSettings();
     tuning.mPenetrationSlop=0.001f;
     physics.SetPhysicsSettings(tuning);
@@ -180,8 +254,77 @@ struct PhysicsWorld::Impl {
   }
   ~Impl() {
     auto& bodies=physics.GetBodyInterface();
-    for (const auto& unit : units) { bodies.RemoveBody(unit.second.body); bodies.DestroyBody(unit.second.body); }
+    characters.clear();
+    for (const auto& unit : units) if (unit.second.definition.motion!=MotionKind::Character) {
+      bodies.RemoveBody(unit.second.body); bodies.DestroyBody(unit.second.body);
+    }
     for (const auto id : statics) { bodies.RemoveBody(id); bodies.DestroyBody(id); }
+  }
+  void CreateCharacter(const UnitRecord& record,const Pose& pose) {
+    const auto& unit=record.definition;
+    JPH::CharacterVirtualSettings settings;
+    settings.mID=JPH::CharacterID(record.body.GetIndexAndSequenceNumber());
+    settings.mShape=Shape(unit);
+    settings.mInnerBodyShape=settings.mShape;
+    settings.mInnerBodyIDOverride=record.body;
+    settings.mInnerBodyLayer=kCharacterProxy;
+    settings.mMass=float(unit.mass);
+    settings.mMaxStrength=0; // Units never bulldoze neighbouring units.
+    settings.mMaxSlopeAngle=float(unit.character.slopeRadians);
+    settings.mCharacterPadding=float(kSkin);
+    settings.mSupportingVolume=JPH::Plane(JPH::Vec3::sAxisY(),float(unit.dimensions.y));
+    auto insertion=characters.emplace(unit.unit,CharacterRecord{});
+    try {
+      auto& character=insertion.first->second.character;
+      character=std::make_unique<JPH::CharacterVirtual>(&settings,R(pose.position),Q(pose.rotation),unit.unit,&physics);
+      Check(!character->GetInnerBodyID().IsInvalid(),"character body allocation failed");
+      characterCollisions.Add(character.get());
+      character->SetCharacterVsCharacterCollision(&characterCollisions);
+    } catch (...) { characters.erase(insertion.first); throw; }
+  }
+  std::vector<SavedCharacter> CharacterStates() const {
+    std::vector<SavedCharacter> states;
+    for (const auto& entry : characters) {
+      JPH::StateRecorderImpl state;
+      entry.second.character->SaveState(state);
+      states.push_back({entry.first,entry.second.desired,state.GetData()});
+    }
+    return states;
+  }
+  void StepCharacters() {
+    for (auto& entry : characters) {
+      auto& character=*entry.second.character;
+      const auto& profile=units.at(entry.first).definition.character;
+      auto velocity=character.GetLinearVelocity();
+      const auto desired=V(entry.second.desired);
+      auto horizontal=JPH::Vec3(velocity.GetX(),0,velocity.GetZ());
+      auto change=desired-horizontal;
+      const auto maximumChange=float(profile.acceleration)*kSubstep;
+      if (change.LengthSq()>maximumChange*maximumChange) change=change.Normalized()*maximumChange;
+      horizontal+=change;
+      const bool supported=character.IsSupported() && Surface(character.GetGroundBodyID())!=0;
+      const float vertical=supported && velocity.GetY()<=0 ? 0 : velocity.GetY();
+      character.SetLinearVelocity(horizontal+JPH::Vec3(0,vertical-9.81f*kSubstep,0));
+      JPH::CharacterVirtual::ExtendedUpdateSettings update;
+      update.mWalkStairsStepUp=JPH::Vec3(0,float(profile.stepUp),0);
+      update.mStickToFloorStepDown=JPH::Vec3(0,-float(profile.stepDown),0);
+      // Detect a unit before ExtendedUpdate can use it as a stair. Contact
+      // filters still include it: disabling collision would hide overlap.
+      const JPH::RShapeCast cast(character.GetShape(),JPH::Vec3::sReplicate(1),
+          JPH::RMat44::sRotationTranslation(character.GetRotation(),character.GetPosition()),
+          horizontal*kSubstep);
+      JPH::ShapeCastSettings castSettings;
+      castSettings.mExtraConvexRadius=0.05f;
+      JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> hit;
+      JPH::IgnoreSingleBodyFilter self(character.GetInnerBodyID());
+      physics.GetNarrowPhaseQuery().CastShape(cast,castSettings,character.GetPosition(),hit,{},UnitsOnly{},self);
+      if (hit.HadHit()) update.mWalkStairsStepUp=JPH::Vec3::sZero();
+      character.ExtendedUpdate(kSubstep,physics.GetGravity(),update,{},CharacterQuery{},{},{},allocator);
+      if (character.GetMaxHitsExceeded()) {
+        failed=true;
+        throw std::runtime_error("character contact capacity exceeded; session stopped");
+      }
+    }
   }
   void AddStatic(const JPH::Shape* shape,JPH::RVec3 position,JPH::Quat rotation) {
     JPH::BodyCreationSettings settings(shape,position,rotation,JPH::EMotionType::Static,kStatic);
@@ -190,8 +333,8 @@ struct PhysicsWorld::Impl {
     statics.push_back(id);
   }
   SurfaceId Surface(JPH::BodyID body) const {
-    const auto found=std::find(statics.begin(),statics.end(),body);
-    return found==statics.end() ? 0 : SurfaceId(found-statics.begin()+1);
+    const auto index=body.GetIndex();
+    return index<statics.size() && statics[index]==body ? index+1 : 0;
   }
   JPH::BodyID SurfaceBody(SurfaceId surface) const {
     return surface>0 && surface<=statics.size() ? statics[surface-1] : JPH::BodyID();
@@ -234,14 +377,17 @@ struct PhysicsWorld::Impl {
       if (!lock.Succeeded()) return SpawnStatus::NoSupport;
       normal=lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,point);
     }
-    if (normal.GetY()<std::cos(request.maximumSlopeRadians)) return SpawnStatus::NoSupport;
+    const bool character=request.body.motion==MotionKind::Character;
+    const auto slope=character ? (std::min)(request.maximumSlopeRadians,request.body.character.slopeRadians) : request.maximumSlopeRadians;
+    if (normal.GetY()<std::cos(slope)) return SpawnStatus::NoSupport;
     const auto initial=Q(pose.rotation).Normalized();
     if ((initial*JPH::Vec3::sAxisY()).GetY()<0.99999f) return SpawnStatus::Invalid;
-    const auto rotation=(JPH::Quat::sFromTo(JPH::Vec3::sAxisY(),normal)*initial).Normalized();
+    const auto rotation=character ? initial : (JPH::Quat::sFromTo(JPH::Vec3::sAxisY(),normal)*initial).Normalized();
     pose.rotation=Q(rotation);
     const double halfHeight=request.body.dimensions.y+
         (request.body.shape==ShapeKind::Capsule ? request.body.dimensions.x : 0);
-    pose.position=P(point+normal*float(halfHeight+kSkin));
+    pose.position=character ? P(point+JPH::Vec3(0,float(request.body.dimensions.y+
+        (request.body.dimensions.x+kSkin)/normal.GetY()),0)) : P(point+normal*float(halfHeight+kSkin));
     surface=Surface(hit.mBodyID);
     // Place against the selected supporting plane, then validate every foot
     // and the full volume. Casting down from above a bridge could select its
@@ -254,6 +400,8 @@ struct PhysicsWorld::Impl {
       const auto d=V(request.body.dimensions);
       for (float x : {-d.GetX(),d.GetX()}) for (float z : {-d.GetZ(),d.GetZ()})
         probes.emplace_back(x,-d.GetY(),z);
+    } else if (character) {
+      probes.push_back(rotation.Conjugated()*(JPH::Vec3(0,-float(request.body.dimensions.y),0)-normal*float(request.body.dimensions.x)));
     } else probes.emplace_back(0.0f,-float(request.body.dimensions.x+request.body.dimensions.y),0.0f);
     for (const auto& local : probes) {
       const auto bottom=R(pose.position)+rotation*local;
@@ -303,11 +451,14 @@ SpawnResult PhysicsWorld::Spawn(const SpawnRequest& request) {
   const JPH::BodyID id(static_cast<JPH::uint32>(world.statics.size()+slot),sequence);
   try {
     auto& bodies=world.physics.GetBodyInterface();
-    if (!bodies.CreateBodyWithID(id,Settings(request.body,pose))) {
-      world.units.erase(inserted.first); result.status=SpawnStatus::Capacity; return result;
-    }
-    bodies.AddBody(id,JPH::EActivation::Activate);
     record.body=id;
+    if (request.body.motion==MotionKind::Character) world.CreateCharacter(record,pose);
+    else {
+      if (!bodies.CreateBodyWithID(id,Settings(request.body,pose))) {
+        world.units.erase(inserted.first); result.status=SpawnStatus::Capacity; return result;
+      }
+      bodies.AddBody(id,JPH::EActivation::Activate);
+    }
     world.slots[slot]=request.body.unit;
     world.sequences[slot]=sequence;
   } catch (...) { world.units.erase(inserted.first); throw; }
@@ -319,7 +470,11 @@ bool PhysicsWorld::Remove(BodyHandle handle) {
   const auto* record=impl_->Resolve(handle);
   if (!record || impl_->failed) return false;
   auto& bodies=impl_->physics.GetBodyInterface();
-  bodies.RemoveBody(record->body); bodies.DestroyBody(record->body);
+  if (record->definition.motion==MotionKind::Character) {
+    auto character=impl_->characters.find(handle.unit);
+    impl_->characterCollisions.Remove(character->second.character.get());
+    impl_->characters.erase(character);
+  } else { bodies.RemoveBody(record->body); bodies.DestroyBody(record->body); }
   impl_->slots[record->body.GetIndex()-impl_->statics.size()]=0;
   impl_->units.erase(handle.unit);
   return true;
@@ -332,6 +487,13 @@ bool PhysicsWorld::Read(BodyHandle handle,BodyState& state) const {
   const auto* record=impl_->Resolve(handle);
   if (!record) return false;
   const auto& bodies=impl_->physics.GetBodyInterface();
+  if (record->definition.motion==MotionKind::Character) {
+    const auto& character=*impl_->characters.at(handle.unit).character;
+    state.pose={P(character.GetPosition()),Q(character.GetRotation())};
+    state.linearVelocity=P(JPH::RVec3(character.GetLinearVelocity()));
+    state.angularVelocity={0,0,0};
+    return true;
+  }
   state.pose={P(bodies.GetPosition(record->body)),Q(bodies.GetRotation(record->body))};
   state.linearVelocity=P(JPH::RVec3(bodies.GetLinearVelocity(record->body)));
   state.angularVelocity=P(JPH::RVec3(bodies.GetAngularVelocity(record->body)));
@@ -340,12 +502,25 @@ bool PhysicsWorld::Read(BodyHandle handle,BodyState& state) const {
 bool PhysicsWorld::ApplyImpulse(BodyHandle handle,Point3 impulse) {
   const auto* record=impl_->Resolve(handle);
   if (!record || impl_->failed || !Finite(impulse)) return false;
-  impl_->physics.GetBodyInterface().AddImpulse(record->body,V(impulse));
+  if (record->definition.motion==MotionKind::Character) {
+    auto& character=*impl_->characters.at(handle.unit).character;
+    character.SetLinearVelocity(character.GetLinearVelocity()+V(impulse)/float(record->definition.mass));
+  } else impl_->physics.GetBodyInterface().AddImpulse(record->body,V(impulse));
+  return true;
+}
+bool PhysicsWorld::MoveCharacter(BodyHandle handle,Point3 desiredVelocity) {
+  const auto* record=impl_->Resolve(handle);
+  if (!record || impl_->failed || record->definition.motion!=MotionKind::Character || !Finite(desiredVelocity) || desiredVelocity.y!=0) return false;
+  auto desired=V(desiredVelocity);
+  const auto speed=float(record->definition.character.speed);
+  if (desired.LengthSq()>speed*speed) desired=desired.Normalized()*speed;
+  impl_->characters.at(handle.unit).desired=P(JPH::RVec3(desired));
   return true;
 }
 void PhysicsWorld::Tick() {
   Check(!impl_->failed,"physics world stopped after solver failure");
   for (unsigned substep=0; substep<2; ++substep) {
+    impl_->StepCharacters();
     const auto error=impl_->physics.Update(kSubstep,1,&impl_->allocator,&impl_->jobs);
     if (error!=JPH::EPhysicsUpdateError::None) {
       impl_->failed=true;
@@ -362,6 +537,7 @@ WorldSnapshot PhysicsWorld::Capture() const {
   data->definition=impl_->definition; data->limits=impl_->limits; data->tick=impl_->tick;
   for (const auto& unit : impl_->units) data->units.push_back(unit.second);
   data->sequences=impl_->sequences;
+  data->characters=impl_->CharacterStates();
   data->backend=impl_->State();
   WorldSnapshot snapshot; snapshot.data_=std::move(data); return snapshot;
 }
@@ -376,15 +552,29 @@ bool PhysicsWorld::Restore(const WorldSnapshot& snapshot) {
     auto& restored=insertion.first->second;
     restored.generation=NextHandleGeneration();
     // Actual poses, velocities and contacts are restored by the backend stream.
-    const auto* body=bodies.CreateBodyWithID(record.body,Settings(record.definition,{}));
-    if (!body) { replacement->units.erase(insertion.first); return false; }
-    bodies.AddBody(record.body,JPH::EActivation::Activate);
+    if (record.definition.motion==MotionKind::Character) replacement->CreateCharacter(restored,{});
+    else {
+      const auto* body=bodies.CreateBodyWithID(record.body,Settings(record.definition,{}));
+      if (!body) { replacement->units.erase(insertion.first); return false; }
+      bodies.AddBody(record.body,JPH::EActivation::Activate);
+    }
     replacement->slots[record.body.GetIndex()-replacement->statics.size()]=record.definition.unit;
   }
   replacement->sequences=data.sequences;
   JPH::StateRecorderImpl stream;
   stream.WriteBytes(data.backend.data(),data.backend.size()); stream.Rewind();
   if (!replacement->physics.RestoreState(stream) || stream.IsFailed()) return false;
+  for (const auto& character : data.characters) {
+    auto& destination=replacement->characters.at(character.unit);
+    destination.desired=character.desired;
+    JPH::StateRecorderImpl state;
+    state.WriteBytes(character.state.data(),character.state.size()); state.Rewind();
+    destination.character->RestoreState(state);
+    if (state.IsFailed()) return false;
+    JPH::StateRecorderImpl restored;
+    destination.character->SaveState(restored);
+    if (restored.GetData()!=character.state) return false;
+  }
   replacement->tick=data.tick;
   if (replacement->State()!=data.backend) return false;
   impl_.swap(replacement);
@@ -398,8 +588,16 @@ bool PhysicsWorld::SamePhysicalState(const WorldSnapshot& snapshot) const {
     if (found==impl_->units.end() || found->second.body!=expected.body) return false;
     const auto& a=found->second.definition;
     const auto& b=expected.definition;
-    if (a.profile!=b.profile || a.shape!=b.shape || a.mass!=b.mass || a.friction!=b.friction ||
+    if (a.profile!=b.profile || a.shape!=b.shape || a.mass!=b.mass || a.friction!=b.friction || a.motion!=b.motion ||
         a.dimensions.x!=b.dimensions.x || a.dimensions.y!=b.dimensions.y || a.dimensions.z!=b.dimensions.z) return false;
+    if (a.character.speed!=b.character.speed || a.character.acceleration!=b.character.acceleration ||
+        a.character.slopeRadians!=b.character.slopeRadians || a.character.stepUp!=b.character.stepUp || a.character.stepDown!=b.character.stepDown) return false;
+  }
+  const auto characters=impl_->CharacterStates();
+  if (characters.size()!=snapshot.data_->characters.size()) return false;
+  for (std::size_t i=0; i<characters.size(); ++i) {
+    const auto& a=characters[i]; const auto& b=snapshot.data_->characters[i];
+    if (a.unit!=b.unit || a.state!=b.state || a.desired.x!=b.desired.x || a.desired.y!=b.desired.y || a.desired.z!=b.desired.z) return false;
   }
   return impl_->sequences==snapshot.data_->sequences && impl_->State()==snapshot.data_->backend;
 }

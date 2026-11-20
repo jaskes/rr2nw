@@ -27,6 +27,9 @@ window. The live catalog runs the **existing** startup, including its diagnostic
 probes; it is not a certificate of an unmodified retail population. Attributes
 are effective values from the engine's reflection; model bounds are the current
 LOD 0 pose. `uncreated=1` means that a script object is not an active physical unit.
+`vessel-profile` rows include initialized defaults from the real legacy reader,
+not only fields present in `vessels.cfg`. A configured dynamic is not necessarily
+referenced by VehicleAttr; join by `m_dynamic` before counting supported families.
 
 Repeat the synthetic target under `windows-msvc-x86-debug` and
 `windows-msvc-x86-release` for the other configurations. The CTest case is named
@@ -55,6 +58,7 @@ ceiling, slopes, handle invalidation, topology restore, allocation history and
 2000-tick exact continuation. Repeat in Debug/Release/RelWithDebInfo.
 
 `rr2nw_physics_retail_admission.exe "E:\Games\The Next Worlds\Level.03N"`
-loads the full imported world and measures 209/418 active rigid bodies, then
-repeats 400 ticks after restore. This is a rigid-body load baseline, not the
-final mixed character/vehicle/navigation benchmark or gameplay acceptance.
+loads the full imported world and measures 209/418 active bodies, then
+repeats 400 ticks after restore. It runs rigid-only and approximately 80%
+CharacterVirtual / 20% rigid-box cases. This is a solver/controller baseline,
+not the final character/vehicle/navigation benchmark or gameplay acceptance.

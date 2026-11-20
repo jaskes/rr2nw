@@ -78,6 +78,22 @@ targets в `src/physics` общая RelWithDebInfo сборка и все 78 CTe
 одним запуском; для package test использована описанная выше изоляция Git env.
 Логи: `physics-owner*.log`, `build-owner-full.log`, `ctest-owner-full.log`.
 
+В owner добавлен CharacterVirtual: общие inner bodies для запросов,
+горизонтальная команда скорости, acceleration/gravity/step и отдельный state.
+Debug/Release/RelWithDebInfo проверки: встречное движение без налезания, низкий Unit не
+становится ступенью, движение назад, ступени 0.2/0.7 m, удаление соседа в
+контакте и exact continuation 2000 ticks. После измеренного превышения бюджета
+полный перебор персонажей заменён выборкой через существующий broadphase и
+точным upstream checker на найденных соседях. На 03N при 167/334 персонажах
+и 42/84 rigid boxes p95 снизился с 9.3/34.2 до 2.4/5.0 ms. Это ещё без
+подвесок и навигации; финальная нагрузка остаётся открытой.
+
+Live-каталог теперь содержит effective `vessel-profile` после чтения defaults:
+скорость/разгон/торможение/поворот, slope/step, suspension, swim и hover/plane.
+Во всех девяти Levels прогон успешен. Нельзя ограничиться hover: реальные
+VehicleAttr ссылаются на plane в 01D/01N/04D/05D. Water PeopleAttr присутствуют
+в 02D/02N/04D/05D, а 05D также использует два swimming vehicle profiles.
+
 ## Обнаруженные ограничения старого запуска
 
 `RecoveredGameServicesRuntime::InitializeSession` безусловно вызывает

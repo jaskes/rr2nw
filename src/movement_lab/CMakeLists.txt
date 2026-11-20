@@ -25,7 +25,7 @@ if(MSVC)
 endif()
 
 add_executable(rr2nw_live_profile_admission LiveProfileAdmission.cpp LiveProfilePeople.cpp
-  LiveProfileTank.cpp AnimatedGeometryAdmission.cpp)
+  LiveProfileTank.cpp AnimatedGeometryAdmission.cpp LiveProfileDynamics.cpp)
 target_compile_features(rr2nw_live_profile_admission PRIVATE cxx_std_17)
 target_link_libraries(rr2nw_live_profile_admission PRIVATE rr2nw_recovered_game_services_runtime)
 target_compile_definitions(rr2nw_live_profile_admission PRIVATE

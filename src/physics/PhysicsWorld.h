@@ -19,6 +19,11 @@ struct WorldDefinition {
 };
 
 enum class ShapeKind { Box, Capsule };
+enum class MotionKind { Rigid, Character };
+struct CharacterProfile {
+  double speed=3.5, acceleration=14, slopeRadians=0.6981317007977318;
+  double stepUp=0.3, stepDown=0.2;
+};
 struct BodyDefinition {
   UnitId unit=0;
   std::uint32_t profile=0;
@@ -26,6 +31,8 @@ struct BodyDefinition {
   // Box: half extents. Capsule: x=radius, y=half cylinder, z=radius.
   Point3 dimensions{0.5,0.5,0.5};
   double mass=100, friction=0.6;
+  MotionKind motion=MotionKind::Rigid;
+  CharacterProfile character;
 };
 enum class SpawnMode { Grounded, Airborne };
 enum class SpawnStatus { Created, Invalid, DuplicateUnit, OutOfBounds, NoSupport, Occupied, Capacity };
@@ -68,6 +75,9 @@ class PhysicsWorld {
   BodyHandle Find(UnitId unit) const;
   bool Read(BodyHandle handle, BodyState& state) const;
   bool ApplyImpulse(BodyHandle handle, Point3 impulse);
+  // World-space velocity intent; the character controller owns acceleration,
+  // gravity and accepted position. Unsupported motion kinds reject the command.
+  bool MoveCharacter(BodyHandle handle, Point3 desiredVelocity);
   void Tick(); // Always two 12.5 ms substeps; throws on solver capacity failure.
   std::uint64_t TickNumber() const;
   std::size_t UnitCount() const;

@@ -6,3 +6,4 @@ void PrintProfileBounds(CViewObjectModel* model);
 bool PrintPeopleDetails(KR_Object* object);
 bool PrintTankDetails(KR_Object* object);
 void InspectAnimatedGeometry(CViewScene& scene);
+void PrintVehicleDynamics();
