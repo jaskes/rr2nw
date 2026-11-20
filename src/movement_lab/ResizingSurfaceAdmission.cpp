@@ -112,8 +112,32 @@ void Refusals() {
   const auto queued=world.Capture();
   Require(!world.TryResizeSurfaces({update}) && world.SamePhysicalState(queued),"resize overwrote queued rigid motion");
 }
+void FailureReasons() {
+  using Reason=SurfaceAnimationFailureReason;
+  PhysicsWorld world(Scene());
+  const auto surface=world.SurfaceForBox(0);
+  BoxSurfaceUpdate close{surface,{{0,3,0},{}},{2,2,0.25}};
+  SurfaceAnimationFailure failure;
+  Require(world.Spawn(Person()).status==SpawnStatus::Created,"failure reason fixture failed");
+  const auto occupied=world.Capture();
+  Require(!world.TryAnimateSurfaces({}, {close}, &failure) && failure.reason==Reason::Occupied &&
+      failure.surface==surface && world.SamePhysicalState(occupied),"occupancy must allow an authored clock hold");
+  Require(world.Remove(world.Find(1)),"failure reason fixture removal failed");
+  auto tooFast=close; tooFast.halfExtents.y=3;
+  Require(!world.TryAnimateSurfaces({}, {tooFast}, &failure) && failure.reason==Reason::SpeedLimit &&
+      failure.surface==surface,"invalid authored speed was reported as occupancy");
+  Require(!world.TryAnimateSurfaces({}, {close,close}, &failure) && failure.reason==Reason::Invalid,
+      "duplicate animation command was reported as occupancy");
+  Require(world.TryAnimateSurfaces({}, {close}, &failure) && failure.reason==Reason::None && failure.surface==0,
+      "successful animation retained a stale refusal");
+  auto definition=Scene(); definition->boxSurfaces.resize(1); definition->bounds.maximum.x=2.1;
+  PhysicsWorld bounded(definition);
+  close.surface=bounded.SurfaceForBox(0); close.pose.position.x=0.2;
+  Require(!bounded.TryAnimateSurfaces({}, {close}, &failure) && failure.reason==Reason::OutOfBounds,
+      "world boundary was reported as occupancy");
+}
 }
 void CheckResizableSurfaces() {
-  Door(); Passenger(); Refusals();
+  Door(); Passenger(); Refusals(); FailureReasons();
   std::cout << "resizing-surfaces empty solid occupied-batch fixed-top gravity exact-restore PASS\n";
 }

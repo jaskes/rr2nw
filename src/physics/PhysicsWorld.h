@@ -20,6 +20,8 @@ struct BoxSurfaceDefinition {
 };
 struct BoxSurfaceUpdate { SurfaceId surface=0; Pose pose; Point3 halfExtents{0,0,0}; };
 struct RigidSurfaceUpdate { SurfaceId surface=0; Pose pose; };
+enum class SurfaceAnimationFailureReason { None, Occupied, Invalid, SpeedLimit, OutOfBounds };
+struct SurfaceAnimationFailure { SurfaceAnimationFailureReason reason=SurfaceAnimationFailureReason::None; SurfaceId surface=0; };
 // Shared validated matrix-to-pose conversion at the legacy boundary.
 Pose PoseForPlacement(const StaticPlacement& placement);
 
@@ -118,6 +120,7 @@ class WorldSnapshot {
 // No legacy pointers, Jolt types or unrestricted SetPosition escape this API.
 class PhysicsWorld {
  public:
+  static constexpr double TickSeconds=1.0/40.0;
   explicit PhysicsWorld(std::shared_ptr<const WorldDefinition> definition, WorldLimits limits={});
   ~PhysicsWorld();
   PhysicsWorld(const PhysicsWorld&)=delete;
@@ -156,7 +159,8 @@ class PhysicsWorld {
   // One mechanism's parts are accepted together, or none are changed. Rigid
   // parts receive next-tick targets; guarded box changes occur at this boundary.
   bool TryAnimateSurfaces(const std::vector<RigidSurfaceUpdate>& rigid,
-                          const std::vector<BoxSurfaceUpdate>& boxes);
+                          const std::vector<BoxSurfaceUpdate>& boxes,
+                          SurfaceAnimationFailure* failure=nullptr);
   // Authored endpoint for the next fixed tick, interpolated through kinematic
   // velocity. Bounds surface-point speed by the placement's maximumPointSpeed
   // and angular speed by 20 rad/s; absent commands stop the surface.

@@ -32,9 +32,13 @@
 namespace rr2nw::physics {
 namespace {
 constexpr JPH::ObjectLayer kStatic=0,kUnit=1,kCharacterProxy=2;
-constexpr float kSubstep=0.0125f;
+constexpr float kSubstep=float(PhysicsWorld::TickSeconds/2);
 constexpr double kSkin=0.001;
 void Check(bool valid,const char* message) { if (!valid) throw std::runtime_error(message); }
+bool RefuseSurface(SurfaceAnimationFailure* failure,SurfaceAnimationFailureReason reason,SurfaceId surface) {
+  if (failure) *failure={reason,surface};
+  return false;
+}
 bool Finite(double x) { return std::isfinite(x) && std::abs(x)<=1e7; }
 bool Finite(Point3 p) { return Finite(p.x) && Finite(p.y) && Finite(p.z); }
 JPH::RVec3 R(Point3 p) { return {p.x,p.y,p.z}; }
@@ -561,21 +565,25 @@ struct PhysicsWorld::Impl {
     }
     return true;
   }
-  bool CanMoveSurface(SurfaceId surface,const Pose& target) const {
+  bool CanMoveSurface(SurfaceId surface,const Pose& target,SurfaceAnimationFailure* failure) const {
+    using Reason=SurfaceAnimationFailureReason;
     const auto found=surfaceTargets.find(surface);
-    if (failed || found==surfaceTargets.end() || !Finite(target.position) || !Valid(target.rotation)) return false;
+    if (failed || found==surfaceTargets.end() || !Finite(target.position) || !Valid(target.rotation))
+      return RefuseSurface(failure,Reason::Invalid,surface);
     const auto box=boxSurfaces.find(surface);
-    if (box!=boxSurfaces.end() && box->second.updatedAt==tick) return false;
+    if (box!=boxSurfaces.end() && box->second.updatedAt==tick) return RefuseSurface(failure,Reason::Invalid,surface);
     const auto id=SurfaceBody(surface);
     const auto& bodies=physics.GetBodyInterface();
-    if (!Fits(*bodies.GetShape(id),target)) return false;
+    if (!Fits(*bodies.GetShape(id),target)) return RefuseSurface(failure,Reason::OutOfBounds,surface);
     const auto displacement=R(target.position)-bodies.GetPosition(id);
     const auto delta=Q(target.rotation).Normalized()*bodies.GetRotation(id).Conjugated();
     const auto turn=2*std::atan2(delta.GetXYZ().Length(),std::abs(delta.GetW()));
     const auto local=bodies.GetShape(id)->GetLocalBounds();
     const double radius=JPH::Vec3::sMax(local.mMin.Abs(),local.mMax.Abs()).Length();
-    if (displacement.Length()+radius*turn>surfaceSpeedLimits.at(surface)*(2*kSubstep) || turn>20.0*(2*kSubstep)) return false;
-    return RotationClear(id,target,radius,turn,delta);
+    if (displacement.Length()+radius*turn>surfaceSpeedLimits.at(surface)*(2*kSubstep) || turn>20.0*(2*kSubstep))
+      return RefuseSurface(failure,Reason::SpeedLimit,surface);
+    if (!RotationClear(id,target,radius,turn,delta)) return RefuseSurface(failure,Reason::Occupied,surface);
+    return true;
   }
   bool Occupied(const JPH::Shape& shape,const Pose& pose,UnitId ignore=0) const {
     JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
@@ -907,24 +915,29 @@ bool PhysicsWorld::TryResizeSurfaces(const std::vector<BoxSurfaceUpdate>& update
   return TryAnimateSurfaces({},updates);
 }
 bool PhysicsWorld::TryAnimateSurfaces(const std::vector<RigidSurfaceUpdate>& rigid,
-                                     const std::vector<BoxSurfaceUpdate>& updates) {
-  if (impl_->failed) return false;
+                                     const std::vector<BoxSurfaceUpdate>& updates,SurfaceAnimationFailure* failure) {
+  using Reason=SurfaceAnimationFailureReason;
+  if (failure) *failure={};
+  if (impl_->failed) return RefuseSurface(failure,Reason::Invalid,0);
   auto& bodies=impl_->physics.GetBodyInterface();
   struct Prepared { BoxSurfaceUpdate update; JPH::RefConst<JPH::Shape> shape; };
   std::vector<Prepared> prepared;
   std::set<SurfaceId> seen;
   std::set<JPH::uint32> wake;
-  for (const auto& update : rigid)
-    if (!seen.insert(update.surface).second || !impl_->CanMoveSurface(update.surface,update.pose)) return false;
+  for (const auto& update : rigid) {
+    if (!seen.insert(update.surface).second) return RefuseSurface(failure,Reason::Invalid,update.surface);
+    if (!impl_->CanMoveSurface(update.surface,update.pose,failure)) return false;
+  }
   for (const auto& update : updates) {
     const auto found=impl_->boxSurfaces.find(update.surface);
     if (found==impl_->boxSurfaces.end() || !seen.insert(update.surface).second ||
         !Finite(update.pose.position) || !Valid(update.pose.rotation) || !ValidBox(update.halfExtents) ||
-        found->second.updatedAt==impl_->tick || impl_->surfaceTargets.at(update.surface)) return false;
+        found->second.updatedAt==impl_->tick || impl_->surfaceTargets.at(update.surface))
+      return RefuseSurface(failure,Reason::Invalid,update.surface);
     const auto id=impl_->SurfaceBody(update.surface);
     const auto rotation=bodies.GetRotation(id);
     const auto delta=Q(update.pose.rotation).Normalized()*rotation.Conjugated();
-    if (delta.GetXYZ().Length()>1e-7f) return false;
+    if (delta.GetXYZ().Length()>1e-7f) return RefuseSurface(failure,Reason::Invalid,update.surface);
     auto accepted=update;
     accepted.pose.rotation=Q(rotation); // Equivalence tolerance cannot accumulate a turn.
     const auto displacement=rotation.Conjugated()*JPH::Vec3(R(update.pose.position)-bodies.GetPosition(id));
@@ -935,9 +948,10 @@ bool PhysicsWorld::TryAnimateSurfaces(const std::vector<RigidSurfaceUpdate>& rig
       const JPH::Vec3 signs((corner&1) ? 1.0f : -1.0f,(corner&2) ? 1.0f : -1.0f,(corner&4) ? 1.0f : -1.0f);
       travel=(std::max)(travel,double((displacement+signs*halfChange).Length()));
     }
-    if (travel>impl_->surfaceSpeedLimits.at(update.surface)*(2*kSubstep)+1e-7) return false;
+    if (travel>impl_->surfaceSpeedLimits.at(update.surface)*(2*kSubstep)+1e-7)
+      return RefuseSurface(failure,Reason::SpeedLimit,update.surface);
     const auto shape=SurfaceBox(update.halfExtents);
-    if (!impl_->Fits(*shape,accepted.pose)) return false;
+    if (!impl_->Fits(*shape,accepted.pose)) return RefuseSurface(failure,Reason::OutOfBounds,update.surface);
     // Every corner follows a straight segment in the unchanged local basis.
     // Their coordinate union bounds the entire changing solid, including an
     // empty endpoint. Query that oriented box, not a large world-axis AABB.
@@ -953,7 +967,7 @@ bool PhysicsWorld::TryAnimateSurfaces(const std::vector<RigidSurfaceUpdate>& rig
     impl_->physics.GetNarrowPhaseQuery().CollideShape(&swept,JPH::Vec3::sReplicate(1),
         JPH::RMat44::sRotationTranslation(rotation,center),{},center,hits,{},UnitsOnly{});
     for (const auto& hit : hits.mHits) {
-      if (!removesOnly && hit.mPenetrationDepth>0.0005f) return false;
+      if (!removesOnly && hit.mPenetrationDepth>0.0005f) return RefuseSurface(failure,Reason::Occupied,update.surface);
       wake.insert(hit.mBodyID2.GetIndexAndSequenceNumber());
     }
     // Suspension wheels are query geometry, outside the hull's Unit body.
@@ -961,7 +975,7 @@ bool PhysicsWorld::TryAnimateSurfaces(const std::vector<RigidSurfaceUpdate>& rig
     if (!removesOnly)
       for (const auto& chassis : impl_->chassis)
         if (chassis.second->OverlapsWheels(swept,JPH::RMat44::sRotationTranslation(rotation,center),
-              impl_->units.at(chassis.first).createdTick==impl_->tick)) return false;
+              impl_->units.at(chassis.first).createdTick==impl_->tick)) return RefuseSurface(failure,Reason::Occupied,update.surface);
     prepared.push_back({accepted,shape});
   }
   // All validation and allocations precede the first mutation. SetShape also
