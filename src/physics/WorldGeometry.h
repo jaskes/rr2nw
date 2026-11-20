@@ -1,0 +1,38 @@
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+namespace rr2nw::physics {
+
+struct Point3 { double x, y, z; };
+struct Triangle { std::uint32_t a, b, c; };
+struct TriangleMesh {
+  std::vector<Point3> vertices;
+  std::vector<Triangle> triangles;
+};
+
+// A Level's decoded static models are shared by all of their placements.
+// Coordinates remain in legacy units (the selected mapping is one metre/unit).
+struct StaticModel {
+  TriangleMesh mesh;
+  std::uint32_t bodies = 0, figures = 0, degenerateTriangles = 0;
+  std::uint32_t disagreeingNormals = 0;
+};
+
+struct StaticPlacement {
+  std::uint32_t model;
+  double transform[3][4];
+};
+
+struct StaticScene {
+  std::vector<StaticModel> models;
+  std::vector<StaticPlacement> placements;
+};
+
+Point3 TransformPoint(const StaticPlacement& placement, Point3 point);
+// Jolt rigid bodies cannot silently represent a scaled/sheared/reflected pose.
+// Matches the legacy orthogonality tolerance, also in optimized builds.
+void ValidatePlacement(const StaticPlacement& placement);
+
+}  // namespace rr2nw::physics

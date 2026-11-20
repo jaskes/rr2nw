@@ -1,4 +1,6 @@
 
+#include <vector>
+
 class	CShot;
 
 class	CMovingObject;
@@ -550,7 +552,11 @@ class	CViewSceneCityPiece : public CViewScenePiece {
 };
 
 class	CViewScene	{
+public:
+	struct StaticPlacement { CViewObjectRef *object; bool shelter; };
 protected:
+	// Non-owning, decode-order roster including unnamed and nested objects.
+	std::vector<StaticPlacement> m_staticPlacements;
 	int	m_nBases;
 	struct {
 		int nSizeShift;
@@ -602,6 +608,7 @@ public:
 		return m_objRefNames.ResolvedReferenceCount();
 	}
 	int LandPieceCount() const { return m_nLandPieces; }
+	const std::vector<StaticPlacement> &StaticPlacements() const { return m_staticPlacements; }
 	void SetupLandDynamics(CViewDynamicList &list,TCSRect2 &rect) { m_landDynamic.SetupDynamics(list,rect,*m_pTerrain); }
 	void RemoveLandDynamic(CViewDynamic *p) { m_landDynamic.RemoveDynamic(p); }
 	void Attach(CLandObjectMap2 &map) { map.Attach(m_landDynamic); }

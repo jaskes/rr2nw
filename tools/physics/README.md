@@ -1,0 +1,40 @@
+# Physics/navigation admission tools
+
+These tools do **not** enable the new physics in `rr2nw.exe`. The current gate
+is recorded in [Progress](../../docs/design/physics-navigation/Progress.md).
+Run from the repository root with MSVC 2022 Win32 and CMake 3.24+.
+
+```powershell
+cmake --preset windows-msvc-x86
+cmake --build --preset windows-msvc-x86-playtest --parallel 4
+ctest --preset windows-msvc-x86-playtest --output-on-failure
+python tools/physics/test_inventory.py -v
+python tools/physics/inventory_retail.py --retail-root 'E:\Games\The Next Worlds' --output build/physics-admission/retail-inventory.json
+
+# Pure synthetic backend + resource-decoder cases; no retail files needed:
+& build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_movement_admission.exe
+
+# Read-only retail geometry: all static objects and all 512x512 terrain cells:
+& build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_scene_geometry_admission.exe 'E:\Games\The Next Worlds\Level.03N'
+
+# Existing runtime at 40 fixed 25 ms frames; stdout includes legacy diagnostics:
+& build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_live_profile_admission.exe 'E:\Games\The Next Worlds\Level.03N'
+```
+
+Repeat both retail tools for the nine directories listed in the installation's
+`game.cfg [Levels]`. They allocate software render buffers but do not open a game
+window. The live catalog runs the **existing** startup, including its diagnostic
+probes; it is not a certificate of an unmodified retail population. Attributes
+are effective values from the engine's reflection; model bounds are the current
+LOD 0 pose. `uncreated=1` means that a script object is not an active physical unit.
+
+Repeat the synthetic target under `windows-msvc-x86-debug` and
+`windows-msvc-x86-release` for the other configurations. The CTest case is named
+`movement-backend-admission`. Geometry and profile runs require separately
+installed, legally owned data and are intentionally not made unconditional CTest
+fixtures. No retail meshes/textures/scripts are copied into this repository.
+
+Pinned sources/options are in `cmake/MovementDependencies.cmake`; redistribution
+must include `third_party/notices`. Source-level parser tests intentionally cover
+malformed binary boundaries and comment/string ambiguity. They do not execute
+the retail script language and do not replace the live catalog.

@@ -17,6 +17,11 @@ endif()
 
 include(CTest)
 
+option(RR2NW_BUILD_MOVEMENT_LAB "Build the new physics/navigation admission lab" ON)
+if(RR2NW_BUILD_MOVEMENT_LAB)
+  add_subdirectory(src/movement_lab)
+endif()
+
 add_library(rr2nw_legacy_design STATIC
   nw/DESIGN.LIB/SRC/DEBUGEXT/ASSERT.CPP
   nw/DESIGN.LIB/SRC/FILESYS/CONFIG.CPP

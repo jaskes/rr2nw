@@ -2,6 +2,9 @@
 # compatible and must not be silently normalized during modernization work.
 /nw/** -text whitespace=cr-at-eol
 
+# Keep upstream license notices byte-for-byte, including their final blank line.
+/third_party/notices/** -text whitespace=cr-at-eol,-blank-at-eof
+
 # Modern project files use deterministic UTF-8/LF text.
 /.gitattributes text eol=lf
 /.gitignore text eol=lf

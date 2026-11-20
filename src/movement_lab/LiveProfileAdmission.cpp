@@ -1,0 +1,128 @@
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#include "LiveProfileDetails.h"
+
+#define LAST_H__SCENE
+#include "game.h"
+#include "h/super.h"
+#include "h/vehicle.h"
+#include "kernel/h/context.h"
+#include "obase/taxi/Taxi.h"
+#include "suavik.h"
+
+#include "GameEntryRuntimeState.h"
+#include "RecoveredGameServicesRuntime.h"
+#include "RecoveredDrawableSceneRuntime.h"
+#include "RecoveredModRuntime.h"
+#include "ZavShutdownState.h"
+
+namespace {
+struct Roster { std::vector<KR_ObjectID> ids; };
+bool Collect(KR_ObjectID id, void* data) {
+  static_cast<Roster*>(data)->ids.push_back(id);
+  return true;
+}
+
+void Fields(ct_Attribute& attribute) {
+  // Explicit relevant typed schema, through the engine's existing reflection.
+  // Optional fields stay absent; no fabricated defaults for another family.
+  const char* fields[] = {"m_type","m_onLand","m_skinName","m_skin","m_dynamic",
+    "m_routeName","m_speed","m_rollSpeed","m_centerHeight","m_maxDeep","m_allwaysVertical",
+    "m_enableRadius","m_maxRadius","m_radius","m_radius0","m_centerOffsetY","m_bornY",
+    "m_viewDist","m_maxOutDist","m_cannonSpeed","m_stopIfAttack","m_initialDamage",
+    "m_isRaceCar","m_axel0","m_axel1","m_axel2","m_axel3","massa","maxPower",
+    "maxSpeed","maxRotSpeed","m_obstH","m_maxViewDist","m_isCannon"};
+  for (const auto* name : fields) {
+    auto* item = attribute.searchItem(name);
+    if (!item) continue;
+    char value[512] = {};
+    item->getString(value);
+    std::cout << '\t' << name << '=' << std::quoted(value);
+  }
+}
+
+void Bounds(CViewObjectModel* model) {
+  if (!model) { std::cout << "\tmodel=absent"; return; }
+  CFVector3 low(1e100,1e100,1e100), high(-1e100,-1e100,-1e100);
+  unsigned count = 0;
+  for (int set = 0; set < model->NumBaseSets(); ++set) {
+    auto& base = model->BaseSet(set).Base(0);
+    for (int v = 0; v < base.NumVertices(); ++v) {
+      const auto p = base.GetVertex(v);
+      low.x=(std::min)(low.x,p.x); low.y=(std::min)(low.y,p.y); low.z=(std::min)(low.z,p.z);
+      high.x=(std::max)(high.x,p.x); high.y=(std::max)(high.y,p.y); high.z=(std::max)(high.z,p.z);
+      ++count;
+    }
+  }
+  std::cout << "\tmodel_vertices=" << count << "\tmodel_min=" << low.x << ',' << low.y << ',' << low.z
+            << "\tmodel_max=" << high.x << ',' << high.y << ',' << high.z;
+}
+
+void Table(const char* name) {
+  auto* context = g_super.m_context;
+  const auto table = g_arena.searchSeanceClassTable(name);
+  Roster roster;
+  if (table != ct_NULLID) g_arena.userFind(table,Collect,&roster);
+  std::sort(roster.ids.begin(),roster.ids.end(),[&](KR_ObjectID a,KR_ObjectID b) {
+    const std::string left = context->searchObject(a), right = context->searchObject(b);
+    return left != right ? left < right : a.id < b.id;
+  });
+  std::cout << "roster\ttable=" << name << "\tcount=" << roster.ids.size() << '\n';
+  for (const auto id : roster.ids) {
+    auto* object = static_cast<KR_Object*>(context->queryInterface(id,IUnknownIID));
+    if (!object) throw std::runtime_error("unresolved live roster object");
+    std::cout << "object\ttable=" << name << "\tname=" << std::quoted(context->searchObject(id));
+    if (auto* attribute = dynamic_cast<ct_Attribute*>(object)) Fields(*attribute);
+    if (auto* dynamic = static_cast<IDynamicObject*>(context->queryInterface(id,IDynamicObjectIID))) {
+      const auto p = dynamic->getPos();
+      std::cout << "\tposition=" << p.x << ',' << p.y << ',' << p.z
+                << "\tradius=" << dynamic->getRadius() << "\tspeed=" << dynamic->getMoveSpeed();
+    }
+    if (!PrintPeopleDetails(object)) PrintTankDetails(object);
+    std::cout << '\n';
+  }
+}
+}
+
+void PrintProfileBounds(CViewObjectModel* model) { Bounds(model); }
+
+int main(int argc, char** argv) {
+  if (argc != 2) { std::fputs("expected retail level directory\n",stderr); return EXIT_FAILURE; }
+  struct Lifetime { ~Lifetime() { ZAV_Deinit(); RecoveredModRuntime_Release(); } } lifetime;
+  try {
+    RecoveredGameServices_UseRuntime();
+    if (!ZAV_InitGraph(nullptr) || !ZAV_InitLevel(argv[1])) throw std::runtime_error("game Level initialization failed");
+    PIN_InitEverything();
+    SUA_InitEverything();
+    ZAV_BeginLoop();
+    if (!RecoveredGameServices_IsReady() || !g_super.m_context) throw std::runtime_error("services not ready");
+    const double start = Session::m_viewTime;
+    for (unsigned tick = 1; tick <= 40; ++tick)
+      if (!RecoveredGameServices_RunFrameAt(start+tick*0.025))
+        throw std::runtime_error(std::string("fixed startup frame failed: ")+RecoveredGameServices_LastFrameFailure());
+    std::cout << std::setprecision(12) << "live-catalog\tscope=after_40_fixed_ticks_current_pose_bounds\tlevel=" << std::quoted(argv[1]) << '\n';
+    for (const char* table : {"PeopleAttr","TankAttr","VehicleAttr","TaxiAttr","People","Tank","Taxi","Vehicle"})
+      Table(table);
+    unsigned animated = 0, extraCollisionModels = 0;
+    auto& scene = *RecoveredDrawableScene_Get();
+    for (const auto& placement : scene.StaticPlacements()) {
+      if (placement.object->GetAnimationCallback()) ++animated;
+      auto* model = placement.object->Model();
+      for (int set = 0; set < model->NumBaseSets(); ++set)
+        if (model->BaseSet(set).Base(0).BumpFiguresCount()) { ++extraCollisionModels; break; }
+    }
+    std::cout << "static-live\tanimated_placements=" << animated << "\textra_collision_placements=" << extraCollisionModels << '\n';
+    std::cout << "live-catalog PASS (startup roster, not maximum campaign population)\n";
+    return EXIT_SUCCESS;
+  } catch (const std::exception& error) {
+    std::cerr << "live-catalog FAIL " << error.what() << " issues=" << RecoveredGameServices_Issues() << '\n';
+    return EXIT_FAILURE;
+  }
+}

@@ -233,6 +233,11 @@ public:
 	virtual void RemoveDynamics() {ASSERT(0);}
 	~CViewBody();
 	void Hide() { m_bHide = TRUE; }
+	int FigureCount() const { return m_nFigures; }
+	int ViewFigureCount() const { return m_nViewFigures; }
+	int FirstBumpFigure() const { return m_nFirstBumpFigure; }
+	int FirstCutFigure() const { return m_nFirstCutFigure; }
+	const CViewFigure &Figure(int i) const { ASSERT(i>=0 && i<m_nFigures); return *m_ppFigures[i]; }
 	virtual void operator%=(TCCFMatrix3x4 &dir);
 	void Hue(double fModify);
 	virtual	double ComputeBSPError() { return 1e10; }
@@ -421,6 +426,7 @@ public:
 	void Split(bool bSplit);
 
 	int		NumVertices() const { return m_nVertices; }
+	int NumBodies() const { return m_nBodies; }
 	TCCFVector3 *GetVertexPtr(int i) {
 		#if _USE_OPENGL
 			ASSERT((uint)i<(uint)m_nVertices);
@@ -768,6 +774,8 @@ public:
 	virtual void Draw() { ASSERT(0); }
 	TCCFVector3 &Normal() const { return m_normal; }
 	TCCFVector3 &Vertex0() const { return m_vertex0; }
+	int VertexCount() const { return m_nVertices; }
+	TCCFVector3 &Vertex(int i) const { ASSERT(m_ppVertices && i>=0 && i<m_nVertices); return *m_ppVertices[i]; }
 	virtual void operator%=(TCCFMatrix3x4 &dir);
 	virtual void Hue(double fModify) { (void)fModify; }
 	double ComputeBSPError(TCCFVector3 &pt,TCCFVector3 &n,double d);

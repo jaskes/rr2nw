@@ -150,6 +150,7 @@ CViewOrdered	*CViewScene::ReadOrder(CTaggedFile &f)
 					pRef->ClaimModelUsage();
 					f.Ascend();	// ORDH
 					name.Resolve(pRef.get(),scene->m_objRefNames);
+					scene->m_staticPlacements.push_back({pRef.get(),false});
 					pOrdered.reset(pRef.release());
 				} break; // VOT_OBJECT
 				case CViewOrdered::VOT_LANDPIECE:
@@ -179,6 +180,7 @@ CViewOrdered	*CViewScene::ReadOrder(CTaggedFile &f)
 						throw;
 					}
 					CViewOrdered::SetCurrentTop(pOldTop);
+					scene->m_staticPlacements.push_back({pRef.get(),true});
 					pOrdered.reset(pRef.release());
 				} break; // VOT_SHELTER
 				case CViewOrdered::VOT_EMPTY: {
@@ -333,6 +335,7 @@ void CViewScene::ReleaseOwnedResources()
 	if( m_pBuilding == this ) m_pBuilding = NULL;
 	if( m_pCurrent == this ) m_pCurrent = NULL;
 	CViewOrdered::SetCurrentTop(m_pPreviousTop);
+	m_staticPlacements.clear();
 	delete m_pOrder;
 	m_pOrder = NULL;
 	delete [] m_pBases;

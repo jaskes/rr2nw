@@ -1,0 +1,47 @@
+include(FetchContent)
+
+# Keep upstream build policy inside this function/subdirectory. In particular,
+# Jolt must not change the legacy engine's CRT, FP mode, ISA or C++ standard.
+function(rr2nw_add_movement_dependencies)
+  # Recast 1.6 predates CMP0077; retain our normal-variable options when its
+  # cmake_minimum_required resets policies in the upstream subdirectory.
+  set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+  set(BUILD_SHARED_LIBS OFF)
+  set(OVERRIDE_CXX_FLAGS OFF)
+  set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF)
+  set(DOUBLE_PRECISION ON)
+  set(CROSS_PLATFORM_DETERMINISTIC ON)
+  set(INTERPROCEDURAL_OPTIMIZATION OFF)
+  set(FLOATING_POINT_EXCEPTIONS_ENABLED OFF)
+  set(ENABLE_ALL_WARNINGS OFF)
+  set(ENABLE_INSTALL OFF)
+  set(ENABLE_OBJECT_STREAM OFF)
+  set(DEBUG_RENDERER_IN_DEBUG_AND_RELEASE OFF)
+  set(PROFILER_IN_DEBUG_AND_RELEASE OFF)
+  foreach(feature SSE4_1 SSE4_2 AVX AVX2 AVX512 LZCNT TZCNT F16C FMADD)
+    set(USE_${feature} OFF)
+  endforeach()
+  foreach(backend DX12 VK MTL CPU_COMPUTE)
+    set(JPH_USE_${backend} OFF)
+  endforeach()
+  foreach(example UNIT_TESTS HELLO_WORLD PERFORMANCE_TEST SAMPLES VIEWER)
+    set(TARGET_${example} OFF)
+  endforeach()
+  FetchContent_Declare(rr2nw_jolt
+    URL https://codeload.github.com/jrouwe/JoltPhysics/zip/cf16769bb0ede9c45d57d06068ff0689e9702f5c
+    URL_HASH SHA256=f612cdaca369a5ba75bb08819486d2f62703f224a17e0c10d4846e4f4105a549
+    DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+    SOURCE_SUBDIR Build
+  )
+  set(RECASTNAVIGATION_DEMO OFF)
+  set(RECASTNAVIGATION_TESTS OFF)
+  set(RECASTNAVIGATION_EXAMPLES OFF)
+  FetchContent_Declare(rr2nw_recast
+    URL https://codeload.github.com/recastnavigation/recastnavigation/zip/b4554541b658630816dba41466eb1cefb624519e
+    URL_HASH SHA256=aed8eb0666f9dc1177ad48a0b61b3147c9524897c3f40a3e6a9c06a95b16d5af
+    DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+  )
+  FetchContent_MakeAvailable(rr2nw_jolt rr2nw_recast)
+endfunction()
+
+rr2nw_add_movement_dependencies()
