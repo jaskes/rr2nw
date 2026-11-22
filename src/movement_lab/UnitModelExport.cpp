@@ -22,6 +22,7 @@
 // Skin owns the already decoded model and exposes ISkinIID, not IUnknownIID.
 #include "obase/skin/Skin.h"
 #include "obase/skin/SkinResourceState.h"
+#include "obase/Recrcen/RecruitCenterSubjectState.h"
 #include "h/super.h"
 #include "suavik.h"
 
@@ -232,7 +233,12 @@ ModelCounts ExportModel(std::ostream& out, std::ostream& obj, const std::string&
     out << ",\"name\":"; String(out, p.key.name);
     out << ",\"occurrence\":" << p.key.occurrence << ",\"attribute\":"; String(out, p.attribute);
     out << ",\"not_created\":" << (p.notCreated ? "true" : "false")
-        << ",\"model_origin_known\":" << (p.modelOriginKnown ? "true" : "false") << '}';
+        << ",\"model_origin_known\":" << (p.modelOriginKnown ? "true" : "false");
+    out << ",\"motion_source\":"; String(out, p.motionSource);
+    out << ",\"subject_origin\":"; Point(out, p.subjectOrigin);
+    out << ",\"model_origin\":"; if (p.modelOriginKnown) Point(out, p.modelOrigin); else out << "null";
+    out << ",\"model_forward\":"; if (p.modelOriginKnown) Point(out, p.forward); else out << "null";
+    out << '}';
   }
   out << "],\"bases\":[";
   obj << "# Decoded legacy model; +Y up, -Z forward. All source polygons, including collision-only faces.\n";
@@ -301,13 +307,26 @@ unsigned Frames(const char* value) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 3 && !(argc == 5 && std::string(argv[3]) == "--frames")) {
-    std::cerr << "usage: rr2nw_unit_model_export <retail-Level-dir> <output-dir> [--frames 40]\n";
+  if (argc < 3 || argc > 7 || argc % 2 == 0) {
+    std::cerr << "usage: rr2nw_unit_model_export <retail-Level-dir> <output-dir> [--mission-center name] [--frames count]\n";
     return 1;
   }
   struct Lifetime { ~Lifetime() { ZAV_Deinit(); RecoveredModRuntime_Release(); } } lifetime;
   try {
-    const unsigned frames = argc == 5 ? Frames(argv[4]) : 0;
+    unsigned frames = 0;
+    bool haveFrames = false;
+    std::string center;
+    for (int arg = 3; arg < argc; arg += 2) {
+      const std::string option(argv[arg]);
+      if (option == "--frames" && !haveFrames) {
+        frames = Frames(argv[arg + 1]);
+        haveFrames = true;
+      } else if (option == "--mission-center" && center.empty() && *argv[arg + 1]) {
+        center = argv[arg + 1];
+      } else {
+        throw std::runtime_error("invalid or repeated export option: " + option);
+      }
+    }
     const auto output = std::filesystem::absolute(argv[2]);
     Require(!std::filesystem::exists(output / "manifest.json"),
             "output already has a completed manifest; choose a fresh directory");
@@ -315,6 +334,13 @@ int main(int argc, char** argv) {
     Require(ZAV_InitGraph(nullptr) && ZAV_InitLevel(argv[1]), "Level initialization failed");
     PIN_InitEverything(); SUA_InitEverything(); ZAV_BeginLoop();
     Require(RecoveredGameServices_IsReady() && g_super.m_context, "session not ready");
+    RecruitCenterMissionProbeSummary mission{};
+    if (!center.empty()) {
+      bool staged = false;
+      Require(RecruitCenterSubjectState_StageMissionExecutionProbeForCenter(
+          g_super.m_context, Session::m_viewTime, center.c_str(), &staged, &mission) && staged,
+          "failed to stage mission at " + center);
+    }
     const double start = Session::m_viewTime;
     for (unsigned tick = 1; tick <= frames; ++tick)
       Require(RecoveredGameServices_RunFrameAt(start + tick * 0.025),
@@ -334,6 +360,10 @@ int main(int argc, char** argv) {
     std::ostringstream manifest;
     manifest << std::setprecision(std::numeric_limits<double>::max_digits10)
         << "{\"schema\":1,\"level\":"; String(manifest, argv[1]);
+    if (!center.empty()) {
+      manifest << ",\"mission_center\":"; String(manifest, center);
+      manifest << ",\"mission_project\":"; String(manifest, mission.projectName);
+    }
     manifest << ",\"frames\":" << frames << ",\"unit_records\":" << profiles.size()
         << ",\"units_without_model\":" << noModel << ",\"models\":[";
     unsigned index = 0;
