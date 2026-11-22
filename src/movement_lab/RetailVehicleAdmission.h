@@ -1,6 +1,9 @@
 #pragma once
 #include "LegacyMovementProfiles.h"
 
+void CheckRetailParkedGround(const std::shared_ptr<const rr2nw::physics::WorldDefinition>& definition,
+    SimulationContext& context,const std::vector<rr2nw::physics::LegacyUnitProfile>& sources);
+
 void CheckRetailRollerPatrol(rr2nw::physics::PhysicsWorld& world,const std::shared_ptr<const rr2nw::physics::WorldDefinition>& definition,
     rr2nw::physics::UnitId id,rr2nw::physics::Point3 modelCOM,const rr2nw::physics::LegacyPeopleRoute& route,unsigned waitTicks);
 void CheckRetailJeepRoute(const std::shared_ptr<const rr2nw::physics::WorldDefinition>& definition,

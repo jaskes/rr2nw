@@ -51,7 +51,7 @@ target_link_libraries(rr2nw_movement_profile_adapter PUBLIC rr2nw_physics rr2nw_
 if(MSVC)
   target_compile_options(rr2nw_movement_profile_adapter PRIVATE /W4 /permissive- /fp:precise)
 endif()
-add_executable(rr2nw_retail_unit_movement_admission RetailUnitMovementAdmission.cpp RetailGuideRoute.cpp RetailRollerPatrol.cpp)
+add_executable(rr2nw_retail_unit_movement_admission RetailUnitMovementAdmission.cpp RetailGuideRoute.cpp RetailRollerPatrol.cpp RetailParkedGround.cpp)
 target_link_libraries(rr2nw_retail_unit_movement_admission PRIVATE
   rr2nw_movement_profile_adapter rr2nw_animated_geometry_adapter rr2nw_ground_navigation)
 target_compile_definitions(rr2nw_retail_unit_movement_admission PRIVATE

@@ -34,15 +34,6 @@ void Column(StaticPlacement& placement,unsigned column,Point3 value) {
   placement.transform[2][column]=value.z;
 }
 Point3 Negate(Point3 value) { return {-value.x,-value.y,-value.z}; }
-double SourceSpeed(const LegacyUnitProfile& source) {
-  const LegacySourceNumber* found=nullptr;
-  for (const auto& number:source.numbers) if (number.name=="m_speed") {
-    if (found) throw std::runtime_error("duplicate source movement speed");
-    found=&number;
-  }
-  if (!found) throw std::runtime_error("source movement speed is absent");
-  return found->value;
-}
 }
 
 std::optional<LegacyMovementProfile> SelectLegacyMovementProfile(const LegacyUnitProfile& source,UnitId unit) {
@@ -51,7 +42,7 @@ std::optional<LegacyMovementProfile> SelectLegacyMovementProfile(const LegacyUni
     if (source.attribute!=choice.attribute) continue;
     if (source.model!=choice.model || source.motionSource!="People.ON_OBJ" ||
         unit==0 || !source.modelOriginKnown || !source.bounds.available ||
-        source.bounds.vertexFingerprint!=choice.vertexFingerprint || SourceSpeed(source)!=choice.movement.speed)
+        source.bounds.vertexFingerprint!=choice.vertexFingerprint || LegacySourceValue(source,"m_speed")!=choice.movement.speed)
       throw std::runtime_error(std::string("movement profile baseline mismatch: ")+choice.name);
     LegacyMovementProfile result{choice.name,{},choice.modelCOM};
     result.body.unit=unit;
@@ -91,5 +82,20 @@ StaticPlacement LegacyModelPlacement(const Pose& bodyPose,Point3 modelCOM) {
   Column(model,3,{bodyPose.position.x-offset.x,bodyPose.position.y-offset.y,bodyPose.position.z-offset.z});
   ValidatePlacement(model);
   return model;
+}
+
+SpawnRequest GroundSpawnForLegacyModel(const LegacyUnitProfile& source,const LegacyMovementProfile& profile,
+    double minimumY,double maximumY) {
+  if (!source.modelOriginKnown || std::hypot(source.forward.x,source.forward.z)<1e-6)
+    throw std::runtime_error("grounded spawn requires a model origin and horizontal heading");
+  const double yaw=std::atan2(source.forward.x,source.forward.z);
+  const Quaternion heading{0,std::sin(.5*yaw),0,std::cos(.5*yaw)};
+  const auto offset=Rotate(heading,LegacyModelToPhysicsLocal(profile.modelCOM));
+  SpawnRequest request;
+  request.body=profile.body;
+  request.pose={{source.modelOrigin.x+offset.x,source.modelOrigin.y+offset.y,source.modelOrigin.z+offset.z},heading};
+  request.supportMinimumY=minimumY;
+  request.supportMaximumY=maximumY;
+  return request;
 }
 }

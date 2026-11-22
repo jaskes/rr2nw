@@ -71,12 +71,8 @@ LegacyMovementProfile PrepareLegacyRollerPlacement(SimulationContext& context,
   result.body.mass=4000; // Same physical machine for mission and parked versions.
   if (npc) {
     auto& profile=result.body.drum;
-    const auto number=[&](const char* name) {
-      for (const auto& n:source.numbers) if (n.name==name) return n.value;
-      throw std::runtime_error(std::string("missing Roller movement attribute: ")+name);
-    };
-    profile.speed=number("m_speed");
-    profile.turnRate=number("m_rollSpeed");
+    profile.speed=LegacySourceValue(source,"m_speed");
+    profile.turnRate=LegacySourceValue(source,"m_rollSpeed");
     result.body.motion=MotionKind::Drum;
   }
   result.body.vehicleHull=PrepareVehicleHull({points({3}),points({4}),points({5}),
@@ -119,6 +115,49 @@ LegacyMovementProfile PrepareLegacyJeepPlacement(SimulationContext& context,
     }
     c.axles.push_back({{halfTrack,radius-com.y+neutral,axleZ},radius,width});
   }
+  return result;
+}
+
+LegacyMovementProfile PrepareLegacyTrackedPlacement(SimulationContext& context,
+    const LegacyUnitProfile& source,UnitId unit) {
+  const bool first=source.attribute=="taxi.attr.war_t00";
+  const std::string variant=first ? "war_t00" : "war_t01";
+  if (source.key.family!=LegacyUnitFamily::Taxi || source.attribute!="taxi.attr."+variant ||
+      source.model!="sk.taxi."+variant || source.linkedVehicleAttribute!="vehicle.attr."+variant ||
+      source.linkedTaxiAttribute!=source.attribute || source.vesselProfile!="TankGenn2" ||
+      source.motionSource!="Taxi.parked/Vehicle.CVesselWheels" || !source.modelOriginKnown || !unit ||
+      LegacySourceValue(source,"vessel.bSwimming")!=0)
+    throw std::runtime_error("unsupported tracked placement source: "+source.attribute);
+  const Point3 com{0,1,0};
+  const ModelParts points{Baseline(context,source,first ? 421048977137582266ULL : 14254274649264345788ULL,10),com};
+  LegacyMovementProfile result{first ? "tracked_war_t00" : "tracked_war_t01",{},com};
+  auto& body=result.body;
+  body.unit=unit;
+  body.profile=first ? 2003 : 2004;
+  body.shape=ShapeKind::VehicleHull;
+  body.motion=MotionKind::Tracked;
+  body.mass=LegacySourceValue(source,"vessel.fMass");
+  auto& c=body.chassis;
+  c.speed=LegacySourceValue(source,"vessel.fMaxSpeed");
+  c.reverseSpeed=LegacySourceValue(source,"vessel.fMaxBackSpeed");
+  c.acceleration=c.speed/LegacySourceValue(source,"vessel.fMaxSpeedTime");
+  c.brakeAcceleration=c.speed/LegacySourceValue(source,"vessel.fStopTime");
+  c.pivotTurnRate=LegacySourceValue(source,"vessel.fMaxTurnSpeed")*3.14159265358979323846/180;
+  c.suspensionMinimum=.1; c.suspensionMaximum=.5; c.restCompression=.2;
+  constexpr double radius=.45;
+  for (double z:{-2.,-1.,0.,1.,2.})
+    c.axles.push_back({{1.25,radius-com.y+c.suspensionMaximum-c.restCompression,z},radius,.5});
+  // The model has solid belt sides and no separate road wheels. The five
+  // support stations per side carry the flat lower run on the suspension.
+  // Inset only the bottom vertices of the fixed belt by the bump travel.
+  std::vector<std::vector<Point3>> hulls;
+  for (int index=0;index<10;++index) {
+    auto part=points({index});
+    if (index<2) for (auto& p:part)
+      p.y=(std::max)(p.y,c.suspensionMaximum-c.restCompression-c.suspensionMinimum-com.y);
+    hulls.push_back(std::move(part));
+  }
+  body.vehicleHull=PrepareVehicleHull(hulls);
   return result;
 }
 

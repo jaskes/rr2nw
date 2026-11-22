@@ -59,6 +59,7 @@ struct LegacyUnitProfile {
 };
 
 const char* LegacyUnitFamilyName(LegacyUnitFamily family);
+double LegacySourceValue(const LegacyUnitProfile& source,const char* field);
 // Exact basis change from legacy model -Z forward to controller +Z forward.
 Point3 LegacyModelToPhysicsLocal(Point3 point);
 

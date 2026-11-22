@@ -51,6 +51,16 @@ void PrintPoint(std::ostream& out, Point3 point) {
 }
 }  // namespace
 
+double LegacySourceValue(const LegacyUnitProfile& source,const char* field) {
+  const LegacySourceNumber* found=nullptr;
+  for (const auto& number:source.numbers) if (number.name==field) {
+    if (found) throw std::runtime_error("duplicate movement field "+source.attribute+"/"+field);
+    found=&number;
+  }
+  if (!found) throw std::runtime_error("missing movement field "+source.attribute+"/"+field);
+  return found->value;
+}
+
 const char* LegacyUnitFamilyName(LegacyUnitFamily family) {
   switch (family) {
     case LegacyUnitFamily::People: return "People";

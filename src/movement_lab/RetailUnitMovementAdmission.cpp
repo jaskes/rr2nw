@@ -1,5 +1,5 @@
 #include "LegacyMovementProfiles.h"
-#include "RetailGuideRoute.h"
+#include "RetailVehicleAdmission.h"
 #include "LegacyAnimatedWorld.h"
 #include "LegacyTerrain.h"
 #include "RecoveredDrawableSceneRuntime.h"
@@ -493,11 +493,7 @@ void CheckMissionSpawn(const std::shared_ptr<const WorldDefinition>& definition,
     } else ++parked;
     const auto profile=PrepareLegacyRollerPlacement(*g_super.m_context,source,1+guides+parked);
     if (guide) { guideSource=&source; guideId=profile.body.unit; guideCom=profile.modelCOM; }
-    SpawnRequest request;
-    request.body=profile.body;
-    request.pose=PhysicsPoseForLegacyModel(source,profile.modelCOM);
-    request.supportMinimumY=source.modelOrigin.y-3;
-    request.supportMaximumY=source.modelOrigin.y+.25;
+    const auto request=GroundSpawnForLegacyModel(source,profile,source.modelOrigin.y-3,source.modelOrigin.y+.25);
     const auto placement=world.CheckPlacement(request);
     Require(placement.status==SpawnStatus::Created,"ground placement refused "+source.key.name+
         " status="+std::to_string(int(placement.status)));
@@ -567,11 +563,7 @@ void CheckJeepSpawn(const std::shared_ptr<const WorldDefinition>& definition,
   Require(guide!=sources.end() && !guide->notCreated,"expected active S25 guide");
   const auto profile=PrepareLegacyJeepPlacement(*g_super.m_context,*guide,1);
   PhysicsWorld world(definition);
-  SpawnRequest request;
-  request.body=profile.body;
-  request.pose=PhysicsPoseForLegacyModel(*guide,profile.modelCOM);
-  request.supportMinimumY=guide->modelOrigin.y-3;
-  request.supportMaximumY=guide->modelOrigin.y+.25;
+  const auto request=GroundSpawnForLegacyModel(*guide,profile,guide->modelOrigin.y-3,guide->modelOrigin.y+.25);
   const auto spawned=world.Spawn(request);
   Require(spawned.status==SpawnStatus::Created,"S25 Jeep placement status "+std::to_string(int(spawned.status)));
   BodyState state;
@@ -626,8 +618,9 @@ void CheckJeepSpawn(const std::shared_ptr<const WorldDefinition>& definition,
 } // namespace
 
 int main(int argc,char** argv) {
-  if (argc!=3) {
-    std::cerr << "expected retail Level.03N directory and output CSV path, --mission-spawn, --roller-drive, --roller-patrol, --jeep-spawn, --jeep-route or --jeep-patrol\n";
+  const bool withPack=argc==5 && std::string(argv[2])=="--parked-ground" && std::string(argv[3])=="--mod-dir";
+  if (argc!=3 && !withPack) {
+    std::cerr << "expected retail Level.03N directory and output CSV path, --parked-ground [--mod-dir path], --mission-spawn, --roller-drive, --roller-patrol, --jeep-spawn, --jeep-route or --jeep-patrol\n";
     return 1;
   }
   struct Lifetime { ~Lifetime() { ZAV_Deinit(); RecoveredModRuntime_Release(); } } lifetime;
@@ -635,13 +628,16 @@ int main(int argc,char** argv) {
     // Legacy level initialization changes the process working directory.
     // Resolve caller paths first so diagnostics never land in retail assets.
     const auto directory=std::filesystem::absolute(argv[1]);
+    if (withPack) Require(RecoveredModRuntime_Configure(directory.parent_path().string().c_str(),
+        std::filesystem::absolute(argv[4]).string().c_str()),"could not mount placement data pack");
     const bool patrol=std::string(argv[2])=="--jeep-patrol";
     const bool jeepRoute=std::string(argv[2])=="--jeep-route" || patrol;
     const bool jeepSpawn=std::string(argv[2])=="--jeep-spawn" || jeepRoute;
     const bool rollerDrive=std::string(argv[2])=="--roller-drive";
     const bool rollerPatrol=std::string(argv[2])=="--roller-patrol";
+    const bool parkedGround=std::string(argv[2])=="--parked-ground";
     const bool missionSpawn=std::string(argv[2])=="--mission-spawn" || rollerDrive || rollerPatrol || jeepSpawn;
-    const auto csv=missionSpawn ? std::filesystem::path{} : std::filesystem::absolute(argv[2]);
+    const auto csv=missionSpawn || parkedGround ? std::filesystem::path{} : std::filesystem::absolute(argv[2]);
     std::cout << std::setprecision(17);
     RecoveredGameServices_UseRuntime();
     Require(ZAV_InitGraph(nullptr) && ZAV_InitLevel(directory.string().c_str()),"Level initialization failed");
@@ -673,6 +669,11 @@ int main(int argc,char** argv) {
     definition->identity=directory.string()+"/real-unit-lab-frozen-authored-pose";
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
+    if (parkedGround) {
+      CheckRetailParkedGround(definition,*g_super.m_context,sources);
+      Require(Continuation()==before,"parked vehicle admission mutated campaign continuation");
+      return 0;
+    }
     if (missionSpawn) {
       auto expected=before;
       if (jeepRoute) {

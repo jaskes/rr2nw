@@ -1,4 +1,4 @@
-#include "RetailGuideRoute.h"
+#include "RetailVehicleAdmission.h"
 #include "WheeledPathFollower.h"
 #include <algorithm>
 #include <cmath>
@@ -17,11 +17,7 @@ void CheckRetailJeepRoute(const std::shared_ptr<const WorldDefinition>& definiti
   Require(route.nodes.size()==34 && route.previous==0 && route.next==1,"unexpected S25 start segment");
   const auto profile=PrepareLegacyJeepPlacement(context,guide,1);
   PhysicsWorld world(definition);
-  SpawnRequest request;
-  request.body=profile.body;
-  request.pose=PhysicsPoseForLegacyModel(guide,profile.modelCOM);
-  request.supportMinimumY=guide.modelOrigin.y-3;
-  request.supportMaximumY=guide.modelOrigin.y+.25;
+  auto request=GroundSpawnForLegacyModel(guide,profile,guide.modelOrigin.y-3,guide.modelOrigin.y+.25);
   const auto spawn=world.Spawn(request);
   Require(spawn.status==SpawnStatus::Created,"S25 route vehicle failed to spawn");
   BodyState resting;
@@ -65,9 +61,9 @@ void CheckRetailJeepRoute(const std::shared_ptr<const WorldDefinition>& definiti
     points.push_back({fit.pose.position,i+1==route.nodes.size() ? .55 : 1.25,.65});
   }
   const auto initial=world.Capture();
-  const auto speed=std::find_if(guide.numbers.begin(),guide.numbers.end(),[](const auto& n){return n.name=="m_speed";});
-  Require(speed!=guide.numbers.end() && speed->value==profile.body.chassis.speed,"guide speed differs from source");
-  WheeledPathFollower follow(world,spawn.body,points,speed->value,
+  const auto speed=LegacySourceValue(guide,"m_speed");
+  Require(speed==profile.body.chassis.speed,"guide speed differs from source");
+  WheeledPathFollower follow(world,spawn.body,points,speed,
       {std::size_t(route.next),waitTicks ? route.repeatFrom : std::nullopt});
   const auto beginning=follow.Capture();
   std::optional<WorldSnapshot> turn;

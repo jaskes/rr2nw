@@ -24,10 +24,16 @@ LegacyMovementProfile PrepareLegacyRollerPlacement(SimulationContext& context,
 // Three decoded blocking assemblies and four cylinder tyre contacts.
 LegacyMovementProfile PrepareLegacyJeepPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);
+LegacyMovementProfile PrepareLegacyTrackedPlacement(SimulationContext& context,
+    const LegacyUnitProfile& source,UnitId unit);
 
 // Exact model(-Z forward) <-> body(+Z forward) mapping. Grounded placement may
 // subsequently change body height; publish the accepted body pose through the
 // inverse mapping, never by copying the old subject position over physics.
 Pose PhysicsPoseForLegacyModel(const LegacyUnitProfile& source,Point3 modelCOM);
 StaticPlacement LegacyModelPlacement(const Pose& bodyPose,Point3 modelCOM);
+// A grounded spawn requests horizontal heading. Support fitting owns pitch,
+// roll and final height, including for a source already inclined by legacy.
+SpawnRequest GroundSpawnForLegacyModel(const LegacyUnitProfile& source,const LegacyMovementProfile& profile,
+    double minimumY,double maximumY);
 }
