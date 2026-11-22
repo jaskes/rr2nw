@@ -287,10 +287,11 @@ public:
     CFVector3	 Speed() { return m_vessel->Speed(); }
     bool         ApplyExplosionImpulse(const CFVector3 &impulse,
                                        double factor);
-    bool         ReadWalkingIntent(double now, bool swimming, CFVector3 &velocity);
+    bool         AdvanceWalkingInput(double now);
+    bool         ReadWalkingIntent(double now, CFVector3 &velocity, CFVector3 &jumpImpulse);
     bool         ReadWheelSphere(CFVector3 &center, double &radius) const;
     void         PublishWalkingState(const CFVector3 &center, const CFVector3 &velocity,
-                                     bool supported, const CFVector3 &normal);
+                                     bool supported, const CFVector3 &normal, bool swimming);
     double       VesselMass() const;
     const void  *SaveVesselRuntimeState();
     bool         LoadVesselRuntimeState(const void *state);

@@ -19,6 +19,7 @@ struct Publication {
   CFMatrix3x4 orientation;
   CFVector3 position;
   CharacterSupport support{};
+  bool swimming=false;
   Point3 eyeOffset{};
   double yaw=0,pitch=0,roll=0;
   std::array<double,2> drumAngles{};
@@ -89,7 +90,8 @@ void LegacyPhysicsSession::Publish(double time) {
       auto* actor=static_cast<Vehicle*>(frame.subject);
       CFVector3 center;
       double radius=0;
-      if (!actor->ReadWheelSphere(center,radius) || !world_.ReadCharacterSupport(handle,frame.support))
+      if (!actor->ReadWheelSphere(center,radius) || !world_.ReadCharacterSupport(handle,frame.support) ||
+          !world_.ReadSwimming(handle,frame.swimming))
         throw std::runtime_error("walking player changed before physics publication");
       const auto offset=actor->Pos()-center;
       frame.eyeOffset={offset.x,offset.y,offset.z};
@@ -119,7 +121,7 @@ void LegacyPhysicsSession::Publish(double time) {
     if (binding.family==LegacyUnitFamily::Vehicle) {
       auto* actor=static_cast<Vehicle*>(frame.subject);
       actor->PublishWalkingState(Vector(frame.state.pose.position),Vector(frame.state.linearVelocity),
-          frame.support.grounded,frame.support.grounded ? Vector(frame.support.normal) : CFVector3(0,1,0));
+          frame.support.grounded,frame.support.grounded ? Vector(frame.support.normal) : CFVector3(0,1,0),frame.swimming);
       binding.viewOffset=frame.eyeOffset;
     } else {
       frame.subject->ct_Subject::setPosition(frame.position);

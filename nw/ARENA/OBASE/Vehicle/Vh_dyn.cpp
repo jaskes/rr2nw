@@ -297,13 +297,24 @@ bool Vehicle::ApplyExplosionImpulse(const CFVector3 &impulse, double factor)
            std::isfinite(appliedSpeed.z);
 }
 
-bool Vehicle::ReadWalkingIntent(double now, bool swimming, CFVector3 &velocity)
+bool Vehicle::AdvanceWalkingInput(double now)
 {
     CVesselWheels *wheels = dynamic_cast<CVesselWheels *>(m_vessel);
     if (!wheels || !std::isfinite(now)) return false;
-    if (now > m_lastTime) wheels->AccumulateWalkingLook(now-m_lastTime);
-    m_lastTime = now;
-    velocity = wheels->WalkingIntent(swimming);
+    if (now > m_lastTime) {
+        wheels->AccumulateWalkingInput(now-m_lastTime);
+        m_lastTime = now;
+    }
+    return true;
+}
+
+bool Vehicle::ReadWalkingIntent(double now, CFVector3 &velocity, CFVector3 &jumpImpulse)
+{
+    if (!AdvanceWalkingInput(now)) return false;
+    auto &wheels = *static_cast<CVesselWheels *>(m_vessel);
+    velocity = wheels.WalkingIntent();
+    CFVector3 delta;
+    jumpImpulse = wheels.ResolveJump(delta) ? delta*wheels.GetMass() : CFVector3(0,0,0);
     return true;
 }
 
@@ -317,10 +328,10 @@ bool Vehicle::ReadWheelSphere(CFVector3 &center, double &radius) const
 }
 
 void Vehicle::PublishWalkingState(const CFVector3 &center, const CFVector3 &velocity,
-                                  bool supported, const CFVector3 &normal)
+                                  bool supported, const CFVector3 &normal, bool swimming)
 {
     // Caller checked the current vessel and Arena owner before publication.
-    static_cast<CVesselWheels *>(m_vessel)->PublishWalkingState(center, velocity, supported, normal);
+    static_cast<CVesselWheels *>(m_vessel)->PublishWalkingState(center, velocity, supported, normal, swimming);
     ct_Subject::setPosition(Pos());
 }
 

@@ -146,10 +146,33 @@ void StepWithoutLaunch() {
   }
   Require(std::abs(Read(world).linearVelocity.y)<.01,"stationary step kept observed vertical motion");
 }
+
+void JumpUnderCeiling() {
+  auto scene=Scene(false);
+  const double ceiling=2*kHeight+.5;
+  Box(*scene,{-6,ceiling+.2,0},{2,.2,2});
+  PhysicsWorld world(scene);
+  Spawn(world,-6);
+  for (unsigned i=0;i<5;++i) Tick(world);
+  const auto floor=Read(world).pose.position.y;
+  Require(world.ApplyImpulse(world.Find(kPerson),{0,85*7,0}),"jump impulse rejected");
+  unsigned ceilingTick=0,fallTick=0;
+  for (unsigned tick=1;tick<=80;++tick) {
+    const auto state=Tick(world);
+    const double top=state.pose.position.y+kHeight;
+    Require(top<=ceiling+.01,"jump crossed ceiling");
+    if (!ceilingTick && top>=ceiling-.03) ceilingTick=tick;
+    if (ceilingTick && !fallTick && state.linearVelocity.y<-.08) fallTick=tick;
+  }
+  Require(ceilingTick && fallTick>=ceilingTick && fallTick<=ceilingTick+2,
+          "character retained upward velocity against the ceiling");
+  Require(std::abs(Read(world).pose.position.y-floor)<.01,"jump failed to return to floor");
+}
 } // namespace
 
 void CheckCharacterVelocities() {
   WallRestoreAndImpulse();
   StepWithoutLaunch();
-  std::cout << "character-velocity PASS spawn-zero drive wall restore-exact impulse-timing stair-no-launch\n";
+  JumpUnderCeiling();
+  std::cout << "character-velocity PASS spawn-zero drive wall restore-exact impulse-timing stair-no-launch ceiling\n";
 }

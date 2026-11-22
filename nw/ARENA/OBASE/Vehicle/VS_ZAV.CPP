@@ -1032,6 +1032,32 @@ void	CVesselWheels::AccumAccelThrottle(double fDeltaT)
 	}
 }
 
+// The native and physical owners share button timing, crouch and takeoff.
+void CVesselWheels::AccumulateJump(double seconds, bool canCharge)
+{
+    if (!m_attr->bJump) return;
+    if (m_fJumpTimeOut > 0) {
+        m_fJumpTimeOut -= seconds;
+        if (m_fJumpOffsetFactor < 1)
+            m_fJumpOffsetFactor = 1-Min(m_fJumpTimeOut,1.)/m_attr->fJumpTimeOut;
+    } else {
+        m_fJumpOffsetFactor = 1;
+        if (!m_nJump) m_jumpOffset = CFVector3(0,0,0);
+    }
+    if (!canCharge || m_fJumpTimeOut > 0) return;
+    m_fJumpOffsetFactor = 1;
+    if (!m_nJump) {
+        m_jumpOffset = CFVector3(0,0,0);
+        if (m_fJump <= 0.01) return;
+        m_fJumpT = m_fJumpAccum = 0;
+        m_nJump = -1;
+        const double pitchFactor = m_attr->_fMaxRaise > 0 ? (m_fRaise/m_attr->_fMaxRaise+1)*0.5 : 0.5;
+        m_jumpSpeed = CFVector3(0,m_attr->_fMaxJumpSpeedV,-m_attr->_fMaxJumpSpeedH*pitchFactor);
+        m_fJumpDownV = Max(2.5,m_fLastFallV);
+    }
+    if (m_nJump < 0 && m_fJump >= 0.01) m_fJumpAccum += seconds;
+}
+
 void	CVesselWheels::AccumAccelWalk(double fDeltaT)
 {
 	(void)fDeltaT;
@@ -1040,19 +1066,8 @@ void	CVesselWheels::AccumAccelWalk(double fDeltaT)
 
 	double	fForceage = 1+MAKEBOOL(m_bForceage)*(m_attr->fForceageFactor-1);
 
-	if( m_attr->bJump ) {
-		if( m_fJumpTimeOut > 0 ) {
-			m_fJumpTimeOut -= fDeltaT;
-			if( m_fJumpOffsetFactor < 1 )
-				m_fJumpOffsetFactor = 1-Min(m_fJumpTimeOut,1.)/m_attr->fJumpTimeOut;
-		}
-		else {
-			m_fJumpOffsetFactor = 1;
-			if( !m_nJump )	m_jumpOffset = CFVector3(0,0,0);
-		}
-	}
-
     bool bSwimming = m_attr->bSwimming && m_position.y < ZAV_Scene()->GetTerrain()->Waterline();
+    AccumulateJump(fDeltaT,m_bTouchGround && !bSwimming);
     if( bSwimming ) {
         double  fVertStrafe = MinMax((m_bStrafe?m_fRaiseReq:0)+m_fStrafe+m_fJump,-1.,1.),
                 fHorzStrafe = MinMax((m_bStrafe?m_fTurnReq:0)+m_fStrafe,-1.,1.);
@@ -1067,32 +1082,6 @@ void	CVesselWheels::AccumAccelWalk(double fDeltaT)
     }
 
 	if( m_bTouchGround ) {
-
-		if( m_attr->bJump ) {
-			if( m_fJumpTimeOut <= 0 ) {
-				m_fJumpOffsetFactor = 1;
-				if( !m_nJump )	m_jumpOffset = CFVector3(0,0,0);
-				if( !m_nJump && m_fJump > 0.01 ) {
-					/*CFVector3	jumpSpeedH = (-m_attr->_fMaxJumpSpeedH)*m_base.Row(2),
-								jumpSpeedV = m_attr->_fMaxJumpSpeedV*m_base.Row(1);
-					m_offset += (jumpSpeedH+jumpSpeedV)*fDeltaT;
-					newspeed = jumpSpeedH+jumpSpeedV;
-					// m_fYSpeed = m_attr->_fMaxJumpSpeedV;
-					m_bTouchGround = FALSE;*/
-					m_fJumpT = m_fJumpAccum = 0;
-					m_nJump = -1;
-					m_jumpOffset = CFVector3(0,0,0);
-					m_jumpSpeed = CFVector3(0,m_attr->_fMaxJumpSpeedV,-m_attr->_fMaxJumpSpeedH);
-					double fJumpFactor = (m_fRaise/m_attr->_fMaxRaise+1)*0.5;	// [0..1]
-					m_jumpSpeed.z *= fJumpFactor;
-					m_fJumpDownV = Max(2.5,m_fLastFallV);
-				}
-				if( m_nJump < 0 && m_fJump >= 0.01 ) {
-					m_fJumpAccum += fDeltaT;
-				}
-			}
-		}
-
 
 		CFVector3 &groundNormal = m_groundNormal;
 		CFVector3	slide = (CFVector3(0,1,0)%groundNormal)%groundNormal,
@@ -1299,8 +1288,16 @@ void CVesselWheels::AccumPreStep(double seconds)
     AccumulateControls(seconds, true);
 }
 
-CFVector3 CVesselWheels::WalkingIntent(bool swimming) const
+void CVesselWheels::AccumulateWalkingInput(double seconds)
 {
+    AccumulateControls(seconds,false);
+    AccumulateJump(seconds,m_bTouchGround && !m_physicalSwimming);
+    if (m_nJump) m_fJumpT += seconds;
+}
+
+CFVector3 CVesselWheels::WalkingIntent() const
+{
+    const bool swimming = m_physicalSwimming;
     const double strafe = m_attr->bAllowStrafe ? MinMax((m_bStrafe ? m_fTurnReq : 0.) + m_fStrafe,-1.,1.) : 0.;
     const double forward = MinMax(m_fThrottle,-1.,1.);
     const double scale = Max(1.,hypot(strafe,forward));
@@ -1572,66 +1569,51 @@ void CVesselWheels::AccumulateControls(double fDeltaT, bool move)
     }
 }
 
+bool CVesselWheels::ResolveJump(CFVector3 &deltaVelocity)
+{
+    if (!m_nJump) return false;
+    if (!m_bTouchGround) {
+        m_nJump = 0;
+        m_fJumpTimeOut = m_attr->fJumpTimeOut;
+        m_fJumpOffsetFactor = 1;
+        return false;
+    }
+    const double depth = m_attr->fJumpDownWay;
+    const double speed = m_attr->_fMaxJumpSpeedV;
+    const CFVector3 delta = m_jumpSpeed-m_base*m_speed;
+    if (m_nJump < 0) {
+        const double phase = m_fJumpT*m_fJumpDownV/depth;
+        m_jumpOffset = delta/speed*-depth*sin(phase);
+        if (phase <= M_PI/2) return false;
+        const double crouchTime = M_PI/2/m_fJumpDownV*depth;
+        m_nJump = 1;
+        m_fJumpT -= crouchTime;
+        m_fJumpAccum = MinMax(m_fJumpAccum/crouchTime,0.,1.);
+    }
+    const double power = Max(m_fJumpAccum,M_PI/2/speed*depth/m_attr->fMaxJumpUpWayTime);
+    const double phase = m_fJumpT*speed/depth*power;
+    m_jumpOffset = delta/speed*-depth*cos(phase);
+    if (phase <= M_PI/2) return false;
+    m_fJumpT -= M_PI/2/speed*depth/power;
+    m_nJump = 0;
+    m_jumpOffset = CFVector3(0,0,0);
+    m_fJumpTimeOut = m_attr->fJumpTimeOut;
+    deltaVelocity = m_base.MultTF(delta*power);
+    return true;
+}
+
 //#define	VESSEL_STEPUP	1.
 void	CVesselWheels::PreStep(double fDeltaT)
 {
 	CHECK_DELTAT();
 
 	BEGIN_LOG_VESSEL()
-	//__t = m_nJump;
-
-	if( !m_bTouchGround && m_nJump )	{
-		m_nJump = 0;
-		m_fJumpTimeOut = m_attr->fJumpTimeOut;
-		m_fJumpOffsetFactor = 1;
-	}
-	if( m_nJump ) {
-		double a = m_attr->fJumpDownWay; //0.5;
-		//CFVector3	jumpSpeed(0,m_attr->_fMaxJumpSpeedV,-m_attr->_fMaxJumpSpeedH);
-		//double fJumpFactor = (m_fRaise/m_attr->_fMaxRaise-1)*0.5;	// [0..1]
-		//jumpSpeed.x *= fJumpFactor;
-		if( m_nJump < 0 ) {
-			double v = m_fJumpDownV;
-			//if( m_speed.y < -v )
-			//	v = -m_speed.y;
-			CFVector3	jumpSpeed = m_jumpSpeed-m_base*m_speed;
-			m_jumpOffset = jumpSpeed
-								/m_attr->_fMaxJumpSpeedV*-a*sin(m_fJumpT*v/a);
-			//m_jumpOffset = CFVector3(0,-a*sin(m_fJumpT*v/a),0);
-			if( m_fJumpT*v/a > M_PI/2 ) {
-				double	t0 = M_PI/2/v*a;
-				m_nJump = 1; m_fJumpT -= t0;
-				m_fJumpAccum = MinMax(m_fJumpAccum/t0,0.,1.);
-			}
-		}
-		if( m_nJump > 0 ) {
-			double fMaxDelay = m_attr->fMaxJumpUpWayTime; //0.5;
-			double A = Max(m_fJumpAccum,M_PI/2/m_attr->_fMaxJumpSpeedV*a/fMaxDelay);
-			double t = m_fJumpT*m_attr->_fMaxJumpSpeedV/a*A;
-			CFVector3	jumpSpeed = m_jumpSpeed-m_base*m_speed;
-			m_jumpOffset = jumpSpeed
-								/m_attr->_fMaxJumpSpeedV*-a*cos(t);
-			if( t > M_PI/2 ) {
-				m_fJumpT -= M_PI/2/m_attr->_fMaxJumpSpeedV*a/A;
-				m_nJump = 0;
-				m_jumpOffset = CFVector3(0,0,0);
-				//m_speed = m_base.MultTF(m_jumpSpeed*A);
-				m_speed += m_base.MultTF(jumpSpeed*A);
-				/*CFVector3	speedLocal = m_base%m_speed+m_jumpSpeed*A;
-				double	fSpeedHorz = hypot(speedLocal.z,speedLocal.x);
-				if( fSpeedHorz > m_attr->_fMaxJumpSpeedH) {
-					double	fHorzCoeff = m_attr->_fMaxJumpSpeedH/fSpeedHorz;
-					speedLocal.z /= fHorzCoeff;
-					speedLocal.x /= fHorzCoeff;
-				}
-				m_speed = m_base.MultTF(speedLocal);
-				m_speed.y = Min(m_speed.y,m_attr->_fMaxJumpSpeedV);*/
-				m_offset += (m_speed-CFVector3(0,m_attr->g*0.5,0)*m_fJumpT)*m_fJumpT;
-				m_speed.y -= m_attr->g*m_fJumpT;
-				m_fJumpTimeOut = m_attr->fJumpTimeOut;
-			}
-		}
-	} // jump processing
+    CFVector3 jumpDelta;
+    if (ResolveJump(jumpDelta)) {
+        m_speed += jumpDelta;
+        m_offset += (m_speed-CFVector3(0,m_attr->g*0.5,0)*m_fJumpT)*m_fJumpT;
+        m_speed.y -= m_attr->g*m_fJumpT;
+    }
 
 	m_bump.start = m_position+CFVector3(0,m_attr->fStepUp*m_fAccelFactor,0);
 	// Keep the sweep velocity and duration on the same full-frame interval as

@@ -698,6 +698,14 @@ struct PhysicsWorld::Impl {
       // stair/depenetration displacement by the requested horizontal speed;
       // the vertical channel remains the controller's gravity/impulse state.
       auto resolved=character.GetLinearVelocity();
+      // ExtendedUpdate clips displacement at a ceiling but keeps the requested
+      // velocity. Remove the component into real overhead contacts so gravity
+      // can start the descent as soon as the character hits its head.
+      for (const auto& contact:character.GetActiveContacts()) {
+        if (!contact.mHadCollision || contact.mWasDiscarded || contact.mContactNormal.GetY()>=0) continue;
+        const float inward=(resolved-contact.mLinearVelocity).Dot(contact.mContactNormal);
+        if (inward<0) resolved-=inward*contact.mContactNormal;
+      }
       auto horizontal=JPH::Vec3(character.GetPosition()-before)/kSubstep;
       horizontal.SetY(0);
       const float maximumSquared=JPH::Vec3(resolved.GetX(),0,resolved.GetZ()).LengthSq();

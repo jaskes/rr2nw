@@ -89,9 +89,9 @@ void LegacyLevelMovement::Tick(double time) {
     if (!binding || binding->slot!=impl_->player.getCachePos() || !vehicle)
       throw std::runtime_error("lost physical player before control");
     const auto handle=world.Find(binding->unit);
-    CFVector3 velocity;
-    bool swimming=false;
-    if (!world.ReadSwimming(handle,swimming) || !vehicle->ReadWalkingIntent(time,swimming,velocity) ||
+    CFVector3 velocity,jumpImpulse;
+    if (!vehicle->ReadWalkingIntent(time,velocity,jumpImpulse) ||
+        (Abs(jumpImpulse)>0 && !world.ApplyImpulse(handle,{jumpImpulse.x,jumpImpulse.y,jumpImpulse.z})) ||
         !world.MoveCharacter(handle,{velocity.x,velocity.y,velocity.z}))
       throw std::runtime_error("walking player command refused");
     impl_->people.Update();

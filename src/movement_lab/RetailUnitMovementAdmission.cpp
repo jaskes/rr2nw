@@ -800,6 +800,40 @@ int main(int argc,char** argv) {
           stop.touchingGround && Abs(stop.speed)<.05,"failed to walk down the step and stop");
       std::cout<<"game-player PASS forward_m="<<distance<<" descent_m="<<descent
                <<" largest_tick_m="<<largestStep<<std::endl;
+      // Use the same patch of terrain for a tap and a charged jump. Press
+      // again during flight to catch accidental relaunches without support.
+      const auto jump=[&](unsigned hold,bool pressInAir) {
+        const double floor=read().position.y;
+        double peak=0,crouch=0;
+        unsigned takeoff=0,landing=0;
+        Require(VehicleRuntimeState_ApplyControl(&context,JUMP,1),"jump press failed");
+        for (unsigned tick=1;tick<=140;++tick) {
+          if (tick==hold+1)
+            Require(VehicleRuntimeState_ApplyControl(&context,JUMP,0),"jump release failed");
+          if (pressInAir && takeoff && tick==takeoff+3)
+            Require(VehicleRuntimeState_ApplyControl(&context,JUMP,1),"midair press failed");
+          if (pressInAir && takeoff && tick==takeoff+11)
+            Require(VehicleRuntimeState_ApplyControl(&context,JUMP,0),"midair release failed");
+          run(1);
+          const auto state=read();
+          const double height=state.position.y-floor;
+          if (!takeoff && !state.touchingGround) takeoff=tick;
+          if (!takeoff) crouch=(std::min)(crouch,height);
+          if (takeoff && !landing && state.touchingGround) landing=tick;
+          if (landing) Require(state.touchingGround,"unexpected second takeoff");
+          peak=(std::max)(peak,height);
+        }
+        Require(takeoff && landing>takeoff && crouch<-.12 && std::abs(read().position.y-floor)<.02,
+                "jump did not crouch, leave support and land on the original floor");
+        return std::make_pair(peak,landing-takeoff);
+      };
+      const auto tap=jump(1,false),full=jump(8,false),repeat=jump(8,true);
+      Require(tap.first>0 && tap.first<1 && full.first>2.3 && full.first<2.65,
+              "jump height does not match the 03N walking profile");
+      Require(std::abs(full.first-repeat.first)<.001 && full.second==repeat.second,
+              "midair button changed the full jump");
+      std::cout<<"game-jump PASS tap_m="<<tap.first<<" charged_m="<<full.first
+               <<" airborne_ticks="<<full.second<<std::endl;
       return 0;
     }
     if (runtime) {
