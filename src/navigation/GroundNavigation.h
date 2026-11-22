@@ -1,0 +1,120 @@
+#pragma once
+
+#include "PhysicsWorld.h"
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <stdexcept>
+#include <vector>
+
+namespace rr2nw::navigation {
+using physics::Point3;
+
+enum class GroundReason {
+  None, InvalidInput, InvalidProfile, IdentityMismatch, DynamicGeometryUnsupported,
+  UnsupportedVerticalRange, AllocationCapacity, TileCapacity, SpanCapacity,
+  TriangleBudget, WorkBudget, NodeCapacity, PathCapacity, EndpointCapacity,
+  OutOfBounds, NoSupport, Occupied, AmbiguousLayer, NoPolygon, UnknownCoverage,
+  BackendFailure
+};
+const char* GroundReasonName(GroundReason reason);
+class GroundNavigationError : public std::runtime_error {
+ public:
+  GroundNavigationError(GroundReason reason,const char* message);
+  GroundReason Reason() const noexcept { return reason_; }
+ private:
+  GroundReason reason_;
+};
+
+// Tile coordinates relative to WorldDefinition.bounds.minimum X/Z.
+struct GroundTileRect { std::uint32_t x=0,z=0,width=1,height=1; };
+struct GroundBakeSettings {
+  double cellSize=.125,cellHeight=.05,tileSize=64;
+  std::size_t scratchBytes=64u*1024u*1024u,residentBytes=64u*1024u*1024u;
+  std::uint32_t maximumTiles=64,maximumSpansPerTile=1000000;
+  std::uint64_t maximumTriangleVisits=10000000;
+  std::uint32_t maximumPolygonsPerTile=4096;
+};
+struct GroundBakeReport {
+  std::uint64_t identity=0,contentHash=0,sourceTriangles=0,triangleVisits=0;
+  std::uint64_t rasterizedTriangles=0,columns=0;
+  std::uint64_t walkableBeforeLedges=0,ledgeFilteredSpans=0;
+  std::uint32_t tiles=0,emptyTiles=0,polygons=0,maximumTilePolygons=0;
+  std::uint32_t radiusCells=0,heightCells=0,climbCells=0,borderCells=0;
+  std::uint32_t nativeReferenceBytes=0;
+  std::size_t scratchPeakBytes=0,residentBytes=0;
+  double milliseconds=0;
+  bool fullWorldCoverage=false;
+};
+struct GroundMemoryUsage {
+  std::size_t scratchBytes=0,residentBytes=0,queryBytes=0,trackedAllocations=0;
+  std::uint64_t refusedAllocations=0,rolledBackAllocations=0;
+};
+GroundMemoryUsage ReadGroundNavigationMemory();
+
+struct GroundEndpoint {
+  GroundReason reason=GroundReason::InvalidInput;
+  Point3 point{0,0,0}; // Navigation support point, never the capsule COM.
+  physics::SurfaceId surface=0;
+  std::uint64_t meshIdentity=0,polygon=0;
+};
+struct GroundQueryLimits {
+  std::uint32_t nodes=16384,pathEntries=4096,maximumExpansions=65536;
+  std::size_t allocationBytes=8u*1024u*1024u;
+};
+enum class GroundPathStatus { Pending, Full, Partial, Rejected };
+struct GroundPathResult {
+  GroundPathStatus status=GroundPathStatus::Rejected;
+  GroundReason reason=GroundReason::InvalidInput;
+  std::uint32_t nativeDetails=0,expansions=0;
+  std::uint64_t meshIdentity=0;
+  std::vector<std::uint64_t> corridor;
+  std::vector<Point3> corners;
+  Point3 start{0,0,0},goal{0,0,0};
+};
+
+class GroundPathSearch;
+class GroundNavMesh {
+ public:
+  struct Impl;
+  GroundNavMesh(GroundNavMesh&&) noexcept;
+  GroundNavMesh& operator=(GroundNavMesh&&) noexcept;
+  ~GroundNavMesh();
+  GroundNavMesh(const GroundNavMesh&)=delete;
+  const GroundBakeReport& Report() const;
+ private:
+  explicit GroundNavMesh(std::shared_ptr<Impl> impl);
+  std::shared_ptr<Impl> impl_;
+  friend GroundNavMesh BakeGroundNavigation(std::shared_ptr<const physics::WorldDefinition>,
+      const physics::BodyDefinition&,GroundTileRect,const GroundBakeSettings&,
+      const std::function<void(const GroundBakeReport&)>&);
+  friend GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh&,const physics::PhysicsWorld&,
+      const physics::SpawnRequest&,double);
+  friend GroundPathSearch BeginGroundPath(const GroundNavMesh&,const GroundEndpoint&,
+      const GroundEndpoint&,const GroundQueryLimits&);
+};
+class GroundPathSearch {
+ public:
+  struct Impl;
+  GroundPathSearch(GroundPathSearch&&) noexcept;
+  GroundPathSearch& operator=(GroundPathSearch&&) noexcept;
+  ~GroundPathSearch();
+  GroundPathSearch(const GroundPathSearch&)=delete;
+ private:
+  explicit GroundPathSearch(std::unique_ptr<Impl> impl);
+  std::unique_ptr<Impl> impl_;
+  friend GroundPathSearch BeginGroundPath(const GroundNavMesh&,const GroundEndpoint&,
+      const GroundEndpoint&,const GroundQueryLimits&);
+  friend const GroundPathResult& AdvanceGroundPath(GroundPathSearch&,std::uint32_t);
+};
+
+GroundNavMesh BakeGroundNavigation(std::shared_ptr<const physics::WorldDefinition> definition,
+    const physics::BodyDefinition& profile,GroundTileRect tiles,const GroundBakeSettings& settings={},
+    const std::function<void(const GroundBakeReport&)>& progress={});
+GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& mesh,const physics::PhysicsWorld& world,
+    const physics::SpawnRequest& request,double maximumHorizontalSnap=.125);
+GroundPathSearch BeginGroundPath(const GroundNavMesh& mesh,const GroundEndpoint& start,
+    const GroundEndpoint& goal,const GroundQueryLimits& limits={});
+const GroundPathResult& AdvanceGroundPath(GroundPathSearch& search,std::uint32_t maximumExpansions=256);
+} // namespace rr2nw::navigation

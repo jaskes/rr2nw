@@ -1,0 +1,690 @@
+#include "GroundNavigation.h"
+
+#include <Recast.h>
+#include <RecastAlloc.h>
+#include <DetourAlloc.h>
+#include <DetourNavMesh.h>
+#include <DetourNavMeshBuilder.h>
+#include <DetourNavMeshQuery.h>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cassert>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <mutex>
+#include <new>
+#include <utility>
+
+namespace rr2nw::navigation {
+namespace {
+using namespace physics;
+constexpr double kPadding=.001;
+static_assert(sizeof(dtPolyRef)==8,"ground navigation requires Detour DT_POLYREF64; process ABI is unchanged");
+constexpr unsigned kMaximumTiles=8192,kMaximumPolygons=4096;
+constexpr std::size_t kMiB=1024u*1024u;
+enum class Pool : unsigned { Scratch,Resident,Query };
+struct AllocationHeader;
+struct NativeBudgetExceeded {};
+struct Budget {
+  Pool pool; std::size_t limit,used=0,peak=0; bool denied=false;
+  AllocationHeader* head=nullptr;
+  ~Budget();
+};
+struct Memory {
+  std::mutex mutex;
+  std::size_t used[3]{},blocks=0;
+  std::uint64_t refused=0,rolledBack=0;
+};
+Memory& MemoryOwner() {
+  // Fixed process-lifetime bookkeeping: callbacks may run while static client
+  // objects are being destroyed. Do not depend on cross-TU destruction order.
+  static Memory* const owner=new Memory; return *owner;
+}
+constexpr std::size_t kPoolLimits[]={64*kMiB,64*kMiB,8*kMiB};
+bool Charge(Budget& budget,std::size_t bytes) {
+  auto& owner=MemoryOwner();
+  std::lock_guard<std::mutex> lock(owner.mutex);
+  const unsigned pool=static_cast<unsigned>(budget.pool);
+  if (bytes>budget.limit-budget.used || bytes>kPoolLimits[pool]-owner.used[pool]) {
+    budget.denied=true; ++owner.refused; return false;
+  }
+  budget.used+=bytes; owner.used[pool]+=bytes;
+  budget.peak=(std::max)(budget.peak,budget.used);
+  return true;
+}
+void Uncharge(Budget& budget,std::size_t bytes) {
+  auto& owner=MemoryOwner();
+  std::lock_guard<std::mutex> lock(owner.mutex);
+  assert(bytes<=budget.used);
+  budget.used-=bytes; owner.used[static_cast<unsigned>(budget.pool)]-=bytes;
+}
+struct alignas(std::max_align_t) AllocationHeader {
+  Budget* budget; std::size_t bytes;
+  AllocationHeader* previous=nullptr;
+  AllocationHeader* next=nullptr;
+};
+thread_local Budget* currentScratch=nullptr;
+thread_local Budget* currentPermanent=nullptr;
+void* Allocate(Budget* budget,std::size_t bytes) {
+  if (!budget || bytes>(std::numeric_limits<std::size_t>::max)()-sizeof(AllocationHeader)) {
+    auto& owner=MemoryOwner(); std::lock_guard<std::mutex> lock(owner.mutex); ++owner.refused;
+    throw NativeBudgetExceeded{};
+  }
+  const auto charged=bytes+sizeof(AllocationHeader);
+  if (!Charge(*budget,charged)) throw NativeBudgetExceeded{};
+  auto* header=static_cast<AllocationHeader*>(std::malloc(charged));
+  if (!header) { Uncharge(*budget,charged); budget->denied=true; throw NativeBudgetExceeded{}; }
+  new (header) AllocationHeader{budget,charged};
+  {
+    auto& owner=MemoryOwner(); std::lock_guard<std::mutex> lock(owner.mutex);
+    header->next=budget->head;
+    if (header->next) header->next->previous=header;
+    budget->head=header; ++owner.blocks;
+  }
+  return header+1;
+}
+void Free(void* pointer) {
+  if (!pointer) return;
+  auto* header=static_cast<AllocationHeader*>(pointer)-1;
+  Uncharge(*header->budget,header->bytes);
+  {
+    auto& owner=MemoryOwner(); std::lock_guard<std::mutex> lock(owner.mutex);
+    if (header->previous) header->previous->next=header->next;
+    else header->budget->head=header->next;
+    if (header->next) header->next->previous=header->previous;
+    --owner.blocks;
+  }
+  std::free(header);
+}
+Budget::~Budget() {
+  // All legitimate native owners have already unwound. Some upstream raw
+  // constructor/local allocations have no RAII owner on an exceptional exit.
+  while (head) {
+    { auto& owner=MemoryOwner(); std::lock_guard<std::mutex> lock(owner.mutex); ++owner.rolledBack; }
+    Free(head+1);
+  }
+  assert(used==0); // Adapter reservations must also outlive their buffers.
+}
+void* RecastAllocate(std::size_t bytes,rcAllocHint) { return Allocate(currentScratch,bytes); }
+void* DetourAllocate(std::size_t bytes,dtAllocHint hint) {
+  return Allocate(hint==DT_ALLOC_TEMP ? currentScratch : currentPermanent,bytes);
+}
+struct AllocationScope {
+  Budget* previousScratch=currentScratch;
+  Budget* previousPermanent=currentPermanent;
+  AllocationScope(Budget& scratch,Budget& permanent) {
+    static std::once_flag installed;
+    std::call_once(installed,[] {
+      // Exclusive process ownership. Hooks never change while native blocks live.
+      rcAllocSetCustom(RecastAllocate,Free); dtAllocSetCustom(DetourAllocate,Free);
+    });
+    currentScratch=&scratch; currentPermanent=&permanent;
+  }
+  ~AllocationScope() { currentScratch=previousScratch; currentPermanent=previousPermanent; }
+};
+struct Reservation {
+  Budget* budget=nullptr; std::size_t bytes=0;
+  Reservation()=default;
+  Reservation(Budget& owner,std::size_t count) : budget(&owner),bytes(count) {
+    if (!Charge(owner,count)) throw GroundNavigationError(GroundReason::AllocationCapacity,"bounded adapter buffer allocation");
+  }
+  ~Reservation() { if (budget) Uncharge(*budget,bytes); }
+  Reservation(const Reservation&)=delete;
+};
+template<class T,void (*Destroy)(T*)> using Owner=std::unique_ptr<T,decltype(Destroy)>;
+using NavOwner=Owner<dtNavMesh,dtFreeNavMesh>;
+using QueryOwner=Owner<dtNavMeshQuery,dtFreeNavMeshQuery>;
+void Require(bool condition,GroundReason reason,const char* message) {
+  if (!condition) throw GroundNavigationError(reason,message);
+}
+bool Finite(Point3 p) { return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z); }
+bool Finite(double value) { return std::isfinite(value); }
+void Hash(std::uint64_t& value,const void* bytes,std::size_t count) {
+  const auto* data=static_cast<const unsigned char*>(bytes);
+  for (std::size_t i=0;i<count;++i) { value^=data[i]; value*=1099511628211ull; }
+}
+bool SameProfile(const BodyDefinition& a,const BodyDefinition& b) {
+  return a.profile==b.profile && a.motion==b.motion && a.shape==b.shape &&
+      a.dimensions.x==b.dimensions.x && a.dimensions.y==b.dimensions.y && a.dimensions.z==b.dimensions.z &&
+      a.character.slopeRadians==b.character.slopeRadians && a.character.stepUp==b.character.stepUp &&
+      a.character.stepDown==b.character.stepDown;
+}
+bool Inside(Point3 point,const Bounds& bounds) {
+  return point.x>=bounds.minimum.x && point.x<=bounds.maximum.x &&
+      point.z>=bounds.minimum.z && point.z<=bounds.maximum.z;
+}
+bool Overlap(const Bounds& a,const Bounds& b) {
+  return a.minimum.x<=b.maximum.x && a.maximum.x>=b.minimum.x &&
+      a.minimum.z<=b.maximum.z && a.maximum.z>=b.minimum.z;
+}
+Bounds EmptyBounds() {
+  const double high=(std::numeric_limits<double>::max)();
+  return {{high,high,high},{-high,-high,-high}};
+}
+void Include(Bounds& bounds,Point3 point) {
+  bounds.minimum={ (std::min)(bounds.minimum.x,point.x),(std::min)(bounds.minimum.y,point.y),(std::min)(bounds.minimum.z,point.z)};
+  bounds.maximum={ (std::max)(bounds.maximum.x,point.x),(std::max)(bounds.maximum.y,point.y),(std::max)(bounds.maximum.z,point.z)};
+}
+bool GoodTriangle(const std::array<Point3,3>& triangle) {
+  const Point3 a{triangle[1].x-triangle[0].x,triangle[1].y-triangle[0].y,triangle[1].z-triangle[0].z};
+  const Point3 b{triangle[2].x-triangle[0].x,triangle[2].y-triangle[0].y,triangle[2].z-triangle[0].z};
+  const Point3 cross{a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};
+  return cross.x*cross.x+cross.y*cross.y+cross.z*cross.z>1e-20;
+}
+GroundReason PlacementReason(SpawnStatus status) {
+  switch(status) {
+    case SpawnStatus::Created:return GroundReason::None;
+    case SpawnStatus::NoSupport:return GroundReason::NoSupport;
+    case SpawnStatus::Occupied:return GroundReason::Occupied;
+    case SpawnStatus::OutOfBounds:return GroundReason::OutOfBounds;
+    case SpawnStatus::Capacity:return GroundReason::AllocationCapacity;
+    default:return GroundReason::InvalidInput;
+  }
+}
+} // namespace
+
+struct GroundNavMesh::Impl {
+  Budget resident{Pool::Resident,64*kMiB};
+  std::shared_ptr<const WorldDefinition> definition;
+  BodyDefinition profile;
+  GroundBakeSettings settings;
+  GroundTileRect tiles;
+  Bounds coverage;
+  GroundBakeReport report;
+  NavOwner nav{nullptr,dtFreeNavMesh};
+  // Native allocations retain &resident, which outlives nav and every query.
+};
+struct GroundPathSearch::Impl {
+  Budget budget{Pool::Query,8*kMiB};
+  std::shared_ptr<GroundNavMesh::Impl> mesh;
+  GroundQueryLimits limits;
+  QueryOwner query{nullptr,dtFreeNavMeshQuery};
+  dtQueryFilter filter;
+  GroundEndpoint start,goal;
+  std::unique_ptr<Reservation> resultStorage;
+  GroundPathResult result;
+};
+GroundNavigationError::GroundNavigationError(GroundReason reason,const char* message)
+    : std::runtime_error(message),reason_(reason) {}
+const char* GroundReasonName(GroundReason reason) {
+  switch(reason) {
+#define RR_NAV_REASON(name) case GroundReason::name:return #name
+    RR_NAV_REASON(None); RR_NAV_REASON(InvalidInput); RR_NAV_REASON(InvalidProfile);
+    RR_NAV_REASON(IdentityMismatch); RR_NAV_REASON(DynamicGeometryUnsupported);
+    RR_NAV_REASON(UnsupportedVerticalRange); RR_NAV_REASON(AllocationCapacity);
+    RR_NAV_REASON(TileCapacity); RR_NAV_REASON(SpanCapacity); RR_NAV_REASON(TriangleBudget);
+    RR_NAV_REASON(WorkBudget); RR_NAV_REASON(NodeCapacity); RR_NAV_REASON(PathCapacity);
+    RR_NAV_REASON(EndpointCapacity); RR_NAV_REASON(OutOfBounds); RR_NAV_REASON(NoSupport);
+    RR_NAV_REASON(Occupied); RR_NAV_REASON(AmbiguousLayer); RR_NAV_REASON(NoPolygon);
+    RR_NAV_REASON(UnknownCoverage); RR_NAV_REASON(BackendFailure);
+#undef RR_NAV_REASON
+  }
+  return "InvalidReason";
+}
+GroundMemoryUsage ReadGroundNavigationMemory() {
+  auto& owner=MemoryOwner(); std::lock_guard<std::mutex> lock(owner.mutex);
+  return {owner.used[0],owner.used[1],owner.used[2],owner.blocks,owner.refused,owner.rolledBack};
+}
+GroundNavMesh::GroundNavMesh(std::shared_ptr<Impl> impl):impl_(std::move(impl)){}
+GroundNavMesh::GroundNavMesh(GroundNavMesh&&) noexcept=default;
+GroundNavMesh& GroundNavMesh::operator=(GroundNavMesh&&) noexcept=default;
+GroundNavMesh::~GroundNavMesh()=default;
+const GroundBakeReport& GroundNavMesh::Report() const {
+  Require(bool(impl_),GroundReason::InvalidInput,"moved-from navigation mesh"); return impl_->report;
+}
+GroundPathSearch::GroundPathSearch(std::unique_ptr<Impl> impl):impl_(std::move(impl)){}
+GroundPathSearch::GroundPathSearch(GroundPathSearch&&) noexcept=default;
+GroundPathSearch& GroundPathSearch::operator=(GroundPathSearch&&) noexcept=default;
+GroundPathSearch::~GroundPathSearch()=default;
+
+GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> definition,
+    const BodyDefinition& profile,GroundTileRect tiles,const GroundBakeSettings& settings,
+    const std::function<void(const GroundBakeReport&)>& progress) try {
+  const auto began=std::chrono::steady_clock::now();
+  Require(definition && !definition->identity.empty(),GroundReason::InvalidInput,"missing world identity");
+  const auto& bounds=definition->bounds;
+  Require(Finite(bounds.minimum)&&Finite(bounds.maximum)&&bounds.minimum.x<bounds.maximum.x &&
+      bounds.minimum.y<bounds.maximum.y&&bounds.minimum.z<bounds.maximum.z,GroundReason::InvalidInput,"invalid world bounds");
+  Require(profile.motion==MotionKind::Character&&profile.shape==ShapeKind::Capsule&&Finite(profile.dimensions)&&
+      profile.dimensions.x>=.02&&profile.dimensions.x<=100&&profile.dimensions.x==profile.dimensions.z&&
+      profile.dimensions.y>=.02&&profile.dimensions.y<=100&&profile.chassis.axles.empty()&&Finite(profile.character.slopeRadians)&&
+      profile.character.slopeRadians>=0&&profile.character.slopeRadians<=1.4&&Finite(profile.character.stepUp)&&
+      profile.character.stepUp>=0&&profile.character.stepUp<=profile.dimensions.x+profile.dimensions.y,
+      GroundReason::InvalidProfile,"ground navigation supports upright character capsules only");
+  Require(Finite(settings.cellSize)&&settings.cellSize>=.025&&settings.cellSize<=10&&
+      Finite(settings.cellHeight)&&settings.cellHeight>=.01&&settings.cellHeight<=1&&
+      Finite(settings.tileSize)&&settings.tileSize>=1&&settings.tileSize<=128&&
+      settings.scratchBytes>0&&settings.scratchBytes<=64*kMiB&&settings.residentBytes>0&&settings.residentBytes<=64*kMiB&&
+      settings.maximumTiles>0&&settings.maximumTiles<=kMaximumTiles&&settings.maximumSpansPerTile>0&&
+      settings.maximumSpansPerTile<=1000000&&settings.maximumTriangleVisits>0&&
+      settings.maximumPolygonsPerTile>0&&settings.maximumPolygonsPerTile<=kMaximumPolygons,
+      GroundReason::InvalidInput,"invalid bake settings");
+  Require(definition->boxSurfaces.empty(),GroundReason::DynamicGeometryUnsupported,"resizing surfaces need a separate navigation gate");
+  const double tileCells=settings.tileSize/settings.cellSize;
+  Require(std::abs(tileCells-std::round(tileCells))<1e-9,GroundReason::InvalidInput,"tile size must be an integer number of cells");
+  const double columns=std::ceil((bounds.maximum.x-bounds.minimum.x)/settings.tileSize);
+  const double rows=std::ceil((bounds.maximum.z-bounds.minimum.z)/settings.tileSize);
+  Require(columns<=kMaximumTiles&&rows<=kMaximumTiles&&columns*rows<=kMaximumTiles,
+      GroundReason::TileCapacity,"world tile grid exceeds bounded tile capacity");
+  Require(tiles.width&&tiles.height&&std::uint64_t(tiles.x)+tiles.width<=columns&&
+      std::uint64_t(tiles.z)+tiles.height<=rows&&std::uint64_t(tiles.width)*tiles.height<=settings.maximumTiles,
+      GroundReason::TileCapacity,"selected tile rectangle exceeds bounds/work budget");
+  auto mesh=std::make_shared<GroundNavMesh::Impl>();
+  mesh->resident.limit=settings.residentBytes; mesh->definition=std::move(definition);
+  mesh->profile=profile; mesh->settings=settings; mesh->tiles=tiles;
+  mesh->coverage={{bounds.minimum.x+tiles.x*settings.tileSize,bounds.minimum.y,bounds.minimum.z+tiles.z*settings.tileSize},
+      {(std::min)(bounds.maximum.x,bounds.minimum.x+(tiles.x+tiles.width)*settings.tileSize),bounds.maximum.y,
+       (std::min)(bounds.maximum.z,bounds.minimum.z+(tiles.z+tiles.height)*settings.tileSize)}};
+  auto& report=mesh->report;
+  report.nativeReferenceBytes=sizeof(dtPolyRef);
+  static std::atomic<std::uint64_t> nextIdentity{1}; report.identity=nextIdentity.fetch_add(1);
+  report.contentHash=14695981039346656037ull;
+  report.fullWorldCoverage=tiles.x==0&&tiles.z==0&&tiles.width==columns&&tiles.height==rows;
+  const double height=2*(profile.dimensions.x+profile.dimensions.y);
+  report.radiusCells=static_cast<unsigned>(std::ceil((profile.dimensions.x+kPadding)/settings.cellSize));
+  report.heightCells=static_cast<unsigned>(std::ceil((height+2*kPadding)/settings.cellHeight));
+  // nextafter avoids losing an exactly intended .30/.05 step to binary rounding.
+  report.climbCells=static_cast<unsigned>(std::floor(std::nextafter(profile.character.stepUp/settings.cellHeight,
+      (std::numeric_limits<double>::infinity)())));
+  report.borderCells=report.radiusCells+3;
+  const auto padded=std::uint64_t(tileCells)+2*report.borderCells;
+  Require(padded*padded<=1100000&&report.heightCells<255,GroundReason::TileCapacity,"tile grid or compact clearance range exceeded");
+  Budget scratch{Pool::Scratch,settings.scratchBytes}; AllocationScope allocation(scratch,mesh->resident);
+  auto backend=[&](bool good,const char* message) {
+    Require(good&&!scratch.denied&&!mesh->resident.denied,
+        scratch.denied||mesh->resident.denied ? GroundReason::AllocationCapacity : GroundReason::BackendFailure,message);
+  };
+  const auto& scene=mesh->definition->scene;
+  Require(scene.placements.size()<=1000000,GroundReason::InvalidInput,"placement count exceeded");
+  // Charged native array, not an unbounded second copy of transformed geometry.
+  Owner<void,rcFree> boundStorage(rcAlloc(scene.placements.size()*sizeof(Bounds),RC_ALLOC_TEMP),rcFree);
+  backend(scene.placements.empty()||bool(boundStorage),"placement bounds allocation");
+  auto* placementBounds=static_cast<Bounds*>(boundStorage.get());
+  std::uint64_t vertexVisits=0;
+  std::uint64_t validatedTriangles=0;
+  for (const auto& model:scene.models) {
+    for (const auto& vertex:model.mesh.vertices) {
+      Require(++vertexVisits<=10000000,GroundReason::TriangleBudget,"source vertex validation budget exhausted");
+      Require(Finite(vertex)&&std::abs(vertex.x)<=1e7&&std::abs(vertex.y)<=1e7&&std::abs(vertex.z)<=1e7,
+          GroundReason::InvalidInput,"nonfinite/out-of-range source vertex");
+    }
+    for (const auto& t:model.mesh.triangles) {
+      Require(++validatedTriangles<=settings.maximumTriangleVisits,GroundReason::TriangleBudget,"source triangle validation budget exhausted");
+      Require(t.a<model.mesh.vertices.size()&&t.b<model.mesh.vertices.size()&&t.c<model.mesh.vertices.size(),
+          GroundReason::InvalidInput,"invalid source triangle index");
+    }
+  }
+  for (std::size_t i=0;i<scene.placements.size();++i) {
+    const auto& placement=scene.placements[i];
+    Require(!placement.kinematic,GroundReason::DynamicGeometryUnsupported,"kinematic geometry needs revision/invalidation gate");
+    Require(placement.model<scene.models.size(),GroundReason::InvalidInput,"invalid placement model index");
+    try { ValidatePlacement(placement); } catch (...) { throw GroundNavigationError(GroundReason::InvalidInput,"invalid placement matrix"); }
+    new (placementBounds+i) Bounds(EmptyBounds());
+    const auto& source=scene.models[placement.model].mesh;
+    for (auto vertex:source.vertices) {
+      Require(++vertexVisits<=10000000,GroundReason::TriangleBudget,"placement bounds vertex budget exhausted");
+      vertex=TransformPoint(placement,vertex);
+      Require(Finite(vertex)&&std::abs(vertex.x)<=1e7&&std::abs(vertex.y)<=1e7&&std::abs(vertex.z)<=1e7,
+          GroundReason::InvalidInput,"out-of-range placed vertex");
+      Include(placementBounds[i],vertex);
+    }
+    report.sourceTriangles+=source.triangles.size();
+  }
+  const auto& terrain=mesh->definition->terrain;
+  if (!terrain.samples.empty()) {
+    double ignored=0;
+    try { Require(SampleTerrainHeight(terrain,0,0,ignored),GroundReason::InvalidInput,"invalid source terrain"); }
+    catch (const std::exception&) { throw GroundNavigationError(GroundReason::InvalidInput,"invalid source terrain"); }
+    report.sourceTriangles+=std::uint64_t(terrain.width)*terrain.height*2;
+  }
+  Require(!scene.waterHeight||Finite(*scene.waterHeight),GroundReason::InvalidInput,"nonfinite water height");
+  auto* initializingNav=dtAllocNavMesh();
+  dtNavMeshParams navParams{};
+  navParams.orig[0]=float(bounds.minimum.x); navParams.orig[2]=float(bounds.minimum.z);
+  navParams.tileWidth=navParams.tileHeight=float(settings.tileSize);
+  navParams.maxTiles=kMaximumTiles; navParams.maxPolys=kMaximumPolygons;
+  dtStatus initialized=0;
+  try { initialized=initializingNav->init(&navParams); }
+  catch (const NativeBudgetExceeded&) {
+    // Pinned dtNavMesh::init writes m_maxTiles before allocation/zeroing its
+    // tile array. Its destructor is unsafe if init throws at either allocation.
+    // No constructed non-POD children exist yet: free object storage now;
+    // resident Budget cleans raw backing blocks after other owners unwind.
+    dtFree(initializingNav); throw;
+  }
+  mesh->nav.reset(initializingNav);
+  backend(dtStatusSucceed(initialized),"Detour tiled mesh initialization");
+  for (unsigned z=tiles.z;z<tiles.z+tiles.height;++z) for (unsigned x=tiles.x;x<tiles.x+tiles.width;++x) {
+    if (progress && x==tiles.x) {
+      report.residentBytes=mesh->resident.used;
+      report.scratchPeakBytes=scratch.peak;
+      report.milliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-began).count();
+      progress(report);
+    }
+    ++report.tiles; report.columns+=padded*padded;
+    const auto visitsBeforeTile=report.triangleVisits;
+    const auto rasterizedBeforeTile=report.rasterizedTriangles;
+    const double border=report.borderCells*settings.cellSize;
+    Bounds tile{{bounds.minimum.x+x*settings.tileSize-border,0,bounds.minimum.z+z*settings.tileSize-border},
+        {bounds.minimum.x+(x+1)*settings.tileSize+border,0,bounds.minimum.z+(z+1)*settings.tileSize+border}};
+    std::unique_ptr<Reservation> terrainStorage;
+    TriangleMesh terrainMesh; // Destroy buffers before releasing their reservation.
+    if (!terrain.samples.empty()&&tile.maximum.x>0&&tile.minimum.x<terrain.width*terrain.cellSize&&
+        tile.maximum.z>-double(terrain.height)*terrain.cellSize&&tile.minimum.z<0) {
+      const auto loX=unsigned((std::max)(0.0,std::floor(tile.minimum.x/terrain.cellSize)));
+      const auto loRow=unsigned((std::max)(0.0,std::floor(-tile.maximum.z/terrain.cellSize)));
+      const auto hiX=unsigned((std::min)(double(terrain.width),std::ceil(tile.maximum.x/terrain.cellSize)));
+      const auto hiRow=unsigned((std::min)(double(terrain.height),std::ceil(-tile.minimum.z/terrain.cellSize)));
+      if (hiX>loX&&hiRow>loRow) {
+        const auto w=hiX-loX,h=hiRow-loRow;
+        const std::size_t bytes=std::size_t(w+1)*(h+1)*sizeof(Point3)+std::size_t(w)*h*2*sizeof(Triangle);
+        terrainStorage=std::make_unique<Reservation>(scratch,bytes);
+        terrainMesh=BuildTerrainMesh(terrain,{loX,loRow,w,h});
+      }
+    }
+    auto triangles=[&](auto visit) {
+      auto accept=[&](const std::array<Point3,3>& triangle) {
+        Require(++report.triangleVisits<=settings.maximumTriangleVisits,GroundReason::TriangleBudget,"triangle visit budget exhausted");
+        auto box=EmptyBounds(); for (auto p:triangle) Include(box,p);
+        if (Overlap(box,tile)&&GoodTriangle(triangle)) visit(triangle);
+      };
+      for (const auto& t:terrainMesh.triangles)
+        accept({terrainMesh.vertices[t.a],terrainMesh.vertices[t.b],terrainMesh.vertices[t.c]});
+      for (std::size_t i=0;i<scene.placements.size();++i) if (Overlap(placementBounds[i],tile)) {
+        const auto& placement=scene.placements[i]; const auto& model=scene.models[placement.model].mesh;
+        for (const auto& t:model.triangles) accept({TransformPoint(placement,model.vertices[t.a]),
+            TransformPoint(placement,model.vertices[t.b]),TransformPoint(placement,model.vertices[t.c])});
+      }
+    };
+    auto extent=EmptyBounds();
+    triangles([&](const auto& triangle) { for (auto point:triangle) Include(extent,point); });
+    if (extent.minimum.y>extent.maximum.y) { ++report.emptyTiles; continue; }
+    rcConfig config{};
+    config.cs=float(settings.cellSize); config.ch=float(settings.cellHeight);
+    config.walkableSlopeAngle=float(profile.character.slopeRadians*180/3.14159265358979323846);
+    config.walkableHeight=int(report.heightCells); config.walkableClimb=int(report.climbCells);
+    config.walkableRadius=int(report.radiusCells); config.borderSize=int(report.borderCells);
+    config.tileSize=int(tileCells); config.width=config.height=int(padded); config.maxVertsPerPoly=6;
+    config.maxSimplificationError=0; config.detailSampleDist=config.cs*6; config.detailSampleMaxError=config.ch;
+    config.bmin[0]=float(tile.minimum.x); config.bmin[2]=float(tile.minimum.z);
+    config.bmax[0]=float(tile.maximum.x); config.bmax[2]=float(tile.maximum.z);
+    config.bmin[1]=float(std::floor(extent.minimum.y/settings.cellHeight)*settings.cellHeight-2*settings.cellHeight);
+    config.bmax[1]=float(std::ceil(extent.maximum.y/settings.cellHeight)*settings.cellHeight+height+4*settings.cellHeight);
+    Require((double(config.bmax[1])-config.bmin[1])/settings.cellHeight<RC_SPAN_MAX_HEIGHT,
+        GroundReason::UnsupportedVerticalRange,"tile height exceeds Recast span range");
+    rcContext context(false);
+    Owner<rcHeightfield,rcFreeHeightField> field(rcAllocHeightfield(),rcFreeHeightField);
+    backend(bool(field),"heightfield allocation");
+    backend(rcCreateHeightfield(&context,*field,config.width,config.height,config.bmin,config.bmax,config.cs,config.ch),"heightfield creation");
+    triangles([&](const auto& triangle) {
+      float vertices[9]; for (unsigned i=0;i<3;++i) {
+        vertices[3*i]=float(triangle[i].x); vertices[3*i+1]=float(triangle[i].y); vertices[3*i+2]=float(triangle[i].z);
+      }
+      const int indices[]={0,1,2}; unsigned char area=0;
+      rcMarkWalkableTriangles(&context,config.walkableSlopeAngle,vertices,3,indices,1,&area);
+      backend(rcRasterizeTriangle(&context,vertices,vertices+3,vertices+6,area,*field,config.walkableClimb),"triangle rasterization");
+      ++report.rasterizedTriangles;
+    });
+    rcFilterLowHangingWalkableObstacles(&context,config.walkableClimb,*field);
+    std::uint32_t spans=0,walkableBefore=0,walkableAfter=0;
+    for (int i=0;i<field->width*field->height;++i) for (auto* span=field->spans[i];span;span=span->next) {
+      Require(++spans<=settings.maximumSpansPerTile,GroundReason::SpanCapacity,"tile span budget exhausted");
+      if (span->area!=RC_NULL_AREA) ++walkableBefore;
+    }
+    rcFilterLedgeSpans(&context,config.walkableHeight,config.walkableClimb,*field);
+    for (int i=0;i<field->width*field->height;++i) for (auto* span=field->spans[i];span;span=span->next)
+      if (span->area!=RC_NULL_AREA) ++walkableAfter;
+    report.walkableBeforeLedges+=walkableBefore;
+    report.ledgeFilteredSpans+=walkableBefore-walkableAfter;
+    rcFilterWalkableLowHeightSpans(&context,config.walkableHeight,*field);
+    Owner<rcCompactHeightfield,rcFreeCompactHeightfield> compact(rcAllocCompactHeightfield(),rcFreeCompactHeightfield);
+    backend(bool(compact),"compact heightfield allocation");
+    backend(rcBuildCompactHeightfield(&context,config.walkableHeight,config.walkableClimb,*field,*compact),"compact heightfield build");
+    field.reset();
+    if (scene.waterHeight) for (int i=0;i<compact->spanCount;++i)
+      if (config.bmin[1]+compact->spans[i].y*double(config.ch)<=*scene.waterHeight+kPadding) compact->areas[i]=RC_NULL_AREA;
+    backend(rcErodeWalkableArea(&context,config.walkableRadius,*compact),"walkable erosion");
+    backend(rcBuildDistanceField(&context,*compact),"distance field");
+    backend(rcBuildRegions(&context,*compact,config.borderSize,0,0),"walkable regions");
+    Owner<rcContourSet,rcFreeContourSet> contours(rcAllocContourSet(),rcFreeContourSet);
+    Owner<rcPolyMesh,rcFreePolyMesh> polys(rcAllocPolyMesh(),rcFreePolyMesh);
+    Owner<rcPolyMeshDetail,rcFreePolyMeshDetail> detail(rcAllocPolyMeshDetail(),rcFreePolyMeshDetail);
+    backend(contours&&polys&&detail,"polygon storage allocation");
+    backend(rcBuildContours(&context,*compact,0,0,*contours),"contour build");
+    backend(rcBuildPolyMesh(&context,*contours,6,*polys),"polygon build");
+    if (polys->npolys>int(settings.maximumPolygonsPerTile)||polys->nverts>=65535) {
+      std::size_t overlappingPlacements=0;
+      for (std::size_t i=0;i<scene.placements.size();++i)
+        if (Overlap(placementBounds[i],tile)) ++overlappingPlacements;
+      std::uint64_t contourVertices=0,rawContourVertices=0;
+      for (int i=0;i<contours->nconts;++i) {
+        contourVertices+=contours->conts[i].nverts;
+        rawContourVertices+=contours->conts[i].nrverts;
+      }
+      // Capture the rejected tile before native owners unwind. No changed
+      // capacity, simplification, coverage, or second bake on this failure.
+      char diagnostic[1536];
+      std::snprintf(diagnostic,sizeof(diagnostic),
+          "tile polygon/reference capacity exceeded: tile_x=%u tile_z=%u polygons=%d vertices=%d "
+          "polygon_cap=%u vertex_limit_exclusive=65535 ref_bytes=%zu tile_slots=%u "
+          "cell_size=%.17g cell_height=%.17g padded_columns=%d "
+          "padded_xz=[%.17g,%.17g,%.17g,%.17g] y_bounds=[%.17g,%.17g] "
+          "overlapping_placements=%zu terrain_triangles=%zu triangle_visits=%llu rasterized_triangles=%llu "
+          "spans=%u compact_spans=%d contours=%d contour_vertices=%llu raw_contour_vertices=%llu "
+          "walkable_before_ledges=%u ledge_filtered_spans=%u "
+          "scratch_live_bytes=%zu scratch_peak_bytes_bake=%zu resident_live_bytes=%zu resident_peak_bytes=%zu",
+          x,z,polys->npolys,polys->nverts,settings.maximumPolygonsPerTile,sizeof(dtPolyRef),kMaximumTiles,
+          settings.cellSize,settings.cellHeight,config.width,
+          tile.minimum.x,tile.maximum.x,tile.minimum.z,tile.maximum.z,
+          double(config.bmin[1]),double(config.bmax[1]),overlappingPlacements,terrainMesh.triangles.size(),
+          static_cast<unsigned long long>(report.triangleVisits-visitsBeforeTile),
+          static_cast<unsigned long long>(report.rasterizedTriangles-rasterizedBeforeTile),
+          spans,compact->spanCount,contours->nconts,
+          static_cast<unsigned long long>(contourVertices),static_cast<unsigned long long>(rawContourVertices),
+          walkableBefore,walkableBefore-walkableAfter,scratch.used,scratch.peak,mesh->resident.used,mesh->resident.peak);
+      throw GroundNavigationError(GroundReason::TileCapacity,diagnostic);
+    }
+    if (!polys->npolys) { ++report.emptyTiles; continue; }
+    backend(rcBuildPolyMeshDetail(&context,*polys,*compact,config.detailSampleDist,config.detailSampleMaxError,*detail),"detail mesh build");
+    for (int i=0;i<polys->npolys;++i) polys->flags[i]=1;
+    dtNavMeshCreateParams params{};
+    params.verts=polys->verts; params.vertCount=polys->nverts; params.polys=polys->polys;
+    params.polyAreas=polys->areas; params.polyFlags=polys->flags; params.polyCount=polys->npolys; params.nvp=6;
+    params.detailMeshes=detail->meshes; params.detailVerts=detail->verts; params.detailVertsCount=detail->nverts;
+    params.detailTris=detail->tris; params.detailTriCount=detail->ntris;
+    params.walkableHeight=float(height+2*kPadding); params.walkableRadius=float(profile.dimensions.x+kPadding);
+    params.walkableClimb=float(report.climbCells*settings.cellHeight);
+    params.cs=config.cs; params.ch=config.ch; params.tileX=int(x); params.tileY=int(z); params.buildBvTree=true;
+    std::copy(polys->bmin,polys->bmin+3,params.bmin); std::copy(polys->bmax,polys->bmax+3,params.bmax);
+    unsigned char* data=nullptr; int bytes=0;
+    backend(dtCreateNavMeshData(&params,&data,&bytes),"Detour tile data build");
+    Owner<void,dtFree> tileData(data,dtFree);
+    Hash(report.contentHash,data,std::size_t(bytes));
+    backend(dtStatusSucceed(mesh->nav->addTile(data,bytes,DT_TILE_FREE_DATA,0,nullptr)),"Detour tile insertion");
+    tileData.release();
+    report.polygons+=unsigned(polys->npolys);
+    report.maximumTilePolygons=(std::max)(report.maximumTilePolygons,unsigned(polys->npolys));
+  }
+  boundStorage.reset();
+  report.scratchPeakBytes=scratch.peak; report.residentBytes=mesh->resident.used;
+  Require(scratch.used==0,GroundReason::BackendFailure,"native scratch lifetime mismatch");
+  report.milliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-began).count();
+  return GroundNavMesh(std::move(mesh));
+} catch (const NativeBudgetExceeded&) {
+  throw GroundNavigationError(GroundReason::AllocationCapacity,"native navigation allocation budget exhausted");
+} catch (const std::bad_alloc&) {
+  throw GroundNavigationError(GroundReason::AllocationCapacity,"navigation adapter allocation failed");
+}
+
+GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& owner,const PhysicsWorld& world,
+    const SpawnRequest& request,double snap) try {
+  GroundEndpoint result;
+  if (!owner.impl_||!Finite(snap)||snap<0||snap>2||request.mode!=SpawnMode::Grounded) return result;
+  const auto& mesh=*owner.impl_; result.meshIdentity=mesh.report.identity;
+  if (!world.UsesDefinition(mesh.definition)) { result.reason=GroundReason::IdentityMismatch; return result; }
+  if (!SameProfile(mesh.profile,request.body)) { result.reason=GroundReason::InvalidProfile; return result; }
+  if (!Inside(request.pose.position,mesh.definition->bounds)) { result.reason=GroundReason::OutOfBounds; return result; }
+  if (!Inside(request.pose.position,mesh.coverage)) { result.reason=GroundReason::UnknownCoverage; return result; }
+  const auto original=world.CheckPlacement(request);
+  result.reason=PlacementReason(original.status); if (result.reason!=GroundReason::None) return result;
+  Budget budget{Pool::Query,1*kMiB}; AllocationScope allocation(budget,budget);
+  QueryOwner query(dtAllocNavMeshQuery(),dtFreeNavMeshQuery);
+  if (!query||dtStatusFailed(query->init(mesh.nav.get(),64))) { result.reason=GroundReason::AllocationCapacity; return result; }
+  // Raster spans bound a whole XZ cell, not only the query point. This is a
+  // navigation-height tolerance; it never widens the requested physical band.
+  const double slope=mesh.profile.character.slopeRadians;
+  const double tolerance=2*mesh.settings.cellHeight+
+      std::sqrt(2.0)*mesh.settings.cellSize*std::tan(slope);
+  // The upright sphere's contact on a slope lies above the center ray hit:
+  // COM_y=rayY+halfCylinder+(r+skin)/cos; contactY=COM_y-halfCylinder-r*cos.
+  // Keep both the ray and that physical contact within the ORIGINAL band.
+  const double contactRise=mesh.profile.dimensions.x*(1/std::cos(slope)-std::cos(slope))+kPadding/std::cos(slope);
+  const float center[]={float(request.pose.position.x),float((request.supportMinimumY+request.supportMaximumY)*.5),float(request.pose.position.z)};
+  const float extents[]={float(snap+mesh.settings.cellSize),float((request.supportMaximumY-request.supportMinimumY)*.5+tolerance),float(snap+mesh.settings.cellSize)};
+  std::array<dtPolyRef,256> refs{}; int count=0; dtQueryFilter filter;
+  const auto status=query->queryPolygons(center,extents,&filter,refs.data(),&count,int(refs.size()));
+  if (dtStatusFailed(status)) { result.reason=GroundReason::BackendFailure; return result; }
+  if (dtStatusDetail(status,DT_BUFFER_TOO_SMALL)) { result.reason=GroundReason::EndpointCapacity; return result; }
+  bool found=false; double bestDistance=(std::numeric_limits<double>::max)(),layerY=0;
+  for (int i=0;i<count;++i) {
+    float projected[3]; bool over=false;
+    if (dtStatusFailed(query->closestPointOnPoly(refs[i],center,projected,&over))) continue;
+    const double dx=projected[0]-request.pose.position.x,dz=projected[2]-request.pose.position.z;
+    const double distance=dx*dx+dz*dz;
+    if (distance>snap*snap+1e-12||projected[1]<request.supportMinimumY-tolerance||projected[1]>request.supportMaximumY+tolerance) continue;
+    auto candidate=request;
+    candidate.pose.position.x=projected[0]; candidate.pose.position.z=projected[2];
+    candidate.supportMinimumY=(std::max)(request.supportMinimumY,double(projected[1])-tolerance);
+    candidate.supportMaximumY=(std::min)(request.supportMaximumY,double(projected[1])+tolerance+contactRise);
+    if (candidate.supportMinimumY>=candidate.supportMaximumY||!Inside(candidate.pose.position,mesh.coverage)) continue;
+    const auto placement=world.CheckPlacement(candidate);
+    if (placement.status!=SpawnStatus::Created) continue;
+    // Grounded placement proves support in the explicitly intersected band.
+    // COM-halfHeight is NOT the surface height on a tilted support plane.
+    if (found&&std::abs(projected[1]-layerY)>tolerance*2) { result.reason=GroundReason::AmbiguousLayer; result.polygon=0; return result; }
+    if (!found||distance<bestDistance||(distance==bestDistance&&refs[i]<result.polygon)) {
+      found=true; bestDistance=distance; layerY=projected[1];
+      result.point={projected[0],projected[1],projected[2]}; result.surface=placement.surface; result.polygon=refs[i];
+    }
+  }
+  result.reason=found ? GroundReason::None : GroundReason::NoPolygon;
+  return result;
+} catch (const NativeBudgetExceeded&) {
+  GroundEndpoint result; result.reason=GroundReason::AllocationCapacity; return result;
+}
+
+GroundPathSearch BeginGroundPath(const GroundNavMesh& owner,const GroundEndpoint& start,
+    const GroundEndpoint& goal,const GroundQueryLimits& limits) try {
+  auto search=std::make_unique<GroundPathSearch::Impl>();
+  search->limits=limits; search->start=start; search->goal=goal;
+  auto& result=search->result; result.start=start.point; result.goal=goal.point;
+  if (!owner.impl_) return GroundPathSearch(std::move(search));
+  search->mesh=owner.impl_; result.meshIdentity=owner.impl_->report.identity;
+  if (start.reason!=GroundReason::None||goal.reason!=GroundReason::None) {
+    result.reason=start.reason!=GroundReason::None ? start.reason : goal.reason; return GroundPathSearch(std::move(search));
+  }
+  if (start.meshIdentity!=result.meshIdentity||goal.meshIdentity!=result.meshIdentity) {
+    result.reason=GroundReason::IdentityMismatch; return GroundPathSearch(std::move(search));
+  }
+  // Native node-pool hashSize is nextPow2(nodes/4); fewer than four nodes
+  // would produce a zero-sized hash table in the pinned implementation.
+  if (limits.nodes<4||limits.nodes>65535||!limits.pathEntries||limits.pathEntries>32768||!limits.maximumExpansions||
+      !limits.allocationBytes||limits.allocationBytes>8*kMiB||!Finite(start.point)||!Finite(goal.point)||
+      !owner.impl_->nav->isValidPolyRef(dtPolyRef(start.polygon))||!owner.impl_->nav->isValidPolyRef(dtPolyRef(goal.polygon)))
+    return GroundPathSearch(std::move(search));
+  search->budget.limit=limits.allocationBytes; AllocationScope allocation(search->budget,search->budget);
+  search->query.reset(dtAllocNavMeshQuery());
+  if (!search->query||dtStatusFailed(search->query->init(owner.impl_->nav.get(),int(limits.nodes)))) {
+    result.reason=GroundReason::AllocationCapacity; return GroundPathSearch(std::move(search));
+  }
+  const auto onPolygon=[&](const GroundEndpoint& endpoint) {
+    if (!Inside(endpoint.point,owner.impl_->coverage)) return false;
+    const float point[]={float(endpoint.point.x),float(endpoint.point.y),float(endpoint.point.z)};
+    float closest[3];
+    if (dtStatusFailed(search->query->closestPointOnPoly(dtPolyRef(endpoint.polygon),point,closest,nullptr))) return false;
+    const double values[]={endpoint.point.x,endpoint.point.y,endpoint.point.z};
+    for (unsigned i=0;i<3;++i) {
+      // Resolve returns float polygon coordinates promoted to double. Allow a
+      // few operations' rounding, never a whole voxel or an arbitrary snap.
+      const double tolerance=4*std::numeric_limits<float>::epsilon()*(1+std::abs(values[i]));
+      if (std::abs(double(closest[i])-values[i])>tolerance) return false;
+    }
+    return true;
+  };
+  if (!onPolygon(start)||!onPolygon(goal)) return GroundPathSearch(std::move(search));
+  try {
+    const std::size_t storage=std::size_t(limits.pathEntries)*(sizeof(std::uint64_t)+sizeof(Point3));
+    search->resultStorage=std::make_unique<Reservation>(search->budget,storage);
+    result.corridor.reserve(limits.pathEntries); result.corners.reserve(limits.pathEntries);
+  } catch (const std::bad_alloc&) { result.reason=GroundReason::AllocationCapacity; return GroundPathSearch(std::move(search)); }
+    catch (const GroundNavigationError&) { result.reason=GroundReason::AllocationCapacity; return GroundPathSearch(std::move(search)); }
+  const float from[]={float(start.point.x),float(start.point.y),float(start.point.z)};
+  const float to[]={float(goal.point.x),float(goal.point.y),float(goal.point.z)};
+  const auto status=search->query->initSlicedFindPath(dtPolyRef(start.polygon),dtPolyRef(goal.polygon),from,to,&search->filter);
+  result.nativeDetails=status&DT_STATUS_DETAIL_MASK;
+  result.status=dtStatusFailed(status) ? GroundPathStatus::Rejected : GroundPathStatus::Pending;
+  result.reason=dtStatusFailed(status) ? GroundReason::BackendFailure : GroundReason::None;
+  return GroundPathSearch(std::move(search));
+} catch (const NativeBudgetExceeded&) {
+  auto search=std::make_unique<GroundPathSearch::Impl>();
+  search->result.reason=GroundReason::AllocationCapacity;
+  return GroundPathSearch(std::move(search));
+}
+
+const GroundPathResult& AdvanceGroundPath(GroundPathSearch& owner,std::uint32_t maximumExpansions) try {
+  Require(bool(owner.impl_),GroundReason::InvalidInput,"moved-from navigation query");
+  auto& search=*owner.impl_; auto& result=search.result;
+  if (result.status!=GroundPathStatus::Pending) return result;
+  auto reject=[&](GroundReason reason)->const GroundPathResult& {
+    result.status=GroundPathStatus::Rejected; result.reason=reason; return result;
+  };
+  if (!maximumExpansions||maximumExpansions>256) return reject(GroundReason::InvalidInput);
+  AllocationScope allocation(search.budget,search.budget);
+  const auto remaining=search.limits.maximumExpansions-result.expansions;
+  if (!remaining) return reject(GroundReason::WorkBudget);
+  int done=0;
+  auto status=search.query->updateSlicedFindPath(int((std::min)(remaining,maximumExpansions)),&done);
+  result.expansions+=unsigned(done); result.nativeDetails|=status&DT_STATUS_DETAIL_MASK;
+  if (dtStatusFailed(status)) return reject(GroundReason::BackendFailure);
+  if (dtStatusDetail(status,DT_OUT_OF_NODES)) return reject(GroundReason::NodeCapacity);
+  if (dtStatusInProgress(status)) {
+    if (result.expansions>=search.limits.maximumExpansions) return reject(GroundReason::WorkBudget);
+    return result;
+  }
+  const auto capacity=search.limits.pathEntries;
+  Owner<void,dtFree> pathStorage(dtAlloc(std::size_t(capacity)*sizeof(dtPolyRef),DT_ALLOC_TEMP),dtFree);
+  Owner<void,dtFree> pointStorage(dtAlloc(std::size_t(capacity)*3*sizeof(float),DT_ALLOC_TEMP),dtFree);
+  if (!pathStorage||!pointStorage) return reject(GroundReason::AllocationCapacity);
+  auto* path=static_cast<dtPolyRef*>(pathStorage.get()); int count=0;
+  status=search.query->finalizeSlicedFindPath(path,&count,int(capacity));
+  result.nativeDetails|=status&DT_STATUS_DETAIL_MASK;
+  if (dtStatusFailed(status)) return reject(GroundReason::BackendFailure);
+  if (dtStatusDetail(status,DT_OUT_OF_NODES)) return reject(GroundReason::NodeCapacity);
+  if (dtStatusDetail(status,DT_BUFFER_TOO_SMALL)) return reject(GroundReason::PathCapacity);
+  if (!count) return reject(GroundReason::BackendFailure);
+  const bool full=!dtStatusDetail(status,DT_PARTIAL_RESULT)&&path[count-1]==dtPolyRef(search.goal.polygon);
+  float from[]={float(search.start.point.x),float(search.start.point.y),float(search.start.point.z)};
+  float to[]={float(search.goal.point.x),float(search.goal.point.y),float(search.goal.point.z)};
+  if (!full&&dtStatusFailed(search.query->closestPointOnPoly(path[count-1],to,to,nullptr))) return reject(GroundReason::BackendFailure);
+  auto* points=static_cast<float*>(pointStorage.get()); int pointCount=0;
+  status=search.query->findStraightPath(from,to,path,count,points,nullptr,nullptr,&pointCount,int(capacity));
+  result.nativeDetails|=status&DT_STATUS_DETAIL_MASK;
+  if (dtStatusFailed(status)) return reject(GroundReason::BackendFailure);
+  if (dtStatusDetail(status,DT_BUFFER_TOO_SMALL)) return reject(GroundReason::PathCapacity);
+  if (dtStatusDetail(status,DT_PARTIAL_RESULT)) return reject(GroundReason::BackendFailure);
+  for (int i=0;i<count;++i) result.corridor.push_back(path[i]);
+  for (int i=0;i<pointCount;++i) result.corners.push_back({points[3*i],points[3*i+1],points[3*i+2]});
+  result.status=full ? GroundPathStatus::Full : GroundPathStatus::Partial;
+  result.reason=full||search.mesh->report.fullWorldCoverage ? GroundReason::None : GroundReason::UnknownCoverage;
+  return result;
+} catch (const NativeBudgetExceeded&) {
+  auto& result=owner.impl_->result;
+  result.status=GroundPathStatus::Rejected; result.reason=GroundReason::AllocationCapacity;
+  return result;
+}
+} // namespace rr2nw::navigation

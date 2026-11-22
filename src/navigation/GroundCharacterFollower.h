@@ -1,0 +1,43 @@
+#pragma once
+#include "GroundNavigation.h"
+#include <optional>
+
+namespace rr2nw::navigation {
+struct GroundDestination {
+  double x=0,z=0,minimumSupportY=0,maximumSupportY=0;
+  physics::SurfaceId requiredSurface=0;
+};
+enum class FollowStatus { Idle, Planning, Moving, Arrived, Stalled, Blocked, Partial, Rejected };
+
+// One controller per controlled body. The world and mesh must outlive it.
+// Tick the world externally and call Update at each simulation boundary.
+// Restoring the world invalidates this controller's body handle.
+class GroundCharacterFollower {
+ public:
+  GroundCharacterFollower(physics::PhysicsWorld& world,const GroundNavMesh& mesh,physics::BodyHandle body);
+  GroundCharacterFollower(const GroundCharacterFollower&)=delete;
+  ~GroundCharacterFollower();
+  bool Begin(std::uint64_t sequence,GroundDestination destination);
+  bool Retry(std::uint64_t sequence);
+  FollowStatus Update();
+  FollowStatus Status() const { return status_; }
+  GroundReason Reason() const { return reason_; }
+ private:
+  bool Plan();
+  void Stop(FollowStatus status,GroundReason reason=GroundReason::None);
+  physics::PhysicsWorld& world_;
+  const GroundNavMesh& mesh_;
+  physics::BodyHandle body_;
+  physics::BodyDefinition profile_;
+  GroundDestination destination_;
+  std::optional<GroundPathSearch> search_;
+  FollowStatus status_=FollowStatus::Idle;
+  GroundReason reason_=GroundReason::None;
+  std::uint64_t sequence_=0,progressTick_=0;
+  std::optional<std::uint64_t> lastTick_,firstStall_;
+  Point3 stallPosition_{};
+  std::size_t corner_=0;
+  unsigned retries_=0;
+  double bestDistance_=0;
+};
+}

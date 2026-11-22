@@ -36,6 +36,10 @@ function(rr2nw_add_movement_dependencies)
   set(RECASTNAVIGATION_DEMO OFF)
   set(RECASTNAVIGATION_TESTS OFF)
   set(RECASTNAVIGATION_EXAMPLES OFF)
+  # Dense retail tiles exceed the 512-poly limit left by 8192 tile slots in a
+  # 32-bit reference. Keep the Win32 process and use Detour's native 64-bit IDs;
+  # PUBLIC DT_POLYREF64 propagates the matching ABI to every consumer.
+  set(RECASTNAVIGATION_DT_POLYREF64 ON)
   FetchContent_Declare(rr2nw_recast
     URL https://codeload.github.com/recastnavigation/recastnavigation/zip/b4554541b658630816dba41466eb1cefb624519e
     URL_HASH SHA256=aed8eb0666f9dc1177ad48a0b61b3147c9524897c3f40a3e6a9c06a95b16d5af

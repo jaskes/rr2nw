@@ -1,0 +1,455 @@
+#include "GroundNavigation.h"
+#include "GroundCharacterFollower.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <string>
+
+namespace {
+using namespace rr2nw::physics;
+using namespace rr2nw::navigation;
+constexpr double kPi=3.14159265358979323846;
+unsigned checks=0;
+void Require(bool condition,const char* message) {
+  if (!condition) throw std::runtime_error(message);
+  ++checks;
+}
+BodyDefinition Soldier() {
+  BodyDefinition body;
+  body.unit=1001; body.profile=1001; body.motion=MotionKind::Character;
+  body.shape=ShapeKind::Capsule; body.dimensions={.35,.70,.35}; body.mass=85;
+  body.character={3.5,14,40*kPi/180,.30,.20};
+  return body;
+}
+BodyDefinition Walker() {
+  auto body=Soldier(); body.unit=1002; body.profile=1002;
+  body.dimensions={1.95,1.05,1.95}; body.mass=2500;
+  body.character={8,12,35*kPi/180,.55,.35}; return body;
+}
+GroundBakeSettings Settings(const BodyDefinition& body) {
+  GroundBakeSettings settings;
+  settings.tileSize=8; // Small known scenes exercise the same tiled builder.
+  // The ledge filter compares the full min/max neighbour range, not one
+  // neighbour's step. .5m cells discard a valid walker30deg ramp (.577m>.55m).
+  settings.cellSize=body.profile==1002 ? .25 : .125;
+  return settings;
+}
+StaticPlacement Identity() {
+  StaticPlacement placement{};
+  for (unsigned i=0;i<3;++i) placement.transform[i][i]=1;
+  return placement;
+}
+std::shared_ptr<WorldDefinition> Scene(const std::string& identity) {
+  auto world=std::make_shared<WorldDefinition>();
+  world->identity=identity; world->bounds={{0,-10,-16},{32,50,0}};
+  world->scene.models.resize(1); world->scene.placements.push_back(Identity());
+  return world;
+}
+void Quad(TriangleMesh& mesh,Point3 a,Point3 b,Point3 c,Point3 d) {
+  const auto base=static_cast<std::uint32_t>(mesh.vertices.size());
+  mesh.vertices.insert(mesh.vertices.end(),{a,b,c,d});
+  mesh.triangles.push_back({base,base+1,base+2}); mesh.triangles.push_back({base,base+2,base+3});
+}
+void Floor(WorldDefinition& world,double x0=0,double x1=32,double z0=-16,double z1=0,double y=0) {
+  Quad(world.scene.models[0].mesh,{x0,y,z0},{x0,y,z1},{x1,y,z1},{x1,y,z0});
+}
+void Box(WorldDefinition& world,Point3 low,Point3 high) {
+  auto& mesh=world.scene.models[0].mesh;
+  const Point3 a{low.x,low.y,low.z},b{high.x,low.y,low.z},c{high.x,low.y,high.z},d{low.x,low.y,high.z};
+  const Point3 e{low.x,high.y,low.z},f{high.x,high.y,low.z},g{high.x,high.y,high.z},h{low.x,high.y,high.z};
+  Quad(mesh,e,h,g,f); Quad(mesh,a,b,c,d); Quad(mesh,a,e,f,b);
+  Quad(mesh,d,c,g,h); Quad(mesh,a,d,h,e); Quad(mesh,b,f,g,c);
+}
+void Corridor(WorldDefinition& world,double width) {
+  Floor(world);
+  Box(world,{12,0,-16},{20,10,-8-width*.5});
+  Box(world,{12,0,-8+width*.5},{20,10,0});
+}
+SpawnRequest Request(const BodyDefinition& body,Point3 foot,double band=.15) {
+  SpawnRequest request;
+  request.body=body;
+  request.pose.position={foot.x,foot.y+body.dimensions.x+body.dimensions.y,foot.z};
+  request.supportMinimumY=foot.y-band; request.supportMaximumY=foot.y+band;
+  request.maximumSlopeRadians=body.character.slopeRadians;
+  return request;
+}
+GroundPathResult Run(GroundPathSearch& search,unsigned slice=256) {
+  for (unsigned i=0;i<65537;++i) {
+    const auto& result=AdvanceGroundPath(search,slice);
+    if (result.status!=GroundPathStatus::Pending) return result;
+  }
+  throw std::runtime_error("query did not respect finite work budget");
+}
+GroundPathResult Route(const GroundNavMesh& mesh,const PhysicsWorld& physics,const BodyDefinition& body,
+    Point3 from,Point3 to,const GroundQueryLimits& limits={},unsigned slice=256) {
+  const auto start=ResolveGroundEndpoint(mesh,physics,Request(body,from));
+  const auto goal=ResolveGroundEndpoint(mesh,physics,Request(body,to));
+  if (start.reason!=GroundReason::None||goal.reason!=GroundReason::None) {
+    std::cerr << "endpoint failure start=" << GroundReasonName(start.reason)
+              << " goal=" << GroundReasonName(goal.reason) << '\n';
+    throw std::runtime_error("expected physically valid analytical endpoints");
+  }
+  auto search=BeginGroundPath(mesh,start,goal,limits);
+  return Run(search,slice);
+}
+void ExpectPath(std::shared_ptr<WorldDefinition> definition,const BodyDefinition& body,
+    Point3 from,Point3 to,GroundPathStatus expected,const char* label) {
+  const auto mesh=BakeGroundNavigation(definition,body,{0,0,4,2},Settings(body));
+  PhysicsWorld physics(definition);
+  const auto result=Route(mesh,physics,body,from,to);
+  if (result.status!=expected)
+    std::cerr << label << " status=" << int(result.status) << " reason=" << GroundReasonName(result.reason)
+              << " details=" << result.nativeDetails << " polygons=" << mesh.Report().polygons << '\n';
+  Require(result.status==expected,label);
+  Require(!result.corridor.empty()&&!result.corners.empty(),"completed full/partial result lost its prefix");
+  if (expected==GroundPathStatus::Full) {
+    Require(result.reason==GroundReason::None&&result.nativeDetails==0,"full path contains failure details");
+    Require(std::abs(result.corners.back().x-to.x)<1e-5&&std::abs(result.corners.back().z-to.z)<1e-5,
+        "full path does not terminate at requested horizontal point");
+  }
+  std::cout << "PASS " << label << " profile=" << body.profile << " tiles=" << mesh.Report().tiles
+      << " polygons=" << mesh.Report().polygons << " scratch_peak=" << mesh.Report().scratchPeakBytes
+      << " resident=" << mesh.Report().residentBytes << " walkable_before_ledges=" << mesh.Report().walkableBeforeLedges
+      << " ledge_filtered=" << mesh.Report().ledgeFilteredSpans << '\n';
+}
+template<class Action> void ExpectBakeFailure(GroundReason expected,Action action,const char* message) {
+  bool matched=false;
+  try { action(); }
+  catch (const GroundNavigationError& error) {
+    matched=error.Reason()==expected;
+    if (!matched) std::cerr << "unexpected bake rejection " << GroundReasonName(error.Reason()) << ": " << error.what() << '\n';
+  }
+  Require(matched,message);
+}
+void EmptyMemory() {
+  const auto memory=ReadGroundNavigationMemory();
+  Require(memory.scratchBytes==0&&memory.residentBytes==0&&memory.queryBytes==0&&memory.trackedAllocations==0,
+      "navigation allocation outlived its owner");
+}
+
+void GeometryCases(const BodyDefinition& body) {
+  const double height=2*(body.dimensions.x+body.dimensions.y);
+  auto floor=Scene("nav-floor"); Floor(*floor);
+  ExpectPath(floor,body,{4,0,-8},{28,0,-8},GroundPathStatus::Full,"floor across tile seams");
+  auto gap=Scene("nav-disconnected"); Floor(*gap,0,12); Floor(*gap,20,32);
+  ExpectPath(gap,body,{4,0,-8},{28,0,-8},GroundPathStatus::Partial,"disconnected islands preserve partial status");
+  const double wide=body.profile==1002 ? 6 : 1.5;
+  auto narrow=Scene("nav-narrow"); Corridor(*narrow,2*body.dimensions.x-.1);
+  ExpectPath(narrow,body,{4,0,-8},{28,0,-8},GroundPathStatus::Partial,"sub-capsule width blocks corridor");
+  auto open=Scene("nav-wide"); Corridor(*open,wide);
+  ExpectPath(open,body,{4,0,-8},{28,0,-8},GroundPathStatus::Full,"wide corridor admits profile");
+  auto low=Scene("nav-low"); Corridor(*low,wide);
+  Box(*low,{12,height-.1,-8-wide*.5},{20,height+.1,-8+wide*.5});
+  ExpectPath(low,body,{4,0,-8},{28,0,-8},GroundPathStatus::Partial,"sub-capsule headroom blocks corridor");
+  auto high=Scene("nav-high"); Corridor(*high,wide);
+  Box(*high,{12,height+.3,-8-wide*.5},{20,height+.5,-8+wide*.5});
+  ExpectPath(high,body,{4,0,-8},{28,0,-8},GroundPathStatus::Full,"adequate headroom admits profile");
+  for (const bool allowed:{true,false}) {
+    const double step=body.character.stepUp+(allowed ? -.10 : .15);
+    auto stairs=Scene(allowed ? "nav-step-low" : "nav-step-high");
+    Floor(*stairs,0,16); Floor(*stairs,16,32,-16,0,step);
+    Quad(stairs->scene.models[0].mesh,{16,0,-16},{16,step,-16},{16,step,0},{16,0,0});
+    ExpectPath(stairs,body,{4,0,-8},{28,step,-8},allowed ? GroundPathStatus::Full : GroundPathStatus::Partial,
+        allowed ? "step below profile limit" : "step above profile limit");
+    const double angle=body.character.slopeRadians+(allowed ? -5*kPi/180 : 5*kPi/180);
+    const double top=16*std::tan(angle);
+    auto ramp=Scene(allowed ? "nav-slope-low" : "nav-slope-high");
+    Floor(*ramp,0,8); Floor(*ramp,24,32,-16,0,top);
+    Quad(ramp->scene.models[0].mesh,{8,0,-16},{8,0,0},{24,top,0},{24,top,-16});
+    if (allowed&&body.profile==1002) {
+      auto coarse=Settings(body); coarse.cellSize=.5;
+      const auto mesh=BakeGroundNavigation(ramp,body,{0,0,4,2},coarse);
+      PhysicsWorld physics(ramp);
+      Require(Route(mesh,physics,body,{4,0,-8},{28,top,-8}).status==GroundPathStatus::Partial,
+          "coarse walker ledge-filter regression no longer reproduced");
+      std::cout << "DIAGNOSTIC walker_coarse_cs=.5 slope_deg=30 neighbour_range_m=" << 2*.5*std::tan(angle)
+          << " climb_m=" << body.character.stepUp << " result=Partial walkable_before_ledges=" << mesh.Report().walkableBeforeLedges
+          << " ledge_filtered=" << mesh.Report().ledgeFilteredSpans << '\n';
+    }
+    ExpectPath(ramp,body,{4,0,-8},{28,top,-8},allowed ? GroundPathStatus::Full : GroundPathStatus::Partial,
+        allowed ? "slope below profile limit" : "slope above profile limit");
+    if (allowed) {
+      const auto mesh=BakeGroundNavigation(ramp,body,{0,0,4,2},Settings(body));
+      PhysicsWorld physics(ramp);
+      const auto slopeRequest=[&](double x) {
+        const double rayY=(x-8)*std::tan(angle);
+        auto request=Request(body,{x,rayY,-8});
+        // Independent tilted-plane contact geometry, not COM minus halfHeight.
+        const double rise=body.dimensions.x*(1/std::cos(angle)-std::cos(angle))+.001/std::cos(angle);
+        request.supportMinimumY=rayY-.05; request.supportMaximumY=rayY+rise+.05;
+        return request;
+      };
+      const auto start=ResolveGroundEndpoint(mesh,physics,slopeRequest(12));
+      const auto end=ResolveGroundEndpoint(mesh,physics,slopeRequest(20));
+      Require(start.reason==GroundReason::None&&end.reason==GroundReason::None,"endpoint on inclined support rejected or projected to another level");
+      auto search=BeginGroundPath(mesh,start,end);
+      Require(Run(search).status==GroundPathStatus::Full,"inclined endpoints did not connect on the same ramp");
+    }
+  }
+  if (body.profile==1002) {
+    const double top=16*std::tan(34*kPi/180);
+    auto near=Scene("nav-walker34deg"); Floor(*near,0,8); Floor(*near,24,32,-16,0,top);
+    Quad(near->scene.models[0].mesh,{8,0,-16},{8,0,0},{24,top,0},{24,top,-16});
+    ExpectPath(near,body,{4,0,-8},{28,top,-8},GroundPathStatus::Full,"walker34deg near slope limit");
+  }
+  auto bridge=Scene("nav-bridge"); Floor(*bridge); Floor(*bridge,0,32,-12,-4,8);
+  ExpectPath(bridge,body,{4,0,-8},{28,0,-8},GroundPathStatus::Full,"road retained beneath bridge");
+  ExpectPath(bridge,body,{4,8,-8},{28,8,-8},GroundPathStatus::Full,"bridge retained above road");
+  ExpectPath(bridge,body,{4,0,-8},{28,8,-8},GroundPathStatus::Partial,"disconnected bridge layer is not nearest ground");
+  const auto mesh=BakeGroundNavigation(bridge,body,{0,0,4,2},Settings(body));
+  PhysicsWorld physics(bridge);
+  auto broad=Request(body,{4,0,-8}); broad.supportMinimumY=-.1; broad.supportMaximumY=8.1;
+  Require(ResolveGroundEndpoint(mesh,physics,broad).reason==GroundReason::AmbiguousLayer,"broad support band silently chose an overlapping layer");
+  auto terrain=Scene("nav-source-terrain"); terrain->scene.placements.clear();
+  terrain->terrain.width=8; terrain->terrain.height=4;
+  terrain->terrain.cellSize=4; terrain->terrain.heightRatio=1; terrain->terrain.samples.assign(32,0);
+  ExpectPath(terrain,body,{4,0,-8},{28,0,-8},GroundPathStatus::Full,"source terrain mesh participates in tiled bake");
+  terrain->scene.waterHeight=1;
+  {
+    const auto submerged=BakeGroundNavigation(terrain,body,{0,0,4,2},Settings(body));
+    PhysicsWorld wet(terrain);
+    Require(ResolveGroundEndpoint(submerged,wet,Request(body,{4,0,-8})).reason==GroundReason::NoPolygon,
+        "ground navigation silently routed through submerged terrain");
+  }
+}
+
+void FailureAndLifetimeCases() {
+  const auto body=Soldier(); auto definition=Scene("nav-contract"); Floor(*definition);
+  const auto settings=Settings(body);
+  {
+    PhysicsWorld physics(definition);
+    auto mesh=BakeGroundNavigation(definition,body,{0,0,4,2},settings);
+    const auto firstHash=mesh.Report().contentHash;
+    auto repeated=BakeGroundNavigation(definition,body,{0,0,4,2},settings);
+    Require(firstHash==repeated.Report().contentHash,"repeated bake changed deterministic content");
+    const auto a=Route(mesh,physics,body,{4,0,-8},{28,0,-8},{},1);
+    const auto b=Route(mesh,physics,body,{4,0,-8},{28,0,-8},{},256);
+    Require(a.status==GroundPathStatus::Full&&a.corridor==b.corridor&&a.expansions==b.expansions&&a.corners.size()==b.corners.size(),
+        "slicing changed completed search");
+    for (std::size_t i=0;i<a.corners.size();++i)
+      Require(a.corners[i].x==b.corners[i].x&&a.corners[i].y==b.corners[i].y&&a.corners[i].z==b.corners[i].z,"slicing changed corner geometry");
+    auto out=Request(body,{-1,0,-8});
+    Require(ResolveGroundEndpoint(mesh,physics,out).reason==GroundReason::OutOfBounds,"out-of-bounds endpoint was projected into world");
+    auto air=Request(body,{4,10,-8});
+    Require(ResolveGroundEndpoint(mesh,physics,air).reason==GroundReason::NoSupport,"unsupported endpoint snapped ten metres to floor");
+    auto changed=Request(body,{4,0,-8}); changed.body.dimensions.x=changed.body.dimensions.z=.4;
+    Require(ResolveGroundEndpoint(mesh,physics,changed).reason==GroundReason::InvalidProfile,"changed capsule reused wrong clearance mesh");
+    auto copy=std::make_shared<WorldDefinition>(*definition); PhysicsWorld different(copy);
+    Require(ResolveGroundEndpoint(mesh,different,Request(body,{4,0,-8})).reason==GroundReason::IdentityMismatch,"different physics world identity accepted");
+    const auto from=ResolveGroundEndpoint(mesh,physics,Request(body,{4,0,-8}));
+    const auto to=ResolveGroundEndpoint(mesh,physics,Request(body,{28,0,-8}));
+    auto mismatch=BeginGroundPath(repeated,from,to);
+    Require(Run(mismatch).reason==GroundReason::IdentityMismatch,"foreign polygon references accepted");
+    Require(mesh.Report().nativeReferenceBytes==8&&from.polygon>(std::numeric_limits<std::uint32_t>::max)(),
+        "native 64-bit references were narrowed or Detour ABI changed");
+    // Pinned DT_POLYREF64 uses16 salt/28 tile/20 polygon bits. These are
+    // invalid native references, not an overflow of the public uint64 type.
+    auto invalidReference=from; invalidReference.polygon^=std::uint64_t(1)<<63;
+    auto badSalt=BeginGroundPath(mesh,invalidReference,to);
+    Require(Run(badSalt).reason==GroundReason::InvalidInput,"changed native reference salt accepted");
+    invalidReference=from; invalidReference.polygon|=std::uint64_t(1)<<47;
+    auto badTile=BeginGroundPath(mesh,invalidReference,to);
+    Require(Run(badTile).reason==GroundReason::InvalidInput,"out-of-capacity native tile reference accepted");
+    invalidReference=from; invalidReference.polygon=0;
+    auto nullReference=BeginGroundPath(mesh,invalidReference,to);
+    Require(Run(nullReference).reason==GroundReason::InvalidInput,"null polygon reference accepted");
+    auto changedPoint=from; changedPoint.point.x=28;
+    auto wrongPoint=BeginGroundPath(mesh,changedPoint,to);
+    Require(Run(wrongPoint).reason==GroundReason::InvalidInput,"endpoint coordinate no longer belongs to its polygon");
+    changedPoint=from; changedPoint.point.y+=1;
+    auto wrongHeight=BeginGroundPath(mesh,changedPoint,to);
+    Require(Run(wrongHeight).reason==GroundReason::InvalidInput,"endpoint height no longer belongs to its polygon");
+    GroundQueryLimits limits;
+    limits.maximumExpansions=1;
+    Require(Route(mesh,physics,body,{4,0,-8},{28,0,-8},limits).reason==GroundReason::WorkBudget,"query expansion limit became an unreachable result");
+    limits={}; limits.nodes=4;
+    Require(Route(mesh,physics,body,{4,0,-8},{28,0,-8},limits).reason==GroundReason::NodeCapacity,"native node exhaustion became full/partial success");
+    limits={}; limits.pathEntries=1;
+    Require(Route(mesh,physics,body,{4,0,-8},{28,0,-8},limits).reason==GroundReason::PathCapacity,"native path truncation became success");
+    limits={}; limits.allocationBytes=16;
+    const auto before=ReadGroundNavigationMemory().refusedAllocations;
+    Require(Route(mesh,physics,body,{4,0,-8},{28,0,-8},limits).reason==GroundReason::AllocationCapacity,"query allocation limit was not enforced");
+    Require(ReadGroundNavigationMemory().refusedAllocations>before,"allocation cap did not reach the actual callback");
+    auto sector=BakeGroundNavigation(definition,body,{0,0,2,2},settings);
+    Require(ResolveGroundEndpoint(sector,physics,Request(body,{28,0,-8})).reason==GroundReason::UnknownCoverage,"sector boundary was treated as world reachability");
+    // A search keeps the actual mesh/budget alive after its public owner moves.
+    auto retained=BeginGroundPath(mesh,from,to);
+    mesh=std::move(repeated);
+    Require(Run(retained).status==GroundPathStatus::Full,"search lost mesh or allocation owner lifetime");
+  }
+  EmptyMemory();
+  auto scratch=settings; scratch.scratchBytes=16;
+  const auto before=ReadGroundNavigationMemory().refusedAllocations;
+  ExpectBakeFailure(GroundReason::AllocationCapacity,[&] { BakeGroundNavigation(definition,body,{0,0,4,2},scratch); },"scratch allocation cap not enforced");
+  Require(ReadGroundNavigationMemory().refusedAllocations>before,"scratch cap did not refuse native allocation"); EmptyMemory();
+  auto resident=settings; resident.residentBytes=16;
+  ExpectBakeFailure(GroundReason::AllocationCapacity,[&] { BakeGroundNavigation(definition,body,{0,0,4,2},resident); },"resident allocation cap not enforced"); EmptyMemory();
+  auto work=settings; work.maximumTriangleVisits=1;
+  ExpectBakeFailure(GroundReason::TriangleBudget,[&] { BakeGroundNavigation(definition,body,{0,0,4,2},work); },"triangle budget not enforced"); EmptyMemory();
+  auto spans=settings; spans.maximumSpansPerTile=1;
+  ExpectBakeFailure(GroundReason::SpanCapacity,[&] { BakeGroundNavigation(definition,body,{0,0,4,2},spans); },"span budget not enforced"); EmptyMemory();
+  auto tiles=settings; tiles.maximumTiles=1;
+  ExpectBakeFailure(GroundReason::TileCapacity,[&] { BakeGroundNavigation(definition,body,{0,0,4,2},tiles); },"tile work cap not enforced"); EmptyMemory();
+  auto dynamic=std::make_shared<WorldDefinition>(*definition); dynamic->scene.placements[0].kinematic=true;
+  ExpectBakeFailure(GroundReason::DynamicGeometryUnsupported,[&] { BakeGroundNavigation(dynamic,body,{0,0,4,2},settings); },"kinematic geometry silently frozen"); EmptyMemory();
+  auto tall=std::make_shared<WorldDefinition>(*definition); Floor(*tall,0,32,-16,0,500);
+  ExpectBakeFailure(GroundReason::UnsupportedVerticalRange,[&] { BakeGroundNavigation(tall,body,{0,0,4,2},settings); },"vertical span range silently clamped"); EmptyMemory();
+  auto occupied=Scene("nav-occupied"); Floor(*occupied); Box(*occupied,{12,0,-10},{20,5,-6});
+  {
+    PhysicsWorld physics(occupied); const auto mesh=BakeGroundNavigation(occupied,body,{0,0,4,2},settings);
+    // A triangle mesh is a boundary, not a filled solid-volume test. The old
+    // center point lies strictly inside that shell without touching a wall.
+    // Preserve its actual result for diagnosis, but do not call it occupied.
+    const auto interiorRequest=Request(body,{16,0,-8});
+    const auto interiorPlacement=physics.CheckPlacement(interiorRequest);
+    const auto interior=ResolveGroundEndpoint(mesh,physics,interiorRequest);
+    std::cout << "DIAGNOSTIC hollow_mesh_interior physical_status=" << int(interiorPlacement.status)
+              << " endpoint_reason=" << GroundReasonName(interior.reason) << " occupied_witness=0\n";
+    // Center ray is outside the box; radius.35 overlaps its x12 wall by.25m.
+    // This is a boundary-intersection witness independent of mesh interior rules.
+    const auto wall=ResolveGroundEndpoint(mesh,physics,Request(body,{11.9,0,-8}));
+    if (wall.reason!=GroundReason::Occupied)
+      std::cerr << "wall-side endpoint reason=" << GroundReasonName(wall.reason) << '\n';
+    Require(wall.reason==GroundReason::Occupied,"wall-intersecting endpoint silently projected beyond solid wall");
+  }
+  EmptyMemory();
+}
+void PhysicalFollowerCases() {
+  const auto body=Soldier();
+  auto scene=Scene("physical-corner");
+  Floor(*scene);
+  Box(*scene,{12,0,-11},{18,4,-5});
+  auto mesh=BakeGroundNavigation(scene,body,{0,0,4,2},Settings(body));
+  PhysicsWorld world(scene);
+  const auto moving=world.Spawn(Request(body,{4,0,-8}));
+  Require(moving.status==SpawnStatus::Created,"corner test could not place character");
+  world.Tick();
+  GroundCharacterFollower follow(world,mesh,moving.body);
+  const GroundDestination goal{27,-8,-.1,.1};
+  Require(follow.Begin(1,goal)&&!follow.Begin(1,goal),"expected monotonic movement command numbers");
+  bool passedBesideWall=false;
+  for (unsigned i=0;i<800;++i) {
+    const auto status=follow.Update();
+    Require(follow.Update()==status,"duplicate update changed follower status");
+    BodyState state;
+    Require(world.Read(moving.body,state),"corner test lost character");
+    if (state.pose.position.x>12&&state.pose.position.x<18) {
+      Require(state.pose.position.z<=-11.34||state.pose.position.z>=-4.66,"character crossed the corner obstacle");
+      passedBesideWall=true;
+    }
+    if (status==FollowStatus::Arrived) break;
+    Require(status==FollowStatus::Planning||status==FollowStatus::Moving,"corner route stalled");
+    world.Tick();
+  }
+  Require(passedBesideWall&&follow.Status()==FollowStatus::Arrived,"character failed to round the obstacle");
+  Require(follow.Begin(2,{4,-8,-.1,.1}),"replacement route failed");
+  follow.Update();
+  const auto snapshot=world.Capture();
+  Require(world.Restore(snapshot),"restore for stale handle failed");
+  Require(follow.Update()==FollowStatus::Rejected,"stale follower rebound to a restored unit");
+
+  auto clear=Scene("physical-blocker");
+  Floor(*clear);
+  auto flat=BakeGroundNavigation(clear,body,{0,0,4,2},Settings(body));
+  PhysicsWorld traffic(clear);
+  auto slow=body;
+  slow.character.speed=1;
+  const auto walker=traffic.Spawn(Request(slow,{4,0,-8}));
+  auto blockerBody=body;
+  blockerBody.unit++;
+  const auto blocker=traffic.Spawn(Request(blockerBody,{8,0,-8}));
+  Require(blocker.status==SpawnStatus::Created&&walker.status==SpawnStatus::Created,"traffic setup failed");
+  traffic.Tick();
+  GroundCharacterFollower queue(traffic,flat,walker.body);
+  Require(queue.Begin(1,goal),"traffic route refused");
+  for (unsigned i=0;i<320&&queue.Update()!=FollowStatus::Stalled;++i) traffic.Tick();
+  Require(queue.Status()==FollowStatus::Stalled,"permanently blocked character did not report stall");
+  Require(!queue.Retry(2),"retry accepted foreign command");
+  Require(traffic.Remove(blocker.body)&&queue.Retry(1),"route retry after blockage failed");
+  for (unsigned i=0;i<1000&&queue.Update()!=FollowStatus::Arrived;++i) traffic.Tick();
+  Require(queue.Status()==FollowStatus::Arrived,"cleared passage did not lead to arrival");
+  std::cout << "PASS physical follower corner, blocked passage, retry, arrival and stale handle\n";
+}
+void AllocatorProof() {
+  auto definition=Scene("nav-allocation-proof"); Floor(*definition);
+  const auto body=Soldier(); const auto settings=Settings(body);
+  const auto rollbackBefore=ReadGroundNavigationMemory().rolledBackAllocations;
+  unsigned failedBake=0,failedQuery=0;
+  {
+    const auto reference=BakeGroundNavigation(definition,body,{0,0,4,2},settings);
+    const auto baseline=ReadGroundNavigationMemory();
+    const auto sameMemory=[&] {
+      const auto now=ReadGroundNavigationMemory();
+      Require(now.scratchBytes==baseline.scratchBytes&&now.residentBytes==baseline.residentBytes&&
+          now.queryBytes==baseline.queryBytes&&now.trackedAllocations==baseline.trackedAllocations,
+          "cap sweep leaked, freed another owner's storage, or retained a stack allocation owner");
+    };
+    for (unsigned kind=0;kind<2;++kind) for (unsigned fraction=0;fraction<=24;++fraction) {
+      auto limited=settings;
+      const std::size_t cap=(std::max)(std::size_t(1),
+          (kind==0 ? reference.Report().scratchPeakBytes : reference.Report().residentBytes)*fraction/24);
+      if (kind==0) limited.scratchBytes=cap; else limited.residentBytes=cap;
+      try {
+        auto attempt=BakeGroundNavigation(definition,body,{0,0,4,2},limited);
+        Require(attempt.Report().contentHash==reference.Report().contentHash,"memory cap changed a successful bake's content");
+      } catch (const GroundNavigationError& error) {
+        Require(error.Reason()==GroundReason::AllocationCapacity,"cap sweep returned a different failure class");
+        ++failedBake;
+      }
+      sameMemory();
+    }
+    PhysicsWorld physics(definition);
+    const auto start=ResolveGroundEndpoint(reference,physics,Request(body,{4,0,-8}));
+    const auto goal=ResolveGroundEndpoint(reference,physics,Request(body,{28,0,-8}));
+    Require(start.reason==GroundReason::None&&goal.reason==GroundReason::None,"allocation proof endpoints missing");
+    for (std::size_t cap=16;cap<=1024u*1024u+16;cap+=16384) {
+      {
+        GroundQueryLimits limits; limits.allocationBytes=cap;
+        auto search=BeginGroundPath(reference,start,goal,limits);
+        const auto result=Run(search,1);
+        if (result.status==GroundPathStatus::Rejected) {
+          Require(result.reason==GroundReason::AllocationCapacity,"query cap sweep returned a different failure class");
+          ++failedQuery;
+        } else Require(result.status==GroundPathStatus::Full,"successful query cap sweep changed reachability");
+      }
+      sameMemory();
+    }
+  }
+  EmptyMemory();
+  Require(failedBake>20&&failedQuery>10,"cap sweep did not exercise enough real allocation failures");
+  Require(ReadGroundNavigationMemory().rolledBackAllocations>rollbackBefore,
+      "cap sweep never reached a native constructor's orphan-allocation unwind path");
+  std::cout << "PASS allocator-proof failed_bakes=" << failedBake << " failed_queries=" << failedQuery
+      << " orphan_blocks_reclaimed=" << ReadGroundNavigationMemory().rolledBackAllocations-rollbackBefore << '\n';
+}
+} // namespace
+
+int main(int argc,char** argv) {
+  try {
+    static_assert(sizeof(void*)==4,"first ground navigation admission targets the active Win32 ABI");
+    Require(argc==1||(argc==2&&std::string(argv[1])=="--allocator-proof"),"expected no arguments or --allocator-proof");
+    EmptyMemory();
+    AllocatorProof();
+    if (argc==2) {
+      std::cout << "ground-navigation allocator-proof PASS checks=" << checks << " geometry_matrix=not_run\n";
+      return EXIT_SUCCESS;
+    }
+    GeometryCases(Soldier()); EmptyMemory();
+    GeometryCases(Walker()); EmptyMemory();
+    FailureAndLifetimeCases(); EmptyMemory();
+    PhysicalFollowerCases(); EmptyMemory();
+    std::cout << "ground-navigation PASS checks=" << checks
+              << " scope=analytical_bake_query_and_physical_follower retail=not_run\n";
+    return EXIT_SUCCESS;
+  } catch (const GroundNavigationError& error) {
+    std::cerr << "ground-navigation FAIL reason=" << GroundReasonName(error.Reason()) << " " << error.what() << '\n';
+  } catch (const std::exception& error) {
+    std::cerr << "ground-navigation FAIL " << error.what() << '\n';
+  }
+  return EXIT_FAILURE;
+}

@@ -20,6 +20,7 @@ include(CTest)
 option(RR2NW_BUILD_MOVEMENT_LAB "Build the new physics/navigation admission lab" ON)
 if(RR2NW_BUILD_MOVEMENT_LAB)
   add_subdirectory(src/physics)
+  add_subdirectory(src/navigation)
   add_subdirectory(src/movement_lab)
 endif()
 

@@ -110,6 +110,11 @@ struct PlacementResult { SpawnStatus status=SpawnStatus::Invalid; Pose pose; Sur
 // zero before its first tick; impulses do not rewrite this historical sample.
 // It includes platform carry and stair corrections, not ballistic momentum.
 struct BodyState { Pose pose; Point3 linearVelocity, angularVelocity; };
+struct CharacterSupport {
+  bool grounded=false;
+  SurfaceId surface=0;
+  Point3 point{0,0,0},normal{0,0,0},velocity{0,0,0};
+};
 struct WheelState { double rotation, angularVelocity, steering, suspensionLength; bool contact; };
 struct WorldLimits { unsigned bodies=16384, pairs=32768, contacts=16384; };
 
@@ -141,6 +146,11 @@ class PhysicsWorld {
   bool Remove(BodyHandle handle);
   BodyHandle Find(UnitId unit) const;
   bool Read(BodyHandle handle, BodyState& state) const;
+  bool ReadDefinition(BodyHandle handle,BodyDefinition& definition) const;
+  // Last native character support, never COM-minus-height. Grounded requires
+  // an allowed world surface; another Unit is not a support. Before the first
+  // controller update this may be ungrounded even after a Grounded spawn.
+  bool ReadCharacterSupport(BodyHandle handle,CharacterSupport& support) const;
   bool ApplyImpulse(BodyHandle handle, Point3 impulse);
   // World-space velocity intent; the character controller owns acceleration,
   // gravity and accepted position. Unsupported motion kinds reject the command.
@@ -182,6 +192,8 @@ class PhysicsWorld {
   void Tick(); // Always two 12.5 ms substeps; throws on solver capacity failure.
   std::uint64_t TickNumber() const;
   std::size_t UnitCount() const;
+  // Bind a derived navigation/query dataset to this exact immutable world.
+  bool UsesDefinition(const std::shared_ptr<const WorldDefinition>& definition) const;
   WorldSnapshot Capture() const;
   // Builds and validates a replacement before committing. Invalidates handles;
   // stable UnitIds remain and adapters must resolve them through Find().

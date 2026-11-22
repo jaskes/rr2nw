@@ -1,0 +1,181 @@
+# Ground navigation — IN PROGRESS
+
+The movement lab builds paths and follows them with upright character capsules.
+Campaign integration, animated obstacles and save/Portal support are pending.
+
+## Contract
+
+`GroundNavMesh` owns one immutable, tiled Recast/Detour mesh for one upright
+Character/Capsule profile and one shared `WorldDefinition`. `GroundPathSearch`
+owns one sliced query and retains its mesh. The operations are bake, resolve an
+endpoint, begin a path and advance a path by a bounded number of expansions.
+No generic planner interface, crowd controller or second physics solver is added.
+
+Geometry comes from the same decoded models, placement transforms and
+`BuildTerrainMesh` used by physics. Every triangle influencing a tile's padded
+bounds is rasterized, including unwalkable obstacle faces and geometry outside a
+selected sector. Span layers preserve bridges. Kinematic placements and resizing
+boxes are explicitly unsupported. Ground-only navigation excludes submerged
+support; it does not implement swimming or transitions between media.
+
+Endpoint resolution first checks the actual capsule with
+`PhysicsWorld::CheckPlacement` and the explicit support band/optional surface in
+`SpawnRequest`. It enumerates nearby polygons, checks their height and bounded
+horizontal projection, then checks the projected physical placement. An ambiguous
+layer is rejected. Physics must use the same `WorldDefinition` pointer. Native
+polygon references and physical surface IDs are process-local, not save identity.
+The capsule COM minus its half-height is not the support height on a slope.
+The caller's support interval must cover the center ray and the actual sphere
+contact, which is higher by `r*(1/cos(slope)-cos(slope))+skin/cos(slope)`.
+Voxel height tolerance is applied only to candidate navigation heights; physical
+placement never expands the caller's original support interval.
+
+Full requires the requested final polygon and no native partial, node-limit or
+buffer-limit detail flags. Partial preserves a reachable prefix; it never means
+Arrived or physically Unreachable. Capacity, work budget, unsupported geometry,
+invalid endpoint and incomplete sector coverage have explicit reasons. An
+in-progress search is never finalized early as a successful route. Queries have
+separate native query objects; endpoint queries cannot corrupt sliced work.
+
+## Initial settings and hard limits
+
+| Setting | Soldier | Walker |
+|---|---:|---:|
+| Source radius / full height | .35 / 2.10 m | 1.95 / 6.00 m |
+| Cell width / height | .125 / .05 m | .25 / .05 m |
+| Padded radius voxels | 3 (.375 m) | 8 (2 m) |
+| Padded height voxels | 43 (2.15 m) | 121 (6.05 m) |
+| Step-up voxels / slope | 6 / 40 degrees | 11 / 35 degrees |
+| Tile / border | 64 m / 6 cells | 64 m / 11 cells |
+
+The .001 m physical padding is included before rounding. Contour simplification
+starts at zero; tiny regions are not silently deleted. Voxel erosion can exclude
+a physically possible narrow route. Refinement requires evidence, not collider
+shrinkage. Step-down is not a declared maximum fall height: Recast's symmetric
+climb edges still require a later physical descent test.
+
+The first RelWithDebInfo run passed the allocator proof (236 checks, 48 failed
+bakes, 47 failed queries and 36 reclaimed native orphan blocks). Its geometry
+matrix passed the soldier cases but exposed a coarse walker bake: `.5 m` cells
+made the valid 30-degree ramp Partial. `rcFilterLedgeSpans` compares maximum
+minus minimum accessible neighbour height; `2*.5*tan(30)=.57735 m` already exceeds
+the unchanged `.55 m` step before height quantization. Walker cells are therefore
+refined to `.25 m`: even at its 35-degree limit, `.3501 m + 2*.05 m < .55 m`.
+The original 30-degree geometry and expected Full result remain unchanged; the
+coarse Partial case is retained as a diagnostic regression, with actual ledge
+filter counts, and a 34-degree case is added. The complete analytical matrix
+then passed 378 checks with 32-bit native references, including both slopes.
+The Win32 build also passes the allocator and geometry checks with 64-bit polygon references.
+
+One tile is built at a time. Recast/Detour allocations have real pre-allocation
+budgets: 64 MiB scratch, 64 MiB aggregate resident mesh data, and 8 MiB aggregate
+query storage per process; caller limits may lower them. Allocation bookkeeping
+is included. Hooks are installed once, remain valid for all mesh/query lifetimes,
+and reject native allocations outside an admitted operation. This subsystem
+exclusively owns Recast/Detour allocation in its process: there must be no earlier
+live native allocations or other custom hooks. The existing tiny admission is a
+separate executable. Each allocation has an aligned accounting header; freeing
+is constant time. No callback retains a stack budget after its allocations are
+freed. API objects are used on one simulation thread.
+Pinned Recast vector growth and Detour node-pool constructors dereference failed
+allocations, so these callbacks throw a controlled C++ budget exception instead
+of returning null. Generated MSVC projects enable synchronous C++ unwinding for
+both libraries in all configurations; no C/noexcept boundary intervenes. An
+intrusive per-budget list reclaims constructor/local orphan blocks only after
+legitimate owners unwind. `dtNavMesh::init` is specifically guarded before it
+owns a valid initialized tile array, because its destructor cannot handle a
+failed array initialization. The standalone `--allocator-proof` cap sweep must
+pass first, with every live byte/block counter restored after every failure.
+Terrain vertex/index vectors and query result buffers are charged before their
+allocations as well; input `WorldDefinition` storage is borrowed, never copied.
+
+Additional work limits bound tiles, input triangle visits, spans, polygons and
+search expansions. Default query limits: 16,384 nodes, 4,096 corridor/corner
+entries, 256 expansions per advance, 65,536 total expansions. Native references
+use the pinned library's `RECASTNAVIGATION_DT_POLYREF64` option, propagated by
+the Detour target. A compile-time check requires an 8-byte `dtPolyRef`; the
+process remains Win32 with 4-byte pointers. The adapter still permits at most
+8,192 tiles and 4,096 polygons/tile (default and hard maximum), with the same
+64 MiB resident limit. Larger reference capacity does not authorize a larger
+allocation budget. Native vertex indices still require fewer than 65,535
+vertices/tile. Public endpoint references are checked for native validity and
+point membership; JSONL references are decimal strings to preserve every bit.
+The local vertical range must fit 8,191 height cells before rasterization; it is
+never allowed to clamp silently. Geometry and result buffers also have explicit
+size limits. Overflow fails the whole bake/query, not an individual omitted tile.
+
+The first fixed retail run established why the previous 32-bit reference layout
+was insufficient: tile `(11,42)` contained 599 polygons and 739 vertices, above
+the 512-poly cap imposed by 8,192 tiles plus the required 10 salt bits. That tile
+had two overlapping placements, 390 rasterized triangles, 584,445 raw spans,
+512,419 compact spans and 33 contours (773 simplified/14,068 raw vertices).
+The bake's scratch peak was 11,816,531 bytes and resident usage at failure was
+542,756 bytes. The new 4,096-poly cap is a bounded initial allowance with over
+six times that measured count; it is not an established full-Level maximum.
+The accepted change uses native 64-bit references, leaving the tile grid, cell
+sizes, sector and zero contour simplification unchanged. It avoids inventing a
+smaller world tile capacity or approximating contour geometry to fit reference
+bits. Native reference width, elapsed bake time and memory are reported again;
+the next run must measure their actual cost. Evidence:
+`build/physics-admission/retail-nav-tile-diagnostic.{log,jsonl}`.
+
+## Admission order
+
+1. Analytical fixtures: floor and tile seam, capsule-width/headroom thresholds,
+   slope and step limits, disconnected islands, bridge layers, occupied and
+   invalid endpoints, identity mismatch, real allocation/node/path/work limits,
+   deterministic repeated query and allocation release. Expected geometry is
+   defined independently of Detour.
+2. Fixed Level.03N sector X[640,896], Z[-2432,-2176], 16 tiles. Keep every
+   influencing triangle. Positive pairs are fixed portions of the accepted
+   `retail-source-capsules-06` wall approaches; do not reselect after failure.
+   Print source/instanced/rasterized counts, settings, tile statistics, time,
+   memory, coverage and native result flags. Check legacy state unchanged.
+3. After sector acceptance: a separate physical corridor follower with fixed-tick
+   motion/support/collision, braking and arrival assertions on fixed routes.
+   Bake/query PASS does not complete this gate.
+4. Then full03N bake with measured time/peak memory and repeated queries; it
+   cannot establish full-world physical reachability. The 5120 m square
+   terrain contains 524,288 triangles; scene logs contain 115 shared models,
+   6,527 placements and 16,317 *shared* triangles. The consumer measured 468,559
+   instanced scene triangles. Soldier full bake touches about 1.76 billion
+   padded columns, so current settings are not a proved performance choice.
+
+Delivery limits remain additional physics+navigation peak <=256 MiB and at least
+512 MiB free x86 virtual address space, including fragmentation checks. They
+require process measurements; allocator limits alone do not certify them.
+
+References: pinned Recast `b4554541b658630816dba41466eb1cefb624519e`,
+`RecastDemo/Source/Sample_TileMesh.cpp` (border and voxel conversion),
+`Detour/Source/DetourNavMesh.cpp` (reference bit limits), and
+`Detour/Source/DetourNavMeshQuery.cpp` (sliced-query and result semantics).
+
+## Physical following
+
+One `GroundCharacterFollower` controls one generation of a character in the
+given world. The controller borrows the world and mesh for its lifetime.
+Begin takes a monotonically increasing command number, target XZ and physical
+support band, with an optional required surface. It obtains the live body
+profile and resolves its own endpoints, so callers cannot substitute a route
+for a smaller unit or edit its corners. Each fixed tick advances the private
+search by at most 256 expansions. A full path drives the physics controller.
+Partial and rejected searches stop the unit and expose their status.
+
+Steering approaches each corner at a speed bounded by the available braking
+distance. Arrival requires proximity in XZ, measured speed below the profile
+threshold and native ground contact inside the requested band. Explicit
+surface requests also check the support ID. Two seconds without measurable
+progress stop the drive. The caller can retry the same command up to three
+times within ten seconds. Grounded progress one body width past the blockage
+ends recovery. World restore invalidates the old handle.
+
+On the fixed 03N sector the soldier followed 7 m in 90 ticks and reached
+0.011 m goal error. The walker followed 12 m in 86 ticks and reached
+0.028 m error. Both trajectories repeated exactly after restore. The two
+fixed paths are straight. A separate constructed scene exercises travel
+around a wall, and another tests stalling and recovery after removing a unit.
+
+Run `rr2nw_retail_ground_navigation_admission.exe <Level.03N> <report.jsonl> <ticks.csv>`
+to reproduce the physical routes. Omit the CSV for bake/query only. Add
+`--full` after the CSV to measure one 6,400-tile bake per profile, repeating
+the fixed query on each mesh. This run retains the process memory limits.

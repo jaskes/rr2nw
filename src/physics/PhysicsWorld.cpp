@@ -865,6 +865,27 @@ bool PhysicsWorld::Read(BodyHandle handle,BodyState& state) const {
   state.angularVelocity=P(JPH::RVec3(bodies.GetAngularVelocity(record->body)));
   return true;
 }
+bool PhysicsWorld::ReadDefinition(BodyHandle handle,BodyDefinition& definition) const {
+  const auto* record=impl_->Resolve(handle);
+  if (!record) return false;
+  definition=record->definition;
+  return true;
+}
+bool PhysicsWorld::ReadCharacterSupport(BodyHandle handle,CharacterSupport& support) const {
+  const auto* record=impl_->Resolve(handle);
+  if (!record || record->definition.motion!=MotionKind::Character) return false;
+  const auto& character=*impl_->characters.at(handle.unit).character;
+  support={};
+  const auto surface=impl_->Surface(character.GetGroundBodyID());
+  if (character.GetGroundState()==JPH::CharacterVirtual::EGroundState::OnGround && surface) {
+    support.grounded=true;
+    support.surface=surface;
+    support.point=P(character.GetGroundPosition());
+    support.normal=P(JPH::RVec3(character.GetGroundNormal()));
+    support.velocity=P(JPH::RVec3(character.GetGroundVelocity()));
+  }
+  return true;
+}
 bool PhysicsWorld::ApplyImpulse(BodyHandle handle,Point3 impulse) {
   const auto* record=impl_->Resolve(handle);
   if (!record || impl_->failed || !Finite(impulse)) return false;
@@ -1102,6 +1123,9 @@ void PhysicsWorld::Tick() {
 }
 std::uint64_t PhysicsWorld::TickNumber() const { return impl_->tick; }
 std::size_t PhysicsWorld::UnitCount() const { return impl_->units.size(); }
+bool PhysicsWorld::UsesDefinition(const std::shared_ptr<const WorldDefinition>& definition) const {
+  return definition && definition==impl_->definition;
+}
 WorldSnapshot PhysicsWorld::Capture() const {
   Check(!impl_->failed,"cannot save failed physics state");
   auto data=std::make_shared<WorldSnapshot::Data>();

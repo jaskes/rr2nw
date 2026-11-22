@@ -1,0 +1,165 @@
+#include "GroundCharacterFollower.h"
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace rr2nw::navigation {
+using namespace physics;
+namespace {
+constexpr double dt=PhysicsWorld::TickSeconds;
+constexpr unsigned stallTicks=80,recoveryTicks=400;
+}
+GroundCharacterFollower::GroundCharacterFollower(PhysicsWorld& world,const GroundNavMesh& mesh,BodyHandle body)
+    :world_(world),mesh_(mesh),body_(body) {}
+
+GroundCharacterFollower::~GroundCharacterFollower() {
+  if (status_==FollowStatus::Moving) world_.MoveCharacter(body_,{});
+}
+void GroundCharacterFollower::Stop(FollowStatus status,GroundReason reason) {
+  world_.MoveCharacter(body_,{});
+  status_=status;
+  reason_=reason;
+  search_.reset();
+}
+bool GroundCharacterFollower::Begin(std::uint64_t sequence,GroundDestination destination) {
+  if (sequence<=sequence_) return false;
+  Stop(FollowStatus::Idle);
+  sequence_=sequence;
+  destination_=destination;
+  retries_=0;
+  firstStall_.reset();
+  lastTick_.reset();
+  return Plan();
+}
+bool GroundCharacterFollower::Retry(std::uint64_t sequence) {
+  if (sequence!=sequence_ || status_!=FollowStatus::Stalled) return false;
+  if (retries_>=3 || world_.TickNumber()-*firstStall_>=recoveryTicks) {
+    Stop(FollowStatus::Blocked);
+    return false;
+  }
+  ++retries_;
+  return Plan();
+}
+bool GroundCharacterFollower::Plan() {
+  BodyState state;
+  CharacterSupport support;
+  if (!world_.ReadDefinition(body_,profile_) || !world_.Read(body_,state) ||
+      !world_.ReadCharacterSupport(body_,support)) {
+    Stop(FollowStatus::Rejected,GroundReason::InvalidProfile);
+    return false;
+  }
+  if (!support.grounded) {
+    Stop(FollowStatus::Rejected,GroundReason::NoSupport);
+    return false;
+  }
+  SpawnRequest request;
+  request.body=profile_;
+  request.maximumSlopeRadians=profile_.character.slopeRadians;
+  request.pose=state.pose;
+  // The center ray may be below a sphere's actual contact on a slope.
+  const double cosine=std::cos(request.maximumSlopeRadians);
+  const double rise=profile_.dimensions.x*(1/cosine-cosine);
+  request.supportMinimumY=support.point.y-rise-.025;
+  request.supportMaximumY=support.point.y+.025;
+  const auto start=ResolveGroundEndpoint(mesh_,world_,request);
+  request.pose.position.x=destination_.x;
+  request.pose.position.z=destination_.z;
+  request.supportMinimumY=destination_.minimumSupportY;
+  request.supportMaximumY=destination_.maximumSupportY;
+  request.requiredSurface=destination_.requiredSurface;
+  // Allow conversion to Detour float coordinates, without searching nearby goals.
+  const double snap=2*std::numeric_limits<float>::epsilon()*
+      (1+std::max(std::abs(destination_.x),std::abs(destination_.z)));
+  const auto goal=ResolveGroundEndpoint(mesh_,world_,request,snap);
+  if (start.reason!=GroundReason::None || goal.reason!=GroundReason::None) {
+    Stop(FollowStatus::Rejected,start.reason!=GroundReason::None ? start.reason : goal.reason);
+    return false;
+  }
+  search_.emplace(BeginGroundPath(mesh_,start,goal));
+  corner_=0;
+  bestDistance_=std::numeric_limits<double>::infinity();
+  status_=FollowStatus::Planning;
+  return true;
+}
+FollowStatus GroundCharacterFollower::Update() {
+  const auto tick=world_.TickNumber();
+  if ((status_==FollowStatus::Planning || status_==FollowStatus::Moving || status_==FollowStatus::Stalled)
+      && world_.Find(body_.unit).generation!=body_.generation) {
+    Stop(FollowStatus::Rejected,GroundReason::IdentityMismatch);
+    return status_;
+  }
+  if (lastTick_==tick) return status_;
+  lastTick_=tick;
+  if (firstStall_ && (status_==FollowStatus::Stalled || status_==FollowStatus::Planning ||
+      status_==FollowStatus::Moving) && tick-*firstStall_>=recoveryTicks) Stop(FollowStatus::Blocked);
+  if (status_!=FollowStatus::Planning && status_!=FollowStatus::Moving) return status_;
+  BodyState state;
+  CharacterSupport support;
+  if (!world_.Read(body_,state) || !world_.ReadCharacterSupport(body_,support)) {
+    Stop(FollowStatus::Rejected,GroundReason::IdentityMismatch);
+    return status_;
+  }
+  const auto& path=AdvanceGroundPath(*search_);
+  if (path.status==GroundPathStatus::Pending) return status_;
+  if (path.status!=GroundPathStatus::Full || path.corners.empty()) {
+    Stop(path.status==GroundPathStatus::Partial ? FollowStatus::Partial : FollowStatus::Rejected,path.reason);
+    return status_;
+  }
+  if (status_==FollowStatus::Planning) {
+    // Corner zero is the checked start; a one-point path already ends there.
+    corner_=std::min<std::size_t>(1,path.corners.size()-1);
+    progressTick_=tick;
+    status_=FollowStatus::Moving;
+  }
+  const bool final=corner_+1==path.corners.size();
+  const double dx=(final ? destination_.x : path.corners[corner_].x)-state.pose.position.x;
+  const double dz=(final ? destination_.z : path.corners[corner_].z)-state.pose.position.z;
+  const double distance=std::hypot(dx,dz);
+  const auto& movement=profile_.character;
+  const double epsilon=std::clamp(.01*(profile_.dimensions.x+profile_.dimensions.y),.001,.02);
+  const double radius=final ? std::max(2*epsilon,.5*profile_.dimensions.x) : 2*epsilon;
+  const double speed=std::hypot(std::hypot(state.linearVelocity.x,state.linearVelocity.z),state.linearVelocity.y);
+  if (distance<=radius && speed<=.05*movement.speed && support.grounded) {
+    if (!final) {
+      ++corner_;
+      progressTick_=tick;
+      bestDistance_=std::numeric_limits<double>::infinity();
+      world_.MoveCharacter(body_,{});
+      return status_;
+    }
+    if (support.point.y>=destination_.minimumSupportY && support.point.y<=destination_.maximumSupportY &&
+        (!destination_.requiredSurface || support.surface==destination_.requiredSurface)) {
+      Stop(FollowStatus::Arrived);
+      return status_;
+    }
+  }
+  if (distance<=bestDistance_-std::max(4*epsilon,.2*profile_.dimensions.x)) {
+    bestDistance_=distance;
+    progressTick_=tick;
+    // Once there is grounded forward progress a full body width away from
+    // the obstruction, the recovered route may take arbitrarily long.
+    if (firstStall_ && support.grounded &&
+        std::hypot(state.pose.position.x-stallPosition_.x,state.pose.position.z-stallPosition_.z)
+            >=2*profile_.dimensions.x) {
+      firstStall_.reset();
+      retries_=0;
+    }
+  }
+  if (tick-progressTick_>=stallTicks) {
+    if (!firstStall_) {
+      firstStall_=tick;
+      stallPosition_=state.pose.position;
+    }
+    Stop(retries_>=3 ? FollowStatus::Blocked : FollowStatus::Stalled);
+    return status_;
+  }
+  Point3 intent{};
+  if (distance>radius) {
+    const double dv=movement.acceleration*dt;
+    const double targetSpeed=std::min(movement.speed,std::sqrt(dv*dv+2*movement.acceleration*distance)-dv);
+    intent={dx*targetSpeed/distance,0,dz*targetSpeed/distance};
+  }
+  if (!world_.MoveCharacter(body_,intent)) Stop(FollowStatus::Rejected,GroundReason::InvalidInput);
+  return status_;
+}
+}
