@@ -9,12 +9,14 @@ struct GroundDestination {
 };
 enum class FollowStatus { Idle, Planning, Moving, Arrived, Stalled, Blocked, Partial, Rejected };
 
-// One controller per controlled body. The world and mesh must outlive it.
+// One controller per controlled body. The world and supplied meshes must outlive it.
+// An optional prebuilt local mesh may resolve an omitted narrow passage.
 // Tick the world externally and call Update at each simulation boundary.
 // Restoring the world invalidates this controller's body handle.
 class GroundCharacterFollower {
  public:
-  GroundCharacterFollower(physics::PhysicsWorld& world,const GroundNavMesh& mesh,physics::BodyHandle body);
+  GroundCharacterFollower(physics::PhysicsWorld& world,const GroundNavMesh& mesh,physics::BodyHandle body,
+      const GroundNavMesh* localMesh=nullptr);
   GroundCharacterFollower(const GroundCharacterFollower&)=delete;
   ~GroundCharacterFollower();
   bool Begin(std::uint64_t sequence,GroundDestination destination);
@@ -24,9 +26,12 @@ class GroundCharacterFollower {
   GroundReason Reason() const { return reason_; }
  private:
   bool Plan();
+  bool TryLocalRoute();
+  GroundReason SearchOn(const GroundNavMesh& mesh);
   void Stop(FollowStatus status,GroundReason reason=GroundReason::None);
   physics::PhysicsWorld& world_;
   const GroundNavMesh& mesh_;
+  const GroundNavMesh* localMesh_;
   physics::BodyHandle body_;
   physics::BodyDefinition profile_;
   GroundDestination destination_;
@@ -38,6 +43,7 @@ class GroundCharacterFollower {
   Point3 stallPosition_{};
   std::size_t corner_=0;
   unsigned retries_=0;
+  bool usingLocalMesh_=false;
   double bestDistance_=0;
 };
 }

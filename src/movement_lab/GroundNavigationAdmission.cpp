@@ -409,6 +409,52 @@ void PhysicalFollowerCases() {
   Require(queue.Status()==FollowStatus::Arrived,"cleared passage did not lead to arrival");
   std::cout << "PASS physical follower corner, blocked passage, retry, arrival and stale handle\n";
 }
+void NarrowPassage(const BodyDefinition& body,bool fits) {
+  const double radius=body.dimensions.x;
+  const double width=fits ? (body.profile==1001 ? .76 : 4.10) : 2*radius-.05;
+  auto scene=Scene("local-detail-passage");
+  scene->bounds={{0,-10,-8},{16,20,8}};
+  Floor(*scene,0,16,-8,8);
+  Box(*scene,{6,0,-8},{10,10,-width*.5});
+  Box(*scene,{6,0,width*.5},{10,10,8});
+  const auto base=BakeGroundNavigation(scene,body,{0,0,2,2},Settings(body));
+  auto fine=Settings(body);
+  fine.tileSize=4; fine.cellSize=body.profile==1001 ? .01 : .03125;
+  const auto detail=BakeGroundNavigation(scene,body,{0,1,4,2},fine);
+  PhysicsWorld world(scene);
+  const auto throat=world.CheckPlacement(Request(body,{8,0,0}));
+  Require(throat.status==(fits ? SpawnStatus::Created : SpawnStatus::Occupied),"wrong physical clearance at throat");
+  const auto coarse=Route(base,world,body,{3,0,0},{13,0,0});
+  Require(coarse.status==GroundPathStatus::Partial,"coarse fixture must exercise the local route search");
+  const auto spawned=world.Spawn(Request(body,{3,0,0}));
+  Require(spawned.status==SpawnStatus::Created,"narrow passage start did not spawn");
+  world.Tick();
+  GroundCharacterFollower follower(world,base,spawned.body,&detail);
+  Require(follower.Begin(1,{13,0,-.08,.08}),"could not begin narrow passage route");
+  bool crossed=false;
+  double lastX=3;
+  for (unsigned i=0;i<350;++i) {
+    const auto status=follower.Update();
+    BodyState state; CharacterSupport support;
+    Require(world.Read(spawned.body,state)&&world.ReadCharacterSupport(spawned.body,support)&&support.grounded,
+        "lost physical support in the narrow passage");
+    const auto& p=state.pose.position;
+    Require(std::abs(p.x-lastX)<=body.character.speed*PhysicsWorld::TickSeconds+.001,
+        "character jumped along the passage");
+    if (p.x>=6&&p.x<=10) {
+      Require(std::abs(p.z)+radius<=width*.5+.001,"character clipped the passage wall");
+      crossed=true;
+    }
+    lastX=p.x;
+    if (status==FollowStatus::Arrived || status==FollowStatus::Partial) break;
+    Require(status==FollowStatus::Planning || status==FollowStatus::Moving,"narrow route stalled or was rejected");
+    world.Tick();
+  }
+  Require(fits ? (crossed&&follower.Status()==FollowStatus::Arrived) :
+      (!crossed&&lastX==3&&follower.Status()==FollowStatus::Partial),"local path disagreed with physical clearance");
+  std::cout<<"PASS local passage profile="<<body.profile<<" width="<<width<<" traversed="<<crossed
+      <<" fine_scratch_bytes="<<detail.Report().scratchPeakBytes<<'\n';
+}
 void AllocatorProof() {
   auto definition=Scene("nav-allocation-proof"); Floor(*definition);
   const auto body=Soldier(); const auto settings=Settings(body);
@@ -477,6 +523,16 @@ int main(int argc,char** argv) {
     GeometryCases(Walker()); EmptyMemory();
     FailureAndLifetimeCases(); EmptyMemory();
     PhysicalFollowerCases(); EmptyMemory();
+    for (const auto body:{Soldier(),Walker()}) for (const bool fits:{false,true}) {
+      NarrowPassage(body,fits); EmptyMemory();
+    }
+    {
+      auto scene=Scene("erosion-range"); Floor(*scene);
+      auto fine=Settings(Walker()); fine.tileSize=4; fine.cellSize=.025;
+      auto oversized=Walker(); oversized.dimensions.x=oversized.dimensions.z=3.19; // ceil(3.191/.025) = 128
+      ExpectBakeFailure(GroundReason::TileCapacity,[&] { BakeGroundNavigation(scene,oversized,{0,0,1,1},fine); },
+          "8-bit native erosion threshold wrapped to zero");
+    }
     std::cout << "ground-navigation PASS checks=" << checks
               << " scope=analytical_bake_query_and_physical_follower retail=not_run\n";
     return EXIT_SUCCESS;

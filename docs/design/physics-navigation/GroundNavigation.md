@@ -211,3 +211,24 @@ to 1.70 m for the soldier and from 4.90 to 5.40 m for the walker. These are
 samples, not exact width thresholds. The production recipe keeps zero contour
 deviation. The analytical suite checks direct physics placement and route
 classification in wide and sub-diameter passages at that angle for both units.
+
+### Local detail for narrow passages
+
+Physics can drive the original .70 m soldier through a .76 m opening and the
+3.90 m walker through a 4.10 m opening. The regular meshes return Partial in
+these straight fixtures. A follower can now use a prebuilt local mesh for the
+same world and capsule. It starts a new bounded search when the base mesh
+omits an endpoint, lacks coverage or returns Partial. It resolves both endpoints
+again from the live body and original target. The command number and recovery
+deadline remain the same. No mesh is built during a simulation tick.
+
+The analytical run reached both destinations across a 10 m route on native
+ground contact. Detail used 4 m tiles, .01 m soldier cells and .03125 m walker
+cells. The same profiles stayed at the start for .65 m and 3.85 m openings.
+The caller currently supplies the detail mesh. Automatic detection and loading
+of such passages across a retail level remain open.
+
+The pinned Recast erosion distance and doubled-radius threshold are 8-bit.
+The adapter rejects erosion radii above 127 cells before baking. This also
+protects coarse-grid callers with oversized bodies. It prevents native integer
+wraparound from admitting a corridor too narrow for the capsule.

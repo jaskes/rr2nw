@@ -256,7 +256,7 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
       profile.character.slopeRadians>=0&&profile.character.slopeRadians<=1.4&&Finite(profile.character.stepUp)&&
       profile.character.stepUp>=0&&profile.character.stepUp<=profile.dimensions.x+profile.dimensions.y,
       GroundReason::InvalidProfile,"ground navigation supports upright character capsules only");
-  Require(Finite(settings.cellSize)&&settings.cellSize>=.025&&settings.cellSize<=10&&
+  Require(Finite(settings.cellSize)&&settings.cellSize>=.01&&settings.cellSize<=10&&
       Finite(settings.cellHeight)&&settings.cellHeight>=.01&&settings.cellHeight<=1&&
       Finite(settings.tileSize)&&settings.tileSize>=1&&settings.tileSize<=128&&
       settings.scratchBytes>0&&settings.scratchBytes<=64*kMiB&&settings.residentBytes>0&&settings.residentBytes<=64*kMiB&&
@@ -287,6 +287,8 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
   report.fullWorldCoverage=tiles.x==0&&tiles.z==0&&tiles.width==columns&&tiles.height==rows;
   const double height=2*(profile.dimensions.x+profile.dimensions.y);
   report.radiusCells=static_cast<unsigned>(std::ceil((profile.dimensions.x+kPadding)/settings.cellSize));
+  // rcErodeWalkableArea compares an 8-bit distance with uint8_t(2 * radius).
+  Require(report.radiusCells<=127,GroundReason::TileCapacity,"profile erosion radius exceeds the native distance range");
   report.heightCells=static_cast<unsigned>(std::ceil((height+2*kPadding)/settings.cellHeight));
   // nextafter avoids losing an exactly intended .30/.05 step to binary rounding.
   report.climbCells=static_cast<unsigned>(std::floor(std::nextafter(profile.character.stepUp/settings.cellHeight,

@@ -9,8 +9,9 @@ namespace {
 constexpr double dt=PhysicsWorld::TickSeconds;
 constexpr unsigned stallTicks=80,recoveryTicks=400;
 }
-GroundCharacterFollower::GroundCharacterFollower(PhysicsWorld& world,const GroundNavMesh& mesh,BodyHandle body)
-    :world_(world),mesh_(mesh),body_(body) {}
+GroundCharacterFollower::GroundCharacterFollower(PhysicsWorld& world,const GroundNavMesh& mesh,BodyHandle body,
+    const GroundNavMesh* localMesh)
+    :world_(world),mesh_(mesh),localMesh_(localMesh),body_(body) {}
 
 GroundCharacterFollower::~GroundCharacterFollower() {
   if (status_==FollowStatus::Moving) world_.MoveCharacter(body_,{});
@@ -41,17 +42,26 @@ bool GroundCharacterFollower::Retry(std::uint64_t sequence) {
   return Plan();
 }
 bool GroundCharacterFollower::Plan() {
+  usingLocalMesh_=false;
+  const auto reason=SearchOn(mesh_);
+  if (reason==GroundReason::None) return true;
+  if ((reason==GroundReason::NoPolygon || reason==GroundReason::UnknownCoverage) && TryLocalRoute()) return true;
+  Stop(FollowStatus::Rejected,reason);
+  return false;
+}
+bool GroundCharacterFollower::TryLocalRoute() {
+  if (!localMesh_ || localMesh_==&mesh_ || usingLocalMesh_) return false;
+  usingLocalMesh_=SearchOn(*localMesh_)==GroundReason::None;
+  return usingLocalMesh_;
+}
+GroundReason GroundCharacterFollower::SearchOn(const GroundNavMesh& mesh) {
   BodyState state;
   CharacterSupport support;
   if (!world_.ReadDefinition(body_,profile_) || !world_.Read(body_,state) ||
       !world_.ReadCharacterSupport(body_,support)) {
-    Stop(FollowStatus::Rejected,GroundReason::InvalidProfile);
-    return false;
+    return GroundReason::InvalidProfile;
   }
-  if (!support.grounded) {
-    Stop(FollowStatus::Rejected,GroundReason::NoSupport);
-    return false;
-  }
+  if (!support.grounded) return GroundReason::NoSupport;
   SpawnRequest request;
   request.body=profile_;
   request.maximumSlopeRadians=profile_.character.slopeRadians;
@@ -61,7 +71,8 @@ bool GroundCharacterFollower::Plan() {
   const double rise=profile_.dimensions.x*(1/cosine-cosine);
   request.supportMinimumY=support.point.y-rise-.025;
   request.supportMaximumY=support.point.y+.025;
-  const auto start=ResolveGroundEndpoint(mesh_,world_,request);
+  const auto start=ResolveGroundEndpoint(mesh,world_,request);
+  if (start.reason!=GroundReason::None) return start.reason;
   request.pose.position.x=destination_.x;
   request.pose.position.z=destination_.z;
   request.supportMinimumY=destination_.minimumSupportY;
@@ -70,16 +81,14 @@ bool GroundCharacterFollower::Plan() {
   // Allow conversion to Detour float coordinates, without searching nearby goals.
   const double snap=2*std::numeric_limits<float>::epsilon()*
       (1+std::max(std::abs(destination_.x),std::abs(destination_.z)));
-  const auto goal=ResolveGroundEndpoint(mesh_,world_,request,snap);
-  if (start.reason!=GroundReason::None || goal.reason!=GroundReason::None) {
-    Stop(FollowStatus::Rejected,start.reason!=GroundReason::None ? start.reason : goal.reason);
-    return false;
-  }
-  search_.emplace(BeginGroundPath(mesh_,start,goal));
+  const auto goal=ResolveGroundEndpoint(mesh,world_,request,snap);
+  if (goal.reason!=GroundReason::None) return goal.reason;
+  search_.reset(); // Release the old query's allocation budget before starting another.
+  search_.emplace(BeginGroundPath(mesh,start,goal));
   corner_=0;
   bestDistance_=std::numeric_limits<double>::infinity();
   status_=FollowStatus::Planning;
-  return true;
+  return GroundReason::None;
 }
 FollowStatus GroundCharacterFollower::Update() {
   const auto tick=world_.TickNumber();
@@ -101,6 +110,7 @@ FollowStatus GroundCharacterFollower::Update() {
   }
   const auto& path=AdvanceGroundPath(*search_);
   if (path.status==GroundPathStatus::Pending) return status_;
+  if (path.status==GroundPathStatus::Partial && TryLocalRoute()) return status_;
   if (path.status!=GroundPathStatus::Full || path.corners.empty()) {
     Stop(path.status==GroundPathStatus::Partial ? FollowStatus::Partial : FollowStatus::Rejected,path.reason);
     return status_;
