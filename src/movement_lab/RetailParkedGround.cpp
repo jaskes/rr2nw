@@ -171,6 +171,78 @@ void WalkPlayer(LegacyPhysicsSession& session,const LegacyUnitProfile& source) {
 }
 }
 
+void CheckRetailHeavyWalker(LegacyPhysicsSession& session,const LegacyUnitProfile& source) {
+  auto& world=session.World();
+  const auto* binding=session.Binding(source.liveOwner);
+  if (!binding) throw std::runtime_error("missing heavy walker binding");
+  const auto id=binding->unit;
+  BodyState initial;
+  if (!world.Read(world.Find(id),initial)) throw std::runtime_error("missing heavy walker on uneven ground");
+  const auto model=LegacyModelPlacement(initial.pose,binding->modelCOM);
+  SpawnRequest probe;
+  probe.mode=SpawnMode::Airborne;
+  probe.body.dimensions={.03,.03,.03};
+  probe.body.unit=100000;
+  for (double x:{-4.8,4.8}) for (double z:{-3.25,3.51}) {
+    probe.pose.position=TransformPoint(model,{x,.6,z});
+    if (world.CheckPlacement(probe).status!=SpawnStatus::Occupied)
+      throw std::runtime_error("heavy walker has a missing foot");
+    auto withoutWalker=probe;
+    withoutWalker.body.unit=id;
+    if (world.CheckPlacement(withoutWalker).status!=SpawnStatus::Created)
+      throw std::runtime_error("heavy walker foot probe intersects the environment");
+  }
+  probe.pose.position=TransformPoint(model,{0,1,0});
+  if (world.CheckPlacement(probe).status!=SpawnStatus::Created)
+    throw std::runtime_error("heavy walker collision fills the space between its legs");
+  const auto checkpoint=world.Capture();
+  const auto drive=[&] {
+    const auto handle=world.Find(id);
+    if (!world.Drive(handle,3,0)) throw std::runtime_error("heavy walker rejected drive");
+    BodyState state;
+    unsigned minimumContacts=8;
+    for (unsigned tick=0;tick<180;++tick) {
+      if (tick==100 && !world.Drive(handle,0,0)) throw std::runtime_error("heavy walker rejected brake");
+      world.Tick();
+      std::vector<WheelState> contacts;
+      if (!world.ReadWheels(handle,contacts) || contacts.size()!=8) throw std::runtime_error("missing heavy walker supports");
+      unsigned sides[2]{},ends[2]{},count=0;
+      for (unsigned i=0;i<contacts.size();++i) if (contacts[i].contact && contacts[i].surface) {
+        ++sides[i%2]; ++ends[i/4]; ++count;
+      }
+      minimumContacts=std::min(minimumContacts,count);
+      if (!sides[0] || !sides[1] || !ends[0] || !ends[1] || count<3)
+        throw std::runtime_error("heavy walker lost supporting ground");
+    }
+    if (!world.Read(handle,state)) throw std::runtime_error("missing stopped heavy walker");
+    const auto p=state.pose.position,start=initial.pose.position;
+    const double travel=(p.x-start.x)*source.forward.x+(p.z-start.z)*source.forward.z;
+    const double speed=std::hypot(state.linearVelocity.x,state.linearVelocity.y,state.linearVelocity.z);
+    std::cout<<"heavy walker forward_m="<<travel<<" minimum_ground_contacts="<<minimumContacts<<" rest_speed="<<speed<<'\n';
+    if (travel<5 || speed>.1) throw std::runtime_error("heavy walker failed to walk and stop on uneven ground");
+  };
+  drive();
+  const auto end=world.Capture();
+  if (!world.Restore(checkpoint)) throw std::runtime_error("heavy walker reset failed");
+  drive();
+  if (!world.SamePhysicalState(end)) throw std::runtime_error("heavy walker restore changed the populated world");
+  const auto handle=world.Find(id);
+  if (!session.Remove(source.liveOwner) || session.Binding(source.liveOwner) || world.Read(handle,initial))
+    throw std::runtime_error("despawn retained a binding or a usable body handle");
+  const auto empty=world.Capture();
+  auto invalid=source;
+  invalid.modelOrigin.y-=1000;
+  bool rejected=false;
+  try { session.Activate(invalid); }
+  catch (const LegacySpawnFailure& failure) { rejected=failure.status==SpawnStatus::NoSupport; }
+  if (!rejected || session.Binding(source.liveOwner) || !world.SamePhysicalState(empty))
+    throw std::runtime_error("refused respawn changed the world or reserved an owner");
+  session.Activate(source);
+  const auto* replacement=session.Binding(source.liveOwner);
+  if (!replacement || replacement->unit<=id || !world.Read(world.Find(replacement->unit),initial))
+    throw std::runtime_error("respawn failed to acquire a fresh live body");
+}
+
 void CheckRetailParkedGround(const std::shared_ptr<const WorldDefinition>& definition,
     SimulationContext& context,const std::vector<LegacyUnitProfile>& sources) {
   LegacyPhysicsSession session(definition,context);

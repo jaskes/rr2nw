@@ -40,42 +40,69 @@ SpawnRequest PlayerSpawn(const LegacyUnitProfile& source,UnitId id) {
   return request;
 }
 
-LegacyMovementProfile ModelProfile(SimulationContext& context,const LegacyUnitProfile& source,UnitId id) {
-  if (source.key.family==LegacyUnitFamily::Taxi) return PrepareLegacyParkedProfile(context,source,id);
-  if (source.key.family==LegacyUnitFamily::People) {
-    if (source.attribute=="peop.attr.vhl_roll") return PrepareLegacyRollerPlacement(context,source,id);
-    if (source.attribute=="peop.attr.war_t07") return PrepareLegacyJeepPlacement(context,source,id);
-    if (auto profile=SelectLegacyMovementProfile(source,id)) return *profile;
-  }
-  throw std::runtime_error("unsupported active unit: "+source.attribute);
+std::optional<LegacyMovementProfile> PeopleTemplate(SimulationContext& context,const LegacyUnitProfile& source) {
+  if (source.attribute=="peop.attr.vhl_roll") return PrepareLegacyRollerPlacement(context,source,1);
+  if (source.attribute=="peop.attr.war_t07" || source.attribute=="peop.attr.Jeep.P1")
+    return PrepareLegacyJeepPlacement(context,source,1);
+  if (source.attribute=="peop.attr.war_t04" || source.attribute=="peop.attr.Robot.P2")
+    return PrepareLegacyHeavyWalker(context,source,1);
+  return SelectLegacyMovementProfile(source,1);
 }
 }
 
 LegacySpawnFailure::LegacySpawnFailure(const LegacyUnitProfile& source,SpawnStatus reason)
-    :std::runtime_error("physics startup refused "+source.key.name+"/"+std::to_string(source.key.occurrence)+
+    :std::runtime_error("physics spawn refused "+source.key.name+"/"+std::to_string(source.key.occurrence)+
         " ("+source.attribute+"), status="+std::to_string(int(reason))),owner(source.key),status(reason) {}
 
 LegacyPhysicsSession::LegacyPhysicsSession(std::shared_ptr<const WorldDefinition> definition,SimulationContext& context)
     :world_(std::move(definition)) {
-  UnitId next=1;
+  for (const auto& source:BuildLegacyPeopleArchetypes(context)) {
+    if (auto profile=PeopleTemplate(context,source))
+      templates_.emplace(source.attribute,ModelTemplate{source.key.family,source.model,source.motionSource,std::move(*profile)});
+  }
   for (const auto& source:BuildLegacyUnitProfiles(context)) {
-    if (source.dead || source.notCreated) continue;
-    LegacyBodyBinding binding{next++,source.key.family};
-    SpawnRequest request;
-    if (binding.family==LegacyUnitFamily::Vehicle) {
-      request=PlayerSpawn(source,binding.unit);
-      const auto eye=source.vesselOrigin,center=source.wheelSphere->center;
-      binding.viewOffset={eye.x-center.x,eye.y-center.y,eye.z-center.z};
-    } else {
-      const auto profile=ModelProfile(context,source,binding.unit);
-      binding.modelCOM=profile.modelCOM;
-      request=GroundSpawnForLegacyModel(source,profile,source.modelOrigin.y-3,source.modelOrigin.y+2);
-    }
+    if (source.key.family==LegacyUnitFamily::Taxi && !templates_.count(source.attribute))
+      templates_.emplace(source.attribute,ModelTemplate{source.key.family,source.model,source.motionSource,PrepareLegacyParkedProfile(context,source,1)});
+    if (!source.dead && !source.notCreated) Activate(source);
+  }
+}
+
+void LegacyPhysicsSession::Activate(const LegacyUnitProfile& source) {
+  if (source.liveOwner==-1 || source.dead || source.notCreated || !nextUnit_)
+    throw std::runtime_error("invalid physical owner activation: "+source.key.name);
+  LegacyBodyBinding binding{nextUnit_,source.key.family};
+  SpawnRequest request;
+  if (binding.family==LegacyUnitFamily::Vehicle) {
+    request=PlayerSpawn(source,binding.unit);
+    const auto eye=source.vesselOrigin,center=source.wheelSphere->center;
+    binding.viewOffset={eye.x-center.x,eye.y-center.y,eye.z-center.z};
+  } else {
+    const auto it=templates_.find(source.attribute);
+    if (it==templates_.end() || it->second.family!=binding.family || it->second.model!=source.model ||
+        it->second.motion!=source.motionSource)
+      throw std::runtime_error("missing physical template for "+source.key.name+"/"+source.attribute);
+    const auto& profile=it->second.movement;
+    binding.modelCOM=profile.modelCOM;
+    // People route nodes can be authored several metres above the walking
+    // surface (3.8 m for the S25 soldiers). Keep the downward search bounded.
+    const double below=binding.family==LegacyUnitFamily::People ? 5 : 3;
+    request=GroundSpawnForLegacyModel(source,profile,source.modelOrigin.y-below,source.modelOrigin.y+2);
+    request.body.unit=binding.unit;
+  }
+  const auto inserted=bindings_.emplace(source.liveOwner,binding);
+  if (!inserted.second) throw std::runtime_error("duplicate physical owner activation: "+source.key.name);
+  try {
     const auto result=world_.Spawn(request);
     if (result.status!=SpawnStatus::Created) throw LegacySpawnFailure(source,result.status);
-    if (!bindings_.emplace(source.liveOwner,binding).second)
-      throw std::runtime_error("duplicate live Arena owner at physics startup");
-  }
+  } catch (...) { bindings_.erase(inserted.first); throw; }
+  ++nextUnit_;
+}
+
+bool LegacyPhysicsSession::Remove(std::int32_t liveOwner) {
+  const auto it=bindings_.find(liveOwner);
+  if (it==bindings_.end() || !world_.Remove(world_.Find(it->second.unit))) return false;
+  bindings_.erase(it);
+  return true;
 }
 
 const LegacyBodyBinding* LegacyPhysicsSession::Binding(std::int32_t liveOwner) const {

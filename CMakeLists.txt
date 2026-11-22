@@ -2849,7 +2849,7 @@ add_library(rr2nw_arena_obase_route STATIC
   nw/ARENA/OBASE/ROUTE/Route.cpp
   nw/ARENA/OBASE/ROUTE/ROUTE_I.CPP
 )
-target_link_libraries(rr2nw_arena_obase_route PUBLIC rr2nw_arena_storage)
+target_link_libraries(rr2nw_arena_obase_route PUBLIC rr2nw_arena_storage PRIVATE rr2nw_mod_runtime)
 target_include_directories(rr2nw_arena_obase_route PUBLIC
   nw/INCLUDE
   nw/DESIGN.LIB/H

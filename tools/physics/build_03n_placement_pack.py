@@ -1,4 +1,4 @@
-"""Build a data-pack overlay for the defective retail 03N parking markers."""
+"""Build a local overlay for corrected retail 03N vehicle and route markers."""
 
 import argparse
 import hashlib
@@ -20,11 +20,20 @@ def build(retail: Path, destination: Path) -> None:
         if source.count(original) != 1:
             raise ValueError("expected a single occurrence of " + original.decode())
         source = source.replace(original, corrected)
+    route_path = Path("Level.03N/Route/DEF/rb30.rt")
+    route = (retail / route_path).read_bytes()
+    if hashlib.sha256(route).hexdigest() != "aa2de0df4bd649777c0e7f6dd1b00b6d201fdea13aa853db096496cbded39bbe":
+        raise ValueError("unrecognized retail def.rb30 revision")
+    route = route.replace(b"[1627.738,105.551,-2904.644]", b"[1627.238,105.551,-2904.644]", 1)
     manifest = {
-        "schema": 1, "engine_api": 1, "id": "rr2nw.03n-parking", "version": "1.1.0",
-        "files": [{"source": "scripts/SET_TAXI.SCI", "target": relative.as_posix()}],
+        "schema": 1, "engine_api": 1, "id": "rr2nw.03n-parking", "version": "1.2.0",
+        "files": [
+            {"source": "scripts/SET_TAXI.SCI", "target": relative.as_posix()},
+            {"source": "maps/rb30.rt", "target": route_path.as_posix()},
+        ],
     }
-    files = {"scripts/SET_TAXI.SCI": source, "mod.json": (json.dumps(manifest, indent=2) + "\n").encode()}
+    files = {"scripts/SET_TAXI.SCI": source, "maps/rb30.rt": route,
+             "mod.json": (json.dumps(manifest, indent=2) + "\n").encode()}
     if destination.exists():
         if all((destination / name).is_file() and (destination / name).read_bytes() == data
                for name, data in files.items()):
@@ -33,8 +42,8 @@ def build(retail: Path, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=destination.parent) as temporary:
         stage = Path(temporary) / "pack"
-        (stage / "scripts").mkdir(parents=True)
         for name, data in files.items():
+            (stage / name).parent.mkdir(parents=True, exist_ok=True)
             (stage / name).write_bytes(data)
         stage.rename(destination)
 

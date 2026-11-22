@@ -298,6 +298,7 @@ int main(int argc,char** argv) {
     struct Choice { LegacyMovementProfile profile; const LegacyUnitProfile* source; };
     std::vector<Choice> choices; std::set<std::uint32_t> selected;
     for (const auto& source:sources) {
+      if (source.attribute!="peop.attr.man_hc" && source.attribute!="peop.attr.war_t05") continue;
       const auto profile=SelectLegacyMovementProfile(source,70000+selected.size());
       if (profile&&selected.insert(profile->body.profile).second) choices.push_back({*profile,&source});
     }

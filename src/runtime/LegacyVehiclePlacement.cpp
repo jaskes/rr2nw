@@ -1,5 +1,6 @@
 #include "LegacyMovementProfiles.h"
 #include "LegacyUnitProfilesInternal.h"
+#include <algorithm>
 #include <cmath>
 #include <set>
 
@@ -49,7 +50,7 @@ LegacyMovementProfile PrepareLegacyRollerPlacement(SimulationContext& context,
       source.attribute=="taxi.attr.vhl_roll" && source.model=="sk.taxi.vhl_roll" &&
       source.motionSource=="Taxi.parked/Vehicle.CVesselWheels";
   constexpr std::uint64_t baseline=1302390176287153327ULL;
-  if ((!npc && !taxi) || !source.modelOriginKnown || !unit)
+  if ((!npc && !taxi) || !unit)
     throw std::runtime_error("unsupported Roller placement source");
   auto& base=Baseline(context,source,baseline,13);
   const Point3 com{0,1.55,-.55};
@@ -81,11 +82,12 @@ LegacyMovementProfile PrepareLegacyRollerPlacement(SimulationContext& context,
 }
 LegacyMovementProfile PrepareLegacyJeepPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit) {
-  const bool npc=source.key.family==LegacyUnitFamily::People && source.attribute=="peop.attr.war_t07" &&
-      source.model=="sk.peop.war_t07" && source.motionSource=="People.ON_OBJ";
+  const bool npc=source.key.family==LegacyUnitFamily::People && source.model=="sk.peop.war_t07" &&
+      ((source.attribute=="peop.attr.war_t07" && source.motionSource=="People.ON_OBJ") ||
+       (source.attribute=="peop.attr.Jeep.P1" && source.motionSource=="People.ON_LAND"));
   const bool taxi=source.key.family==LegacyUnitFamily::Taxi && source.attribute=="taxi.attr.war_t07" &&
       source.model=="sk.taxi.war_t07" && source.motionSource=="Taxi.parked/Vehicle.CVesselWheels";
-  if ((!npc && !taxi) || !source.modelOriginKnown || !unit) throw std::runtime_error("unsupported Jeep placement source");
+  if ((!npc && !taxi) || !unit) throw std::runtime_error("unsupported Jeep placement source");
   const Point3 com{0,1.6,.2996052991337898};
   const ModelParts points{Baseline(context,source,14329754444642352471ULL,20),com};
   LegacyMovementProfile result{"jeep_war_t07",{},com};
@@ -97,7 +99,8 @@ LegacyMovementProfile PrepareLegacyJeepPlacement(SimulationContext& context,
   result.body.vehicleHull=PrepareVehicleHull({points({0,1}),points({16}),points({14,15})});
   auto& c=result.body.chassis;
   c.suspensionMinimum=.1; c.suspensionMaximum=.5; c.restCompression=.2;
-  c.speed=18; c.reverseSpeed=12; c.acceleration=12; c.brakeAcceleration=18;
+  c.speed=npc ? LegacySourceValue(source,"m_speed") : 18;
+  c.reverseSpeed=12; c.acceleration=12; c.brakeAcceleration=18;
   c.steeringRadians=28*3.14159265358979323846/180;
   const double neutral=c.suspensionMaximum-c.restCompression;
   for (int index:{5,2}) { // Rear, then front; the opposite-side tyre is index+6.
@@ -157,6 +160,56 @@ LegacyMovementProfile PrepareLegacyTrackedPlacement(SimulationContext& context,
       p.y=(std::max)(p.y,c.suspensionMaximum-c.restCompression-c.suspensionMinimum-com.y);
     hulls.push_back(std::move(part));
   }
+  body.vehicleHull=PrepareVehicleHull(hulls);
+  return result;
+}
+
+LegacyMovementProfile PrepareLegacyHeavyWalker(SimulationContext& context,
+    const LegacyUnitProfile& source,UnitId unit) {
+  if (source.key.family!=LegacyUnitFamily::People || source.model!="sk.peop.war_t04" ||
+      !((source.attribute=="peop.attr.war_t04" && source.motionSource=="People.ON_OBJ") ||
+        (source.attribute=="peop.attr.Robot.P2" && source.motionSource=="People.ON_LAND")) ||
+      !unit) throw std::runtime_error("unsupported heavy walker: "+source.attribute);
+  const Point3 com{0,3.25,0};
+  const ModelParts points{Baseline(context,source,8649353052399102434ULL,32),com};
+  LegacyMovementProfile result{"walker_war_t04",{},com};
+  auto& body=result.body;
+  body.unit=unit; body.profile=2006;
+  body.shape=ShapeKind::VehicleHull;
+  // The four feet generate differential traction. The visual gait stays in
+  // the skin. The gaps between separate legs and between toes remain hollow.
+  body.motion=MotionKind::Tracked;
+  body.mass=7500;
+  auto& c=body.chassis;
+  c.speed=LegacySourceValue(source,"m_speed");
+  c.pivotTurnRate=LegacySourceValue(source,"m_rollSpeed");
+  c.reverseSpeed=4; c.acceleration=12; c.brakeAcceleration=16;
+  // Each one-metre-tall toe has 0.3 m of travel either side of its rest pose.
+  c.suspensionMinimum=.1; c.suspensionMaximum=.7; c.restCompression=.3;
+  const double neutral=c.suspensionMaximum-c.restCompression;
+  std::vector<std::vector<Point3>> hulls;
+  for (int part=0;part<32;++part) {
+    auto vertices=points({part});
+    if (part==3 || part==4 || part==9 || part==10) {
+      // Each of these four toe soles has an identical partner on the opposite
+      // side. Read the support centers and widths directly from the sole.
+      Point3 lo{100,0,100},hi{-100,0,-100};
+      unsigned sole=0;
+      for (const auto& p:vertices) if (std::abs(p.y+com.y)<1e-6) {
+        ++sole;
+        lo.x=(std::min)(lo.x,p.x); hi.x=(std::max)(hi.x,p.x);
+        lo.z=(std::min)(lo.z,p.z); hi.z=(std::max)(hi.z,p.z);
+      }
+      if (sole!=4 || hi.x>=0 || hi.z-lo.z<=.1) throw std::runtime_error("missing heavy walker sole");
+      const double radius=.5*(hi.z-lo.z);
+      c.axles.push_back({{-.5*(lo.x+hi.x),radius-com.y+neutral,.5*(lo.z+hi.z)},radius,hi.x-lo.x});
+    }
+    for (auto& p:vertices) p.y=(std::max)(p.y,neutral-c.suspensionMinimum-com.y);
+    hulls.push_back(std::move(vertices));
+  }
+  std::sort(c.axles.begin(),c.axles.end(),[](const ChassisAxle& a,const ChassisAxle& b) {
+    return a.attachment.z<b.attachment.z;
+  });
   body.vehicleHull=PrepareVehicleHull(hulls);
   return result;
 }

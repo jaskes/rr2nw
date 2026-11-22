@@ -5,8 +5,6 @@
 namespace rr2nw::physics {
 namespace {
 struct CharacterChoice {
-  const char* attribute;
-  const char* model;
   const char* name;
   std::uint64_t vertexFingerprint;
   std::uint32_t profile;
@@ -18,10 +16,18 @@ struct CharacterChoice {
 // matches the baseline model's feet. Mass/acceleration/slope/step are explicit
 // arcade choices; source m_speed and decoded geometry are checked below.
 constexpr CharacterChoice kCharacters[]={
-  {"peop.attr.man_hc","sk.peop.man_hc","soldier_man_hc",15529413922873402686ULL,1001,
+  {"soldier_man_hc",15529413922873402686ULL,1001,
       {.35,.7,.35},{0,1.028235794619879,0},85,{3.5,14,.6981317007977318,.3,.2}},
-  {"peop.attr.war_t05","sk.peop.war_t05","walker_war_t05",12505544085284951636ULL,1002,
+  {"walker_war_t05",12505544085284951636ULL,1002,
       {1.95,1.05,1.95},{0,3,-.45},2500,{8,12,.6108652381980153,.55,.35}}
+};
+struct CharacterSource { const char* attribute; const char* model; const char* motion; unsigned choice; };
+constexpr CharacterSource kCharacterSources[]={
+  {"peop.attr.man_hc","sk.peop.man_hc","People.ON_OBJ",0},
+  {"peop.attr.Man.P1","sk.peop.man_hc","People.ON_LAND",0},
+  {"peop.attr.man_hw","sk.peop.man_hw","People.ON_OBJ",0},
+  {"peop.attr.war_t05","sk.peop.war_t05","People.ON_OBJ",1},
+  {"peop.attr.Robot.P1","sk.peop.war_t05","People.ON_LAND",1}
 };
 Point3 Rotate(Quaternion q,Point3 v) {
   const Point3 t{2*(q.y*v.z-q.z*v.y),2*(q.z*v.x-q.x*v.z),2*(q.x*v.y-q.y*v.x)};
@@ -38,10 +44,11 @@ Point3 Negate(Point3 value) { return {-value.x,-value.y,-value.z}; }
 
 std::optional<LegacyMovementProfile> SelectLegacyMovementProfile(const LegacyUnitProfile& source,UnitId unit) {
   if (source.key.family!=LegacyUnitFamily::People) return std::nullopt;
-  for (const auto& choice:kCharacters) {
-    if (source.attribute!=choice.attribute) continue;
-    if (source.model!=choice.model || source.motionSource!="People.ON_OBJ" ||
-        unit==0 || !source.modelOriginKnown || !source.bounds.available ||
+  for (const auto& entry:kCharacterSources) {
+    if (source.attribute!=entry.attribute) continue;
+    const auto& choice=kCharacters[entry.choice];
+    if (source.model!=entry.model || source.motionSource!=entry.motion ||
+        unit==0 || !source.bounds.available ||
         source.bounds.vertexFingerprint!=choice.vertexFingerprint || LegacySourceValue(source,"m_speed")!=choice.movement.speed)
       throw std::runtime_error(std::string("movement profile baseline mismatch: ")+choice.name);
     LegacyMovementProfile result{choice.name,{},choice.modelCOM};

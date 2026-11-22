@@ -87,6 +87,9 @@ struct LegacyPeopleRoute {
 };
 LegacyPeopleRoute ReadLegacyPeopleRoute(SimulationContext& context,const LegacyUnitKey& key);
 std::vector<LegacyUnitProfile> BuildLegacyUnitProfiles(SimulationContext& context);
+// Includes loaded attributes whose first owner is created later by a mission.
+// Archetypes have geometry and settings but no live owner or placement.
+std::vector<LegacyUnitProfile> BuildLegacyPeopleArchetypes(SimulationContext& context);
 void WriteLegacyUnitProfileCatalog(
     std::ostream& output, const std::vector<LegacyUnitProfile>& profiles);
 

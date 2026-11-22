@@ -65,6 +65,71 @@ std::vector<std::uint8_t> Continuation() {
   return bytes;
 }
 
+void StageGuideMission(bool jeep) {
+  RecruitCenterMissionProbeSummary mission{};
+  bool staged=false;
+  Require(RecruitCenterSubjectState_StageMissionExecutionProbeForCenter(g_super.m_context,
+      Session::m_viewTime,jeep ? "Marauders.Recruit.0" : "Inhabitants.Recruit.0",&staged,&mission) && staged &&
+      std::string(mission.projectName)==(jeep ? "ProjectS25" : "ProjectS22"),"guide mission activation failed");
+}
+
+void CheckPopulation(const std::shared_ptr<const WorldDefinition>& definition,bool jeep,const std::vector<LegacyUnitProfile>& initialSources) {
+  auto& context=*g_super.m_context;
+  LegacyPhysicsSession session(definition,context);
+  const auto initial=session.World().UnitCount();
+  StageGuideMission(jeep);
+  const double start=Session::m_viewTime;
+  std::set<std::int32_t> refused;
+  std::set<std::int32_t> previous;
+  for (const auto& source:initialSources) if (!source.dead && !source.notCreated) previous.insert(source.liveOwner);
+  unsigned additions=0,heavyCount=0,failures=0;
+  bool guideSeen=false;
+  const auto guide=jeep ? "m.unit.ms25.jp00" : "i.unit.ms22.rl00";
+  for (unsigned tick=1;tick<=40;++tick) {
+    Require(RecoveredGameServices_RunFrameAt(start+tick*kTick),"population frame failed");
+    const auto before=Continuation();
+    // The admission runner observes both simulations independently. The
+    // renderer can already have animated the shared model at this boundary.
+    const auto sources=BuildLegacyUnitProfiles(context);
+    std::set<std::int32_t> active;
+    for (const auto& source:sources) if (!source.dead && !source.notCreated) active.insert(source.liveOwner);
+    for (const auto old:previous) if (!active.count(old) && !refused.erase(old))
+      Require(session.Remove(old),"despawn left a stale owner");
+    for (const auto& source:sources) {
+      if (!active.count(source.liveOwner) || refused.count(source.liveOwner) || session.Binding(source.liveOwner)) continue;
+      try { session.Activate(source); }
+      catch (const LegacySpawnFailure& failure) {
+        ++failures;
+        refused.insert(source.liveOwner);
+        double surfaceHeight=0,terrainHeight=0;
+        SurfaceId surface=0;
+        const auto p=source.modelOrigin;
+        session.World().SampleDriveSurface(p.x,p.z,p.y-80,p.y+2,surfaceHeight,&surface);
+        SampleTerrainHeight(definition->terrain,p.x,p.z,terrainHeight);
+        std::cerr<<"population refused tick="<<tick<<" owner="<<source.key.name<<" attribute="<<source.attribute
+            <<" marker="<<source.modelOrigin.x<<','<<source.modelOrigin.y<<','<<source.modelOrigin.z
+            <<" status="<<int(failure.status)<<" surface="<<surface<<" surface_y="<<surfaceHeight
+            <<" terrain_y="<<terrainHeight<<'\n';
+        continue;
+      }
+      ++additions;
+      if (source.attribute=="peop.attr.war_t04") ++heavyCount;
+      if (source.key.name==guide) guideSeen=true;
+    }
+    Require(session.World().UnitCount()+refused.size()==active.size(),"physical roster count differs from live roster");
+    previous=std::move(active);
+    session.World().Tick();
+    Require(before==Continuation(),"admitting the new population changed the live mission");
+  }
+  Require(!failures && guideSeen && heavyCount==9 && initial==94 && session.World().UnitCount()==(jeep ? 172u : 166u),
+      "incomplete physical population after mission start");
+  const auto beforeDrive=Continuation();
+  CheckRetailHeavyWalker(session,ExtractLegacyUnitProfile(context,{LegacyUnitFamily::People,"r.unit.rb47.1",0}));
+  Require(Continuation()==beforeDrive,"heavy walker drive mutated the live mission");
+  std::cout<<"retail-population PASS initial="<<initial<<" final="<<session.World().UnitCount()
+      <<" additions="<<additions<<" heavy_walkers="<<heavyCount<<" guide="<<guide<<'\n';
+}
+
 // Let the retail event queue dispatch STARTMOVE on its own fixed frame.
 // Sampling either side of that frame distinguishes a delayed departure from
 // a hidden actor or an event that never actually activated movement.
@@ -619,9 +684,11 @@ void CheckJeepSpawn(const std::shared_ptr<const WorldDefinition>& definition,
 } // namespace
 
 int main(int argc,char** argv) {
-  const bool withPack=argc==5 && std::string(argv[2])=="--parked-ground" && std::string(argv[3])=="--mod-dir";
+  const std::string mode=argc>=3 ? argv[2] : "";
+  const bool population=mode=="--population-s22" || mode=="--population-s25";
+  const bool withPack=argc==5 && (mode=="--parked-ground" || population) && std::string(argv[3])=="--mod-dir";
   if (argc!=3 && !withPack) {
-    std::cerr << "expected retail Level.03N directory and output CSV path, --parked-ground [--mod-dir path], --raw-parking-refusal, --mission-spawn, --roller-drive, --roller-patrol, --jeep-spawn, --jeep-route or --jeep-patrol\n";
+    std::cerr << "expected retail Level.03N directory and output CSV path, --parked-ground/--population-s22/--population-s25 [--mod-dir path], --raw-parking-refusal, --mission-spawn, --roller-drive, --roller-patrol, --jeep-spawn, --jeep-route or --jeep-patrol\n";
     return 1;
   }
   struct Lifetime { ~Lifetime() { ZAV_Deinit(); RecoveredModRuntime_Release(); } } lifetime;
@@ -629,8 +696,9 @@ int main(int argc,char** argv) {
     // Legacy level initialization changes the process working directory.
     // Resolve caller paths first so diagnostics never land in retail assets.
     const auto directory=std::filesystem::absolute(argv[1]);
-    if (withPack) Require(RecoveredModRuntime_Configure(directory.parent_path().string().c_str(),
-        std::filesystem::absolute(argv[4]).string().c_str()),"could not mount placement data pack");
+    if (withPack && !RecoveredModRuntime_Configure(directory.parent_path().string().c_str(),
+        std::filesystem::absolute(argv[4]).string().c_str()))
+      throw std::runtime_error(std::string("could not mount placement data pack: ")+RecoveredModRuntime_LastError());
     const bool patrol=std::string(argv[2])=="--jeep-patrol";
     const bool jeepRoute=std::string(argv[2])=="--jeep-route" || patrol;
     const bool jeepSpawn=std::string(argv[2])=="--jeep-spawn" || jeepRoute;
@@ -639,18 +707,14 @@ int main(int argc,char** argv) {
     const bool parkedGround=std::string(argv[2])=="--parked-ground";
     const bool rawRefusal=std::string(argv[2])=="--raw-parking-refusal";
     const bool missionSpawn=std::string(argv[2])=="--mission-spawn" || rollerDrive || rollerPatrol || jeepSpawn;
-    const auto csv=missionSpawn || parkedGround || rawRefusal ? std::filesystem::path{} : std::filesystem::absolute(argv[2]);
+    const auto csv=missionSpawn || parkedGround || rawRefusal || population ? std::filesystem::path{} : std::filesystem::absolute(argv[2]);
     std::cout << std::setprecision(17);
     RecoveredGameServices_UseRuntime();
     Require(ZAV_InitGraph(nullptr) && ZAV_InitLevel(directory.string().c_str()),"Level initialization failed");
     PIN_InitEverything(); SUA_InitEverything(); ZAV_BeginLoop();
     Require(RecoveredGameServices_IsReady() && g_super.m_context,"services not ready");
     if (missionSpawn) {
-      RecruitCenterMissionProbeSummary mission{};
-      bool staged=false;
-      Require(RecruitCenterSubjectState_StageMissionExecutionProbeForCenter(g_super.m_context,
-          Session::m_viewTime,jeepSpawn ? "Marauders.Recruit.0" : "Inhabitants.Recruit.0",&staged,&mission) && staged &&
-          std::string(mission.projectName)==(jeepSpawn ? "ProjectS25" : "ProjectS22"),"guide mission activation failed");
+      StageGuideMission(jeepSpawn);
       const double start=Session::m_viewTime;
       for (unsigned tick=1;tick<=40;++tick)
         Require(RecoveredGameServices_RunFrameAt(start+tick*kTick),"mission frame failed");
@@ -671,6 +735,10 @@ int main(int argc,char** argv) {
     definition->identity=directory.string()+"/real-unit-lab-frozen-authored-pose";
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
+    if (population) {
+      CheckPopulation(definition,mode=="--population-s25",sources);
+      return 0;
+    }
     if (rawRefusal) {
       try {
         LegacyPhysicsSession session(definition,*g_super.m_context);
@@ -718,6 +786,7 @@ int main(int argc,char** argv) {
     {
       PhysicsWorld preflight(definition);
       for (const auto& source:sources) {
+        if (source.attribute!="peop.attr.man_hc" && source.attribute!="peop.attr.war_t05") continue;
         auto profile=SelectLegacyMovementProfile(source,10000+selected.size());
         if (!profile || selected.count(profile->body.profile)) continue;
         CheckRoundtrip(source,*profile);

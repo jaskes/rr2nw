@@ -35,8 +35,8 @@ bool Collect(KR_ObjectID id, void* data) {
   roster.owners.push_back({id, name});
   return true;
 }
-std::vector<Owner> FamilyRoster(SimulationContext& context, LegacyUnitFamily family) {
-  const auto table = g_arena.searchSeanceClassTable(LegacyUnitFamilyName(family));
+std::vector<Owner> TableRoster(SimulationContext& context,const char* tableName) {
+  const auto table = g_arena.searchSeanceClassTable(tableName);
   Roster roster{&context, {}};
   if (table != ct_NULLID) g_arena.userFind(table, Collect, &roster);
   // The allocator's current ID only breaks ties inside this observation. It is
@@ -188,7 +188,7 @@ Owner FindOwner(SimulationContext& context,const LegacyUnitKey& key) {
   Require(g_arena.getContext() == &context, "context does not own the open Arena");
   Require(!key.name.empty(), "empty owner name");
   std::uint32_t occurrence = 0;
-  for (const auto& owner : FamilyRoster(context, key.family)) {
+  for (const auto& owner : TableRoster(context,LegacyUnitFamilyName(key.family))) {
     if (owner.name != key.name) continue;
     if (occurrence++ == key.occurrence) return owner;
   }
@@ -215,12 +215,20 @@ std::vector<LegacyUnitProfile> BuildLegacyUnitProfiles(SimulationContext& contex
                            LegacyUnitFamily::Vehicle, LegacyUnitFamily::Taxi}) {
     std::string previousName;
     std::uint32_t occurrence = 0;
-    for (const auto& owner : FamilyRoster(context, family)) {
+    for (const auto& owner : TableRoster(context,LegacyUnitFamilyName(family))) {
       occurrence = owner.name == previousName ? occurrence + 1 : 0;
       result.push_back(ExtractOwner(context, owner, {family, owner.name, occurrence}));
       previousName = owner.name;
     }
   }
+  return result;
+}
+
+std::vector<LegacyUnitProfile> BuildLegacyPeopleArchetypes(SimulationContext& context) {
+  Require(g_arena.getContext()==&context,"context does not own the open Arena");
+  std::vector<LegacyUnitProfile> result;
+  for (const auto& attribute:TableRoster(context,"PeopleAttr"))
+    result.push_back(legacy_profiles::PeopleArchetype(context,attribute.name));
   return result;
 }
 

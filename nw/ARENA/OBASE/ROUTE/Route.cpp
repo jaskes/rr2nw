@@ -1,3 +1,4 @@
+#include "RecoveredModRuntime.h"
 #include <stdio.h>
 #include <string.h>
 #include <float.h>
@@ -214,7 +215,7 @@ void Route::LoadRoute(const char *fName)
     m_totalLenght = 0;
     m_base = m_totalNodePos;
 
-    FILE *f = fopen(fName,"rb");
+    FILE *f = RecoveredModRuntime_OpenRead(fName, NULL);
     char buff[256];
 
     if(f == NULL){

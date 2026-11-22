@@ -39,14 +39,10 @@ LegacyPeopleRoute PeopleRoute(SimulationContext& context,KR_Object& object) {
   }
   return result;
 }
-LegacyUnitProfile People(SimulationContext& context, KR_Object& object, const LegacyUnitKey& key) {
-  auto* people = dynamic_cast<::People*>(&object);
-  if (!people) throw std::runtime_error("legacy unit profile: " + key.name + " is not People");
-  if (!PeopleAttributeExists(people->m_peopleAttrID))
-    throw std::runtime_error("legacy unit profile: invalid PeopleAttr owner for " + key.name);
+LegacyUnitProfile PeopleArchetype(SimulationContext& context,const std::string& name) {
   LegacyUnitProfile profile;
-  profile.key = key;
-  profile.attribute = Name(context, people->m_peopleAttrID);
+  profile.key = {LegacyUnitFamily::People,name,0};
+  profile.attribute = name;
   auto& attribute = Attribute(context, profile.attribute);
   ReadNumbers(profile, attribute,
       {"m_onLand", "m_allwaysVertical", "m_isRaceCar", "m_smeshable"},
@@ -56,25 +52,33 @@ LegacyUnitProfile People(SimulationContext& context, KR_Object& object, const Le
   if (!attribute.searchItem("m_skinName"))
     throw std::runtime_error("legacy unit profile: People model field missing");
   profile.model = attribute.get_str("m_skinName");
-  if (SkinModel(context, profile.model) != people->m_skin.Model())
-    throw std::runtime_error("legacy unit profile: People model reference mismatch");
   switch (attribute.get_int("m_onLand")) {
     case 0: profile.motionSource = "People.NO_LAND"; break;
     case 1: profile.motionSource = "People.ON_LAND"; break;
     case 2: profile.motionSource = "People.ON_WATER"; break;
     case 3: profile.motionSource = "People.ON_OBJ"; break;
-    default: throw std::runtime_error("legacy unit profile: unknown People movement mode for " + key.name);
+    default: throw std::runtime_error("legacy unit profile: unknown People movement mode for " + name);
   }
+  Geometry(profile,SkinModel(context,profile.model));
+  return profile;
+}
+LegacyUnitProfile People(SimulationContext& context, KR_Object& object, const LegacyUnitKey& key) {
+  auto* people = dynamic_cast<::People*>(&object);
+  if (!people || !PeopleAttributeExists(people->m_peopleAttrID))
+    throw std::runtime_error("legacy unit profile: invalid People owner or attribute for " + key.name);
+  auto profile=PeopleArchetype(context,Name(context,people->m_peopleAttrID));
+  profile.key=key;
+  if (SkinModel(context,profile.model)!=people->m_skin.Model())
+    throw std::runtime_error("legacy unit profile: People model reference mismatch");
   profile.subjectOrigin = Point(people->getPosition());
   profile.modelOrigin = profile.subjectOrigin;
-  profile.modelOrigin.y += attribute.get_double("m_centerHeight");
+  profile.modelOrigin.y += LegacySourceValue(profile,"m_centerHeight");
   profile.modelOriginKnown = true;
   CFMatrix3x4 rotation;
   // Same rotation as People::render, with no render callback/interpolation.
   rotation.LoadIdentity().RotateOzL(people->m_rotateOz)
       .RotateOxL(people->m_rotateOx).RotateOyL(people->m_rotateOy);
   Orientation(profile, rotation);
-  Geometry(profile, people->m_skin.Model());
   profile.legacyCollisionCenter = Point(people->getCenter());
   profile.legacyCollisionRadius = people->getRadius();
   profile.legacyInterfaceMass = people->getMass();
