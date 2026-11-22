@@ -245,6 +245,9 @@ struct UnitRecord {
   double drumSpeed=0,drumSteer=0;
   double permittedSpeed=0,permittedSteer=0; // Recomputed before every native substep.
   std::array<DrumSupport,2> drumSupports{};
+  std::array<double,2> drumRotation{};
+  std::array<double,2> drumAngleStep{};
+  std::array<JPH::Vec3,2> drumNormals{JPH::Vec3::sZero(),JPH::Vec3::sZero()}; // Substep scratch.
 };
 struct DrumContacts final:JPH::ContactListener {
   DrumContacts(std::map<UnitId,UnitRecord>& records,const std::vector<JPH::BodyID>& surfaces)
@@ -264,7 +267,12 @@ struct DrumContacts final:JPH::ContactListener {
     if (index) {
       const auto id=RegisteredSurface(statics,support.GetID());
       auto& contact=record.drumSupports[*index];
-      if (!contact.lowestId || id<contact.lowestId) contact.lowestId=id;
+      const auto normal=first ? -manifold.mWorldSpaceNormal : manifold.mWorldSpaceNormal;
+      if (!contact.lowestId || id<contact.lowestId ||
+          (id==contact.lowestId && normal.GetY()>record.drumNormals[*index].GetY())) {
+        contact.lowestId=id;
+        record.drumNormals[*index]=normal;
+      }
       contact.highestId=std::max(id,contact.highestId);
       const auto up=body.GetRotation()*JPH::Vec3::sAxisY();
       const auto radius=(*record.definition.vehicleHull->drums)[*index].radius;
@@ -548,6 +556,29 @@ struct PhysicsWorld::Impl {
       const auto radial=JPH::Vec3::sMax(bounds.mMin.Abs(),bounds.mMax.Abs());
       const JPH::CylinderShape sweep(bounds.GetExtent().GetY(),std::hypot(radial.GetX(),radial.GetZ())+.05f,0);
       if (overlaps(sweep,{0,bounds.GetCenter().GetY(),0})) unit.permittedSteer=0;
+    }
+  }
+  void MeasureDrumRotation(UnitRecord& unit) const {
+    const auto& bodies=physics.GetBodyLockInterfaceNoLock();
+    const auto& body=*bodies.TryGetBody(unit.body);
+    const auto axle=body.GetRotation()*JPH::Vec3::sAxisX();
+    const auto& drums=*unit.definition.vehicleHull->drums;
+    for (unsigned i=0;i<drums.size();++i) {
+      const auto surface=unit.drumSupports[i].lowestId;
+      if (surface) {
+        const auto tangent=axle.Cross(unit.drumNormals[i]).NormalizedOr(JPH::Vec3::sZero());
+        const auto& drum=drums[i];
+        const auto center=body.GetWorldTransform()*JPH::Vec3(0,float(drum.y),float(drum.z));
+        const auto contact=center+axle.Cross(tangent)*float(drum.radius);
+        const auto& support=*bodies.TryGetBody(SurfaceBody(surface));
+        const auto relative=body.GetPointVelocity(contact)-support.GetPointVelocity(contact);
+        // Canonical angular samples for the presentation checkpoint. Fresh
+        // and restored Jolt manifolds can differ below a nanoradian of
+        // rolling travel. Quantize each substep before accumulating it.
+        constexpr double unitsPerRadian=1073741824.;
+        unit.drumAngleStep[i]=std::round(relative.Dot(tangent)*kSubstep/drum.radius*unitsPerRadian)/unitsPerRadian;
+      }
+      unit.drumRotation[i]+=unit.drumAngleStep[i];
     }
   }
   ~Impl() {
@@ -1167,6 +1198,12 @@ bool PhysicsWorld::ReadDrumSupports(BodyHandle handle,std::array<DrumSupport,2>&
   result=record->drumSupports;
   return true;
 }
+bool PhysicsWorld::ReadDrumRotation(BodyHandle handle,std::array<double,2>& result) const {
+  const auto* record=impl_->Resolve(handle);
+  if (!record || record->definition.motion!=MotionKind::Drum) return false;
+  result=record->drumRotation;
+  return true;
+}
 bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,double travel,double slope,double& distance) const {
   const auto* record=impl_->Resolve(handle);
   if (!record || (!IsChassis(record->definition.motion) && record->definition.motion!=MotionKind::Drum) || !std::isfinite(travel) ||
@@ -1406,6 +1443,8 @@ void PhysicsWorld::Tick() {
       impl_->failed=true;
       throw std::runtime_error("physics solver capacity exceeded; session stopped");
     }
+    for (auto& entry:impl_->units)
+      if (entry.second.definition.motion==MotionKind::Drum) impl_->MeasureDrumRotation(entry.second);
     impl_->RefreshSwimming();
   }
   // CharacterVirtual keeps its requested velocity after a wall stops motion.
@@ -1519,6 +1558,7 @@ bool PhysicsWorld::SamePhysicalState(const WorldSnapshot& snapshot) const {
         a.character.slopeRadians!=b.character.slopeRadians || a.character.stepUp!=b.character.stepUp || a.character.stepDown!=b.character.stepDown)) return false;
     if (IsChassis(a.motion) && !SameChassis(a.chassis,b.chassis)) return false;
     if (a.motion==MotionKind::Drum && (!SameDrum(a.drum,b.drum) || found->second.drumSupports!=expected.drumSupports ||
+        found->second.drumRotation!=expected.drumRotation || found->second.drumAngleStep!=expected.drumAngleStep ||
         found->second.drumSpeed!=expected.drumSpeed || found->second.drumSteer!=expected.drumSteer)) return false;
     if (IsFlight(a.motion)) {
       if (!SameFlight(a.flight,b.flight)) return false;

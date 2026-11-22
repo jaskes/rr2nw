@@ -23,6 +23,7 @@ void CheckRetailPublishedPoses(LegacyPhysicsSession& session,SimulationContext& 
   std::map<int,Point3> lastOrigin;
   double worst=0;
   unsigned drawn=0,views=0;
+  People* roller=nullptr;
   for (unsigned tick=0;tick<4;++tick) {
     const double now=time+tick*PhysicsWorld::TickSeconds;
     if (tick) world.Tick();
@@ -56,6 +57,7 @@ void CheckRetailPublishedPoses(LegacyPhysicsSession& session,SimulationContext& 
       const Point3 origin{model.transform[0][3],model.transform[1][3],model.transform[2][3]};
       auto* people=dynamic_cast<People*>(object);
       auto* taxi=dynamic_cast<Taxi*>(object);
+      if (binding->drumSkin) roller=people;
       if (!people && !taxi) throw std::runtime_error("unexpected rendered family in 03N");
       // Call the actual family renderer at both interpolation endpoints and
       // halfway between. Inspect the matrix submitted to its dynamic list.
@@ -83,4 +85,5 @@ void CheckRetailPublishedPoses(LegacyPhysicsSession& session,SimulationContext& 
   std::cout<<"published poses model_matrices="<<drawn<<" player_views="<<views<<" max_error="<<worst<<'\n';
   if (worst>1e-5 || views!=4 || drawn!=12*(world.UnitCount()-1))
     throw std::runtime_error("real family render or player camera differs from the accepted physical pose");
+  if (roller) CheckRetailRollerAnimation(session,*roller,time+3*PhysicsWorld::TickSeconds);
 }

@@ -4,6 +4,7 @@
 #include <stdexcept>
 
 class ct_Subject;
+class Skin;
 
 namespace rr2nw::physics {
 
@@ -17,6 +18,7 @@ struct LegacyBodyBinding {
   double subjectToModelY=0,headingOffset=0;
   bool published=false;
   Point3 publishedPosition{};
+  Skin* drumSkin=nullptr;
 };
 
 struct LegacySpawnFailure : std::runtime_error {
@@ -31,6 +33,7 @@ struct LegacySpawnFailure : std::runtime_error {
 class LegacyPhysicsSession {
 public:
   LegacyPhysicsSession(std::shared_ptr<const WorldDefinition> definition,SimulationContext& context);
+  ~LegacyPhysicsSession();
   PhysicsWorld& World() { return world_; }
   // Apply one accepted spawn/despawn at the event boundary. Later spawns
   // reuse the immutable rest geometry captured when the level opened.
@@ -43,6 +46,8 @@ public:
   bool ReadPlayerView(std::int32_t liveOwner,Point3& view) const;
 private:
   ct_Subject& ResolveOwner(std::int32_t id,const LegacyBodyBinding& binding) const;
+  void BindDrumSkin(std::int32_t id,LegacyBodyBinding& binding) const;
+  void ReleaseSkin(std::int32_t id,const LegacyBodyBinding& binding) const;
   PhysicsWorld world_;
   SimulationContext& context_;
   struct ModelTemplate { LegacyUnitFamily family; std::string model,motion; LegacyMovementProfile movement; };

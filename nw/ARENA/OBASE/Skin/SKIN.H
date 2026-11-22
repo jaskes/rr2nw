@@ -69,7 +69,7 @@ class Skin : public ct_Object, public ISkin
     void                set0( int set, const char *name );
     CViewBaseModifier  *get ( int set, int reduc ); 
     CViewBaseModifier0 *get0( int set, int reduc ); 
-    void                runAutoProg( CViewObjectBaseSet *bs, CViewObjectBase *ob, int reduc );
+    void                runAutoProg( CViewObjectBaseSet *bs, CViewObjectBase *ob, int reduc, const double *axleAngles = 0 );
     void                skinSetAnimAuto(CViewObjectRef *ref);
     int                 isAutoAnim();
 

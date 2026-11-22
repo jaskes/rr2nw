@@ -1,6 +1,8 @@
 #pragma once
 #include "LegacyMovementProfiles.h"
 namespace rr2nw::physics { class LegacyPhysicsSession; }
+class People;
+void CheckRetailRollerAnimation(rr2nw::physics::LegacyPhysicsSession& session,People& actor,double start);
 
 void CheckRetailHeavyWalker(rr2nw::physics::LegacyPhysicsSession& session,
     const rr2nw::physics::LegacyUnitProfile& source);

@@ -15,6 +15,7 @@
 #include "kernel/h/active.h"
 #include "i/dynobj.i"
 #include "i/skin.i"
+#include "obase/skin/SkinAxleAnimation.h"
 #include "i/unit.i"
 
 enum
@@ -110,6 +111,7 @@ class People : public ct_Subject,
     CViewObjectRef         m_skin;
     s_ViewDynamicObject    m_viewDynObj;
     ISkin                 *m_askin;
+    SkinAxleAnimation      m_axleAnimation;
         
     
     int                    getState() const

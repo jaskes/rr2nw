@@ -47,6 +47,18 @@ BodyState Read(PhysicsWorld& world) {
   Require(world.Read(world.Find(1),s),"lost drum vehicle");
   return s;
 }
+std::array<double,2> Rotation(PhysicsWorld& world) {
+  std::array<double,2> result;
+  Require(world.ReadDrumRotation(world.Find(1),result),"lost drum angles");
+  return result;
+}
+void CheckRollingDistance(PhysicsWorld& world,std::array<double,2> initial,double distance,double tolerance) {
+  const auto angle=Rotation(world);
+  const auto rear=(angle[0]-initial[0])*1.5,front=(angle[1]-initial[1])*.9;
+  if (std::abs(rear-distance)>=tolerance || std::abs(front-distance)>=tolerance)
+    throw std::runtime_error("drum rolling distance expected="+std::to_string(distance)+
+        " rear="+std::to_string(rear)+" front="+std::to_string(front));
+}
 void ExpectSupport(PhysicsWorld& world,SurfaceId expected) {
   std::array<DrumSupport,2> supports;
   Require(world.ReadDrumSupports(world.Find(1),supports),"lost native drum contacts");
@@ -62,11 +74,18 @@ void Traverse(Road road) {
   auto probe=r;
   probe.mode=SpawnMode::Airborne;
   unsigned tick=0;
+  std::array<double,2> steadyAngles{};
+  double steadyZ=0;
   for (;tick<420 && Read(world).pose.position.z<43;++tick) {
     world.Tick();
     const auto state=Read(world);
     const auto p=state.pose.position;
     const auto q=state.pose.rotation;
+    if (road==Road::Flat && tick>=100 && tick<=150) {
+      ExpectSupport(world,world.SurfaceForPlacement(0));
+      if (tick==100) { steadyAngles=Rotation(world); steadyZ=p.z; }
+      else CheckRollingDistance(world,steadyAngles,p.z-steadyZ,.005);
+    }
     Require(1-2*(q.x*q.x+q.z*q.z)>.65 && std::abs(p.x)<3,"drum overturned or veered off the test road");
     highest=std::max(highest,p.y);
     // These test floors have no overhangs. A vertical lift by the contact
@@ -99,6 +118,7 @@ void UnsupportedAndTurn() {
   Require(vehicle.status==SpawnStatus::Created && world.Drive(vehicle.body,6,1),"air test rejected");
   for (unsigned i=0;i<20;++i) world.Tick();
   const auto air=Read(world);
+  Require(Rotation(world)==std::array<double,2>{},"unsupported drums spun");
   ExpectSupport(world,0);
   Require(air.pose.position.y<25 && std::hypot(air.pose.position.x,air.pose.position.z)<1e-5 &&
       std::abs(air.angularVelocity.y)<1e-5,"drum accelerated without ground");
@@ -107,12 +127,15 @@ void UnsupportedAndTurn() {
   Require(vehicle.status==SpawnStatus::Created && world.Drive(vehicle.body,0,1),"pivot refused");
   for (unsigned i=0;i<80;++i) world.Tick();
   const auto turned=Read(world);
+  const auto pivotAngles=Rotation(world);
   Require(turned.angularVelocity.y>.4 && std::hypot(turned.pose.position.x,turned.pose.position.z)<.3,"failed drum pivot");
   const auto q=turned.pose.rotation;
   const Point3 forward{2*(q.w*q.y+q.x*q.z),0,1-2*(q.x*q.x+q.y*q.y)};
   Require(world.Drive(vehicle.body,-3,0),"reverse refused");
   for (unsigned i=0;i<80;++i) world.Tick();
   const auto p=Read(world).pose.position;
+  const auto reversed=Rotation(world);
+  Require(reversed[0]<pivotAngles[0]-2 && reversed[1]<pivotAngles[1]-3,"drums did not reverse");
   Require((p.x-turned.pose.position.x)*forward.x+(p.z-turned.pose.position.z)*forward.z < -3,"drum failed to reverse");
 }
 void MovingRoad() {
@@ -126,15 +149,16 @@ void MovingRoad() {
   Require(vehicle.status==SpawnStatus::Created && vehicle.surface==surface,"drum platform placement failed");
   for (unsigned i=1;i<=100;++i) {
     if (i==41) Require(world.Drive(vehicle.body,3,0),"drum platform drive refused");
-    Pose road; road.position.x=.04*i;
+    Pose road; road.position.x=.04*i; road.position.z=.01*i;
     Require(world.MoveSurface(surface,road),"moving road refused");
     world.Tick();
     const auto p=Read(world).pose.position;
     if (i>2) ExpectSupport(world,surface);
     Require(std::abs(p.x-road.position.x)<.15,"drum motor failed to follow platform velocity");
-    if (i<=40) Require(std::abs(p.z)<.03,"idle drum advanced on platform");
+    CheckRollingDistance(world,{},p.z-road.position.z,.03);
+    if (i<=40) Require(std::abs(p.z-road.position.z)<.06,"idle drum advanced on platform");
   }
-  Require(Read(world).pose.position.z>3.2,"drum failed to drive relative to its moving road");
+  Require(Read(world).pose.position.z-1>3.2,"drum failed to drive relative to its moving road");
 }
 void UnitIsNotRoad() {
   PhysicsWorld world(Course(Road::Flat));

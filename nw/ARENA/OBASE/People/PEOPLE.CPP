@@ -510,6 +510,7 @@ void People::nexNodeAttackNear(KR_Event &event,
 
 void People::setPeopleAttr()
 {
+    m_axleAnimation.Release(m_skin);
 	m_attr = 0;
 	m_askin = 0;
 
@@ -1496,6 +1497,7 @@ case pe_EV_SETAUTOANIM:
 void People::addNotify()
  {
     ct_Subject::addNotify();
+    m_axleAnimation.Release(m_skin);
     m_attr = 0;
     m_askin = NULL;
     m_damage = 1;
@@ -1526,6 +1528,7 @@ void People::addNotify()
  //============================================================
 void People::removeNotify()
  {    
+    m_axleAnimation.Release(m_skin);
     IRouteObject *ri = 0;
 
     if(  !m_routeID.isNUL()  )
@@ -1613,6 +1616,7 @@ void People::render   ( CViewDynamicList &list, double ts)
     CFVector3 np = getPosition()+CFVector3(0,m_attr->m_centerHeight,0);
     const double previousWeight = rr2nw::ActorPresentationPreviousWeight(
          ts, m_lastMoveTimeStamp, m_lastMoveDeltaT);
+    m_axleAnimation.previousWeight = previousWeight;
     if(  previousWeight > 0  )
          np += (m_lastMovePos - getPosition())*previousWeight;
     m.TranslateL( np );

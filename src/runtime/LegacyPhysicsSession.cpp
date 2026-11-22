@@ -85,6 +85,8 @@ void LegacyPhysicsSession::Activate(const LegacyUnitProfile& source) {
         it->second.motion!=source.motionSource)
       throw std::runtime_error("missing physical template for "+source.key.name+"/"+source.attribute);
     const auto& profile=it->second.movement;
+    if (profile.body.motion==MotionKind::Drum && binding.family==LegacyUnitFamily::People)
+      BindDrumSkin(source.liveOwner,binding);
     binding.modelCOM=profile.modelCOM;
     binding.subjectToModelY=source.modelOrigin.y-source.subjectOrigin.y;
     if (binding.family==LegacyUnitFamily::People)
@@ -107,6 +109,7 @@ void LegacyPhysicsSession::Activate(const LegacyUnitProfile& source) {
 bool LegacyPhysicsSession::Remove(std::int32_t liveOwner) {
   const auto it=bindings_.find(liveOwner);
   if (it==bindings_.end() || !world_.Remove(world_.Find(it->second.unit))) return false;
+  ReleaseSkin(liveOwner,it->second);
   bindings_.erase(it);
   return true;
 }

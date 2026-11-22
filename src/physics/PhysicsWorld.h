@@ -204,6 +204,10 @@ class PhysicsWorld {
   bool ChassisHullClearance(BodyHandle handle,double travel,double maximumSlopeRadians,double& distance) const;
   bool ReadWheels(BodyHandle handle,std::vector<WheelState>& wheels) const;
   bool ReadDrumSupports(BodyHandle handle,std::array<DrumSupport,2>& rearAndFront) const;
+  // Unwrapped angles about chassis-local +X, rear then front. Measured
+  // against the actual support. An unloaded drum freewheels at its last
+  // achieved angular speed. A new airborne drum starts at rest.
+  bool ReadDrumRotation(BodyHandle handle,std::array<double,2>& rearAndFront) const;
   bool Fly(BodyHandle handle,const FlightIntent& intent);
   // Neutral underwater motion for amphibious chassis. Character swimmers use
   // MoveCharacter in world coordinates. Commands never move the body directly.

@@ -21,7 +21,28 @@ struct Publication {
   CharacterSupport support{};
   Point3 eyeOffset{};
   double yaw=0,pitch=0,roll=0;
+  std::array<double,2> drumAngles{};
 };
+}
+
+void LegacyPhysicsSession::BindDrumSkin(std::int32_t id,LegacyBodyBinding& binding) const {
+  auto& actor=static_cast<People&>(ResolveOwner(id,binding));
+  binding.drumSkin=SkinWithDriveAxles(actor.m_askin,.9,-4.25,1.5,2.8);
+  if (!binding.drumSkin)
+    throw std::runtime_error("retail Roller lacks its two baseline axle modifiers");
+}
+
+void LegacyPhysicsSession::ReleaseSkin(std::int32_t id,const LegacyBodyBinding& binding) const {
+  if (!binding.drumSkin || !binding.published || g_arena.getContext()!=&context_) return;
+  const KR_ObjectID owner(id,binding.slot);
+  auto* object=static_cast<KR_Object*>(context_.queryInterface(owner,IUnknownIID));
+  auto* actor=dynamic_cast<People*>(object);
+  if (actor && actor->m_axleAnimation.source==binding.drumSkin)
+    actor->m_axleAnimation.Release(actor->m_skin);
+}
+
+LegacyPhysicsSession::~LegacyPhysicsSession() {
+  for (const auto& entry:bindings_) ReleaseSkin(entry.first,entry.second);
 }
 
 ct_Subject& LegacyPhysicsSession::ResolveOwner(std::int32_t owner,const LegacyBodyBinding& binding) const {
@@ -81,6 +102,9 @@ void LegacyPhysicsSession::Publish(double time) {
       }
       frame.position={model.transform[0][3],model.transform[1][3]-binding.subjectToModelY,model.transform[2][3]};
       if (binding.family==LegacyUnitFamily::People) {
+        if (binding.drumSkin && (!SkinMatchesDriveAxles(static_cast<People*>(frame.subject)->m_askin,binding.drumSkin) ||
+            !world_.ReadDrumRotation(handle,frame.drumAngles)))
+          throw std::runtime_error("physical axles changed before publication");
         frame.orientation.RestoreEuler(CFMatrix3x4::AXIS_OY,frame.yaw,CFMatrix3x4::AXIS_OX,frame.pitch,
             CFMatrix3x4::AXIS_OZ,frame.roll);
       }
@@ -107,6 +131,8 @@ void LegacyPhysicsSession::Publish(double time) {
         actor->m_lastMovePos=binding.published ? Vector(binding.publishedPosition) : frame.position;
         actor->m_lastMoveTimeStamp=time;
         actor->m_lastMoveDeltaT=binding.published ? PhysicsWorld::TickSeconds : 0;
+        if (binding.drumSkin)
+          actor->m_axleAnimation.Publish(*binding.drumSkin,actor->m_skin,-frame.drumAngles[1],-frame.drumAngles[0]);
       } else {
         auto* actor=static_cast<Taxi*>(frame.subject);
         actor->m_taxiDir=frame.orientation;

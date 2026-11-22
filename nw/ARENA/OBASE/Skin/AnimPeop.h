@@ -60,7 +60,7 @@ public:
      }
 
      void animateProg( CViewObjectBaseSet *,
-                       CViewObjectBase *pBase
+                       CViewObjectBase *pBase, const double *axleAngles = 0
                      );
 };
 

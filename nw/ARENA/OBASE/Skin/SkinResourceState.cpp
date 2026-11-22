@@ -1,4 +1,5 @@
 #include "SkinResourceState.h"
+#include "SkinAxleAnimation.h"
 
 #include <algorithm>
 #include <cmath>
@@ -561,10 +562,10 @@ void *Skin::queryInterface(int iid)
 }
 
 void Skin::runAutoProg(CViewObjectBaseSet *baseSet,
-                       CViewObjectBase *base, int)
+                       CViewObjectBase *base, int, const double *axleAngles)
 {
     for (int i = 0; i < m_animProgSP; ++i)
-        m_animProg[i].animateProg(baseSet, base);
+        m_animProg[i].animateProg(baseSet, base, axleAngles);
 }
 
 int Skin::isAutoAnim()
@@ -587,6 +588,66 @@ void Skin::skinSetAnimAuto(CViewObjectRef *reference)
         return;
     reference->SetUserAttrib(this);
     reference->SetAnimationCallback(AnimateAutoCallBack);
+}
+
+Skin *SkinWithDriveAxles(ISkin *source, double frontY, double frontZ, double rearY, double rearZ)
+{
+    Skin *skin = dynamic_cast<Skin *>(source);
+    if (!skin || !skin->isAutoAnim() || skin->m_reducNum < 1) return nullptr;
+    for (int reduction = 0; reduction < skin->m_reducNum; ++reduction)
+        for (int slot = 1; slot <= 2; ++slot)
+            if (skin->get0(slot,reduction)->VertexCount() == 0) return nullptr;
+    int phase[2] = {};
+    for (int i = 0; i < skin->m_animProgSP; ++i) {
+        const auto &program = skin->m_animProg[i];
+        for (int j = 0; j < program.m_acellCnt; ++j) {
+            const auto &cell = program.m_acell[j];
+            if (cell.m_animNum != 1 && cell.m_animNum != 2) continue;
+            const int axle = cell.m_animNum-1;
+            if (phase[axle] == 0 && cell.m_type == anim_LOADIDENTITY) {
+                ++phase[axle];
+            } else if (phase[axle] == 1 && cell.m_type == anim_ROTATEOX &&
+                       std::abs(cell.m_axis.y-(axle == 0 ? frontY : rearY)) < 1e-6 &&
+                       std::abs(cell.m_axis.z-(axle == 0 ? frontZ : rearZ)) < 1e-6) {
+                ++phase[axle];
+            } else return nullptr;
+        }
+    }
+    return phase[0] == 2 && phase[1] == 2 ? skin : nullptr;
+}
+
+static void AnimateDriveAxles(CViewObjectBaseSet *baseSet, CViewObjectBase *base, CViewObjectRef *reference)
+{
+    const auto &pose = *static_cast<SkinAxleAnimation *>(reference->GetUserAttrib());
+    double angles[2];
+    for (int i = 0; i < 2; ++i)
+        angles[i] = pose.current[i] + (pose.previous[i]-pose.current[i])*pose.previousWeight;
+    pose.source->runAutoProg(baseSet, base, base ? base->ReductionNum() : 0, angles);
+}
+
+bool SkinMatchesDriveAxles(ISkin *source, Skin *validated)
+{
+    return source == validated;
+}
+
+void SkinAxleAnimation::Publish(Skin &skin, CViewObjectRef &reference, double front, double rear)
+{
+    previous[0] = source == &skin ? current[0] : front;
+    previous[1] = source == &skin ? current[1] : rear;
+    current[0] = front;
+    current[1] = rear;
+    source = &skin;
+    reference.SetUserAttrib(this);
+    reference.SetAnimationCallback(AnimateDriveAxles);
+}
+
+void SkinAxleAnimation::Release(CViewObjectRef &reference)
+{
+    if (source && reference.GetUserAttrib() == this) {
+        reference.SetUserAttrib(source);
+        reference.SetAnimationCallback(AnimateAutoCallBack);
+    }
+    source = nullptr;
 }
 
 bool CollectAnimationSkin(const KR_ObjectID object, void *user)
@@ -863,7 +924,7 @@ int AnimateInfo::setAnim(KR_Event &event, int animNum)
     }
 }
 
-void AnimateInfo::animateProg(CViewObjectBaseSet *, CViewObjectBase *base)
+void AnimateInfo::animateProg(CViewObjectBaseSet *, CViewObjectBase *base, const double *axleAngles)
 {
     if (base == NULL || m_askin == NULL)
         return;
@@ -884,7 +945,8 @@ void AnimateInfo::animateProg(CViewObjectBaseSet *, CViewObjectBase *base)
                                     std::sin(cell.w * time + cell.F));
             break;
         case anim_ROTATEOX:
-            modifier->RotateOx(cell.w * time + cell.F, cell.m_axis);
+            modifier->RotateOx(axleAngles && (cell.m_animNum == 1 || cell.m_animNum == 2)
+                ? axleAngles[cell.m_animNum-1] + cell.F : cell.w * time + cell.F, cell.m_axis);
             break;
         case anim_ROTATEOY:
             modifier->RotateOy(cell.w * time + cell.F, cell.m_axis);
