@@ -2,6 +2,7 @@
 #include "ChassisMotion.h"
 #include "WaterMotion.h"
 #include "PhysicsTransform.h"
+#include "ContactDepth.h"
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
@@ -123,7 +124,11 @@ struct Fit {
         (geometryOffset/contacts)*(1-upY))/upY;
     return true;
   }
-  bool QueryWheel(const Pose& pose,unsigned index,double distance,WheelContact& contact) const {
+  // Load balance uses small differences between wheel lengths. The default
+  // 0.1 mm GJK tolerance can hide those differences even on a flat mesh.
+  static constexpr float fitTolerance=1.0e-6f;
+  bool QueryWheel(const Pose& pose,unsigned index,double distance,WheelContact& contact,
+      float tolerance=fitTolerance) const {
     const auto& p=request.body.chassis;
     const auto rotation=Q(pose.rotation);
     const auto origin=R(pose.position);
@@ -138,6 +143,7 @@ struct Fit {
         RigidTransform(wheelRotation,start),
         -(rotation*JPH::Vec3::sAxisY())*float(distance));
     JPH::ShapeCastSettings settings;
+    settings.mCollisionTolerance=tolerance;
     settings.mUseShrunkenShapeAndConvexRadius=true;
     settings.mReturnDeepestPoint=true;
     JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hit;
@@ -235,10 +241,16 @@ SpawnStatus Clear(const JPH::PhysicsSystem& physics,const JPH::Shape& shape,cons
       high.x>bounds.maximum.x || high.y>bounds.maximum.y || high.z>bounds.maximum.z) return SpawnStatus::OutOfBounds;
   JPH::CollideShapeSettings settings;
   settings.mBackFaceMode=JPH::EBackFaceMode::CollideWithBackFaces;
+  const bool cylinder=shape.GetSubType()==JPH::EShapeSubType::Cylinder;
+  if (cylinder) settings.mCollectFacesMode=JPH::ECollectFacesMode::CollectFaces;
   JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
   physics.GetNarrowPhaseQuery().CollideShape(&shape,JPH::Vec3::sReplicate(1),transform,
       settings,R(pose.position),hits,{},{},JPH::IgnoreSingleBodyFilter(ignore));
-  for (const auto& hit:hits.mHits) if (hit.mPenetrationDepth>0.0005f) return SpawnStatus::Occupied;
+  for (const auto& hit:hits.mHits) {
+    const float depth=cylinder ? ContactNormalPenetration(hit,physics.GetPhysicsSettings(),R(pose.position))
+                               : hit.mPenetrationDepth;
+    if (depth>0.0005f) return SpawnStatus::Occupied;
+  }
   return SpawnStatus::Created;
 }
 }
@@ -292,9 +304,16 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
   const auto& p=request.body.chassis;
   for (unsigned i=0; i<fit.count; ++i) {
     const auto& wheel=state.wheels[i];
+    WheelContact runtime;
+    // The first vehicle step uses the library's regular cast tolerance.
+    // Check the actual support band, surface and travel again at that precision.
+    if (!fit.QueryWheel(state.pose,i,p.suspensionMaximum,runtime,JPH::cDefaultCollisionTolerance) ||
+        runtime.body.IsInvalid()!=wheel.body.IsInvalid() ||
+        std::abs(runtime.length-wheel.length)>request.maximumSupportGap) return result;
     if (!wheel.body.IsInvalid()) {
-      if (wheel.length<p.suspensionMinimum-0.0001 || wheel.length>p.suspensionMaximum+0.0001) return result;
-      if (result.support.IsInvalid()) result.support=wheel.body;
+      if (std::min(wheel.length,runtime.length)<p.suspensionMinimum-0.0001 ||
+          std::max(wheel.length,runtime.length)>p.suspensionMaximum+0.0001) return result;
+      if (result.support.IsInvalid()) result.support=runtime.body;
     }
   }
   if (result.support.IsInvalid()) {

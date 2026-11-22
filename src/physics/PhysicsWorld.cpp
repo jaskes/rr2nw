@@ -4,6 +4,7 @@
 #include "FlightMotion.h"
 #include "WaterMotion.h"
 #include "PhysicsTransform.h"
+#include "ContactDepth.h"
 #include <Jolt/Jolt.h>
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
@@ -643,11 +644,17 @@ struct PhysicsWorld::Impl {
     JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
     JPH::CollideShapeSettings settings;
     settings.mBackFaceMode=JPH::EBackFaceMode::CollideWithBackFaces;
+    const bool cylinder=shape.GetSubType()==JPH::EShapeSubType::Cylinder;
+    if (cylinder) settings.mCollectFacesMode=JPH::ECollectFacesMode::CollectFaces;
     const auto found=units.find(ignore);
     const JPH::IgnoreSingleBodyFilter self(found==units.end() ? JPH::BodyID() : found->second.body);
     physics.GetNarrowPhaseQuery().CollideShape(&shape,JPH::Vec3::sReplicate(1),
         RigidTransform(Q(pose.rotation),R(pose.position)),settings,R(pose.position),hits,{},{},self);
-    for (const auto& hit : hits.mHits) if (hit.mPenetrationDepth>0.0005f) return true;
+    for (const auto& hit : hits.mHits) {
+      const float depth=cylinder ? ContactNormalPenetration(hit,physics.GetPhysicsSettings(),R(pose.position))
+                                 : hit.mPenetrationDepth;
+      if (depth>0.0005f) return true;
+    }
     return WheelsOccupied(shape,pose,ignore);
   }
   SpawnStatus Water(const SpawnRequest& request,const JPH::Shape& shape,Pose& pose) const {
