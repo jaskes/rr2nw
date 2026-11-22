@@ -18,7 +18,7 @@ std::optional<LegacyMovementProfile> SelectLegacyMovementProfile(
     const LegacyUnitProfile& source,UnitId unit);
 
 // Parked and mission versions of the retail Roller share rigid geometry. This
-// prepares a rest/spawn profile; powered motion is a separate controller.
+// supplies both the parked hull and the mission guide's contact-driven motor.
 LegacyMovementProfile PrepareLegacyRollerPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);
 // Three decoded blocking assemblies and four cylinder tyre contacts.

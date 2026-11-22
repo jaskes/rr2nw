@@ -64,11 +64,21 @@ LegacyMovementProfile PrepareLegacyRollerPlacement(SimulationContext& context,
           std::abs(std::hypot(p.y-d.y,p.z-d.z)-d.radius)>1e-6)
         throw std::runtime_error("Roller cylinder does not match decoded drum");
   }
-  LegacyMovementProfile result{"roller_rest",{},com};
+  LegacyMovementProfile result{"roller_vhl_roll",{},com};
   result.body.unit=unit;
   result.body.profile=2001;
   result.body.shape=ShapeKind::VehicleHull;
   result.body.mass=4000; // Same physical machine for mission and parked versions.
+  if (npc) {
+    auto& profile=result.body.drum;
+    const auto number=[&](const char* name) {
+      for (const auto& n:source.numbers) if (n.name==name) return n.value;
+      throw std::runtime_error(std::string("missing Roller movement attribute: ")+name);
+    };
+    profile.speed=number("m_speed");
+    profile.turnRate=number("m_rollSpeed");
+    result.body.motion=MotionKind::Drum;
+  }
   result.body.vehicleHull=PrepareVehicleHull({points({3}),points({4}),points({5}),
       points({0,1,2,8}),points({9})},drums);
   return result;

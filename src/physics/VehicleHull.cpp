@@ -11,6 +11,7 @@
 
 namespace rr2nw::physics {
 namespace {
+constexpr JPH::uint64 kDriveDrumTag=0x5252324452554dULL;
 void Check(bool ok,const char* message) { if (!ok) throw std::invalid_argument(message); }
 void AddDrums(JPH::StaticCompoundShapeSettings& parts,const std::array<SupportDrum,2>& drums) {
   const double bottom=drums[0].y-drums[0].radius;
@@ -21,11 +22,15 @@ void AddDrums(JPH::StaticCompoundShapeSettings& parts,const std::array<SupportDr
         drum.radius>=.02 && drum.halfWidth>=.02 && drum.halfWidth<=100 &&
         std::abs(drum.z)+drum.radius<=100 && std::abs(drum.y)+drum.radius<=100 &&
         std::abs(drum.y-drum.radius-bottom)<1e-6,"invalid drum size or tangent plane");
-    const JPH::RefConst<JPH::Shape> cylinder=new JPH::CylinderShape(float(drum.halfWidth),float(drum.radius),0);
+    JPH::Ref<JPH::CylinderShape> cylinder=new JPH::CylinderShape(float(drum.halfWidth),float(drum.radius),0);
+    cylinder->SetUserData(kDriveDrumTag);
     parts.AddShape(JPH::Vec3(0,float(drum.y),float(drum.z)),
-        JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),.5f*JPH::JPH_PI),cylinder);
+        JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),.5f*JPH::JPH_PI),cylinder.GetPtr());
   }
 }
+}
+bool IsDriveDrum(const JPH::Shape& shape,const JPH::SubShapeID& subShape) {
+  return shape.GetSubShapeUserData(subShape)==kDriveDrumTag;
 }
 std::shared_ptr<const VehicleHull> BuildVehicleHull(const std::vector<std::vector<Point3>>& hulls,
     std::optional<std::array<SupportDrum,2>> drums) {

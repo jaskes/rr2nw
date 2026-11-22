@@ -43,7 +43,7 @@ struct VehicleHull;
 std::shared_ptr<const VehicleHull> PrepareVehicleHull(const std::vector<std::vector<Point3>>& hulls,
     std::optional<std::array<SupportDrum,2>> rearAndFront=std::nullopt);
 enum class ShapeKind { Box, Capsule, VehicleHull };
-enum class MotionKind { Rigid, Character, Wheeled, Tracked, Hover, Plane, Boat };
+enum class MotionKind { Rigid, Character, Wheeled, Tracked, Hover, Plane, Boat, Drum };
 struct CharacterProfile {
   double speed=3.5, acceleration=14, slopeRadians=0.6981317007977318;
   double stepUp=0.3, stepDown=0.2;
@@ -67,6 +67,12 @@ struct FlightProfile {
   double speed=30, reverseSpeed=15, strafeSpeed=30, climbSpeed=30;
   double acceleration=60, response=4, turnRate=1.5707963267948966, angularAcceleration=6;
   double gravity=9.81, minimumFlyingSpeed=10;
+};
+// A rigid two-drum chassis turns through differential traction on the drums.
+struct DrumProfile {
+  double speed=6,reverseSpeed=5,acceleration=8,brakeAcceleration=20;
+  double turnRate=.5,angularAcceleration=3,angularBrake=6;
+  double slopeRadians=.6108652381980153,traction=2.1;
 };
 struct FlightIntent {
   // Local +Z forward, +X right, +Y up. Attitude is a world-space target.
@@ -101,6 +107,7 @@ struct BodyDefinition {
   BoatProfile boat;
   SwimProfile swim;
   std::shared_ptr<const VehicleHull> vehicleHull;
+  DrumProfile drum;
 };
 enum class SpawnMode { Grounded, Airborne, Waterborne };
 enum class SpawnStatus { Created, Invalid, DuplicateUnit, OutOfBounds, NoSupport, Occupied, Capacity };

@@ -1,5 +1,6 @@
 #include "PhysicsWorld.h"
 #include "VehicleHull.h"
+#include "DrumMotion.h"
 #include "ChassisMotion.h"
 #include "ChassisGroundFit.h"
 #include "FlightMotion.h"
@@ -21,6 +22,7 @@
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/StateRecorderImpl.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
@@ -162,8 +164,10 @@ bool Valid(const BodyDefinition& body) {
   const auto& c=body.character;
   if ((body.shape==ShapeKind::VehicleHull)!=bool(body.vehicleHull)) return false;
   if (body.vehicleHull && (body.swim.enabled || (body.vehicleHull->drums ?
-      body.motion!=MotionKind::Rigid : !IsChassis(body.motion)))) return false;
-  if (body.motion!=MotionKind::Rigid && body.motion!=MotionKind::Character && !IsChassis(body.motion) && !IsFlight(body.motion) && body.motion!=MotionKind::Boat) return false;
+      (body.motion!=MotionKind::Rigid && body.motion!=MotionKind::Drum) : !IsChassis(body.motion)))) return false;
+  if (body.motion!=MotionKind::Rigid && body.motion!=MotionKind::Character && !IsChassis(body.motion) && !IsFlight(body.motion) &&
+      body.motion!=MotionKind::Boat && body.motion!=MotionKind::Drum) return false;
+  if (body.motion==MotionKind::Drum && !ValidDrum(body)) return false;
   if (IsChassis(body.motion) && !ValidChassis(body)) return false;
   if (IsFlight(body.motion) && !ValidFlight(body)) return false;
   if (body.motion==MotionKind::Boat && !ValidBoat(body)) return false;
@@ -198,6 +202,11 @@ JPH::BodyCreationSettings Settings(const BodyDefinition& body,const Pose& pose) 
   settings.mFriction=float(body.friction);
   settings.mMotionQuality=JPH::EMotionQuality::LinearCast;
   settings.mAllowSleeping=false;
+  if (body.motion==MotionKind::Drum) {
+    settings.mEnhancedInternalEdgeRemoval=true;
+    settings.mUseManifoldReduction=false; // Keep the support patches of the two drums distinct.
+    settings.mLinearDamping=settings.mAngularDamping=0;
+  }
   if (IsFlight(body.motion)) settings.mGravityFactor=float(body.flight.gravity/9.81);
   settings.mUserData=body.unit;
   return settings;
@@ -213,6 +222,29 @@ struct UnitRecord {
   std::uint64_t generation,createdTick;
   FlightIntent flight; BoatIntent boat; SwimIntent swim;
   bool swimming=false;
+  double drumSpeed=0,drumSteer=0;
+  double permittedSpeed=0,permittedSteer=0; // Recomputed before every native substep.
+};
+struct DrumContacts final:JPH::ContactListener {
+  explicit DrumContacts(const std::map<UnitId,UnitRecord>& records):units(records) {}
+  const std::map<UnitId,UnitRecord>& units;
+  void Apply(const JPH::Body& a,const JPH::Body& b,const JPH::ContactManifold& manifold,JPH::ContactSettings& settings) const {
+    const bool first=a.GetObjectLayer()==kUnit;
+    const auto& body=first ? a : b;
+    const auto& support=first ? b : a;
+    if (body.GetObjectLayer()!=kUnit || support.GetObjectLayer()!=kStatic) return;
+    const auto unit=units.find(body.GetUserData());
+    if (unit==units.end() || unit->second.definition.motion!=MotionKind::Drum) return;
+    const auto& record=unit->second;
+    ApplyDrumTraction(record.definition.drum,record.permittedSpeed,record.permittedSteer,kSubstep,float(kSkin),
+        body,support,first,manifold,settings);
+  }
+  void OnContactAdded(const JPH::Body& a,const JPH::Body& b,const JPH::ContactManifold& m,JPH::ContactSettings& s) override {
+    Apply(a,b,m,s);
+  }
+  void OnContactPersisted(const JPH::Body& a,const JPH::Body& b,const JPH::ContactManifold& m,JPH::ContactSettings& s) override {
+    Apply(a,b,m,s);
+  }
 };
 struct CharacterRecord {
   std::unique_ptr<JPH::CharacterVirtual> character;
@@ -311,6 +343,8 @@ struct PhysicsWorld::Impl {
   std::map<SurfaceId,double> surfaceSpeedLimits;
   float incomingSurfaceDistance=0;
   std::map<UnitId,UnitRecord> units;
+  DrumContacts drumContacts{units};
+  float baseContactDistance=0;
   std::vector<UnitId> slots;
   std::vector<std::uint8_t> sequences;
   std::uint64_t tick=0;
@@ -341,6 +375,7 @@ struct PhysicsWorld::Impl {
     // Kinematic bodies do not stop for CCD. Generate speculative constraints
     // before a moving surface can cross a stationary dynamic body in one step.
     tuning.mSpeculativeContactDistance=(std::max)(tuning.mSpeculativeContactDistance,incomingSurfaceDistance+float(kSkin));
+    baseContactDistance=tuning.mSpeculativeContactDistance;
     tuning.mPenetrationSlop=0.001f;
     // The backend default waits until one body moves 75% of its inner radius.
     // Two approaching units can already overlap visibly below that threshold.
@@ -375,7 +410,56 @@ struct PhysicsWorld::Impl {
     slots.resize(limits.bodies-statics.size(),0);
     sequences.resize(slots.size(),0);
   }
+  // Recompute only at topology changes. The next terrain face must be within
+  // speculative reach when a driven drum arrives during a native substep.
+  void ConfigureDrumContacts() {
+    float reach=0;
+    for (const auto& entry:units) if (entry.second.definition.motion==MotionKind::Drum) {
+      const auto& p=entry.second.definition.drum;
+      reach=std::max(reach,float(std::max(p.speed,p.reverseSpeed))*kSubstep+float(kSkin));
+    }
+    auto tuning=physics.GetPhysicsSettings();
+    tuning.mSpeculativeContactDistance=std::max(baseContactDistance,reach);
+    physics.SetPhysicsSettings(tuning);
+    physics.SetContactListener(reach>0 ? &drumContacts : nullptr);
+  }
+  void YieldDrumsToUnits(UnitRecord& unit) const {
+    unit.permittedSpeed=unit.drumSpeed;
+    unit.permittedSteer=unit.drumSteer;
+    if ((!unit.drumSpeed && !unit.drumSteer) || units.size()==1) return;
+    const auto transform=physics.GetBodyInterface().GetCenterOfMassTransform(unit.body);
+    const auto bounds=unit.definition.vehicleHull->shape->GetLocalBounds();
+    const auto overlaps=[&](const JPH::Shape& shape,JPH::Vec3Arg center) {
+      auto where=transform; where.SetTranslation(transform*center);
+      JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> found;
+      physics.GetNarrowPhaseQuery().CollideShape(&shape,JPH::Vec3::sOne(),where,{},where.GetTranslation(),found,
+          {},UnitsOnly{},JPH::IgnoreSingleBodyFilter(unit.body));
+      if (found.HadHit()) return true;
+      for (const auto& other:chassis)
+        if (other.second->OverlapsWheels(shape,where,units.at(other.first).createdTick==tick)) return true;
+      return false;
+    };
+    if (unit.drumSpeed) {
+      const auto forward=transform.Multiply3x3(JPH::Vec3::sAxisZ());
+      const double speed=physics.GetBodyInterface().GetLinearVelocity(unit.body).Dot(forward);
+      const double brake=std::max(.5,std::min(7.,unit.definition.drum.brakeAcceleration)-std::abs(physics.GetGravity().Dot(forward)));
+      const float horizon=float(.4+speed*speed/brake);
+      auto range=bounds;
+      // Reserve the leading half of the body and the stopping distance, so a
+      // neighbour against the rear drum cannot prevent pulling away forwards.
+      if (unit.drumSpeed>0) { range.mMin.SetZ(0); range.mMax.SetZ(bounds.mMax.GetZ()+horizon); }
+      else { range.mMax.SetZ(0); range.mMin.SetZ(bounds.mMin.GetZ()-horizon); }
+      const JPH::BoxShape space(range.GetExtent(),0);
+      if (overlaps(space,range.GetCenter())) unit.permittedSpeed=0;
+    }
+    if (unit.drumSteer) {
+      const auto radial=JPH::Vec3::sMax(bounds.mMin.Abs(),bounds.mMax.Abs());
+      const JPH::CylinderShape sweep(bounds.GetExtent().GetY(),std::hypot(radial.GetX(),radial.GetZ())+.05f,0);
+      if (overlaps(sweep,{0,bounds.GetCenter().GetY(),0})) unit.permittedSteer=0;
+    }
+  }
   ~Impl() {
+    physics.SetContactListener(nullptr);
     auto& bodies=physics.GetBodyInterface();
     chassis.clear();
     characters.clear();
@@ -848,6 +932,7 @@ SpawnResult PhysicsWorld::Spawn(const SpawnRequest& request) {
     }
     world.slots[slot]=request.body.unit;
     world.sequences[slot]=sequence;
+    if (request.body.motion==MotionKind::Drum) world.ConfigureDrumContacts();
   } catch (...) { world.units.erase(inserted.first); throw; }
   result.status=SpawnStatus::Created;
   result.body={request.body.unit,record.generation};
@@ -864,7 +949,9 @@ bool PhysicsWorld::Remove(BodyHandle handle) {
     impl_->characters.erase(character);
   } else { bodies.RemoveBody(record->body); bodies.DestroyBody(record->body); }
   impl_->slots[record->body.GetIndex()-impl_->statics.size()]=0;
+  const bool drum=record->definition.motion==MotionKind::Drum;
   impl_->units.erase(handle.unit);
+  if (drum) impl_->ConfigureDrumContacts();
   return true;
 }
 BodyHandle PhysicsWorld::Find(UnitId unit) const {
@@ -934,6 +1021,12 @@ bool PhysicsWorld::MoveCharacter(BodyHandle handle,Point3 desiredVelocity) {
 bool PhysicsWorld::Drive(BodyHandle handle,double speed,double steering) {
   const auto* record=impl_->Resolve(handle);
   if (!record || impl_->failed || !Finite(speed) || !Finite(steering)) return false;
+  if (record->definition.motion==MotionKind::Drum) {
+    auto& unit=impl_->units.at(handle.unit);
+    unit.drumSpeed=std::clamp(speed,-unit.definition.drum.reverseSpeed,unit.definition.drum.speed);
+    unit.drumSteer=std::clamp(steering,-1.,1.);
+    return true;
+  }
   if (record->definition.motion==MotionKind::Boat) {
     auto& control=impl_->units.at(handle.unit).boat;
     control.speed=std::clamp(speed,-record->definition.boat.reverseSpeed,record->definition.boat.speed);
@@ -1135,6 +1228,7 @@ void PhysicsWorld::Tick() {
   for (unsigned substep=0; substep<2; ++substep) {
     impl_->StepSurfaces(substep);
     for (auto& unit : impl_->units) {
+      if (unit.second.definition.motion==MotionKind::Drum) impl_->YieldDrumsToUnits(unit.second);
       if (unit.second.definition.swim.enabled && IsChassis(unit.second.definition.motion)) {
         if (unit.second.swimming)
           StepSwimmer(impl_->physics,unit.second.body,unit.second.definition,unit.second.swim);
@@ -1217,6 +1311,7 @@ bool PhysicsWorld::Restore(const WorldSnapshot& snapshot) {
     }
     replacement->slots[record.body.GetIndex()-replacement->statics.size()]=record.definition.unit;
   }
+  replacement->ConfigureDrumContacts();
   replacement->sequences=data.sequences;
   replacement->surfaceTargets=data.surfaceTargets;
   for (const auto& state : data.chassis) {
@@ -1274,6 +1369,8 @@ bool PhysicsWorld::SamePhysicalState(const WorldSnapshot& snapshot) const {
     if (a.motion==MotionKind::Character && (a.character.speed!=b.character.speed || a.character.acceleration!=b.character.acceleration ||
         a.character.slopeRadians!=b.character.slopeRadians || a.character.stepUp!=b.character.stepUp || a.character.stepDown!=b.character.stepDown)) return false;
     if (IsChassis(a.motion) && !SameChassis(a.chassis,b.chassis)) return false;
+    if (a.motion==MotionKind::Drum && (!SameDrum(a.drum,b.drum) ||
+        found->second.drumSpeed!=expected.drumSpeed || found->second.drumSteer!=expected.drumSteer)) return false;
     if (IsFlight(a.motion)) {
       if (!SameFlight(a.flight,b.flight)) return false;
       const auto& fa=found->second.flight; const auto& fb=expected.flight;

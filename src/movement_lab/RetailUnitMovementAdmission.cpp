@@ -422,9 +422,67 @@ void PrintCourse(const char* name,const char* phase,const Course& course) {
   }
   std::cout << '\n';
 }
+void DriveGuideDrums(PhysicsWorld& world,const LegacyUnitProfile& guide,UnitId id,Point3 com) {
+  const auto route=ReadLegacyPeopleRoute(*g_super.m_context,guide.key);
+  Require(route.nodes.size()==15 && route.previous==0 && route.next==1,"unexpected S22 route");
+  auto direction=Sub(route.nodes[1],route.nodes[0]);
+  direction.y=0;
+  const double length=Length(direction);
+  direction=Scale(direction,1/length);
+  Require(length>20 && Dot(direction,guide.forward)>.99,"invalid S22 initial heading");
+  BodyDefinition body;
+  Require(world.ReadDefinition(world.Find(id),body) && body.motion==MotionKind::Drum && body.drum.speed==6 &&
+      body.drum.turnRate==.5,"S22 drive profile differs from the script");
+  const auto observe=[&]() {
+    BodyState state;
+    Require(world.Read(world.Find(id),state),"lost physical S22 guide");
+    const auto model=LegacyModelPlacement(state.pose,com);
+    const auto p=TransformPoint(model,{0,0,0});
+    const auto dx=p.x-route.nodes[0].x,dz=p.z-route.nodes[0].z;
+    Require(std::abs(dx*direction.z-dz*direction.x)<1 && model.transform[1][1]>.9,
+        "S22 left the initial straight or tipped");
+    return std::pair<double,double>{dx*direction.x+dz*direction.z,Horizontal(state.linearVelocity)};
+  };
+  const auto start=world.Capture();
+  std::optional<WorldSnapshot> moving;
+  auto finish=[&](bool record) {
+    const auto vehicle=world.Find(id);
+    auto previous=observe().first;
+    for (unsigned step=0;step<320;++step) {
+      const auto [along,speed]=observe();
+      Require(along>=previous-.02 && along-previous<=body.drum.speed*kTick*1.25,"unbounded S22 drive");
+      if (record && !moving && along>length/2 && speed>4) moving=world.Capture();
+      if (along>=length-1.6) {
+        Require(world.Drive(vehicle,0,0),"S22 brake refused");
+        for (unsigned i=0;i<60;++i) world.Tick();
+        const auto [stopped,restSpeed]=observe();
+        Require(std::abs(stopped-length)<2 && restSpeed<.1,"S22 did not stop at its first route point");
+        if (record) std::cout<<"roller-drive source_speed="<<body.drum.speed<<" segment_m="<<length
+            <<" stopped_m="<<stopped<<" final_speed="<<restSpeed<<'\n';
+        return;
+      }
+      previous=along;
+      world.Tick();
+    }
+    throw std::runtime_error("S22 failed to reach its first route point");
+  };
+  Require(world.Drive(world.Find(id),body.drum.speed,0),"S22 drive refused");
+  finish(true);
+  const auto end=world.Capture();
+  Require(moving && world.Remove(world.Find(id)) && world.Restore(*moving),"S22 moving restore failed");
+  finish(false); // The restored intent alone must drive the remaining distance.
+  Require(world.SamePhysicalState(end),"S22 drive restore diverged");
+  Require(world.Restore(start) && world.Drive(world.Find(id),body.drum.speed,0),"S22 replay start failed");
+  finish(false);
+  Require(world.SamePhysicalState(end),"S22 drive replay diverged");
+  std::cout<<"retail-roller-drive PASS route="<<route.name<<" first_segment=1 replay=exact moving_resume=exact\n";
+}
 void CheckMissionSpawn(const std::shared_ptr<const WorldDefinition>& definition,
-    const std::vector<LegacyUnitProfile>& sources) {
+    const std::vector<LegacyUnitProfile>& sources,bool drive) {
   PhysicsWorld world(definition);
+  const LegacyUnitProfile* guideSource=nullptr;
+  UnitId guideId=0;
+  Point3 guideCom{};
   unsigned guides=0,parked=0;
   for (const auto& source:sources) {
     if (source.model!="sk.peop.vhl_roll" && source.model!="sk.taxi.vhl_roll") continue;
@@ -434,6 +492,7 @@ void CheckMissionSpawn(const std::shared_ptr<const WorldDefinition>& definition,
       ++guides;
     } else ++parked;
     const auto profile=PrepareLegacyRollerPlacement(*g_super.m_context,source,1+guides+parked);
+    if (guide) { guideSource=&source; guideId=profile.body.unit; guideCom=profile.modelCOM; }
     SpawnRequest request;
     request.body=profile.body;
     request.pose=PhysicsPoseForLegacyModel(source,profile.modelCOM);
@@ -491,6 +550,10 @@ void CheckMissionSpawn(const std::shared_ptr<const WorldDefinition>& definition,
   Require(world.Restore(initial),"mission spawn restore failed");
   settle();
   Require(world.SamePhysicalState(expected),"mission spawn replay diverged");
+  if (drive) {
+    Require(guideSource!=nullptr,"S22 mission guide unavailable");
+    DriveGuideDrums(world,*guideSource,guideId,guideCom);
+  }
 }
 void CheckJeepSpawn(const std::shared_ptr<const WorldDefinition>& definition,
     const std::vector<LegacyUnitProfile>& sources) {
@@ -560,7 +623,7 @@ void CheckJeepSpawn(const std::shared_ptr<const WorldDefinition>& definition,
 
 int main(int argc,char** argv) {
   if (argc!=3) {
-    std::cerr << "expected retail Level.03N directory and output CSV path, --mission-spawn, --jeep-spawn, --jeep-route or --jeep-patrol\n";
+    std::cerr << "expected retail Level.03N directory and output CSV path, --mission-spawn, --roller-drive, --jeep-spawn, --jeep-route or --jeep-patrol\n";
     return 1;
   }
   struct Lifetime { ~Lifetime() { ZAV_Deinit(); RecoveredModRuntime_Release(); } } lifetime;
@@ -571,7 +634,8 @@ int main(int argc,char** argv) {
     const bool patrol=std::string(argv[2])=="--jeep-patrol";
     const bool jeepRoute=std::string(argv[2])=="--jeep-route" || patrol;
     const bool jeepSpawn=std::string(argv[2])=="--jeep-spawn" || jeepRoute;
-    const bool missionSpawn=std::string(argv[2])=="--mission-spawn" || jeepSpawn;
+    const bool rollerDrive=std::string(argv[2])=="--roller-drive";
+    const bool missionSpawn=std::string(argv[2])=="--mission-spawn" || rollerDrive || jeepSpawn;
     const auto csv=missionSpawn ? std::filesystem::path{} : std::filesystem::absolute(argv[2]);
     std::cout << std::setprecision(17);
     RecoveredGameServices_UseRuntime();
@@ -618,7 +682,7 @@ int main(int argc,char** argv) {
         CheckRetailJeepRoute(definition,*g_super.m_context,guide,route,wait);
       }
       else if (jeepSpawn) CheckJeepSpawn(definition,sources);
-      else CheckMissionSpawn(definition,sources);
+      else CheckMissionSpawn(definition,sources,rollerDrive);
       Require(Continuation()==expected,"physics admission mutated mission continuation");
       std::cout << "retail-mission-spawn PASS legacy="<<(patrol ? "unchanged-after-start" : "unchanged")<<'\n';
       return 0;
