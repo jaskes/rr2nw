@@ -660,6 +660,9 @@ public:
 	void SetViewPoint();
 	void Draw(TCCRect2 &rect,CLandObjectMap2 &map);
 	TCbyte *GetHeightMap() { return m_heights.Image(); }
+	int HeightMapWidth() const { return m_heights.Width(); }
+	int HeightMapHeight() const { return m_heights.Height(); }
+	double HeightRatio() const { return m_fHScale; }
 	void SetReductionStart(double fDist) /* in cells */ {
 		m_fDistRed0 = fDist; m_fDistRed02 = fDist*2; m_fDistRed0Sq2 = fDist*M_SQRT2; }
 	void EndDrawTerrain();

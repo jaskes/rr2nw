@@ -785,9 +785,12 @@ int People::receiveEvent( KR_Event &event )
      {
         double deltaT = event.timeStamp-m_prevTime;
 
-        m_lastMovePos       = getPosition();
-        m_lastMoveTimeStamp = event.timeStamp;
-        m_lastMoveDeltaT    = deltaT;
+        const bool physical = context->movement && context->movement->Owns(getObjectID());
+        if (!physical) {
+            m_lastMovePos = getPosition();
+            m_lastMoveTimeStamp = event.timeStamp;
+            m_lastMoveDeltaT = deltaT;
+        }
 
         m_prevTime = event.timeStamp;
 
@@ -801,7 +804,7 @@ int People::receiveEvent( KR_Event &event )
 
              CFVector3 nextNode( m_nextNode );
 
-             switch( m_attr->m_onLand )
+             if (!physical) switch( m_attr->m_onLand )
              {
              case ON_LAND:
               {
@@ -1201,6 +1204,8 @@ int People::receiveEvent( KR_Event &event )
 
     case pe_EVC_NEXTNODE:
      {
+         if (context->movement && context->movement->Owns(getObjectID()) && getState()==pe_STATE_DEFAULT)
+             break;
          for(;;)
          {
          switch( getState() )
@@ -1295,6 +1300,7 @@ int People::receiveEvent( KR_Event &event )
 
     case pe_EV_STARTSHOW:
          m_isNotCreate = 0;
+         if (context->movement) context->movement->Show(*this);
          break;
 
 case pe_EVCMD_START:
@@ -1308,6 +1314,10 @@ case pe_EVCMD_START_EX:
      double      startMoveTime = 0;
      const int   extendedStart = event.label == pe_EVCMD_START_EX;
 
+     if (context->movement && context->movement->Owns(getObjectID())) {
+         context->movement->Remove(getObjectID());
+         m_isNotCreate = 1;
+     }
      m_lastMoveTimeStamp = event.timeStamp;
      m_lastMoveDeltaT    = 0;
 
@@ -1439,7 +1449,8 @@ case pe_EVCMD_START_EX:
 
          CFVector3 pos(getPosition());
          CFVector3 nextNode(m_nextNode);
-         setHAngleFixDir( atan2(nextNode.z-pos.z,nextNode.x-pos.x) );
+         if (context->movement) context->movement->StartRoute(*this);
+         else setHAngleFixDir( atan2(nextNode.z-pos.z,nextNode.x-pos.x) );
          m_dir.y = 0;
          m_prevTime = event.timeStamp;
          m_lastMoveTimeStamp = event.timeStamp;
@@ -1470,6 +1481,7 @@ case pe_EVCMD_START_EX:
      break;
 
     case pe_EVCMD_STOP:
+            if (context->movement) context->movement->StopRoute(*this);
             context->removeEvent(pe_EVC_MOVE,getObjectID());
             break;
 
@@ -1528,6 +1540,7 @@ void People::addNotify()
  //============================================================
 void People::removeNotify()
  {    
+    if (context && context->movement) context->movement->Remove(getObjectID());
     m_axleAnimation.Release(m_skin);
     IRouteObject *ri = 0;
 
@@ -1776,6 +1789,7 @@ void AttributePeople::update(double ts)
 
 void People::onKilled( const CFVector3 &/*explPos*/, double ts )
 {
+     if (context->movement) context->movement->Remove(getObjectID());
 
      m_killed = m_attr->m_killStyle == 2
           ? KILL_SINK : KILL_FALLOW_2;

@@ -1147,6 +1147,13 @@ bool PhysicsWorld::ApplyImpulse(BodyHandle handle,Point3 impulse) {
   } else impl_->physics.GetBodyInterface().AddImpulse(record->body,V(impulse));
   return true;
 }
+bool PhysicsWorld::SetCharacterHeading(BodyHandle handle,double yaw) {
+  const auto* record=impl_->Resolve(handle);
+  if (!record || impl_->failed || record->definition.motion!=MotionKind::Character || !Finite(yaw)) return false;
+  auto& character=*impl_->characters.at(handle.unit).character;
+  character.SetRotation(Q(Quaternion{0,std::sin(.5*yaw),0,std::cos(.5*yaw)}));
+  return true;
+}
 bool PhysicsWorld::MoveCharacter(BodyHandle handle,Point3 desiredVelocity) {
   const auto* record=impl_->Resolve(handle);
   if (!record || impl_->failed || record->definition.motion!=MotionKind::Character || !Finite(desiredVelocity) ||

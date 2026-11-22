@@ -1294,7 +1294,24 @@ Exit:
 	END_LOG_VESSEL()
 }
 
-void	CVesselWheels::AccumPreStep(double fDeltaT)
+void CVesselWheels::AccumPreStep(double seconds)
+{
+    AccumulateControls(seconds, true);
+}
+
+CFVector3 CVesselWheels::WalkingIntent(bool swimming) const
+{
+    const double strafe = m_attr->bAllowStrafe ? MinMax((m_bStrafe ? m_fTurnReq : 0.) + m_fStrafe,-1.,1.) : 0.;
+    const double forward = MinMax(m_fThrottle,-1.,1.);
+    const double scale = Max(1.,hypot(strafe,forward));
+    const double speed = swimming ? m_attr->fSwimmingSpeed : (forward >= 0 ? m_attr->fMaxSpeed : m_attr->fMaxBackSpeed);
+    CFVector3 desired = (-forward*speed/scale)*m_base.Row(2) +
+        (strafe*(swimming ? m_attr->fSwimmingStrafeSpeed : m_attr->fMaxStrafeSpeed)/scale)*m_base.Row(0);
+    desired.y = swimming ? MinMax(m_fStrafeVert+m_fJump,-1.,1.)*m_attr->fSwimmingStrafeSpeed : 0.;
+    return desired;
+}
+
+void CVesselWheels::AccumulateControls(double fDeltaT, bool move)
 {
 	CHECK_DELTAT();
 
@@ -1531,7 +1548,7 @@ void	CVesselWheels::AccumPreStep(double fDeltaT)
 	}
 
 
-	switch( m_attr->eAccelControl ) {
+	if (move) switch( m_attr->eAccelControl ) {
 		case VAE_WHEELS_AC_THROTTLE:	AccumAccelThrottle(fDeltaT); break;
 		case VAE_WHEELS_AC_WALK:		AccumAccelWalk(fDeltaT); break;
 		default: ASSERT(0);
@@ -1548,7 +1565,11 @@ void	CVesselWheels::AccumPreStep(double fDeltaT)
         m_mouse = m_mouse*f+m_rawmouse*(1-f);
     }
 
-	m_fStepTime += fDeltaT;
+    if (move) m_fStepTime += fDeltaT;
+    else {
+        (m_dir = m_base).RotateOyL(m_fTower).RotateOxL(MinMax(m_fRaise+m_fMouseRaise,-m_attr->_fMaxRaise,m_attr->_fMaxRaise));
+        m_base.Orthogonalize();
+    }
 }
 
 //#define	VESSEL_STEPUP	1.

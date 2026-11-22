@@ -10,6 +10,7 @@
 
 #include <stdlib.h>
 #include "kernel/h/object.h"
+#include "kernel/h/ArenaMovement.h"
 
 const int  MAX_SYMBOLIC_LENGHT = 127;
 
@@ -80,6 +81,8 @@ class SimulationContext : public SimulationContextData
       KR_ObjectListElem            *m_cacheObject[CACHE_SIZE];
    public:
       
+
+      ArenaMovement *movement = nullptr;
 
       SimulationContext(
                         /*  KR_TimeDelta initModelTime,

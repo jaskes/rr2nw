@@ -91,6 +91,7 @@ struct StartupOptions {
   int startupLoadSlot = -1;
   bool launchSmoke = false;
   bool runtimeSmoke = false;
+  bool newMovement = false;
   bool runtimeSmokeExplicit = false;
   bool productionCadenceSmoke = false;
   bool crashDiagnosticSmoke = false;
@@ -340,6 +341,8 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
     const std::wstring argument(argv[index]);
     if (argument == L"--launch-smoke") {
       options->launchSmoke = true;
+    } else if (argument == L"--new-movement") {
+      options->newMovement = true;
     } else if (argument == L"--runtime-smoke") {
       options->runtimeSmoke = true;
       options->runtimeSmokeExplicit = true;
@@ -2204,7 +2207,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                 L"          [--import-legacy-config <CONFIG.CFG>]\n"
                 L"          [--developer-mode] [--native-diagnostic-menu]\n"
                 L"          [--debug-menu] [--safe-mode]\n"
-                L"          [--launch-smoke] [--runtime-smoke]\n"
+                L"          [--launch-smoke] [--runtime-smoke] [--new-movement]\n"
                 L"          [--production-cadence-smoke]\n"
                 L"          [--mission-smoke | --mission-briefing-smoke |\n"
                 L"           --mission-checkpoint-smoke |\n"
@@ -2734,7 +2737,8 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
     return kRuntimeNotReady;
   }
 
-  RecoveredGameServices_UseRuntime(options.runtimeSmoke);
+  RecoveredGameServices_UseRuntime(options.runtimeSmoke,options.newMovement);
+  log.Line(std::string("new_movement=") + (options.newMovement ? "1" : "0"));
   log.Line(std::string("startup_diagnostics=") + (options.runtimeSmoke ? "1" : "0"));
   const bool graphInitialized = ZAV_InitGraph(instance) != FALSE;
   log.Line(std::string("graph_initialized=") +

@@ -51,6 +51,9 @@
 #include "MissionActiveWorldState.h"
 #include "RecoveredArenaSeanceRuntime.h"
 #include "RecoveredDrawableSceneRuntime.h"
+#ifdef RR2NW_GAME_MOVEMENT
+#include "LegacyLevelMovement.h"
+#endif
 #include "RecoveredFramePreview.h"
 #include "RecoveredGameLevelRuntime.h"
 #include "RecoveredLevelRuntime.h"
@@ -1094,6 +1097,11 @@ bool g_loopReady = false;
 bool g_hardwareReady = false;
 bool g_windowQuitRequested = false;
 bool g_runStartupDiagnostics = false;
+bool g_newMovementRequested = false;
+#ifdef RR2NW_GAME_MOVEMENT
+std::unique_ptr<LegacyLevelMovement> g_levelMovement;
+std::string g_movementFailure;
+#endif
 bool g_vehicleMovementReady = false;
 bool g_vehicleDeathCameraReady = false;
 bool g_taxiVehicleTransitionReady = false;
@@ -5022,6 +5030,13 @@ bool BeginVehicleControl(SimulationContext* context,
 }
 
 bool ActivateVehicleFallback(unsigned int reason) {
+#ifdef RR2NW_GAME_MOVEMENT
+  if (g_levelMovement) {
+    g_lastFrameFailure=g_movementFailure="physical player control failed at stage "+std::to_string(reason);
+    Report(RECOVERED_GAME_SERVICES_VEHICLE_CONTROL_FAILURE);
+    return false;
+  }
+#endif
   if (g_vehicleFallbackActive) return true;
   CFVector3 position(g_observerInput.state().x,
                      g_observerInput.state().y,
@@ -5053,6 +5068,10 @@ bool ActivateVehicleFallback(unsigned int reason) {
 }
 
 void EndBoundedSession() {
+#ifdef RR2NW_GAME_MOVEMENT
+  g_levelMovement.reset();
+  g_movementFailure.clear();
+#endif
   ResetSaveMenuSession();
   Briefing_ConfigurePresentationRuntime(nullptr, nullptr);
   g_levelBriefingPresentationActive = false;
@@ -5393,6 +5412,14 @@ void InitializeSession() {
       return;
     }
 
+    if (g_newMovementRequested) {
+#ifdef RR2NW_GAME_MOVEMENT
+      g_levelMovement=std::make_unique<LegacyLevelMovement>(*RecoveredDrawableScene_Get(),
+          *g_super.m_context,RecoveredLevelRuntime_Directory(),Session::m_viewTime);
+#else
+      throw std::runtime_error("this build has no movement solver");
+#endif
+    }
     Frame_BindRecoveredSoftware();
     RecoveredSoftwareGraph_ConfigureWindowMessageHook(
         ForwardWindowMessageToHardware);
@@ -5416,7 +5443,8 @@ void InitializeSession() {
       EndBoundedSession();
       return;
     }
-  } catch (const std::bad_alloc&) {
+  } catch (const std::exception& error) {
+    g_lastFrameFailure=error.what();
     EndBoundedSession();
     Report(RECOVERED_GAME_SERVICES_SESSION_FAILURE);
   } catch (...) {
@@ -5617,10 +5645,11 @@ bool RecoveredObserverAxes_IsNeutral(
          axes.vertical == 0.0 && axes.turn == 0.0 && axes.look == 0.0;
 }
 
-void RecoveredGameServices_UseRuntime(bool runStartupDiagnostics) {
+void RecoveredGameServices_UseRuntime(bool runStartupDiagnostics,bool newMovement) {
   if (g_platformReady || g_sessionReady)
     throw std::logic_error("startup diagnostics must be configured before initialization");
   g_runStartupDiagnostics=runStartupDiagnostics;
+  g_newMovementRequested=newMovement;
   SGameEntryRuntimeHooks hooks = GameEntry_RecoveredRuntimeHooks();
   hooks.initLevel = InitializeComposedLevel;
   hooks.deinitLevel = ReleaseComposedLevel;
@@ -6274,6 +6303,12 @@ bool RecoveredGameServices_CaptureLevelContinuation(
     std::vector<std::uint8_t>* bytes,
     SLevelContinuationSummary* summary) {
   g_levelContinuationFailure.clear();
+#ifdef RR2NW_GAME_MOVEMENT
+  if (g_levelMovement) {
+    g_levelContinuationFailure="LCN1 cannot encode the active physics world and route cursors";
+    return false;
+  }
+#endif
   SVehicleControlJournal journal;
   if (!g_vehicleControlReady || g_super.m_context == nullptr ||
       !g_vehicleControlInput.CopyControlJournal(&journal)) {
@@ -6290,6 +6325,12 @@ bool RecoveredGameServices_CaptureLevelContinuation(
 bool RecoveredGameServices_RestoreLevelContinuation(
     const std::vector<std::uint8_t>& bytes,
     SLevelContinuationSummary* summary) {
+#ifdef RR2NW_GAME_MOVEMENT
+  if (g_levelMovement) {
+    g_levelContinuationFailure="LCN1 cannot restore a level with an active physics world";
+    return false;
+  }
+#endif
   if (!g_vehicleControlReady || g_super.m_context == nullptr ||
       summary == nullptr) {
     g_levelContinuationFailure =
@@ -9088,6 +9129,12 @@ static SSimulationCadenceConfig ProductionCadenceConfig() {
 static int RunFrameInternal(const double* explicitSimulationTime,
                             const double* presentationElapsedSeconds) {
   g_lastFrameFailure.clear();
+#ifdef RR2NW_GAME_MOVEMENT
+  if (!g_movementFailure.empty()) {
+    g_lastFrameFailure=g_movementFailure;
+    return FALSE;
+  }
+#endif
   if (!RecoveredGameServices_IsReady()) {
     g_lastFrameFailure = "recovered game services are not ready";
     Report(RECOVERED_GAME_SERVICES_BEGIN_LOOP_FAILURE);
@@ -9178,6 +9225,14 @@ static int RunFrameInternal(const double* explicitSimulationTime,
     const double* targetTime = explicitSimulationTime;
     if (presentationElapsedSeconds != nullptr)
       targetTime = &scheduledTimes[step];
+#ifdef RR2NW_GAME_MOVEMENT
+    const double nextTick=Session::m_viewTime+ProductionCadenceConfig().fixedStepSeconds;
+    if (g_levelMovement && targetTime==nullptr) targetTime=&nextTick;
+    if (g_levelMovement && std::abs(*targetTime-nextTick)>1e-7) {
+      g_lastFrameFailure="physical simulation requires a fixed step";
+      return FALSE;
+    }
+#endif
     bool vehicleFrame = g_vehicleControlReady;
     if (vehicleFrame && g_vehicleFrameCount == 0) {
       // First-frame Vehicle ownership is established at the already committed
@@ -9207,6 +9262,18 @@ static int RunFrameInternal(const double* explicitSimulationTime,
       }
       inputFlushed = true;
     }
+#ifdef RR2NW_GAME_MOVEMENT
+    if (g_levelMovement) {
+      try {
+        if (!SUA_ProcessEventsAt(*targetTime)) throw std::runtime_error("Arena rejected the fixed tick");
+        g_levelMovement->Tick(Session::m_viewTime);
+      } catch (const std::exception& error) {
+        g_lastFrameFailure=g_movementFailure=error.what();
+        Report(RECOVERED_GAME_SERVICES_FRAME_FAILURE);
+        return FALSE;
+      }
+    } else
+#endif
     if (targetTime == nullptr) {
       SUA_ProcessEvents();
     } else if (!SUA_ProcessEventsAt(*targetTime)) {

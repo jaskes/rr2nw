@@ -297,6 +297,16 @@ bool Vehicle::ApplyExplosionImpulse(const CFVector3 &impulse, double factor)
            std::isfinite(appliedSpeed.z);
 }
 
+bool Vehicle::ReadWalkingIntent(double now, bool swimming, CFVector3 &velocity)
+{
+    CVesselWheels *wheels = dynamic_cast<CVesselWheels *>(m_vessel);
+    if (!wheels || !std::isfinite(now)) return false;
+    if (now > m_lastTime) wheels->AccumulateWalkingLook(now-m_lastTime);
+    m_lastTime = now;
+    velocity = wheels->WalkingIntent(swimming);
+    return true;
+}
+
 bool Vehicle::ReadWheelSphere(CFVector3 &center, double &radius) const
 {
     const CVesselWheels *wheels = dynamic_cast<const CVesselWheels *>(m_vessel);

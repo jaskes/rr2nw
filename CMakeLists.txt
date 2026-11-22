@@ -3600,6 +3600,8 @@ target_compile_definitions(rr2nw_scene_runtime_core PRIVATE
 add_library(rr2nw_recovered_drawable_scene_runtime STATIC
   src/runtime/RecoveredDrawableSceneRuntime.cpp
   src/runtime/RecoveredDrawableSceneRuntime.h
+  src/runtime/RecoveredStaticMechanismRuntime.cpp
+  src/runtime/RecoveredStaticMechanismRuntime.h
 )
 target_link_libraries(rr2nw_recovered_drawable_scene_runtime PUBLIC
   rr2nw_game_entry_runtime
@@ -3780,8 +3782,6 @@ add_library(rr2nw_recovered_game_services_runtime STATIC
   src/runtime/RecoveredSaveSlotCatalog.h
   src/runtime/RecoveredSaveSlotDialog.cpp
   src/runtime/RecoveredSaveSlotDialog.h
-  src/runtime/RecoveredStaticMechanismRuntime.cpp
-  src/runtime/RecoveredStaticMechanismRuntime.h
   src/runtime/ReplayHashJournal.cpp
   src/runtime/ReplayHashJournal.h
   src/runtime/SimulationCadence.cpp
@@ -3845,6 +3845,10 @@ target_link_libraries(rr2nw_recovered_game_services_runtime PUBLIC
   user32
   windowscodecs
 )
+if(RR2NW_BUILD_MOVEMENT_LAB)
+  target_link_libraries(rr2nw_recovered_game_services_runtime PRIVATE rr2nw_movement_profile_adapter)
+  target_compile_definitions(rr2nw_recovered_game_services_runtime PRIVATE RR2NW_GAME_MOVEMENT)
+endif()
 target_include_directories(rr2nw_recovered_game_services_runtime PUBLIC
   src/runtime
   nw/INCLUDE

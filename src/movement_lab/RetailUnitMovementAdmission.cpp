@@ -4,6 +4,7 @@
 #include "LegacyAnimatedWorld.h"
 #include "LegacyTerrain.h"
 #include "RecoveredDrawableSceneRuntime.h"
+#include "RecoveredFramePreview.h"
 #include "GameEntryRuntimeState.h"
 #include "RecoveredGameServicesRuntime.h"
 #include "RecoveredModRuntime.h"
@@ -24,11 +25,11 @@
 #include <utility>
 #include <vector>
 
-#define LAST_H__SCENE
-#include "game.h"
+#include "obase/people/People.h"
 #include "h/super.h"
 #include "obase/Recrcen/RecruitCenterSubjectState.h"
 #include "suavik.h"
+#include "zav.h"
 
 namespace {
 using namespace rr2nw::physics;
@@ -65,6 +66,33 @@ std::vector<std::uint8_t> Continuation() {
   return bytes;
 }
 
+// Render one extra view after the final simulated frame, without moving the
+// player or changing the mission's route or clock. Only used with --preview.
+void CaptureGuideView(const LegacyUnitProfile& guide,const std::filesystem::path& file) {
+  const auto focus=Add(guide.modelOrigin,{0,2,0});
+  const auto eye=Add(focus,Add(Scale(guide.modelRight,14),Add(Scale(guide.forward,7),{0,4,0})));
+  const auto normalize=[](Point3 p){return Scale(p,1/Length(p));};
+  const auto back=normalize(Sub(eye,focus));
+  const auto right=normalize(Cross({0,1,0},back));
+  const Point3 rows[]={right,Cross(back,right),back};
+  CFMatrix3x4 camera;
+  for (int i=0;i<3;++i) {
+    camera.m[i][0]=rows[i].x; camera.m[i][1]=rows[i].y; camera.m[i][2]=rows[i].z;
+    camera.m[i][3]=-Dot(rows[i],eye);
+  }
+  CViewDynamicList dynamics;
+  Require(GRSoftwareBeginFrame(GRFillColor(0,0,0)) && GRStartScene(),"could not begin guide preview");
+  SUA_BeginRender(ZAV_Scene(),dynamics);
+  ZAV_RenderFrame(&camera,dynamics);
+  ZAV_PrintFrameInfo(); SUA_EndRender(ZAV_Scene()); ZAV_EndRenderFrame();
+  std::vector<std::uint8_t> png;
+  SRecoveredFramePreviewSummary report;
+  std::string failure;
+  if (!RecoveredFramePreview_CapturePng(&png,&report,&failure)) throw std::runtime_error(failure);
+  std::ofstream stream(file,std::ios::binary);
+  stream.write(reinterpret_cast<const char*>(png.data()),png.size()); stream.close();
+  Require(bool(stream),"could not write guide preview");
+}
 void StageGuideMission(bool jeep) {
   RecruitCenterMissionProbeSummary mission{};
   bool staged=false;
@@ -694,16 +722,26 @@ void CheckJeepSpawn(const std::shared_ptr<const WorldDefinition>& definition,
 int main(int argc,char** argv) {
   const std::string mode=argc>=3 ? argv[2] : "";
   const bool population=mode=="--population-s22" || mode=="--population-s25";
-  const bool withPack=argc==5 && (mode=="--parked-ground" || population) && std::string(argv[3])=="--mod-dir";
+  const bool longPatrol=mode=="--runtime-patrol-s22" || mode=="--runtime-patrol-s25";
+  const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol;
+  const bool preview=argc==7 && runtime && std::string(argv[5])=="--preview";
+  const bool withPack=(argc==5 || preview) && (mode=="--parked-ground" || population || runtime) && std::string(argv[3])=="--mod-dir";
   if (argc!=3 && !withPack) {
     std::cerr << "expected retail Level.03N directory and output CSV path, --parked-ground/--population-s22/--population-s25 [--mod-dir path], --raw-parking-refusal, --mission-spawn, --roller-drive, --roller-patrol, --jeep-spawn, --jeep-route or --jeep-patrol\n";
     return 1;
   }
-  struct Lifetime { ~Lifetime() { ZAV_Deinit(); RecoveredModRuntime_Release(); } } lifetime;
+  struct Lifetime {
+    ~Lifetime() {
+      RecoveredGameServices_Release();
+      ZAV_Deinit();
+      RecoveredModRuntime_Release();
+    }
+  } lifetime;
   try {
     // Legacy level initialization changes the process working directory.
     // Resolve caller paths first so diagnostics never land in retail assets.
     const auto directory=std::filesystem::absolute(argv[1]);
+    const auto previewFile=preview ? std::filesystem::absolute(argv[6]) : std::filesystem::path{};
     if (withPack && !RecoveredModRuntime_Configure(directory.parent_path().string().c_str(),
         std::filesystem::absolute(argv[4]).string().c_str()))
       throw std::runtime_error(std::string("could not mount placement data pack: ")+RecoveredModRuntime_LastError());
@@ -715,12 +753,64 @@ int main(int argc,char** argv) {
     const bool parkedGround=std::string(argv[2])=="--parked-ground";
     const bool rawRefusal=std::string(argv[2])=="--raw-parking-refusal";
     const bool missionSpawn=std::string(argv[2])=="--mission-spawn" || rollerDrive || rollerPatrol || jeepSpawn;
-    const auto csv=missionSpawn || parkedGround || rawRefusal || population ? std::filesystem::path{} : std::filesystem::absolute(argv[2]);
+    const auto csv=missionSpawn || parkedGround || rawRefusal || population || runtime ? std::filesystem::path{} : std::filesystem::absolute(argv[2]);
     std::cout << std::setprecision(17);
-    RecoveredGameServices_UseRuntime();
+    RecoveredGameServices_UseRuntime(false,runtime);
     Require(ZAV_InitGraph(nullptr) && ZAV_InitLevel(directory.string().c_str()),"Level initialization failed");
     PIN_InitEverything(); SUA_InitEverything(); ZAV_BeginLoop();
-    Require(RecoveredGameServices_IsReady() && g_super.m_context,"services not ready");
+    Require(RecoveredGameServices_IsReady() && g_super.m_context,
+        std::string("services not ready: ")+RecoveredGameServices_LastFrameFailure());
+    if (runtime) {
+      const bool jeep=mode=="--runtime-s25" || mode=="--runtime-patrol-s25";
+      auto& context=*g_super.m_context;
+      Require(context.movement!=nullptr,"normal game loop lacks its physical owner");
+      const LegacyUnitKey guide{LegacyUnitFamily::People,jeep ? "m.unit.ms25.jp00" : "i.unit.ms22.rl00",0};
+      StageGuideMission(jeep);
+      const double origin=Session::m_viewTime;
+      Point3 start{};
+      double distance=0;
+      const unsigned ticks=longPatrol ? 18000 : jeep ? 1680 : 960;
+      unsigned lastVisits=0,completed=0;
+      int lastNode=-1;
+      KR_ObjectID guideId=KR_ObjectID::NUL();
+      for (unsigned tick=1;tick<=ticks;++tick) {
+        if (!RecoveredGameServices_RunScheduledPresentation(kTick))
+          throw std::runtime_error("scheduled presentation "+std::to_string(tick)+": "+RecoveredGameServices_LastFrameFailure());
+        Require(std::abs(Session::m_viewTime-origin-tick*kTick)<1e-7,"presentation lost simulation time");
+        completed=tick;
+        if (tick==40) {
+          unsigned active=0;
+          for (const auto& unit:BuildLegacyUnitProfiles(context)) {
+            if (unit.dead || unit.notCreated) continue;
+            Require(context.movement->Owns(KR_ObjectID(unit.liveOwner,unit.liveSlot)),"unbound actor "+unit.key.name+"/"+std::to_string(unit.key.occurrence)+" "+unit.attribute);
+            ++active;
+          }
+          Require(active==(jeep ? 172u : 166u),"incomplete active population");
+          const auto profile=ExtractLegacyUnitProfile(context,guide);
+          start=profile.subjectOrigin;
+          guideId=KR_ObjectID(profile.liveOwner,profile.liveSlot);
+          std::cout<<"runtime mission roster="<<active<<" guide_at_start="; PrintPoint(start); std::cout<<std::endl;
+        }
+        if (guideId.isNUL()) continue;
+        auto* actor=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(guideId,IUnknownIID)));
+        Require(actor && context.movement->Owns(guideId),"lost guide during patrol");
+        if (actor->m_previousRouteNode!=lastNode) {
+          lastNode=actor->m_previousRouteNode;
+          if (lastNode==(jeep ? 33 : 14)) ++lastVisits;
+          std::cout<<"runtime guide node="<<lastNode<<" tick="<<tick<<std::endl;
+        }
+        if (longPatrol && lastVisits==3) break;
+      }
+      const auto end=ExtractLegacyUnitProfile(context,guide);
+      distance=Horizontal(Sub(end.subjectOrigin,start));
+      Require(!longPatrol || lastVisits==3,"guide did not complete the authored patrol");
+      Require(distance>5,"guide did not depart in the scheduled game loop");
+      if (preview) CaptureGuideView(end,previewFile);
+      RecoveredGameServices_Release();
+      Require(!g_super.m_context && !RecoveredGameServices_LoopReady(),"physical Arena did not close cleanly");
+      std::cout<<"game-movement PASS mode="<<mode<<" ticks="<<completed<<" last_visits="<<lastVisits<<" guide_displacement_m="<<distance<<'\n';
+      return 0;
+    }
     if (missionSpawn) {
       StageGuideMission(jeepSpawn);
       const double start=Session::m_viewTime;

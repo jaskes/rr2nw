@@ -15,7 +15,7 @@ struct LegacyBodyBinding {
   // view offset from its upright collision sphere at this startup boundary.
   Point3 modelCOM{},viewOffset{};
   std::int32_t slot=-1,attribute=-1;
-  double subjectToModelY=0,headingOffset=0;
+  double subjectToModelY=0,headingOffset=0,turnRate=0;
   bool published=false;
   Point3 publishedPosition{};
   Skin* drumSkin=nullptr;

@@ -8,6 +8,7 @@
 #include <vector>
 
 class SimulationContext;
+class KR_ObjectID;
 
 namespace rr2nw::physics {
 
@@ -88,6 +89,7 @@ struct LegacyPeopleRoute {
 };
 LegacyPeopleRoute ReadLegacyPeopleRoute(SimulationContext& context,const LegacyUnitKey& key);
 std::vector<LegacyUnitProfile> BuildLegacyUnitProfiles(SimulationContext& context);
+LegacyUnitProfile ReadLiveUnitProfile(SimulationContext& context,const KR_ObjectID& id,LegacyUnitFamily family);
 // Includes loaded attributes whose first owner is created later by a mission.
 // Archetypes have geometry and settings but no live owner or placement.
 std::vector<LegacyUnitProfile> BuildLegacyPeopleArchetypes(SimulationContext& context);

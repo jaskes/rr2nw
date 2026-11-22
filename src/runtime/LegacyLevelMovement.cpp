@@ -1,0 +1,106 @@
+#include "LegacyLevelMovement.h"
+#include "LegacyAnimatedClock.h"
+#include "LegacyPhysicsSession.h"
+#include "LegacyPeopleMovement.h"
+#include "obase/people/People.h"
+#include "obase/taxi/Taxi.h"
+class CGRPanel;
+#include "h/vehicle.h"
+#include "kernel/h/context.h"
+#include <cmath>
+
+using namespace rr2nw::physics;
+
+namespace {
+std::shared_ptr<const WorldDefinition> BuildLevelWorld(CViewScene& scene,
+    LegacyAnimatedWorldGeometry& exported,const char* level) {
+  auto* source=scene.GetTerrain();
+  if (!source || !source->GetHeightMap() || !level || !*level)
+    throw std::runtime_error("level movement requires the loaded terrain and level identity");
+  const int width=source->HeightMapWidth(),height=source->HeightMapHeight();
+  if (width<2 || width>512 || height<2 || height>512)
+    throw std::runtime_error("loaded terrain dimensions are unsupported");
+  auto world=std::make_shared<WorldDefinition>();
+  world->identity=level;
+  world->scene=std::move(exported.scene);
+  world->boxSurfaces=std::move(exported.boxSurfaces);
+  auto& terrain=world->terrain;
+  terrain.width=width; terrain.height=height;
+  terrain.cellSize=source->CellSize(); terrain.heightRatio=source->HeightRatio();
+  terrain.samples.assign(source->GetHeightMap(),source->GetHeightMap()+width*height);
+  world->bounds={{0,-4096,-height*terrain.cellSize},{width*terrain.cellSize,4096,0}};
+  return world;
+}
+}
+
+struct LegacyLevelMovement::Impl {
+  SimulationContext& context;
+  LegacyAnimatedGeometry geometry;
+  LegacyAnimatedWorldGeometry exported;
+  std::shared_ptr<const WorldDefinition> definition;
+  LegacyPhysicsSession session;
+  LegacyAnimatedClock mechanisms;
+  LegacyPeopleMovement people;
+  KR_ObjectID player;
+  double lastTime;
+  Impl(CViewScene& scene,SimulationContext& arena,const char* name,double time)
+      :context(arena),geometry(scene),exported(ExportLegacyAnimatedWorld(scene,geometry,time,
+          LegacyFlagSheetPolicy::DecorativeNonColliding,20)),definition(BuildLevelWorld(scene,exported,name)),
+       session(definition,context),mechanisms(scene,geometry,exported.mapping,session.World(),time),
+       people(definition,session),player(arena.searchObject("Vehicle.Default")),lastTime(time) {
+    session.Publish(time);
+  }
+};
+
+LegacyLevelMovement::LegacyLevelMovement(CViewScene& scene,SimulationContext& context,const char* level,double time) {
+  if (context.movement) throw std::logic_error("Arena already has a movement owner");
+  impl_=std::make_unique<Impl>(scene,context,level,time);
+  context.movement=this;
+}
+LegacyLevelMovement::~LegacyLevelMovement() { impl_->context.movement=nullptr; }
+bool LegacyLevelMovement::Owns(const KR_ObjectID& object) const {
+  const auto* owner=impl_->session.Binding(object.id);
+  return owner && owner->slot==object.getCachePos();
+}
+void LegacyLevelMovement::Show(People& actor) {
+  const auto id=actor.getObjectID();
+  if (!Owns(id)) impl_->session.Activate(ReadLiveUnitProfile(impl_->context,id,LegacyUnitFamily::People));
+}
+void LegacyLevelMovement::Place(Taxi& actor) {
+  const auto id=actor.getObjectID();
+  if (Owns(id)) Remove(id);
+  impl_->session.Activate(ReadLiveUnitProfile(impl_->context,id,LegacyUnitFamily::Taxi));
+}
+void LegacyLevelMovement::Remove(const KR_ObjectID& object) {
+  impl_->people.Stop(object.id);
+  if (Owns(object) && !impl_->session.Remove(object.id)) throw std::logic_error("lost physical owner at removal");
+}
+void LegacyLevelMovement::StartRoute(People& actor) { impl_->people.Start(actor); }
+void LegacyLevelMovement::StopRoute(People& actor) { impl_->people.Stop(actor.getObjectID().id); }
+void LegacyLevelMovement::Tick(double time) {
+  if (!std::isfinite(time) || std::abs(time-impl_->lastTime-PhysicsWorld::TickSeconds)>1e-7)
+    throw std::logic_error("level movement requires a fixed simulation tick");
+  try {
+    impl_->mechanisms.PrepareTick();
+    auto& world=impl_->session.World();
+    const auto* binding=impl_->session.Binding(impl_->player.id);
+    auto* object=static_cast<KR_Object*>(impl_->context.queryInterface(impl_->player,IUnknownIID));
+    auto* vehicle=dynamic_cast<Vehicle*>(object);
+    if (!binding || binding->slot!=impl_->player.getCachePos() || !vehicle)
+      throw std::runtime_error("lost physical player before control");
+    const auto handle=world.Find(binding->unit);
+    CFVector3 velocity;
+    bool swimming=false;
+    if (!world.ReadSwimming(handle,swimming) || !vehicle->ReadWalkingIntent(time,swimming,velocity) ||
+        !world.MoveCharacter(handle,{velocity.x,velocity.y,velocity.z}))
+      throw std::runtime_error("walking player command refused");
+    impl_->people.Update();
+    impl_->session.World().Tick();
+    impl_->session.Publish(time);
+    impl_->mechanisms.CommitTick();
+    impl_->lastTime=time;
+  } catch (...) {
+    impl_->mechanisms.FailTick();
+    throw;
+  }
+}

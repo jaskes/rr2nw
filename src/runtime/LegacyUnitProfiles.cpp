@@ -202,6 +202,12 @@ Owner FindOwner(SimulationContext& context,const LegacyUnitKey& key) {
 LegacyUnitProfile ExtractLegacyUnitProfile(SimulationContext& context, const LegacyUnitKey& key) {
   return ExtractOwner(context,FindOwner(context,key),key);
 }
+LegacyUnitProfile ReadLiveUnitProfile(SimulationContext& context,const KR_ObjectID& id,LegacyUnitFamily family) {
+  Require(g_arena.getContext()==&context,"movement event outside its Arena");
+  const char* name=context.searchObject(id);
+  Require(name && *name,"missing movement event owner");
+  return ExtractOwner(context,{id,name},{family,name,0});
+}
 LegacyPeopleRoute ReadLegacyPeopleRoute(SimulationContext& context,const LegacyUnitKey& key) {
   Require(key.family==LegacyUnitFamily::People,"route requires a People subject");
   auto* object=static_cast<KR_Object*>(context.queryInterface(FindOwner(context,key).id,IUnknownIID));

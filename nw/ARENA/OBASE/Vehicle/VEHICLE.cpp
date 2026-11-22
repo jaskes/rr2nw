@@ -78,10 +78,12 @@ void Vehicle::UpdatePos(){
 
 	
     double fDeltaT = curTime-m_lastTime;
-    m_vessel->AccumPreStep(fDeltaT);
-    m_vessel->PreStep(fDeltaT);
-    m_vessel->NextFrame(); 
-    m_vessel->ApplyStep();
+    if (!context->movement || !context->movement->Owns(getObjectID())) {
+        m_vessel->AccumPreStep(fDeltaT);
+        m_vessel->PreStep(fDeltaT);
+        m_vessel->NextFrame();
+        m_vessel->ApplyStep();
+    }
     m_lastTime = curTime;
 
 
@@ -208,7 +210,10 @@ int Vehicle::receiveEvent(KR_Event &event){
 			timeStamp = event.timeStamp;		
                         ctrlEvent = -1;
                         if(timeStamp < m_lastTime) timeStamp = m_lastTime;
-                        m_vessel->AccumPreStep(timeStamp-m_lastTime);
+                        if (context->movement && context->movement->Owns(getObjectID())) {
+                            CFVector3 unused;
+                            if (!ReadWalkingIntent(timeStamp,false,unused)) return 0;
+                        } else m_vessel->AccumPreStep(timeStamp-m_lastTime);
                         m_lastTime = timeStamp;
 
                         switch(event.label){

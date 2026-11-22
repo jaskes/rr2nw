@@ -783,6 +783,7 @@ protected:
 	SWheelsAttrs	*m_attr;
 	void	AccumAccelThrottle(double fDeltaT);
 	void	AccumAccelWalk(double fDeltaT);
+    void AccumulateControls(double seconds, bool move);
 	CFVector3	HeadOffset() { return m_head-CFVector3(0,m_fBumpRadius,0)+m_jumpOffset*m_fJumpOffsetFactor+m_walkPendulumWay; }
 public:
 	void	Init();
@@ -811,6 +812,8 @@ public:
 	TCCFVector3 GroundNormal() const { return m_groundNormal; }
 	const CFVector3 &CollisionCenter() const { return m_position; }
 	double CollisionRadius() const { return m_fBumpRadius; }
+    void AccumulateWalkingLook(double seconds) { AccumulateControls(seconds, false); }
+    CFVector3 WalkingIntent(bool swimming) const;
     void PublishWalkingState(const CFVector3 &center, const CFVector3 &velocity,
                              bool supported, const CFVector3 &normal) {
         m_position = center;

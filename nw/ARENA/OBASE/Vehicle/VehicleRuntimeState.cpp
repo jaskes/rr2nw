@@ -277,8 +277,15 @@ bool VesselTouchesGround(const AttributeVehicle *attribute)
            RecoveredVehicleVesselTouchesGround(attribute->m_dynamic);
 }
 
+bool PhysicalPlayerOwnsMotion()
+{
+    return g_owner.context && g_owner.context->movement && g_owner.vehicle &&
+           g_owner.context->movement->Owns(g_owner.vehicle->getObjectID());
+}
+
 void RecordFrameCollision()
 {
+    if (PhysicalPlayerOwnsMotion()) return;
     AttributeVehicle *attribute = ResolveAttribute(g_owner.vehicle);
     g_owner.lastBumpFlags = VesselBumpFlags(attribute);
     if (VesselTouchesGround(attribute))
@@ -446,6 +453,7 @@ bool RestoreStableFrame(int reason, double targetTime)
 
 bool StabilizeCompletedFrame(double targetTime)
 {
+    if (PhysicalPlayerOwnsMotion()) return true;
     const int issue = CompletedFrameStabilityIssue();
     if (issue != RECOVERED_VEHICLE_STABILITY_NONE)
     {

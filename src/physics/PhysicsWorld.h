@@ -195,6 +195,8 @@ class PhysicsWorld {
   // World-space velocity intent; the character controller owns acceleration,
   // gravity and accepted position. Unsupported motion kinds reject the command.
   bool MoveCharacter(BodyHandle handle, Point3 desiredVelocity);
+  // All character collision shapes are upright and rotationally symmetric.
+  bool SetCharacterHeading(BodyHandle handle,double yaw);
   // Signed local forward speed; steering [-1,1], positive yaw turns +Z to +X.
   // Zero speed brakes. Tracks and drive drums can pivot with nonzero steering.
   bool Drive(BodyHandle handle, double speed, double steering);

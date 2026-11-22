@@ -26,7 +26,7 @@ endif()
 
 add_library(rr2nw_animated_geometry_adapter STATIC ../runtime/LegacyAnimatedGeometry.cpp ../runtime/LegacyAnimatedWorld.cpp ../runtime/LegacyAnimatedClock.cpp)
 target_compile_features(rr2nw_animated_geometry_adapter PUBLIC cxx_std_17)
-target_link_libraries(rr2nw_animated_geometry_adapter PUBLIC rr2nw_physics rr2nw_scene_geometry_adapter rr2nw_recovered_game_services_runtime)
+target_link_libraries(rr2nw_animated_geometry_adapter PUBLIC rr2nw_physics rr2nw_scene_geometry_adapter)
 target_compile_definitions(rr2nw_animated_geometry_adapter PRIVATE
   __NT__ _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS)
 if(MSVC)
@@ -41,21 +41,25 @@ add_library(rr2nw_unit_profile_adapter STATIC
   ../runtime/LegacyUnitProfilesTank.cpp ../runtime/LegacyUnitProfilesVehicle.cpp
   ../runtime/LegacyUnitProfilesTaxi.cpp ../runtime/LegacyUnitProfilesSkin.cpp)
 target_compile_features(rr2nw_unit_profile_adapter PUBLIC cxx_std_17)
-target_link_libraries(rr2nw_unit_profile_adapter PUBLIC rr2nw_world_geometry rr2nw_recovered_game_services_runtime)
+target_include_directories(rr2nw_unit_profile_adapter PUBLIC ../runtime)
+target_link_libraries(rr2nw_unit_profile_adapter PUBLIC rr2nw_world_geometry
+  rr2nw_arena_obase_people_full rr2nw_arena_obase_taxi_full rr2nw_arena_obase_tank_full)
 target_compile_definitions(rr2nw_unit_profile_adapter PRIVATE
   __NT__ _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS)
 add_library(rr2nw_movement_profile_adapter STATIC ../runtime/LegacyMovementProfiles.cpp ../runtime/LegacyVehiclePlacement.cpp
-  ../runtime/LegacyPhysicsSession.cpp ../runtime/LegacyPhysicsPublication.cpp)
+  ../runtime/LegacyPhysicsSession.cpp ../runtime/LegacyPhysicsPublication.cpp
+  ../runtime/LegacyLevelMovement.cpp ../runtime/LegacyPeopleMovement.cpp)
 target_compile_definitions(rr2nw_movement_profile_adapter PRIVATE
   __NT__ _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS)
-target_link_libraries(rr2nw_movement_profile_adapter PUBLIC rr2nw_physics rr2nw_unit_profile_adapter)
+target_link_libraries(rr2nw_movement_profile_adapter PUBLIC rr2nw_physics rr2nw_unit_profile_adapter
+  rr2nw_animated_geometry_adapter rr2nw_ground_navigation)
 if(MSVC)
   target_compile_options(rr2nw_movement_profile_adapter PRIVATE /W4 /permissive- /fp:precise)
 endif()
 add_executable(rr2nw_retail_unit_movement_admission RetailUnitMovementAdmission.cpp RetailGuideRoute.cpp
   RetailRollerPatrol.cpp RetailParkedGround.cpp RetailPosePublication.cpp RetailAxlePresentation.cpp)
 target_link_libraries(rr2nw_retail_unit_movement_admission PRIVATE
-  rr2nw_movement_profile_adapter rr2nw_animated_geometry_adapter rr2nw_ground_navigation)
+  rr2nw_movement_profile_adapter rr2nw_animated_geometry_adapter rr2nw_ground_navigation rr2nw_recovered_game_services_runtime)
 target_compile_definitions(rr2nw_retail_unit_movement_admission PRIVATE
   __NT__ _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS)
 if(MSVC)
@@ -64,17 +68,17 @@ endif()
 add_executable(rr2nw_unit_profile_admission LegacyUnitProfileAdmission.cpp)
 add_executable(rr2nw_retail_ground_navigation_admission RetailGroundNavigationAdmission.cpp)
 target_link_libraries(rr2nw_retail_ground_navigation_admission PRIVATE
-  rr2nw_ground_navigation rr2nw_movement_profile_adapter rr2nw_animated_geometry_adapter Psapi)
+  rr2nw_ground_navigation rr2nw_movement_profile_adapter rr2nw_animated_geometry_adapter rr2nw_recovered_game_services_runtime Psapi)
 target_compile_definitions(rr2nw_retail_ground_navigation_admission PRIVATE
   __NT__ _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS)
 if(MSVC)
   target_compile_options(rr2nw_retail_ground_navigation_admission PRIVATE /W4 /permissive- /wd4081 /fp:precise)
 endif()
 add_executable(rr2nw_unit_model_export UnitModelExport.cpp)
-target_link_libraries(rr2nw_unit_model_export PRIVATE rr2nw_unit_profile_adapter)
+target_link_libraries(rr2nw_unit_model_export PRIVATE rr2nw_unit_profile_adapter rr2nw_recovered_game_services_runtime)
 target_compile_definitions(rr2nw_unit_model_export PRIVATE
   __NT__ _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS)
-target_link_libraries(rr2nw_unit_profile_admission PRIVATE rr2nw_unit_profile_adapter)
+target_link_libraries(rr2nw_unit_profile_admission PRIVATE rr2nw_unit_profile_adapter rr2nw_recovered_game_services_runtime)
 target_compile_definitions(rr2nw_unit_profile_admission PRIVATE
   __NT__ _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS)
 if(MSVC)
@@ -90,7 +94,7 @@ if(MSVC)
   target_compile_options(rr2nw_startup_admission PRIVATE /W4 /permissive- /wd4081 /fp:precise)
 endif()
 target_compile_features(rr2nw_live_profile_admission PRIVATE cxx_std_17)
-target_link_libraries(rr2nw_live_profile_admission PRIVATE rr2nw_animated_geometry_adapter)
+target_link_libraries(rr2nw_live_profile_admission PRIVATE rr2nw_animated_geometry_adapter rr2nw_recovered_game_services_runtime)
 target_compile_definitions(rr2nw_live_profile_admission PRIVATE
   __NT__ _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS)
 if(MSVC)

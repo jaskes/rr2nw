@@ -89,8 +89,10 @@ void LegacyPhysicsSession::Activate(const LegacyUnitProfile& source) {
       BindDrumSkin(source.liveOwner,binding);
     binding.modelCOM=profile.modelCOM;
     binding.subjectToModelY=source.modelOrigin.y-source.subjectOrigin.y;
-    if (binding.family==LegacyUnitFamily::People)
+    if (binding.family==LegacyUnitFamily::People) {
       binding.headingOffset=LegacySourceValue(source,"m_addRoll");
+      binding.turnRate=LegacySourceValue(source,"m_rollSpeed");
+    }
     // People route nodes can be authored several metres above the walking
     // surface (3.8 m for the S25 soldiers). Keep the downward search bounded.
     const double below=binding.family==LegacyUnitFamily::People ? 5 : 3;
