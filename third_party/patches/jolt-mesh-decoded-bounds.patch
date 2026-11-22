@@ -1,0 +1,64 @@
+--- a/Jolt/Physics/Collision/Shape/MeshShape.cpp
++++ b/Jolt/Physics/Collision/Shape/MeshShape.cpp
+@@ -63,6 +63,53 @@
+ // Codecs this mesh shape is using
+ using TriangleCodec = TriangleCodecIndexed8BitPackSOA4Flags;
+ using NodeCodec = NodeCodecQuadTreeHalfFloat;
++// Quantization may move a vertex outside the bounds calculated before encoding.
++// Shape vertices/topology are unchanged; refit bounds to those decoded vertices.
++static AABox sRefitDecodedNode(ByteBuffer &ioTree, const TriangleCodec::DecodingContext &inTriangles, uint32 inProperties)
++{
++    const uint32 count = inProperties >> NodeCodec::TRIANGLE_COUNT_SHIFT;
++    const uint32 offset = (inProperties & NodeCodec::OFFSET_MASK) << NodeCodec::OFFSET_NON_SIGNIFICANT_BITS;
++    AABox bounds;
++    if (count != 0)
++    {
++        const void *triangles = ioTree.data() + offset;
++        for (uint32 i = 0; i < count; ++i)
++        {
++            Vec3 a, b, c;
++            inTriangles.GetTriangle(triangles, i, a, b, c);
++            bounds.Encapsulate(a);
++            bounds.Encapsulate(b);
++            bounds.Encapsulate(c);
++        }
++    }
++    else
++    {
++        auto *node = ioTree.Get<NodeCodec::Node>(offset);
++        for (uint i = 0; i < NodeCodec::NumChildrenPerNode; ++i)
++        {
++            if ((node->mNodeProperties[i] >> NodeCodec::TRIANGLE_COUNT_SHIFT) == NodeCodec::TRIANGLE_COUNT_MASK)
++                continue;
++            const AABox child = sRefitDecodedNode(ioTree, inTriangles, node->mNodeProperties[i]);
++            bounds.Encapsulate(child);
++            node->mBoundsMinX[i] = HalfFloatConversion::FromFloat<HalfFloatConversion::ROUND_TO_NEG_INF>(child.mMin.GetX());
++            node->mBoundsMinY[i] = HalfFloatConversion::FromFloat<HalfFloatConversion::ROUND_TO_NEG_INF>(child.mMin.GetY());
++            node->mBoundsMinZ[i] = HalfFloatConversion::FromFloat<HalfFloatConversion::ROUND_TO_NEG_INF>(child.mMin.GetZ());
++            node->mBoundsMaxX[i] = HalfFloatConversion::FromFloat<HalfFloatConversion::ROUND_TO_POS_INF>(child.mMax.GetX());
++            node->mBoundsMaxY[i] = HalfFloatConversion::FromFloat<HalfFloatConversion::ROUND_TO_POS_INF>(child.mMax.GetY());
++            node->mBoundsMaxZ[i] = HalfFloatConversion::FromFloat<HalfFloatConversion::ROUND_TO_POS_INF>(child.mMax.GetZ());
++        }
++    }
++    return bounds;
++}
++
++static void sRefitDecodedBounds(ByteBuffer &ioTree)
++{
++    auto *header = ioTree.Get<NodeCodec::Header>(0);
++    const TriangleCodec::DecodingContext triangles(ioTree.Get<TriangleCodec::TriangleHeader>(NodeCodec::HeaderSize));
++    const AABox bounds = sRefitDecodedNode(ioTree, triangles, header->mRootProperties);
++    bounds.mMin.StoreFloat3(&header->mRootBoundsMin);
++    bounds.mMax.StoreFloat3(&header->mRootBoundsMax);
++}
+ 
+ // Get header for tree
+ static JPH_INLINE const NodeCodec::Header *sGetNodeHeader(const ByteBuffer &inTree)
+@@ -235,6 +282,7 @@
+ 
+ 	// Move data to this class
+ 	mTree.swap(buffer.GetBuffer());
++	sRefitDecodedBounds(mTree);
+ 
+ 	// Check if we're not exceeding the amount of sub shape id bits
+ 	if (GetSubShapeIDBitsRecursive() > SubShapeID::MaxBits)

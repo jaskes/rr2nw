@@ -1,4 +1,13 @@
-# Jolt tracked-wheel radius correction
+# Pinned Jolt corrections
+
+The mesh bounds correction is documented in
+[Dependencies.md](../../docs/design/physics-navigation/Dependencies.md#границы-сжатого-mesh).
+It changes the freshly cooked bounds in `Jolt/Physics/Collision/Shape/MeshShape.cpp`.
+The original SHA-256 is `6f2ac4774d069e436b05ac2fbf8362b4d99421bd070e33abd64c4df1b550c10b`.
+The corrected SHA-256 is `aa937949608b247e2e416517f29f59528cfb2aef7d4b1eb2287ff5d540b2fd6c`.
+The configure script checks both patch inputs before applying any change.
+
+## Tracked-wheel radius
 
 `jolt-tracked-radius.patch` targets Jolt commit
 `cf16769bb0ede9c45d57d06068ff0689e9702f5c`, pinned by
