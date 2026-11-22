@@ -30,6 +30,8 @@
 #include "obase/Recrcen/RecruitCenterSubjectState.h"
 #include "suavik.h"
 #include "zav.h"
+#include "hardware.h"
+#include "obase/vehicle/VehicleRuntimeState.h"
 
 namespace {
 using namespace rr2nw::physics;
@@ -723,11 +725,15 @@ int main(int argc,char** argv) {
   const std::string mode=argc>=3 ? argv[2] : "";
   const bool population=mode=="--population-s22" || mode=="--population-s25";
   const bool longPatrol=mode=="--runtime-patrol-s22" || mode=="--runtime-patrol-s25";
-  const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol;
-  const bool preview=argc==7 && runtime && std::string(argv[5])=="--preview";
+  const bool walk=mode=="--runtime-walk";
+  const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || walk;
+  const bool preview=argc==7 && runtime && !walk && std::string(argv[5])=="--preview";
   const bool withPack=(argc==5 || preview) && (mode=="--parked-ground" || population || runtime) && std::string(argv[3])=="--mod-dir";
   if (argc!=3 && !withPack) {
-    std::cerr << "expected retail Level.03N directory and output CSV path, --parked-ground/--population-s22/--population-s25 [--mod-dir path], --raw-parking-refusal, --mission-spawn, --roller-drive, --roller-patrol, --jeep-spawn, --jeep-route or --jeep-patrol\n";
+    std::cerr << "expected Level.03N directory followed by a CSV path or a mode:\n"
+              << "  --raw-parking-refusal, --mission-spawn, --roller-drive, --roller-patrol, --jeep-spawn, --jeep-route, --jeep-patrol\n"
+              << "  --parked-ground, --population-s22, --population-s25, --runtime-walk, --runtime-s22, --runtime-s25,\n"
+              << "  --runtime-patrol-s22, --runtime-patrol-s25 [--mod-dir path]\n";
     return 1;
   }
   struct Lifetime {
@@ -760,6 +766,42 @@ int main(int argc,char** argv) {
     PIN_InitEverything(); SUA_InitEverything(); ZAV_BeginLoop();
     Require(RecoveredGameServices_IsReady() && g_super.m_context,
         std::string("services not ready: ")+RecoveredGameServices_LastFrameFailure());
+    if (walk) {
+      auto& context=*g_super.m_context;
+      const auto player=context.searchObject("Vehicle.Default");
+      Require(context.movement && context.movement->Owns(player),"physical owner does not control the player");
+      const auto read=[&] {
+        SRecoveredVehicleRuntimeState state{};
+        Require(VehicleRuntimeState_Inspect(&context,player,&state) && state.active,"lost player");
+        return state;
+      };
+      double largestStep=0;
+      const auto run=[&](unsigned count) {
+        auto previous=read();
+        for (unsigned i=0;i<count;++i) {
+          if (!RecoveredGameServices_RunScheduledPresentation(kTick))
+            throw std::runtime_error(RecoveredGameServices_LastFrameFailure());
+          const auto current=read();
+          largestStep=(std::max)(largestStep,Abs(current.position-previous.position));
+          Require(Abs(current.position-current.subjectPosition)<.001,"player eye disagrees with published position");
+          previous=current;
+        }
+      };
+      run(10);
+      const auto start=read();
+      Require(VehicleRuntimeState_ApplyControl(&context,MOVE_FORWARD,1),"forward control failed");
+      run(30);
+      Require(VehicleRuntimeState_ApplyControl(&context,MOVE_FORWARD,0),"release control failed");
+      run(90);
+      const auto stop=read();
+      const double distance=std::hypot(stop.position.x-start.position.x,stop.position.z-start.position.z);
+      const double descent=start.position.y-stop.position.y;
+      Require(distance>4 && distance<9 && descent>.8 && descent<1.5 && largestStep<.35 &&
+          stop.touchingGround && Abs(stop.speed)<.05,"failed to walk down the step and stop");
+      std::cout<<"game-player PASS forward_m="<<distance<<" descent_m="<<descent
+               <<" largest_tick_m="<<largestStep<<std::endl;
+      return 0;
+    }
     if (runtime) {
       const bool jeep=mode=="--runtime-s25" || mode=="--runtime-patrol-s25";
       auto& context=*g_super.m_context;
