@@ -93,6 +93,8 @@ struct Fixture {
   Point3 start,goal,wall;
   std::uint32_t triangle;
   std::array<Point3,3> vertices;
+  bool detour=false;
+  const char* Name() const { return detour ? "wall_detour" : "approach"; }
 };
 Fixture FixedFixture(std::uint32_t profile) {
   if (profile==1001) return {{714.66666666666663,61.25,-2324.9047619047619},
@@ -104,6 +106,16 @@ Fixture FixedFixture(std::uint32_t profile) {
       {781.95000000000005,61.25,-2375.5396825396824},
       {776,61.25,-2375.5396825396824},119,
       {{{776,84.25,-2388.2380952380954},{776,61.25,-2350.1428571428573},{776,61.25,-2388.2380952380954}}}};
+}
+Fixture FixedDetour() {
+  auto fixture=FixedFixture(1001);
+  fixture.detour=true;
+  fixture.goal={702,61.25,-2350};
+  // The direct segment intersects the imported wall at this X, independently of Detour.
+  const double t=(fixture.wall.z-fixture.start.z)/(fixture.goal.z-fixture.start.z);
+  fixture.wall.x=fixture.start.x+t*(fixture.goal.x-fixture.start.x);
+  Require(t>0&&t<1&&fixture.wall.x>708&&fixture.wall.x<728,"direct segment missed the fixed wall");
+  return fixture;
 }
 void CheckWitness(const WorldDefinition& definition,const Fixture& fixture) {
   Require(!definition.scene.placements.empty(),"fixed wall placement absent");
@@ -133,8 +145,9 @@ const char* Status(GroundPathStatus status) {
     default:return "Rejected";
   }
 }
-void Endpoint(std::ofstream& out,const char* profile,const char* role,Point3 requested,const GroundEndpoint& endpoint) {
+void Endpoint(std::ofstream& out,const char* profile,const Fixture& fixture,const char* role,Point3 requested,const GroundEndpoint& endpoint) {
   out << "{\"kind\":\"endpoint\",\"profile\":"; String(out,profile);
+  out << ",\"route\":"; String(out,fixture.Name());
   out << ",\"role\":"; String(out,role); out << ",\"requested_support\":"; Point(out,requested);
   out << ",\"reason\":"; String(out,GroundReasonName(endpoint.reason));
   out << ",\"polygon\":"; String(out,std::to_string(endpoint.polygon));
@@ -146,7 +159,7 @@ GroundPathResult Query(std::ofstream& out,const LegacyMovementProfile& profile,c
     const PhysicsWorld& world,const Fixture& fixture,unsigned repetition) {
   const auto start=ResolveGroundEndpoint(mesh,world,Request(profile.body,fixture.start));
   const auto goal=ResolveGroundEndpoint(mesh,world,Request(profile.body,fixture.goal));
-  Endpoint(out,profile.name,"start",fixture.start,start); Endpoint(out,profile.name,"goal",fixture.goal,goal);
+  Endpoint(out,profile.name,fixture,"start",fixture.start,start); Endpoint(out,profile.name,fixture,"goal",fixture.goal,goal);
   Require(start.reason==GroundReason::None&&goal.reason==GroundReason::None,"fixed endpoint resolution failed");
   auto search=BeginGroundPath(mesh,start,goal);
   GroundPathResult result;
@@ -155,6 +168,7 @@ GroundPathResult Query(std::ofstream& out,const LegacyMovementProfile& profile,c
     if (current.status!=GroundPathStatus::Pending) { result=current; break; }
   }
   out << "{\"kind\":\"path\",\"profile\":"; String(out,profile.name);
+  out << ",\"route\":"; String(out,fixture.Name());
   out << ",\"repetition\":" << repetition << ",\"status\":"; String(out,Status(result.status));
   out << ",\"reason\":"; String(out,GroundReasonName(result.reason));
   out << ",\"native_details\":" << result.nativeDetails << ",\"expansions\":" << result.expansions
@@ -169,12 +183,13 @@ GroundPathResult Query(std::ofstream& out,const LegacyMovementProfile& profile,c
   Require(result.status==GroundPathStatus::Full&&result.reason==GroundReason::None&&result.nativeDetails==0,
       "fixed witnessed route was not Full; Partial is not an Unreachable proof");
   const auto occupied=ResolveGroundEndpoint(mesh,world,Request(profile.body,fixture.wall));
-  Endpoint(out,profile.name,"known_wall",fixture.wall,occupied);
+  Endpoint(out,profile.name,fixture,"known_wall",fixture.wall,occupied);
   Require(occupied.reason==GroundReason::Occupied,"known imported wall did not reject occupied endpoint");
+  if (fixture.detour) Require(result.corners.size()>=3,"route through imported wall has no turn");
   const bool full=mesh.Report().fullWorldCoverage;
   const Point3 outside{full ? -1.0 : 632.0,fixture.start.y,fixture.start.z};
   const auto unknown=ResolveGroundEndpoint(mesh,world,Request(profile.body,outside));
-  Endpoint(out,profile.name,"outside_sector",outside,unknown);
+  Endpoint(out,profile.name,fixture,"outside_sector",outside,unknown);
   Require(unknown.reason==(full ? GroundReason::OutOfBounds : GroundReason::UnknownCoverage),
       "wrong reason outside the baked area");
   return result;
@@ -199,7 +214,8 @@ std::vector<Point3> Follow(std::ostream& trace,const LegacyMovementProfile& prof
     Require(follower.Begin(1,destination),"could not plan physical route from live character");
     BodyState state;
     Require(world.Read(spawn.body,state),"missing start state");
-    for (unsigned i=0;i<400;++i) {
+    bool crossedWallPlane=false;
+    for (unsigned i=0;i<(fixture.detour ? 800u : 400u);++i) {
       const auto status=follower.Update();
       CharacterSupport support;
       Require(world.ReadCharacterSupport(spawn.body,support),"missing support sample");
@@ -209,13 +225,14 @@ std::vector<Point3> Follow(std::ostream& trace,const LegacyMovementProfile& prof
       const double speed=std::hypot(std::hypot(velocity.x,velocity.z),velocity.y);
       trace << profile.name << ',' << repetition << ',' << world.TickNumber() << ',' << int(status) << ','
             << state.pose.position.x << ',' << state.pose.position.y << ',' << state.pose.position.z << ','
-            << speed << ',' << error << ',' << support.surface << ',' << support.point.y << '\n';
+            << speed << ',' << error << ',' << support.surface << ',' << support.point.y << ',' << fixture.Name() << '\n';
       Require(trace.good()&&support.grounded&&std::abs(support.point.y-fixture.start.y)<.08,
           "character lost the witnessed floor on the fixed approach");
       if (status==FollowStatus::Arrived) {
         Require(error<=.5*profile.body.dimensions.x&&speed<=.05*profile.body.character.speed,
             "arrival outside position or speed tolerance");
-        std::cout << "physical route PASS profile=" << profile.name << " ticks=" << i
+        Require(!fixture.detour||crossedWallPlane,"route ended without passing an end of the wall");
+        std::cout << "physical route PASS profile=" << profile.name << " route=" << fixture.Name() << " ticks=" << i
                   << " goal_error_m=" << error << " speed_m_s=" << speed << '\n';
         break;
       }
@@ -223,6 +240,14 @@ std::vector<Point3> Follow(std::ostream& trace,const LegacyMovementProfile& prof
       world.Tick();
       const auto previous=state.pose.position;
       Require(world.Read(spawn.body,state),"moving character disappeared");
+      const auto current=state.pose.position;
+      if (fixture.detour && previous.z>fixture.wall.z && current.z<=fixture.wall.z) {
+        const double t=(fixture.wall.z-previous.z)/(current.z-previous.z);
+        const double x=previous.x+t*(current.x-previous.x);
+        const double radius=profile.body.dimensions.x;
+        Require(x+radius<=708+.002||x-radius>=728-.002,"physical capsule cut through the imported wall");
+        crossedWallPlane=true;
+      }
       const auto delta=std::hypot(std::hypot(previous.x-state.pose.position.x,previous.z-state.pose.position.z),
                                   previous.y-state.pose.position.y);
       Require(delta<=profile.body.character.speed*PhysicsWorld::TickSeconds+.002,"unexplained single-tick displacement");
@@ -257,7 +282,7 @@ int main(int argc,char** argv) {
       std::filesystem::create_directories(csv.parent_path());
       physicalTrace.open(csv);
       Require(physicalTrace.good(),"cannot open physical route trace");
-      physicalTrace << std::setprecision(17) << "profile,repetition,tick,status,x,y,z,speed,goal_error,surface,support_y\n";
+      physicalTrace << std::setprecision(17) << "profile,repetition,tick,status,x,y,z,speed,goal_error,surface,support_y,route\n";
     }
     Require(directory.filename()=="Level.03N","only the fixed Level.03N sector is admitted");
     if (!output.parent_path().empty()) std::filesystem::create_directories(output.parent_path());
@@ -309,7 +334,8 @@ int main(int argc,char** argv) {
     for (const auto& choice:choices) {
       const auto& profile=choice.profile; const auto& source=*choice.source;
       const auto fixture=FixedFixture(profile.body.profile);
-      if (!dense) CheckWitness(*definition,fixture);
+      const std::array<Fixture,2> routes{fixture,FixedDetour()};
+      if (!dense) for (const auto& route:routes) CheckWitness(*definition,route);
       GroundBakeSettings settings; settings.cellSize=profile.body.profile==1002 ? .25 : .125;
       if (dense) settings.tileSize=32;
       settings.maximumTiles=rect.width*rect.height;
@@ -328,8 +354,9 @@ int main(int argc,char** argv) {
           << ",\"tile_size\":" << settings.tileSize << ",\"physical_padding\":0.001";
       if (!dense) out << ",\"wall_placement\":0,\"wall_triangle\":" << fixture.triangle;
       EndLine(out);
-      std::uint64_t firstHash=0; GroundPathResult firstPath;
-      std::vector<Point3> firstRun;
+      std::uint64_t firstHash=0;
+      std::array<GroundPathResult,2> firstPaths;
+      std::array<std::vector<Point3>,2> firstRuns;
       const unsigned bakes=full ? 1 : 2;
       for (unsigned repetition=0;repetition<bakes;++repetition) {
         {
@@ -362,15 +389,18 @@ int main(int argc,char** argv) {
           if (dense) {
             Require(report.emptyTiles==0&&report.polygons>0,"dense sector lost geometry");
           } else {
-            auto path=Query(out,profile,mesh,physics,fixture,repetition);
-            if (full) SamePath(path,Query(out,profile,mesh,physics,fixture,1));
-            if (!repetition) firstPath=std::move(path);
-            else SamePath(firstPath,path);
-            if (follow) {
-              auto run=Follow(physicalTrace,profile,mesh,physics,fixture,repetition);
-              if (!repetition) firstRun=std::move(run);
-              else Require(firstRun.size()==run.size()&&std::equal(firstRun.begin(),firstRun.end(),run.begin(),
-                  [](Point3 a,Point3 b){return a.x==b.x&&a.y==b.y&&a.z==b.z;}),"physical trajectory replay diverged");
+            for (std::size_t i=0;i<routes.size();++i) {
+              auto path=Query(out,profile,mesh,physics,routes[i],repetition);
+              if (full) SamePath(path,Query(out,profile,mesh,physics,routes[i],1));
+              if (!repetition) firstPaths[i]=std::move(path);
+              else SamePath(firstPaths[i],path);
+              if (follow) {
+                auto run=Follow(physicalTrace,profile,mesh,physics,routes[i],repetition);
+                auto& firstRun=firstRuns[i];
+                if (!repetition) firstRun=std::move(run);
+                else Require(firstRun.size()==run.size()&&std::equal(firstRun.begin(),firstRun.end(),run.begin(),
+                    [](Point3 a,Point3 b){return a.x==b.x&&a.y==b.y&&a.z==b.z;}),"physical trajectory replay diverged");
+              }
             }
           }
           std::cout << (dense ? "dense-bake" : "sector-query") << " PASS profile=" << profile.name << " repetition=" << repetition

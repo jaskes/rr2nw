@@ -171,9 +171,15 @@ ends recovery. World restore invalidates the old handle.
 
 On the fixed 03N sector the soldier followed 7 m in 90 ticks and reached
 0.011 m goal error. The walker followed 12 m in 86 ticks and reached
-0.028 m error. Both trajectories repeated exactly after restore. The two
-fixed paths are straight. A separate constructed scene exercises travel
-around a wall, and another tests stalling and recovery after removing a unit.
+0.028 m error. These two approaches are straight. A second route for each
+profile crosses the plane of an imported 20 m wall on placement 0. The direct
+segment intersects the wall at X709.619228 and both profiles reject placement
+there. The measured trajectories passed the west end at X707.568371 and
+X705.896219, leaving 0.082 m soldier and 0.154 m walker capsule clearance.
+They travelled 28.35 m in 346 ticks and 28.95 m in 218 ticks respectively,
+on the witnessed 61.25 m floor. All four trajectories repeated exactly after
+restore. CSV and JSONL label the routes `approach` and `wall_detour`.
+A separate constructed scene tests stalling and recovery after removing a unit.
 
 Run `rr2nw_retail_ground_navigation_admission.exe <Level.03N> <report.jsonl> <ticks.csv>`
 to reproduce the physical routes. Omit the CSV for bake/query only. Add
