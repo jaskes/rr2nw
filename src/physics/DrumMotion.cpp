@@ -27,22 +27,23 @@ bool ValidDrum(const BodyDefinition& body) {
       within(p.slopeRadians,0,1.4) && within(p.traction,.01,4);
 }
 bool SameDrum(const DrumProfile& a,const DrumProfile& b) { return Parameters(a)==Parameters(b); }
-void ApplyDrumTraction(const DrumProfile& profile,double speed,double steer,float dt,float skin,
+std::optional<unsigned> ApplyDrumTraction(const DrumProfile& profile,double speed,double steer,float dt,float skin,
     const JPH::Body& drum,const JPH::Body& support,bool drumFirst,const JPH::ContactManifold& contact,
     JPH::ContactSettings& settings) {
   const auto sub=drumFirst ? contact.mSubShapeID1 : contact.mSubShapeID2;
-  if (!IsDriveDrum(*drum.GetShape(),sub)) return;
+  const auto index=DriveDrumIndex(*drum.GetShape(),sub);
+  if (!index) return {};
   // The cylinder is a rolling envelope. An unsupported rim against a riser
   // transmits a normal impulse, with no static tread brake on that face.
   settings.mCombinedFriction=0;
   const auto normal=drumFirst ? -contact.mWorldSpaceNormal : contact.mWorldSpaceNormal;
-  if (normal.GetY()<std::cos(profile.slopeRadians)) return;
+  if (normal.GetY()<std::cos(profile.slopeRadians)) return {};
   const auto& on1=contact.mRelativeContactPointsOn1;
   const auto& on2=contact.mRelativeContactPointsOn2;
   bool touching=false;
   for (JPH::uint i=0;i<on1.size();++i)
     if ((on1[i]-on2[i]).Dot(contact.mWorldSpaceNormal)>=-skin) { touching=true; break; }
-  if (!touching) return;
+  if (!touching) return {};
 
   const auto q=drum.GetRotation();
   const auto forward=q*JPH::Vec3::sAxisZ(),right=q*JPH::Vec3::sAxisX(),up=q*JPH::Vec3::sAxisY();
@@ -65,5 +66,6 @@ void ApplyDrumTraction(const DrumProfile& profile,double speed,double steer,floa
   }
   settings.mCombinedFriction=float(profile.traction);
   settings.mRelativeLinearSurfaceVelocity=drumFirst ? surfaceVelocity : -surfaceVelocity;
+  return index;
 }
 }

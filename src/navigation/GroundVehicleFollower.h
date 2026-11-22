@@ -1,0 +1,65 @@
+#pragma once
+#include "PhysicsWorld.h"
+
+namespace rr2nw::navigation {
+struct VehiclePathPoint {
+  physics::Point3 center;
+  double radius,verticalTolerance;
+  physics::SurfaceId requiredSurface=0;
+  bool terrainOnly=false; // A terrain layer can span multiple native tile bodies.
+};
+struct VehiclePathTraversal {
+  std::size_t firstTarget=0;
+  // After the last point, repeat this suffix. A period needs at least two
+  // points; an absent repeatFrom requests a physical stop at the final point.
+  std::optional<std::size_t> repeatFrom;
+};
+enum class VehicleFollowStatus { Driving, Arrived, Stalled, Invalid };
+// Tracks an ordered list of independently accepted world-space body centers.
+// The caller owns path planning and ticks the physics world. A stalled path
+// brakes the vehicle so the planner can supply a different approach.
+class GroundVehicleFollower {
+  struct Cursor {
+    std::size_t next=0;
+    std::optional<std::size_t> previous;
+    std::uint64_t progressTick=0;
+    std::optional<std::uint64_t> updated;
+    double bestDistance=0,shuntSteer=0;
+    bool reverse=false,chooseGear=true,shunting=false,repeating=false;
+    VehicleFollowStatus status=VehicleFollowStatus::Invalid;
+  };
+ public:
+  class Checkpoint {
+    friend class GroundVehicleFollower;
+    Cursor cursor_;
+    std::shared_ptr<const std::vector<VehiclePathPoint>> path_;
+    std::uint64_t tick_=0;
+  };
+  GroundVehicleFollower(physics::PhysicsWorld& world,physics::BodyHandle vehicle,
+      std::vector<VehiclePathPoint> points,double cruiseSpeed,VehiclePathTraversal traversal={});
+  ~GroundVehicleFollower();
+  GroundVehicleFollower(const GroundVehicleFollower&)=delete;
+  VehicleFollowStatus Update();
+  std::size_t Next() const { return cursor_.next; }
+  bool Shunting() const { return cursor_.shunting; }
+  Checkpoint Capture() const;
+  // Restore the paired world snapshot first. Rebind this course to its UnitId.
+  bool Restore(const Checkpoint& checkpoint);
+ private:
+  physics::PhysicsWorld& world_;
+  physics::BodyHandle vehicle_;
+  std::shared_ptr<const std::vector<VehiclePathPoint>> path_;
+  VehiclePathTraversal traversal_;
+  std::vector<double> cornerSpeedSquared_,repeatSpeedSquared_;
+  std::vector<physics::WheelState> wheels_;
+  physics::ChassisProfile chassis_;
+  physics::MotionKind motion_=physics::MotionKind::Wheeled;
+  double turnRate_=0,brakeAcceleration_=0,slopeRadians_=.6108652381980153;
+  physics::Point3 start_{};
+  double cruise_=0;
+  Cursor cursor_;
+  VehicleFollowStatus Stop(VehicleFollowStatus status);
+  VehicleFollowStatus Drive(double target,double steering,double speed);
+  bool Supported(const VehiclePathPoint& point);
+};
+}

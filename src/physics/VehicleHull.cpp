@@ -17,20 +17,23 @@ void AddDrums(JPH::StaticCompoundShapeSettings& parts,const std::array<SupportDr
   const double bottom=drums[0].y-drums[0].radius;
   Check(drums[0].z<0 && drums[1].z>0 && bottom<0,
       "drum hull must straddle its center of mass");
-  for (const auto& drum:drums) {
+  for (unsigned i=0;i<drums.size();++i) {
+    const auto& drum=drums[i];
     Check(std::isfinite(drum.y) && std::isfinite(drum.z) && std::isfinite(drum.radius) && std::isfinite(drum.halfWidth) &&
         drum.radius>=.02 && drum.halfWidth>=.02 && drum.halfWidth<=100 &&
         std::abs(drum.z)+drum.radius<=100 && std::abs(drum.y)+drum.radius<=100 &&
         std::abs(drum.y-drum.radius-bottom)<1e-6,"invalid drum size or tangent plane");
     JPH::Ref<JPH::CylinderShape> cylinder=new JPH::CylinderShape(float(drum.halfWidth),float(drum.radius),0);
-    cylinder->SetUserData(kDriveDrumTag);
+    cylinder->SetUserData(kDriveDrumTag+i);
     parts.AddShape(JPH::Vec3(0,float(drum.y),float(drum.z)),
         JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),.5f*JPH::JPH_PI),cylinder.GetPtr());
   }
 }
 }
-bool IsDriveDrum(const JPH::Shape& shape,const JPH::SubShapeID& subShape) {
-  return shape.GetSubShapeUserData(subShape)==kDriveDrumTag;
+std::optional<unsigned> DriveDrumIndex(const JPH::Shape& shape,const JPH::SubShapeID& subShape) {
+  const auto tag=shape.GetSubShapeUserData(subShape);
+  if (tag==kDriveDrumTag || tag==kDriveDrumTag+1) return unsigned(tag-kDriveDrumTag);
+  return std::nullopt;
 }
 std::shared_ptr<const VehicleHull> BuildVehicleHull(const std::vector<std::vector<Point3>>& hulls,
     std::optional<std::array<SupportDrum,2>> drums) {

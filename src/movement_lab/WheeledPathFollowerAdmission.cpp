@@ -82,6 +82,14 @@ void Run() {
     }
     Require(loop.Next()!=expected,"cyclic leg timed out");
   }
+  Require(world.Remove(world.Find(1)),"tracked course setup failed");
+  r.body.motion=MotionKind::Tracked;
+  const auto tracked=world.Spawn(r);
+  Require(tracked.status==SpawnStatus::Created,"tracked spawn failed");
+  run({{start,.2,.2,0,true}},WheelFollowStatus::Stalled); // Platform is not terrain.
+  run({{{-8,start.y,-3},.6,.35,floor},{{-2,start.y,-10},.5,.35,floor}},WheelFollowStatus::Arrived);
+  Require(world.Read(tracked.body,state) && std::hypot(state.pose.position.x+2,state.pose.position.z+10)<=.5 &&
+      std::hypot(state.linearVelocity.x,state.linearVelocity.z)<=.15,"tracked turn missed final waypoint");
 }
 }
 int main() {

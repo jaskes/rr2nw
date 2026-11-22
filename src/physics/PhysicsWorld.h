@@ -109,6 +109,8 @@ struct BodyDefinition {
   std::shared_ptr<const VehicleHull> vehicleHull;
   DrumProfile drum;
 };
+// Complete local collision/suspension envelope available to a ground planner.
+std::optional<Bounds> GroundVehicleBounds(const BodyDefinition& body);
 enum class SpawnMode { Grounded, Airborne, Waterborne };
 enum class SpawnStatus { Created, Invalid, DuplicateUnit, OutOfBounds, NoSupport, Occupied, Capacity };
 struct SpawnRequest {
@@ -137,6 +139,18 @@ struct WheelState {
   double rotation, angularVelocity, steering, suspensionLength;
   bool contact;
   SurfaceId surface=0; // Zero without a registered world support.
+};
+// Registered traction contacts in the last native substep. Both IDs are
+// zero if this drum has no drive contact. The chassis can still be resting
+// on a crest. Equal nonzero IDs identify a single support surface.
+struct DrumSupport {
+  SurfaceId lowestId=0,highestId=0;
+  // Relative inclination of road and chassis, divided by drum radius.
+  // This approaches zero when the chassis is parallel to the road.
+  float normalChangePerMetre=0;
+  bool operator==(const DrumSupport& other) const {
+    return lowestId==other.lowestId && highestId==other.highestId && normalChangePerMetre==other.normalChangePerMetre;
+  }
 };
 struct WorldLimits { unsigned bodies=16384, pairs=32768, contacts=16384; };
 
@@ -178,19 +192,24 @@ class PhysicsWorld {
   // gravity and accepted position. Unsupported motion kinds reject the command.
   bool MoveCharacter(BodyHandle handle, Point3 desiredVelocity);
   // Signed local forward speed; steering [-1,1], positive yaw turns +Z to +X.
-  // Zero speed brakes, except a tracked pivot with nonzero steering.
+  // Zero speed brakes. Tracks and drive drums can pivot with nonzero steering.
   bool Drive(BodyHandle handle, double speed, double steering);
   // Linear cast of the oriented chassis hull at its current pitch and yaw.
   // Returns the distance to an opposing wall/unit, or abs(travel) if clear.
   // Tyres, turn curvature and continuation of the support layer are separate.
   bool ChassisHullClearance(BodyHandle handle,double travel,double maximumSlopeRadians,double& distance) const;
   bool ReadWheels(BodyHandle handle,std::vector<WheelState>& wheels) const;
+  bool ReadDrumSupports(BodyHandle handle,std::array<DrumSupport,2>& rearAndFront) const;
   bool Fly(BodyHandle handle,const FlightIntent& intent);
   // Neutral underwater motion for amphibious chassis. Character swimmers use
   // MoveCharacter in world coordinates. Commands never move the body directly.
   bool Swim(BodyHandle handle,Point3 localVelocity,double steering);
   bool ReadSwimming(BodyHandle handle,bool& swimming) const;
   SurfaceId SurfaceForPlacement(std::size_t placement) const;
+  bool IsTerrainSurface(SurfaceId surface) const;
+  // Highest world-surface hit below the top of an explicit vertical band.
+  // Unit bodies are excluded.
+  bool SampleDriveSurface(double x,double z,double minimumY,double maximumY,double& height,SurfaceId* surface=nullptr) const;
   SurfaceId SurfaceForBox(std::size_t box) const;
   bool ReadSurface(SurfaceId surface,BodyState& state) const;
   bool ReadSurfaceBox(SurfaceId surface,Point3& halfExtents) const;

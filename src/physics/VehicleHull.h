@@ -9,7 +9,7 @@ struct VehicleHull {
   JPH::RefConst<JPH::Shape> shape;
   std::optional<std::array<SupportDrum,2>> drums;
 };
-bool IsDriveDrum(const JPH::Shape& shape,const JPH::SubShapeID& subShape);
+std::optional<unsigned> DriveDrumIndex(const JPH::Shape& shape,const JPH::SubShapeID& subShape);
 std::shared_ptr<const VehicleHull> BuildVehicleHull(const std::vector<std::vector<Point3>>& hulls,
     std::optional<std::array<SupportDrum,2>> drums);
 SpawnStatus FitDrumHull(const JPH::PhysicsSystem& physics,const JPH::ObjectLayerFilter& layers,

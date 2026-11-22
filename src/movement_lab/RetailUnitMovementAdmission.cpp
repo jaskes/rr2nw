@@ -67,11 +67,11 @@ std::vector<std::uint8_t> Continuation() {
 // Let the retail event queue dispatch STARTMOVE on its own fixed frame.
 // Sampling either side of that frame distinguishes a delayed departure from
 // a hidden actor or an event that never actually activated movement.
-unsigned WaitForGuideStart(const LegacyUnitProfile& guide,const LegacyPeopleRoute& route) {
+unsigned WaitForGuideStart(const LegacyUnitProfile& guide,const LegacyPeopleRoute& route,unsigned expectedDelay) {
   Require(!guide.notCreated && !guide.dead && route.pendingStartTime && !route.moveScheduled &&
-      route.startDelay==35,"unexpected S25 movement schedule");
+      route.startDelay==expectedDelay,"unexpected movement schedule for "+guide.key.name);
   const double start=Session::m_viewTime,departure=*route.pendingStartTime;
-  Require(departure>start && departure<=start+route.startDelay,"S25 departure outside its delay");
+  Require(departure>start && departure<=start+route.startDelay,"departure outside guide delay");
   auto& context=*g_super.m_context;
   for (unsigned tick=1;tick<=unsigned(std::ceil(route.startDelay/kTick))+1;++tick) {
     const double now=start+tick*kTick;
@@ -80,18 +80,18 @@ unsigned WaitForGuideStart(const LegacyUnitProfile& guide,const LegacyPeopleRout
       const auto waiting=ExtractLegacyUnitProfile(context,guide.key);
       Require(before.pendingStartTime==route.pendingStartTime && !before.moveScheduled &&
           !waiting.notCreated && Length(Sub(waiting.subjectOrigin,guide.subjectOrigin))<.001,
-          "S25 left the marker before STARTMOVE");
+          "guide left the marker before STARTMOVE");
     }
-    Require(RecoveredGameServices_RunFrameAt(now),"S25 waiting frame failed");
+    Require(RecoveredGameServices_RunFrameAt(now),"guide waiting frame failed");
     if (now>=departure) {
       const auto after=ReadLegacyPeopleRoute(context,guide.key);
-      Require(!after.pendingStartTime && after.moveScheduled,"S25 STARTMOVE did not activate movement");
-      std::cout<<"jeep-start delay_s="<<route.startDelay<<" capture_time="<<start
+      Require(!after.pendingStartTime && after.moveScheduled,"STARTMOVE did not activate guide movement");
+      std::cout<<"guide-start unit="<<guide.key.name<<" delay_s="<<route.startDelay<<" capture_time="<<start
                <<" event_time="<<departure<<" dispatch_frame="<<now<<" wait_ticks="<<tick<<'\n';
       return tick;
     }
   }
-  throw std::runtime_error("missing S25 departure");
+  throw std::runtime_error("missing guide departure");
 }
 
 struct Course {
@@ -478,7 +478,7 @@ void DriveGuideDrums(PhysicsWorld& world,const LegacyUnitProfile& guide,UnitId i
   std::cout<<"retail-roller-drive PASS route="<<route.name<<" first_segment=1 replay=exact moving_resume=exact\n";
 }
 void CheckMissionSpawn(const std::shared_ptr<const WorldDefinition>& definition,
-    const std::vector<LegacyUnitProfile>& sources,bool drive) {
+    const std::vector<LegacyUnitProfile>& sources,bool drive,const LegacyPeopleRoute* patrol=nullptr,unsigned wait=0) {
   PhysicsWorld world(definition);
   const LegacyUnitProfile* guideSource=nullptr;
   UnitId guideId=0;
@@ -554,6 +554,10 @@ void CheckMissionSpawn(const std::shared_ptr<const WorldDefinition>& definition,
     Require(guideSource!=nullptr,"S22 mission guide unavailable");
     DriveGuideDrums(world,*guideSource,guideId,guideCom);
   }
+  if (patrol) {
+    Require(world.Restore(initial),"S22 pre-departure restore failed");
+    CheckRetailRollerPatrol(world,definition,guideId,guideCom,*patrol,wait);
+  }
 }
 void CheckJeepSpawn(const std::shared_ptr<const WorldDefinition>& definition,
     const std::vector<LegacyUnitProfile>& sources) {
@@ -623,7 +627,7 @@ void CheckJeepSpawn(const std::shared_ptr<const WorldDefinition>& definition,
 
 int main(int argc,char** argv) {
   if (argc!=3) {
-    std::cerr << "expected retail Level.03N directory and output CSV path, --mission-spawn, --roller-drive, --jeep-spawn, --jeep-route or --jeep-patrol\n";
+    std::cerr << "expected retail Level.03N directory and output CSV path, --mission-spawn, --roller-drive, --roller-patrol, --jeep-spawn, --jeep-route or --jeep-patrol\n";
     return 1;
   }
   struct Lifetime { ~Lifetime() { ZAV_Deinit(); RecoveredModRuntime_Release(); } } lifetime;
@@ -635,7 +639,8 @@ int main(int argc,char** argv) {
     const bool jeepRoute=std::string(argv[2])=="--jeep-route" || patrol;
     const bool jeepSpawn=std::string(argv[2])=="--jeep-spawn" || jeepRoute;
     const bool rollerDrive=std::string(argv[2])=="--roller-drive";
-    const bool missionSpawn=std::string(argv[2])=="--mission-spawn" || rollerDrive || jeepSpawn;
+    const bool rollerPatrol=std::string(argv[2])=="--roller-patrol";
+    const bool missionSpawn=std::string(argv[2])=="--mission-spawn" || rollerDrive || rollerPatrol || jeepSpawn;
     const auto csv=missionSpawn ? std::filesystem::path{} : std::filesystem::absolute(argv[2]);
     std::cout << std::setprecision(17);
     RecoveredGameServices_UseRuntime();
@@ -676,15 +681,23 @@ int main(int argc,char** argv) {
         std::optional<unsigned> wait;
         if (patrol) {
           Require(Continuation()==before,"route preflight mutated mission continuation");
-          wait=WaitForGuideStart(guide,route);
+          wait=WaitForGuideStart(guide,route,35);
           expected=Continuation();
         }
         CheckRetailJeepRoute(definition,*g_super.m_context,guide,route,wait);
       }
+      else if (rollerPatrol) {
+        const auto guide=ExtractLegacyUnitProfile(*g_super.m_context,{LegacyUnitFamily::People,"i.unit.ms22.rl00",0});
+        const auto route=ReadLegacyPeopleRoute(*g_super.m_context,guide.key);
+        Require(Continuation()==before,"S22 route preflight mutated mission continuation");
+        const auto wait=WaitForGuideStart(guide,route,17);
+        expected=Continuation();
+        CheckMissionSpawn(definition,sources,false,&route,wait);
+      }
       else if (jeepSpawn) CheckJeepSpawn(definition,sources);
       else CheckMissionSpawn(definition,sources,rollerDrive);
       Require(Continuation()==expected,"physics admission mutated mission continuation");
-      std::cout << "retail-mission-spawn PASS legacy="<<(patrol ? "unchanged-after-start" : "unchanged")<<'\n';
+      std::cout << "retail-mission-spawn PASS legacy="<<((patrol || rollerPatrol) ? "unchanged-after-start" : "unchanged")<<'\n';
       return 0;
     }
     {

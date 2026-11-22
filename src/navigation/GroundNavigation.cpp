@@ -149,6 +149,7 @@ void Hash(std::uint64_t& value,const void* bytes,std::size_t count) {
   for (std::size_t i=0;i<count;++i) { value^=data[i]; value*=1099511628211ull; }
 }
 bool SameProfile(const BodyDefinition& a,const BodyDefinition& b) {
+  if (a.motion==MotionKind::Drum && (a.vehicleHull!=b.vehicleHull || a.drum.slopeRadians!=b.drum.slopeRadians)) return false;
   return a.profile==b.profile && a.motion==b.motion && a.shape==b.shape &&
       a.dimensions.x==b.dimensions.x && a.dimensions.y==b.dimensions.y && a.dimensions.z==b.dimensions.z &&
       a.character.slopeRadians==b.character.slopeRadians && a.character.stepUp==b.character.stepUp &&
@@ -192,6 +193,7 @@ struct GroundNavMesh::Impl {
   Budget resident{Pool::Resident,64*kMiB};
   std::shared_ptr<const WorldDefinition> definition;
   BodyDefinition profile;
+  double radius=0,slope=0,drumSupportRise=0;
   GroundBakeSettings settings;
   GroundTileRect tiles;
   Bounds coverage;
@@ -250,12 +252,14 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
   const auto& bounds=definition->bounds;
   Require(Finite(bounds.minimum)&&Finite(bounds.maximum)&&bounds.minimum.x<bounds.maximum.x &&
       bounds.minimum.y<bounds.maximum.y&&bounds.minimum.z<bounds.maximum.z,GroundReason::InvalidInput,"invalid world bounds");
-  Require(profile.motion==MotionKind::Character&&profile.shape==ShapeKind::Capsule&&Finite(profile.dimensions)&&
+  const bool drum=profile.motion==MotionKind::Drum;
+  const auto vehicle=drum ? GroundVehicleBounds(profile) : std::optional<Bounds>{};
+  Require(vehicle || (profile.motion==MotionKind::Character&&profile.shape==ShapeKind::Capsule&&Finite(profile.dimensions)&&
       profile.dimensions.x>=.02&&profile.dimensions.x<=100&&profile.dimensions.x==profile.dimensions.z&&
       profile.dimensions.y>=.02&&profile.dimensions.y<=100&&profile.chassis.axles.empty()&&Finite(profile.character.slopeRadians)&&
       profile.character.slopeRadians>=0&&profile.character.slopeRadians<=1.4&&Finite(profile.character.stepUp)&&
-      profile.character.stepUp>=0&&profile.character.stepUp<=profile.dimensions.x+profile.dimensions.y,
-      GroundReason::InvalidProfile,"ground navigation supports upright character capsules only");
+      profile.character.stepUp>=0&&profile.character.stepUp<=profile.dimensions.x+profile.dimensions.y),
+      GroundReason::InvalidProfile,"unsupported ground navigation profile");
   Require(Finite(settings.cellSize)&&settings.cellSize>=.01&&settings.cellSize<=10&&
       Finite(settings.cellHeight)&&settings.cellHeight>=.01&&settings.cellHeight<=1&&
       Finite(settings.tileSize)&&settings.tileSize>=1&&settings.tileSize<=128&&
@@ -285,13 +289,22 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
   static std::atomic<std::uint64_t> nextIdentity{1}; report.identity=nextIdentity.fetch_add(1);
   report.contentHash=14695981039346656037ull;
   report.fullWorldCoverage=tiles.x==0&&tiles.z==0&&tiles.width==columns&&tiles.height==rows;
-  const double height=2*(profile.dimensions.x+profile.dimensions.y);
-  report.radiusCells=static_cast<unsigned>(std::ceil((profile.dimensions.x+kPadding)/settings.cellSize));
+  // A straight corridor needs the chassis width. Longitudinal overhang
+  // and turning clearance depend on heading and are resolved by the vehicle.
+  mesh->radius=vehicle ? std::max(-vehicle->minimum.x,vehicle->maximum.x) : profile.dimensions.x;
+  mesh->slope=drum ? profile.drum.slopeRadians : profile.character.slopeRadians;
+  if (vehicle) mesh->drumSupportRise=std::hypot(mesh->radius,std::max(-vehicle->minimum.z,vehicle->maximum.z))*std::tan(mesh->slope);
+  const double height=vehicle ? vehicle->maximum.y-vehicle->minimum.y : 2*(profile.dimensions.x+profile.dimensions.y);
+  report.radiusCells=static_cast<unsigned>(std::ceil((mesh->radius+kPadding)/settings.cellSize));
   // rcErodeWalkableArea compares an 8-bit distance with uint8_t(2 * radius).
   Require(report.radiusCells<=127,GroundReason::TileCapacity,"profile erosion radius exceeds the native distance range");
   report.heightCells=static_cast<unsigned>(std::ceil((height+2*kPadding)/settings.cellHeight));
   // nextafter avoids losing an exactly intended .30/.05 step to binary rounding.
-  report.climbCells=static_cast<unsigned>(std::floor(std::nextafter(profile.character.stepUp/settings.cellHeight,
+  // Adjacent raster samples on a continuous slope can differ by this much.
+  // A drum has no character step-up. Actual motion still uses the native hull.
+  const double climb=drum ? std::ceil(std::sqrt(2.)*settings.cellSize*std::tan(mesh->slope)/settings.cellHeight)*settings.cellHeight
+      : profile.character.stepUp;
+  report.climbCells=static_cast<unsigned>(std::floor(std::nextafter(climb/settings.cellHeight,
       (std::numeric_limits<double>::infinity)())));
   report.borderCells=report.radiusCells+3;
   const auto padded=std::uint64_t(tileCells)+2*report.borderCells;
@@ -410,7 +423,7 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
     if (extent.minimum.y>extent.maximum.y) { ++report.emptyTiles; continue; }
     rcConfig config{};
     config.cs=float(settings.cellSize); config.ch=float(settings.cellHeight);
-    config.walkableSlopeAngle=float(profile.character.slopeRadians*180/3.14159265358979323846);
+    config.walkableSlopeAngle=float(mesh->slope*180/3.14159265358979323846);
     config.walkableHeight=int(report.heightCells); config.walkableClimb=int(report.climbCells);
     config.walkableRadius=int(report.radiusCells); config.borderSize=int(report.borderCells);
     config.tileSize=int(tileCells); config.width=config.height=int(padded); config.maxVertsPerPoly=6;
@@ -440,7 +453,12 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
       Require(++spans<=settings.maximumSpansPerTile,GroundReason::SpanCapacity,"tile span budget exhausted");
       if (span->area!=RC_NULL_AREA) ++walkableBefore;
     }
-    rcFilterLedgeSpans(&context,config.walkableHeight,config.walkableClimb,*field);
+    // The ledge test compares the highest and lowest of *opposite* neighbours.
+    // On a continuous ramp those points can be two cells apart. Connectivity
+    // still uses the single-neighbour climb below.
+    const int ledgeClimb=drum ? std::max(config.walkableClimb,
+        int(std::ceil(2*settings.cellSize*std::tan(mesh->slope)/settings.cellHeight))) : config.walkableClimb;
+    rcFilterLedgeSpans(&context,config.walkableHeight,ledgeClimb,*field);
     for (int i=0;i<field->width*field->height;++i) for (auto* span=field->spans[i];span;span=span->next)
       if (span->area!=RC_NULL_AREA) ++walkableAfter;
     report.walkableBeforeLedges+=walkableBefore;
@@ -501,7 +519,7 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
     params.polyAreas=polys->areas; params.polyFlags=polys->flags; params.polyCount=polys->npolys; params.nvp=6;
     params.detailMeshes=detail->meshes; params.detailVerts=detail->verts; params.detailVertsCount=detail->nverts;
     params.detailTris=detail->tris; params.detailTriCount=detail->ntris;
-    params.walkableHeight=float(height+2*kPadding); params.walkableRadius=float(profile.dimensions.x+kPadding);
+    params.walkableHeight=float(height+2*kPadding); params.walkableRadius=float(mesh->radius+kPadding);
     params.walkableClimb=float(report.climbCells*settings.cellHeight);
     params.cs=config.cs; params.ch=config.ch; params.tileX=int(x); params.tileY=int(z); params.buildBvTree=true;
     std::copy(polys->bmin,polys->bmin+3,params.bmin); std::copy(polys->bmax,polys->bmax+3,params.bmax);
@@ -526,28 +544,40 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
 }
 
 GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& owner,const PhysicsWorld& world,
-    const SpawnRequest& request,double snap) try {
+    const SpawnRequest& request,double snap,GroundEndpointUse use) try {
   GroundEndpoint result;
-  if (!owner.impl_||!Finite(snap)||snap<0||snap>2||request.mode!=SpawnMode::Grounded) return result;
+  if (!owner.impl_||!Finite(snap)||snap<0||snap>2||request.mode!=SpawnMode::Grounded ||
+      (use!=GroundEndpointUse::Placement && use!=GroundEndpointUse::TerrainTransit)) return result;
   const auto& mesh=*owner.impl_; result.meshIdentity=mesh.report.identity;
   if (!world.UsesDefinition(mesh.definition)) { result.reason=GroundReason::IdentityMismatch; return result; }
   if (!SameProfile(mesh.profile,request.body)) { result.reason=GroundReason::InvalidProfile; return result; }
   if (!Inside(request.pose.position,mesh.definition->bounds)) { result.reason=GroundReason::OutOfBounds; return result; }
   if (!Inside(request.pose.position,mesh.coverage)) { result.reason=GroundReason::UnknownCoverage; return result; }
-  const auto original=world.CheckPlacement(request);
-  result.reason=PlacementReason(original.status); if (result.reason!=GroundReason::None) return result;
+  const bool transit=use==GroundEndpointUse::TerrainTransit;
+  if (transit) {
+    // A rolling vehicle can pass over a terrain crease where a stationary
+    // four-point spawn has no equilibrium. The eroded terrain polygon owns
+    // the candidate corridor; only measured native contacts authorize arrival.
+    if (request.body.motion!=MotionKind::Drum ||
+        !Finite(request.pose.position) || !Finite(request.supportMinimumY) || !Finite(request.supportMaximumY) ||
+        request.supportMinimumY>=request.supportMaximumY) return result;
+  } else {
+    const auto original=world.CheckPlacement(request);
+    result.reason=PlacementReason(original.status); if (result.reason!=GroundReason::None) return result;
+  }
   Budget budget{Pool::Query,1*kMiB}; AllocationScope allocation(budget,budget);
   QueryOwner query(dtAllocNavMeshQuery(),dtFreeNavMeshQuery);
   if (!query||dtStatusFailed(query->init(mesh.nav.get(),64))) { result.reason=GroundReason::AllocationCapacity; return result; }
   // Raster spans bound a whole XZ cell, not only the query point. This is a
   // navigation-height tolerance; it never widens the requested physical band.
-  const double slope=mesh.profile.character.slopeRadians;
+  const double slope=mesh.slope;
   const double tolerance=2*mesh.settings.cellHeight+
       std::sqrt(2.0)*mesh.settings.cellSize*std::tan(slope);
   // The upright sphere's contact on a slope lies above the center ray hit:
   // COM_y=rayY+halfCylinder+(r+skin)/cos; contactY=COM_y-halfCylinder-r*cos.
   // Keep both the ray and that physical contact within the ORIGINAL band.
-  const double contactRise=mesh.profile.dimensions.x*(1/std::cos(slope)-std::cos(slope))+kPadding/std::cos(slope);
+  const double contactRise=mesh.drumSupportRise ? mesh.drumSupportRise :
+      mesh.radius*(1/std::cos(slope)-std::cos(slope))+kPadding/std::cos(slope);
   const float center[]={float(request.pose.position.x),float((request.supportMinimumY+request.supportMaximumY)*.5),float(request.pose.position.z)};
   const float extents[]={float(snap+mesh.settings.cellSize),float((request.supportMaximumY-request.supportMinimumY)*.5+tolerance),float(snap+mesh.settings.cellSize)};
   std::array<dtPolyRef,256> refs{}; int count=0; dtQueryFilter filter;
@@ -561,19 +591,30 @@ GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& owner,const PhysicsWor
     const double dx=projected[0]-request.pose.position.x,dz=projected[2]-request.pose.position.z;
     const double distance=dx*dx+dz*dz;
     if (distance>snap*snap+1e-12||projected[1]<request.supportMinimumY-tolerance||projected[1]>request.supportMaximumY+tolerance) continue;
-    auto candidate=request;
-    candidate.pose.position.x=projected[0]; candidate.pose.position.z=projected[2];
-    candidate.supportMinimumY=(std::max)(request.supportMinimumY,double(projected[1])-tolerance);
-    candidate.supportMaximumY=(std::min)(request.supportMaximumY,double(projected[1])+tolerance+contactRise);
-    if (candidate.supportMinimumY>=candidate.supportMaximumY||!Inside(candidate.pose.position,mesh.coverage)) continue;
-    const auto placement=world.CheckPlacement(candidate);
-    if (placement.status!=SpawnStatus::Created) continue;
+    if (!Inside({projected[0],projected[1],projected[2]},mesh.coverage)) continue;
+    SurfaceId surface=0;
+    if (transit) {
+      double y=0;
+      const double low=std::max(request.supportMinimumY,double(projected[1])-tolerance);
+      const double high=std::min(request.supportMaximumY,double(projected[1])+tolerance);
+      if (!world.SampleDriveSurface(projected[0],projected[2],low,high,y,&surface) || !world.IsTerrainSurface(surface)) continue;
+    } else {
+      auto candidate=request;
+      candidate.pose.position.x=projected[0]; candidate.pose.position.z=projected[2];
+      candidate.supportMinimumY=(std::max)(request.supportMinimumY,double(projected[1])-tolerance-mesh.drumSupportRise);
+      candidate.supportMaximumY=(std::min)(request.supportMaximumY,double(projected[1])+tolerance+contactRise);
+      if (candidate.supportMinimumY>=candidate.supportMaximumY) continue;
+      const auto placement=world.CheckPlacement(candidate);
+      if (placement.status!=SpawnStatus::Created) continue;
+      surface=placement.surface;
+    }
+    if (!surface || (request.requiredSurface && request.requiredSurface!=surface)) continue;
     // Grounded placement proves support in the explicitly intersected band.
     // COM-halfHeight is NOT the surface height on a tilted support plane.
     if (found&&std::abs(projected[1]-layerY)>tolerance*2) { result.reason=GroundReason::AmbiguousLayer; result.polygon=0; return result; }
     if (!found||distance<bestDistance||(distance==bestDistance&&refs[i]<result.polygon)) {
       found=true; bestDistance=distance; layerY=projected[1];
-      result.point={projected[0],projected[1],projected[2]}; result.surface=placement.surface; result.polygon=refs[i];
+      result.point={projected[0],projected[1],projected[2]}; result.surface=surface; result.polygon=refs[i];
     }
   }
   result.reason=found ? GroundReason::None : GroundReason::NoPolygon;

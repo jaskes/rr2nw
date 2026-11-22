@@ -47,6 +47,12 @@ BodyState Read(PhysicsWorld& world) {
   Require(world.Read(world.Find(1),s),"lost drum vehicle");
   return s;
 }
+void ExpectSupport(PhysicsWorld& world,SurfaceId expected) {
+  std::array<DrumSupport,2> supports;
+  Require(world.ReadDrumSupports(world.Find(1),supports),"lost native drum contacts");
+  for (const auto& support:supports)
+    Require(support.lowestId==expected && support.highestId==expected,"wrong drum support layer");
+}
 void Traverse(Road road) {
   PhysicsWorld world(Course(road));
   auto r=Vehicle();
@@ -80,6 +86,7 @@ void Traverse(Road road) {
   Require(world.Drive(vehicle.body,0,0),"drum brake rejected");
   for (unsigned i=0;i<80;++i) world.Tick();
   const auto rest=Read(world);
+  ExpectSupport(world,world.SurfaceForPlacement(0));
   Require(std::hypot(rest.linearVelocity.x,rest.linearVelocity.z)<.1,"drum failed to brake");
   std::cout<<"drum road="<<int(road)<<" ticks="<<tick<<" summit="<<highest<<" stop_z="<<rest.pose.position.z<<'\n';
 }
@@ -92,6 +99,7 @@ void UnsupportedAndTurn() {
   Require(vehicle.status==SpawnStatus::Created && world.Drive(vehicle.body,6,1),"air test rejected");
   for (unsigned i=0;i<20;++i) world.Tick();
   const auto air=Read(world);
+  ExpectSupport(world,0);
   Require(air.pose.position.y<25 && std::hypot(air.pose.position.x,air.pose.position.z)<1e-5 &&
       std::abs(air.angularVelocity.y)<1e-5,"drum accelerated without ground");
   Require(world.Remove(vehicle.body),"air cleanup failed");
@@ -122,6 +130,7 @@ void MovingRoad() {
     Require(world.MoveSurface(surface,road),"moving road refused");
     world.Tick();
     const auto p=Read(world).pose.position;
+    if (i>2) ExpectSupport(world,surface);
     Require(std::abs(p.x-road.position.x)<.15,"drum motor failed to follow platform velocity");
     if (i<=40) Require(std::abs(p.z)<.03,"idle drum advanced on platform");
   }
@@ -139,6 +148,7 @@ void UnitIsNotRoad() {
   Require(vehicle.status==SpawnStatus::Created && world.Drive(vehicle.body,6,1),"unit fixture drum failed");
   for (unsigned i=0;i<120;++i) world.Tick();
   const auto s=Read(world);
+  ExpectSupport(world,0);
   Require(s.pose.position.y>2.1 && std::hypot(s.pose.position.x,s.pose.position.z)<.1 &&
       std::abs(s.angularVelocity.y)<.02,"a Unit acted as a powered surface or lost solid contact");
 }

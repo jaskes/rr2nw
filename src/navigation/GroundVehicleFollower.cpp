@@ -1,4 +1,4 @@
-#include "WheeledPathFollower.h"
+#include "GroundVehicleFollower.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -9,7 +9,7 @@ namespace {
 constexpr double lateralAcceleration=3;
 // Leave time for the native transmission and tyres to reach the target speed.
 constexpr double approachDeceleration=1.5;
-double CornerLimit(const WheelPathPoint& point,Point3 previous,Point3 next,double minRadius,double cap) {
+double CornerLimit(const VehiclePathPoint& point,Point3 previous,Point3 next,double minRadius,double cap) {
   const auto p=point.center;
   const double ax=p.x-previous.x,az=p.z-previous.z,bx=next.x-p.x,bz=next.z-p.z;
   const double a=std::hypot(ax,az),b=std::hypot(bx,bz);
@@ -21,13 +21,13 @@ double CornerLimit(const WheelPathPoint& point,Point3 previous,Point3 next,doubl
   const double radius=std::min(point.radius*c/std::max(1e-9,1-c),.5*std::min(a,b)*c/std::max(1e-9,s));
   return radius<minRadius ? 0. : std::min(cap*cap,lateralAcceleration*radius);
 }
-double ApproachLimit(const WheelPathPoint& point,const WheelPathPoint& next,double nextSpeedSquared) {
+double ApproachLimit(const VehiclePathPoint& point,const VehiclePathPoint& next,double nextSpeedSquared) {
   const double distance=std::hypot(point.center.x-next.center.x,point.center.z-next.center.z);
   return nextSpeedSquared+2*approachDeceleration*std::max(0.,distance-point.radius-next.radius);
 }
 // A periodic route has no terminal stop. Its slowest corner seeds one backwards
 // pass around the loop. The first traversal can enter at a different angle.
-void PlanSpeeds(const std::vector<WheelPathPoint>& path,Point3 start,WheelPathTraversal traversal,
+void PlanSpeeds(const std::vector<VehiclePathPoint>& path,Point3 start,VehiclePathTraversal traversal,
     const ChassisProfile& chassis,double cruise,std::vector<double>& first,std::vector<double>& repeat) {
   const double wheelbase=chassis.axles.back().attachment.z-chassis.axles.front().attachment.z;
   const double radius=wheelbase/std::tan(chassis.steeringRadians),cap=std::min(cruise,chassis.speed);
@@ -56,57 +56,69 @@ void PlanSpeeds(const std::vector<WheelPathPoint>& path,Point3 start,WheelPathTr
   }
 }
 }
-WheeledPathFollower::WheeledPathFollower(PhysicsWorld& world,BodyHandle vehicle,
-    std::vector<WheelPathPoint> points,double cruiseSpeed,WheelPathTraversal traversal)
-    :world_(world),vehicle_(vehicle),path_(std::make_shared<const std::vector<WheelPathPoint>>(std::move(points))),
+GroundVehicleFollower::GroundVehicleFollower(PhysicsWorld& world,BodyHandle vehicle,
+    std::vector<VehiclePathPoint> points,double cruiseSpeed,VehiclePathTraversal traversal)
+    :world_(world),vehicle_(vehicle),path_(std::make_shared<const std::vector<VehiclePathPoint>>(std::move(points))),
      traversal_(traversal),cruise_(cruiseSpeed) {
   BodyState state;
   BodyDefinition profile;
-  if (!world_.ReadDefinition(vehicle_,profile) || profile.motion!=MotionKind::Wheeled ||
-      !world_.Read(vehicle_,state)) return;
+  if (!world_.ReadDefinition(vehicle_,profile) || !world_.Read(vehicle_,state)) return;
+  motion_=profile.motion;
+  if (motion_!=MotionKind::Wheeled && motion_!=MotionKind::Tracked && motion_!=MotionKind::Drum) return;
   if (traversal.firstTarget>=path_->size() ||
       (traversal.repeatFrom && *traversal.repeatFrom>=path_->size()-1) || !std::isfinite(cruise_) || cruise_<=0 ||
-      std::any_of(path_->begin(),path_->end(),[](const WheelPathPoint& point) {
+      std::any_of(path_->begin(),path_->end(),[](const VehiclePathPoint& point) {
         const auto p=point.center;
         return !std::isfinite(point.radius) || point.radius<=0 || !std::isfinite(point.verticalTolerance) ||
             point.verticalTolerance<0 || !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z);
       })) { world_.Drive(vehicle_,0,0); return; }
   chassis_=profile.chassis;
   start_=state.pose.position;
-  PlanSpeeds(*path_,start_,traversal,chassis_,cruise_,cornerSpeedSquared_,repeatSpeedSquared_);
+  brakeAcceleration_=chassis_.brakeAcceleration;
+  if (motion_==MotionKind::Wheeled)
+    PlanSpeeds(*path_,start_,traversal,chassis_,cruise_,cornerSpeedSquared_,repeatSpeedSquared_);
+  else if (motion_==MotionKind::Drum) {
+    turnRate_=profile.drum.turnRate;
+    brakeAcceleration_=profile.drum.brakeAcceleration;
+    slopeRadians_=profile.drum.slopeRadians;
+    cruise_=std::min(cruise_,profile.drum.speed);
+  } else {
+    turnRate_=chassis_.pivotTurnRate;
+    cruise_=std::min(cruise_,chassis_.speed);
+  }
   cursor_.next=traversal.firstTarget;
   cursor_.progressTick=world_.TickNumber();
   cursor_.bestDistance=std::numeric_limits<double>::infinity();
-  cursor_.status=WheelFollowStatus::Driving;
+  cursor_.status=VehicleFollowStatus::Driving;
 }
-WheeledPathFollower::~WheeledPathFollower() {
-  if (cursor_.status==WheelFollowStatus::Driving) world_.Drive(vehicle_,0,0);
+GroundVehicleFollower::~GroundVehicleFollower() {
+  if (cursor_.status==VehicleFollowStatus::Driving) world_.Drive(vehicle_,0,0);
 }
-WheelFollowStatus WheeledPathFollower::Stop(WheelFollowStatus status) {
+VehicleFollowStatus GroundVehicleFollower::Stop(VehicleFollowStatus status) {
   world_.Drive(vehicle_,0,0);
   return cursor_.status=status;
 }
-WheelFollowStatus WheeledPathFollower::Drive(double target,double steering,double speed) {
+VehicleFollowStatus GroundVehicleFollower::Drive(double target,double steering,double speed) {
   // Probe at least a reaction interval plus braking distance at the current
   // speed. Keep a small hull-to-wall gap even when starting from rest.
-  const double deceleration=std::min(3.,chassis_.brakeAcceleration);
+  const double deceleration=std::min(3.,brakeAcceleration_);
   const double reserve=.35+PhysicsWorld::TickSeconds*speed;
   const double horizon=std::min(100.,reserve+.5+speed*speed/(2*deceleration));
   double clearance=0;
-  if (!world_.ChassisHullClearance(vehicle_,std::copysign(horizon,target),.6108652381980153,clearance))
-    return Stop(WheelFollowStatus::Invalid);
+  if (!world_.ChassisHullClearance(vehicle_,std::copysign(horizon,target),slopeRadians_,clearance))
+    return Stop(VehicleFollowStatus::Invalid);
   if (clearance<horizon) {
     const double permitted=std::sqrt(2*deceleration*std::max(0.,clearance-reserve));
     target=std::copysign(std::min(std::abs(target),permitted),target);
   }
-  return world_.Drive(vehicle_,target,steering) ? cursor_.status : Stop(WheelFollowStatus::Invalid);
+  return world_.Drive(vehicle_,target,steering) ? cursor_.status : Stop(VehicleFollowStatus::Invalid);
 }
-WheeledPathFollower::Checkpoint WheeledPathFollower::Capture() const {
+GroundVehicleFollower::Checkpoint GroundVehicleFollower::Capture() const {
   Checkpoint saved;
   saved.path_=path_; saved.cursor_=cursor_; saved.tick_=world_.TickNumber();
   return saved;
 }
-bool WheeledPathFollower::Restore(const Checkpoint& saved) {
+bool GroundVehicleFollower::Restore(const Checkpoint& saved) {
   if (saved.path_!=path_ || saved.tick_!=world_.TickNumber()) return false;
   const auto body=world_.Find(vehicle_.unit);
   if (!body.unit) return false;
@@ -114,10 +126,30 @@ bool WheeledPathFollower::Restore(const Checkpoint& saved) {
   cursor_=saved.cursor_;
   return true;
 }
-WheelFollowStatus WheeledPathFollower::Update() {
-  if (cursor_.status!=WheelFollowStatus::Driving) return cursor_.status;
+bool GroundVehicleFollower::Supported(const VehiclePathPoint& point) {
+  const auto allowed=[&](SurfaceId id) {
+    return id && (!point.requiredSurface || id==point.requiredSurface) &&
+        (!point.terrainOnly || world_.IsTerrainSurface(id));
+  };
+  if (motion_==MotionKind::Drum) {
+    std::array<DrumSupport,2> supports;
+    if (!world_.ReadDrumSupports(vehicle_,supports)) return false;
+    return std::all_of(supports.begin(),supports.end(),[&](const auto& contact) {
+      return allowed(contact.lowestId) && allowed(contact.highestId);
+    });
+  }
+  if (!world_.ReadWheels(vehicle_,wheels_)) return false;
+  for (std::size_t i=0;i<wheels_.size();i+=2) {
+    const auto& left=wheels_[i]; const auto& right=wheels_[i+1];
+    if ((!left.surface && !right.surface) || (left.contact && !allowed(left.surface)) ||
+        (right.contact && !allowed(right.surface))) return false;
+  }
+  return true;
+}
+VehicleFollowStatus GroundVehicleFollower::Update() {
+  if (cursor_.status!=VehicleFollowStatus::Driving) return cursor_.status;
   BodyState state;
-  if (!world_.Read(vehicle_,state)) return Stop(WheelFollowStatus::Invalid);
+  if (!world_.Read(vehicle_,state)) return Stop(VehicleFollowStatus::Invalid);
   const auto p=state.pose.position;
   const auto& point=(*path_)[cursor_.next];
   const auto goal=point.center;
@@ -126,26 +158,21 @@ WheelFollowStatus WheeledPathFollower::Update() {
   if (cursor_.updated==now) return cursor_.status;
   cursor_.updated=now;
   if (distance+std::min(.05,cruise_)<cursor_.bestDistance) { cursor_.bestDistance=distance; cursor_.progressTick=now; }
-  if (now-cursor_.progressTick>=160) return Stop(WheelFollowStatus::Stalled);
+  // A differential drive may have to turn completely around before it
+  // gains any distance. Its authored angular speed bounds that manoeuvre.
+  const double progressSeconds=turnRate_ ? std::max(4.,1.+3.141592653589793/turnRate_) : 4.;
+  if ((now-cursor_.progressTick)*PhysicsWorld::TickSeconds>=progressSeconds) return Stop(VehicleFollowStatus::Stalled);
   const bool last=cursor_.next+1==path_->size();
   const double speed=std::hypot(state.linearVelocity.x,state.linearVelocity.z);
   if (distance<=point.radius) {
-    if (!world_.ReadWheels(vehicle_,wheels_)) return Stop(WheelFollowStatus::Invalid);
-    bool grounded=true;
-    for (std::size_t i=0;i<wheels_.size();i+=2) {
-      const auto& left=wheels_[i]; const auto& right=wheels_[i+1];
-      if ((!left.surface && !right.surface) || (point.requiredSurface &&
-          ((left.contact && left.surface!=point.requiredSurface) ||
-           (right.contact && right.surface!=point.requiredSurface)))) grounded=false;
-    }
-    if (grounded && std::abs(goal.y-p.y)<=point.verticalTolerance) {
+    if (Supported(point) && std::abs(goal.y-p.y)<=point.verticalTolerance) {
       if (last && !traversal_.repeatFrom && speed>.15) {
         world_.Drive(vehicle_,0,0);
         return cursor_.status;
       }
       cursor_.previous=cursor_.next++;
       if (last) {
-        if (!traversal_.repeatFrom) return Stop(WheelFollowStatus::Arrived);
+        if (!traversal_.repeatFrom) return Stop(VehicleFollowStatus::Arrived);
         cursor_.next=*traversal_.repeatFrom;
         cursor_.repeating=true;
       }
@@ -159,6 +186,25 @@ WheelFollowStatus WheeledPathFollower::Update() {
     world_.Drive(vehicle_,0,0);
     return cursor_.status;
   }
+  const auto q=state.pose.rotation;
+  const double fx=2*(q.x*q.z+q.w*q.y),fz=1-2*(q.x*q.x+q.y*q.y);
+  const double horizontal=std::hypot(fx,fz);
+  if (horizontal<.1) return Stop(VehicleFollowStatus::Stalled);
+  const double gx=goal.x-p.x,gz=goal.z-p.z;
+  const double side=(gx*fz-gz*fx)/horizontal,ahead=(gx*fx+gz*fz)/horizontal;
+  if (turnRate_) {
+    const double angle=std::atan2(side,ahead);
+    const double steer=std::clamp(2*angle/turnRate_,-1.,1.);
+    const double limit=std::sqrt(2*std::min(approachDeceleration,brakeAcceleration_)*(distance-.5*point.radius));
+    double target=std::abs(angle)>.45 ? 0. : std::min(cruise_,limit)*std::cos(angle);
+    if (motion_==MotionKind::Drum && target>0) {
+      std::array<DrumSupport,2> contacts;
+      if (!world_.ReadDrumSupports(vehicle_,contacts)) return Stop(VehicleFollowStatus::Invalid);
+      const double bend=std::max(contacts[0].normalChangePerMetre,contacts[1].normalChangePerMetre);
+      if (bend>0) target=std::min(target,std::sqrt(1.5/bend));
+    }
+    return Drive(target,steer,speed);
+  }
   const auto segmentStart=cursor_.previous ? (*path_)[*cursor_.previous].center : start_;
   const double sx=goal.x-segmentStart.x,sz=goal.z-segmentStart.z;
   const double length=std::hypot(sx,sz);
@@ -169,12 +215,6 @@ WheelFollowStatus WheeledPathFollower::Update() {
     const double t=std::clamp((along+wheelbase+.35*speed)/length,0.,1.);
     aim.x=segmentStart.x+t*sx; aim.z=segmentStart.z+t*sz;
   }
-  const auto q=state.pose.rotation;
-  const double fx=2*(q.x*q.z+q.w*q.y),fz=1-2*(q.x*q.x+q.y*q.y);
-  const double horizontal=std::hypot(fx,fz);
-  if (horizontal<.1) return Stop(WheelFollowStatus::Stalled);
-  const double gx=goal.x-p.x,gz=goal.z-p.z;
-  const double side=(gx*fz-gz*fx)/horizontal,ahead=(gx*fx+gz*fz)/horizontal;
   if (cursor_.chooseGear) { cursor_.reverse=ahead<0 && chassis_.reverseSpeed>0; cursor_.chooseGear=false; }
   const double radius=wheelbase/std::tan(chassis_.steeringRadians);
   const double required=2*std::abs(side)/(std::max)(.25,distance*distance);

@@ -1,12 +1,12 @@
 # Ground navigation — IN PROGRESS
 
-The movement lab builds paths and follows them with upright character capsules.
+The movement lab builds paths for upright character capsules and two-drum vehicles.
 Campaign integration, animated obstacles and save/Portal support are pending.
 
 ## Contract
 
-`GroundNavMesh` owns one immutable, tiled Recast/Detour mesh for one upright
-Character/Capsule profile and one shared `WorldDefinition`. `GroundPathSearch`
+`GroundNavMesh` owns one immutable, tiled Recast/Detour mesh for one body
+profile and one shared `WorldDefinition`. `GroundPathSearch`
 owns one sliced query and retains its mesh. The operations are bake, resolve an
 endpoint, begin a path and advance a path by a bounded number of expansions.
 No generic planner interface, crowd controller or second physics solver is added.
@@ -38,6 +38,24 @@ in-progress search is never finalized early as a successful route. Queries have
 separate native query objects; endpoint queries cannot corrupt sliced work.
 
 ## Initial settings and hard limits
+
+For a drive drum the raster uses the width and height of the prepared vehicle
+hull. The single-cell climb allowance accounts for the rise of a continuous
+incline within a voxel. The ledge filter compares opposite neighbours, which
+can be two cell widths apart. Using the single-cell limit there disconnected
+the two sides of the 1 m embankment on the ProjectS22 route. Positive clearance
+in the mesh is provisional until the oriented vehicle actually traverses it.
+
+An authored terrain transit point uses the terrain surface hit in the chosen
+height band. Passing that point requires measured drive contact at both drums,
+the requested vertical layer, and horizontal arrival within the waypoint disk.
+Spawning a stationary vehicle still requires the full equilibrium check.
+`GroundVehicleFollower` shares route progress and restore between wheeled,
+tracked and two-drum vehicles. Tracks and drums can pivot before driving forward.
+At a crest, the drum follower reduces commanded speed using the angle between
+the chassis and its active contact normals, scaled by drum radius. It reads
+the existing solver callbacks on each fixed tick. A sweep below a drum axle
+checks the actual road face before classifying a triangle edge as a wall.
 
 | Setting | Soldier | Walker |
 |---|---:|---:|

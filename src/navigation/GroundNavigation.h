@@ -59,6 +59,9 @@ struct GroundEndpoint {
   physics::SurfaceId surface=0;
   std::uint64_t meshIdentity=0,polygon=0;
 };
+// TerrainTransit projects a drum vehicle's pass-through target onto a polygon
+// backed by a native terrain hit. Arrival still requires measured contact.
+enum class GroundEndpointUse { Placement, TerrainTransit };
 struct GroundQueryLimits {
   std::uint32_t nodes=16384,pathEntries=4096,maximumExpansions=65536;
   std::size_t allocationBytes=8u*1024u*1024u;
@@ -90,7 +93,7 @@ class GroundNavMesh {
       const physics::BodyDefinition&,GroundTileRect,const GroundBakeSettings&,
       const std::function<void(const GroundBakeReport&)>&);
   friend GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh&,const physics::PhysicsWorld&,
-      const physics::SpawnRequest&,double);
+      const physics::SpawnRequest&,double,GroundEndpointUse);
   friend GroundPathSearch BeginGroundPath(const GroundNavMesh&,const GroundEndpoint&,
       const GroundEndpoint&,const GroundQueryLimits&);
 };
@@ -113,7 +116,8 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const physics::WorldDefinitio
     const physics::BodyDefinition& profile,GroundTileRect tiles,const GroundBakeSettings& settings={},
     const std::function<void(const GroundBakeReport&)>& progress={});
 GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& mesh,const physics::PhysicsWorld& world,
-    const physics::SpawnRequest& request,double maximumHorizontalSnap=.125);
+    const physics::SpawnRequest& request,double maximumHorizontalSnap=.125,
+    GroundEndpointUse use=GroundEndpointUse::Placement);
 GroundPathSearch BeginGroundPath(const GroundNavMesh& mesh,const GroundEndpoint& start,
     const GroundEndpoint& goal,const GroundQueryLimits& limits={});
 const GroundPathResult& AdvanceGroundPath(GroundPathSearch& search,std::uint32_t maximumExpansions=256);
