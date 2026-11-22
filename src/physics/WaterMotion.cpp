@@ -46,7 +46,7 @@ double HullImmersion(const JPH::Shape& shape,const Pose& pose,double waterHeight
   return std::clamp(double(submerged)/total,0.0,1.0);
 }
 void StepAmphibianBuoyancy(JPH::PhysicsSystem& world,JPH::BodyID id,
-    const BodyDefinition& definition,double waterHeight) {
+    const BodyDefinition& definition,const JPH::Shape& hull,double waterHeight) {
   JPH::BodyLockWrite lock(world.GetBodyLockInterface(),id);
   if (!lock.Succeeded()) throw std::runtime_error("amphibian body unavailable");
   auto& body=lock.GetBody();
@@ -54,7 +54,7 @@ void StepAmphibianBuoyancy(JPH::PhysicsSystem& world,JPH::BodyID id,
   const auto rotation=body.GetRotation();
   const Pose pose{{position.GetX(),position.GetY(),position.GetZ()},
       {rotation.GetX(),rotation.GetY(),rotation.GetZ(),rotation.GetW()}};
-  const double fraction=HullImmersion(*body.GetShape(),pose,waterHeight);
+  const double fraction=HullImmersion(hull,pose,waterHeight);
   const auto gravity=world.GetGravity()*body.GetMotionProperties()->GetGravityFactor();
   body.AddForce(-gravity*float(definition.mass*fraction));
 }

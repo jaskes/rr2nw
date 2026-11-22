@@ -18,5 +18,5 @@ void StepSwimmer(JPH::PhysicsSystem& world,JPH::BodyID body,const BodyDefinition
 // applies buoyancy at its COM for arcade handling, without an extra pitch torque.
 double HullImmersion(const JPH::Shape& shape,const Pose& pose,double waterHeight);
 void StepAmphibianBuoyancy(JPH::PhysicsSystem& world,JPH::BodyID body,
-    const BodyDefinition& definition,double waterHeight);
+    const BodyDefinition& definition,const JPH::Shape& hull,double waterHeight);
 }

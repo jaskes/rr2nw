@@ -133,6 +133,14 @@ void OverhangPlacement(MotionKind kind) {
     Require(bounded.Spawn(input).status==SpawnStatus::OutOfBounds && bounded.SamePhysicalState(before),
         "protruding wheel escaped world bounds while its hull still fit");
   }
+  if (kind==MotionKind::Wheeled) {
+    auto scene=Scene(); scene->bounds.maximum.x=1.25;
+    PhysicsWorld bounded(scene);
+    // Neutral tyre ends at x=1.125, but its constant steering guard extends
+    // beyond x=1.4. Bounds admit the actual physical collision shape.
+    Require(bounded.Spawn(request).status==SpawnStatus::OutOfBounds,
+        "constant steering guard escaped bounds despite neutral tyre fitting");
+  }
 }
 void SteeringVolume() {
   PhysicsWorld world(Scene()); const auto request=Mixed(MotionKind::Wheeled);
@@ -140,14 +148,12 @@ void SteeringVolume() {
   auto center=request.body.chassis.axles.back().attachment;
   center.y-=Wheels(world)[2].suspensionLength;
   auto obstacle=center; obstacle.x+=.28; obstacle.z+=.4;
-  const auto blocker=world.Spawn(Tiny(At(Read(world),obstacle)));
-  Require(blocker.status==SpawnStatus::Created,"neutral wheel already overlaps steering obstacle");
+  const auto unchanged=world.Capture();
+  Require(world.Spawn(Tiny(At(Read(world),obstacle))).status==SpawnStatus::Occupied &&
+      world.SamePhysicalState(unchanged),"placement ignored constant steering guard before wheel turn");
   world.Drive(world.Find(1),0,1); world.Tick();
-  Require(std::abs(Wheels(world)[2].steering)<1e-7,"stationary steering swept a wheel into another unit");
-  Require(world.Remove(blocker.body),"steering blocker removal failed");
-  world.Tick();
   const auto wheels=Wheels(world);
-  Require(wheels[2].steering>.4,"steering did not resume after obstruction removal");
+  Require(wheels[2].steering>.4,"free stationary steering failed inside its reserved guard");
   center.y=request.body.chassis.axles.back().attachment.y-wheels[2].suspensionLength;
   const double radius=request.body.chassis.axles.back().radius*.9;
   center.x+=radius*std::sin(wheels[2].steering);

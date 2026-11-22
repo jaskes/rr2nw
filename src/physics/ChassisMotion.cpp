@@ -1,5 +1,6 @@
 #include "ChassisMotion.h"
 #include "VehicleHull.h"
+#include "ChassisShape.h"
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Vehicle/WheeledVehicleController.h>
 #include <Jolt/Physics/Vehicle/TrackedVehicleController.h>
@@ -20,18 +21,6 @@ namespace {
 struct UnitsOnly final : JPH::ObjectLayerFilter {
   bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer!=0; }
 };
-double SweptExtent(double a,double b,double angle) {
-  const double peak=std::atan2(b,a);
-  const double at=(std::min)(angle,peak);
-  return a*std::cos(at)+b*std::sin(at);
-}
-JPH::Vec3 WheelExtent(const BodyDefinition& body,std::size_t index) {
-  const auto& p=body.chassis;
-  const auto& axle=p.axles[index];
-  const double angle=body.motion==MotionKind::Wheeled && index+1==p.axles.size() ? p.steeringRadians : 0;
-  return {float(SweptExtent(axle.width*.5,axle.radius,angle)),float(axle.radius),
-      float(SweptExtent(axle.radius,axle.width*.5,angle))};
-}
 }
 bool IsChassis(MotionKind kind) { return kind==MotionKind::Wheeled || kind==MotionKind::Tracked; }
 JPH::Vec3 ChassisForcePoint(const ChassisProfile& p,JPH::Vec3Arg attachment) {
@@ -41,15 +30,8 @@ JPH::AABox ChassisEnvelope(const BodyDefinition& body) {
   const auto& p=body.chassis;
   const JPH::Vec3 hull(float(body.dimensions.x),float(body.dimensions.y),float(body.dimensions.z));
   JPH::AABox bounds=body.vehicleHull ? body.vehicleHull->shape->GetLocalBounds() : JPH::AABox(-hull,hull);
-  for (std::size_t i=0;i<p.axles.size();++i) {
-    const auto extent=WheelExtent(body,i);
-    const auto point=p.axles[i].attachment;
-    for (const float side:{-1.f,1.f}) {
-      const JPH::Vec3 attachment(float(point.x)*side,float(point.y),float(point.z));
-      bounds.Encapsulate(attachment+extent);
-      bounds.Encapsulate(attachment-JPH::Vec3(0,float(p.suspensionMaximum),0)-extent);
-    }
-  }
+  for (std::size_t i=0;i<p.axles.size();++i)
+    for (const bool positiveX:{false,true}) bounds.Encapsulate(ChassisWheelEnvelope(body,i,positiveX));
   return bounds;
 }
 bool ValidChassis(const BodyDefinition& body) {
@@ -67,13 +49,11 @@ bool ValidChassis(const BodyDefinition& body) {
     const auto point=axle.attachment;
     if (!within(axle.radius,0.05,10) || !within(axle.width,0.02,5) ||
         !within(point.x,0.05,100) || !within(point.y,-100,100) || !within(point.z,-100,100)) return false;
-    const double angle=body.motion==MotionKind::Wheeled && i+1==p.axles.size() ? p.steeringRadians : 0;
-    const double halfX=SweptExtent(axle.width*.5,axle.radius,angle);
-    const double halfZ=SweptExtent(axle.radius,axle.width*.5,angle);
+    const auto extent=ChassisWheelSweptExtent(body,i);
     // Disjoint complete steering footprints guarantee no wheel overlap for
     // any suspension lengths. This is intentionally conservative geometry.
-    if (point.x<halfX || point.z-halfZ<previousBack) return false;
-    previousBack=point.z+halfZ;
+    if (point.x<extent.x || point.z-extent.z<previousBack) return false;
+    previousBack=point.z+extent.z;
   }
   return true;
 }
@@ -201,14 +181,6 @@ void ChassisMotion::ReadWheels(std::vector<WheelState>& output,bool beforeFirstT
 }
 
 bool ChassisMotion::OverlapsWheels(const JPH::Shape& shape,const JPH::RMat44& transform,bool beforeFirstTick) const {
-  return QueryWheels(shape,transform,JPH::Vec3::sZero(),beforeFirstTick);
-}
-bool ChassisMotion::CastHitsWheels(const JPH::Shape& shape,const JPH::RMat44& transform,
-                                 JPH::Vec3Arg direction,bool beforeFirstTick) const {
-  return QueryWheels(shape,transform,direction,beforeFirstTick);
-}
-bool ChassisMotion::QueryWheels(const JPH::Shape& shape,const JPH::RMat44& transform,
-                               JPH::Vec3Arg direction,bool beforeFirstTick) const {
   const auto* body=vehicle->GetVehicleBody();
   const auto bodyTransform=body->GetWorldTransform();
   const auto base=bodyTransform.GetTranslation();
@@ -218,11 +190,6 @@ bool ChassisMotion::QueryWheels(const JPH::Shape& shape,const JPH::RMat44& trans
   auto relativeShape=transform.GetRotation();
   relativeShape.SetTranslation(JPH::Vec3(transform.GetTranslation()-base));
   auto shapeBounds=shape.GetWorldSpaceBounds(relativeShape,scale);
-  const bool cast=direction.LengthSq()>0;
-  if (cast) {
-    shapeBounds.Encapsulate(JPH::AABox(shapeBounds.mMin+direction,shapeBounds.mMax+direction));
-    shapeBounds.ExpandBy(JPH::Vec3::sReplicate(0.05f));
-  }
 
   // Reject distant mechanisms before any suspension casts or cylinder tests.
   // Every possible wheel center is on its suspension segment; a sphere about
@@ -253,24 +220,15 @@ bool ChassisMotion::QueryWheels(const JPH::Shape& shape,const JPH::RMat44& trans
     auto relativeWheel=wheelTransform.GetRotation();
     relativeWheel.SetTranslation(JPH::Vec3(wheelTransform.GetTranslation()-base));
     if (!shapeBounds.Overlaps(cylinder.GetWorldSpaceBounds(relativeWheel,scale))) continue;
-    if (cast) {
-      JPH::ShapeCastSettings settings;
-      settings.mExtraConvexRadius=0.05f; settings.mReturnDeepestPoint=true;
-      JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hit;
-      JPH::CollisionDispatch::sCastShapeVsShapeWorldSpace(
-          JPH::ShapeCast(&shape,scale,relativeShape,direction),settings,&cylinder,scale,{},relativeWheel,{},{},hit);
-      if (hit.HadHit() && (hit.mHit.mFraction>0 || hit.mHit.mPenetrationAxis.Dot(direction)>0)) return true;
-    } else {
-      JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> hit;
-      JPH::CollisionDispatch::sCollideShapeVsShape(&shape,&cylinder,scale,scale,
-          relativeShape,relativeWheel,{},{},{},hit);
-      if (hit.HadHit() && hit.mHit.mPenetrationDepth>0.0005f) return true;
-    }
+    JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> hit;
+    JPH::CollisionDispatch::sCollideShapeVsShape(&shape,&cylinder,scale,scale,
+        relativeShape,relativeWheel,{},{},{},hit);
+    if (hit.HadHit() && hit.mHit.mPenetrationDepth>0.0005f) return true;
   }
   return false;
 }
 
-double ChassisMotion::ClearSpeed(double requested,const std::vector<ChassisNeighbour>& neighbours) const {
+double ChassisMotion::ClearSpeed(double requested) const {
   if (requested==0) return 0;
   const auto& p=profile.chassis;
   const auto* body=vehicle->GetVehicleBody();
@@ -297,12 +255,10 @@ double ChassisMotion::ClearSpeed(double requested,const std::vector<ChassisNeigh
     if (hit.mFraction==0 && hit.mPenetrationAxis.Dot(direction)<=0) continue;
     return 0;
   }
-  for (const auto& neighbour:neighbours) if (neighbour.motion!=this &&
-      neighbour.motion->CastHitsWheels(envelope,transform,direction,neighbour.beforeFirstStep)) return 0;
   return requested;
 }
 
-bool ChassisMotion::PivotClear(const std::vector<ChassisNeighbour>& neighbours) const {
+bool ChassisMotion::PivotClear() const {
   const auto* body=vehicle->GetVehicleBody();
   const auto bounds=ChassisEnvelope(profile);
   const auto radius=JPH::Vec3::sMax(bounds.mMin.Abs(),bounds.mMax.Abs());
@@ -314,28 +270,10 @@ bool ChassisMotion::PivotClear(const std::vector<ChassisNeighbour>& neighbours) 
   JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> hits;
   JPH::IgnoreSingleBodyFilter self(body->GetID());
   physics.GetNarrowPhaseQuery().CollideShape(&envelope,JPH::Vec3::sReplicate(1),transform,{},body->GetPosition(),hits,{},UnitsOnly{},self);
-  if (hits.HadHit()) return false;
-  for (const auto& neighbour:neighbours) if (neighbour.motion!=this &&
-      neighbour.motion->OverlapsWheels(envelope,transform,neighbour.beforeFirstStep)) return false;
-  return true;
+  return !hits.HadHit();
 }
 
-bool ChassisMotion::SteeringClear(const std::vector<ChassisNeighbour>& neighbours) const {
-  const auto* body=vehicle->GetVehicleBody();
-  const auto bounds=ChassisEnvelope(profile);
-  const JPH::BoxShape envelope(bounds.GetExtent(),0);
-  auto transform=body->GetWorldTransform();
-  transform.SetTranslation(transform*bounds.GetCenter());
-  JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> hits;
-  physics.GetNarrowPhaseQuery().CollideShape(&envelope,JPH::Vec3::sOne(),transform,{},body->GetPosition(),
-      hits,{},UnitsOnly{},JPH::IgnoreSingleBodyFilter(body->GetID()));
-  if (hits.HadHit()) return false;
-  for (const auto& neighbour:neighbours) if (neighbour.motion!=this &&
-      neighbour.motion->OverlapsWheels(envelope,transform,neighbour.beforeFirstStep)) return false;
-  return true;
-}
-
-void ChassisMotion::PrepareStep(bool groundDrive,const std::vector<ChassisNeighbour>& neighbours) {
+void ChassisMotion::PrepareStep(bool groundDrive) {
   const auto& p=profile.chassis;
   const auto* body=vehicle->GetVehicleBody();
   const float velocity=body->GetLinearVelocity().Dot(body->GetRotation()*JPH::Vec3::sAxisZ());
@@ -352,8 +290,8 @@ void ChassisMotion::PrepareStep(bool groundDrive,const std::vector<ChassisNeighb
     }
     return;
   }
-  const bool pivot=tracked && speed==0 && std::abs(steering)>0.001 && PivotClear(neighbours);
-  const auto target=ClearSpeed(speed,neighbours);
+  const bool pivot=tracked && speed==0 && std::abs(steering)>0.001 && PivotClear();
+  const auto target=ClearSpeed(speed);
   const float sign=speed<0 ? -1.0f : 1.0f;
   const float yawRate=body->GetAngularVelocity().Dot(body->GetRotation()*JPH::Vec3::sAxisY());
   const bool pivotLimit=pivot && yawRate*(steering<0 ? -1 : 1)>=std::abs(steering)*p.pivotTurnRate;
@@ -373,9 +311,7 @@ void ChassisMotion::PrepareStep(bool groundDrive,const std::vector<ChassisNeighb
     auto* controller=static_cast<JPH::WheeledVehicleController*>(vehicle->GetController());
     controller->GetTransmission().Set(speed<0 ? -1 : 1,1);
     // Public positive steering is positive world yaw (local +Z toward +X).
-    float right=-float(steering);
-    if (right!=controller->GetRightInput() && !SteeringClear(neighbours)) right=controller->GetRightInput();
-    controller->SetDriverInput(throttle*sign,right,brake,0);
+    controller->SetDriverInput(throttle*sign,-float(steering),brake,0);
   }
 }
 }

@@ -2,6 +2,7 @@
 #include "VehicleHull.h"
 #include "DrumMotion.h"
 #include "ChassisMotion.h"
+#include "ChassisShape.h"
 #include "ChassisGroundFit.h"
 #include "FlightMotion.h"
 #include "WaterMotion.h"
@@ -196,9 +197,18 @@ JPH::RefConst<JPH::Shape> Shape(const BodyDefinition& body) {
   return new JPH::CapsuleShape(float(body.dimensions.y),float(body.dimensions.x));
 }
 JPH::BodyCreationSettings Settings(const BodyDefinition& body,const Pose& pose) {
-  JPH::BodyCreationSettings settings(Shape(body),R(pose.position),Q(pose.rotation).Normalized(),JPH::EMotionType::Dynamic,kUnit);
+  const auto hull=Shape(body);
+  const auto collision=IsChassis(body.motion) ? BuildChassisCollisionShape(body,hull) : hull;
+  JPH::BodyCreationSettings settings(collision,R(pose.position),Q(pose.rotation).Normalized(),JPH::EMotionType::Dynamic,kUnit);
   settings.mOverrideMassProperties=JPH::EOverrideMassProperties::CalculateInertia;
   settings.mMassPropertiesOverride.mMass=float(body.mass);
+  if (IsChassis(body.motion)) {
+    // Guards reserve contact space but do not change the calibrated body's
+    // mass distribution, COM, suspension equilibrium or buoyancy volume.
+    settings.mOverrideMassProperties=JPH::EOverrideMassProperties::MassAndInertiaProvided;
+    settings.mMassPropertiesOverride=hull->GetMassProperties();
+    settings.mMassPropertiesOverride.ScaleToMass(float(body.mass));
+  }
   settings.mFriction=float(body.friction);
   settings.mMotionQuality=JPH::EMotionQuality::LinearCast;
   settings.mAllowSleeping=false;
@@ -327,6 +337,7 @@ struct PhysicsWorld::Impl {
   BroadLayers layers;
   BroadFilter broadFilter;
   PairFilter pairs;
+  ChassisSimulationFilter chassisContacts{kStatic};
   JPH::TempAllocatorImpl allocator{16*1024*1024};
   JPH::JobSystemSingleThreaded jobs{JPH::cMaxPhysicsJobs};
   JPH::PhysicsSystem physics;
@@ -360,6 +371,7 @@ struct PhysicsWorld::Impl {
     Check(limits.bodies>0 && limits.bodies<=262144 && limits.pairs>0 && limits.pairs<=1048576 &&
           limits.contacts>0 && limits.contacts<=1048576,"invalid physics capacity");
     physics.Init(limits.bodies,0,limits.pairs,limits.contacts,layers,broadFilter,pairs);
+    physics.SetSimShapeFilter(&chassisContacts);
     characterCollisions.Initialize(physics,limits.bodies);
     auto tuning=physics.GetPhysicsSettings();
     for (const auto& placement : definition->scene.placements) {
@@ -422,6 +434,61 @@ struct PhysicsWorld::Impl {
     tuning.mSpeculativeContactDistance=std::max(baseContactDistance,reach);
     physics.SetPhysicsSettings(tuning);
     physics.SetContactListener(reach>0 ? &drumContacts : nullptr);
+  }
+  static float TravelBound(const JPH::Body& body) {
+    const auto bounds=body.GetShape()->GetLocalBounds();
+    const float radius=JPH::Vec3::sMax(bounds.mMin.Abs(),bounds.mMax.Abs()).Length();
+    return (body.GetLinearVelocity().Length()+radius*body.GetAngularVelocity().Length())*kSubstep;
+  }
+  float UnitPairContactDistance(float base) const {
+    if (units.size()<2) return base;
+    // The owner calls this between solver updates, when the live registry and
+    // native body poses are immutable. A remote fast body only widens the
+    // broadphase search. It cannot increase the solver's contact distance.
+    const auto& lookup=physics.GetBodyLockInterfaceNoLock();
+    float maximum=0;
+    for (const auto& entry:units) maximum=std::max(maximum,TravelBound(*lookup.TryGetBody(entry.second.body)));
+    const float margin=float(kSkin)+physics.GetGravity().Length()*kSubstep*kSubstep;
+    if (2*maximum+margin<=base) return base;
+    float distance=base;
+    JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> nearby;
+    for (const auto& entry:units) {
+      const auto& body=*lookup.TryGetBody(entry.second.body);
+      const float own=TravelBound(body);
+      if (2*own+margin<=base) continue; // A faster partner issues the query.
+      auto bounds=body.GetWorldSpaceBounds();
+      bounds.ExpandBy(JPH::Vec3::sReplicate(own+maximum+margin));
+      nearby.Reset();
+      physics.GetBroadPhaseQuery().CollideAABox(bounds,nearby,
+          JPH::SpecifiedBroadPhaseLayerFilter(layers.GetBroadPhaseLayer(kUnit)),UnitsOnly{});
+      for (const auto id:nearby.mHits) if (id!=body.GetID()) {
+        const auto& other=*lookup.TryGetBody(id);
+        const float reach=own+TravelBound(other)+margin;
+        if (reach<=distance) continue;
+        auto swept=body.GetWorldSpaceBounds();
+        swept.ExpandBy(JPH::Vec3::sReplicate(reach));
+        if (swept.Overlaps(other.GetWorldSpaceBounds())) distance=reach;
+      }
+    }
+    return distance;
+  }
+  JPH::EPhysicsUpdateError StepNative() {
+    // For a CCD pair Jolt casts only the lower body ID. Its own sweep need
+    // not reach the incoming body. Include the pair's relative motion in
+    // speculative contacts for this substep; external placement queries
+    // always observe the world's ordinary settings at a tick boundary.
+    const auto original=physics.GetPhysicsSettings();
+    const float distance=UnitPairContactDistance(original.mSpeculativeContactDistance);
+    if (distance==original.mSpeculativeContactDistance) return physics.Update(kSubstep,1,&allocator,&jobs);
+    auto expanded=original;
+    expanded.mSpeculativeContactDistance=distance;
+    physics.SetPhysicsSettings(expanded);
+    struct Reset {
+      JPH::PhysicsSystem& world;
+      const JPH::PhysicsSettings& settings;
+      ~Reset() { world.SetPhysicsSettings(settings); }
+    } reset{physics,original};
+    return physics.Update(kSubstep,1,&allocator,&jobs);
   }
   void YieldDrumsToUnits(UnitRecord& unit) const {
     unit.permittedSpeed=unit.drumSpeed;
@@ -666,7 +733,7 @@ struct PhysicsWorld::Impl {
     const auto center=JPH::RVec3(box.GetCenter());
     JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
     physics.GetNarrowPhaseQuery().CollideShape(&shape,JPH::Vec3::sReplicate(1),
-        JPH::RMat44::sTranslation(center),{},center,hits,{},UnitsOnly{});
+        JPH::RMat44::sTranslation(center),{},center,hits,{},UnitsOnly{},{},ChassisHullQueryFilter{});
     std::map<JPH::uint32,float> result;
     for (const auto& hit : hits.mHits) {
       auto& depth=result[hit.mBodyID2.GetIndexAndSequenceNumber()];
@@ -695,8 +762,12 @@ struct PhysicsWorld::Impl {
       // world plane of this surface. Do not exempt overlap with the old AABB:
       // that box may contain empty space beside an inclined/concave mesh.
       JPH::BodyLockRead unit(physics.GetBodyLockInterface(),JPH::BodyID(hit.first));
-      if (!horizontalYaw || !unit.Succeeded() ||
-          unit.GetBody().GetWorldSpaceBounds().mMin.GetY()<current.mMax.GetY()-2*float(kSkin)) return false;
+      if (!horizontalYaw || !unit.Succeeded()) return false;
+      const auto& body=unit.GetBody();
+      const auto vehicle=chassis.find(body.GetUserData());
+      const auto* hull=vehicle==chassis.end() ? body.GetShape() : vehicle->second->Hull();
+      const auto hullBounds=hull->GetWorldSpaceBounds(body.GetCenterOfMassTransform(),JPH::Vec3::sOne());
+      if (hullBounds.mMin.GetY()<current.mMax.GetY()-2*float(kSkin)) return false;
     }
     const JPH::BoxShape sweptShape(JPH::Vec3::sMax(swept.GetExtent(),JPH::Vec3::sReplicate(0.00001f)),0);
     if (WheelsOccupied(sweptShape,{P(JPH::RVec3(swept.GetCenter())),{}})) return false;
@@ -728,7 +799,8 @@ struct PhysicsWorld::Impl {
         entry.second->OverlapsWheels(shape,transform,units.at(entry.first).createdTick==tick)) return true;
     return false;
   }
-  bool Occupied(const JPH::Shape& shape,const Pose& pose,UnitId ignore=0) const {
+  bool Occupied(const JPH::Shape& shape,const Pose& pose,UnitId ignore=0,
+                const JPH::ObjectLayerFilter& layerFilter={}) const {
     JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
     JPH::CollideShapeSettings settings;
     settings.mBackFaceMode=JPH::EBackFaceMode::CollideWithBackFaces;
@@ -737,13 +809,13 @@ struct PhysicsWorld::Impl {
     const auto found=units.find(ignore);
     const JPH::IgnoreSingleBodyFilter self(found==units.end() ? JPH::BodyID() : found->second.body);
     physics.GetNarrowPhaseQuery().CollideShape(&shape,JPH::Vec3::sReplicate(1),
-        RigidTransform(Q(pose.rotation),R(pose.position)),settings,R(pose.position),hits,{},{},self);
+        RigidTransform(Q(pose.rotation),R(pose.position)),settings,R(pose.position),hits,{},layerFilter,self);
     for (const auto& hit : hits.mHits) {
       const float depth=cylinder ? ContactNormalPenetration(hit,physics.GetPhysicsSettings(),R(pose.position))
                                  : hit.mPenetrationDepth;
       if (depth>0.0005f) return true;
     }
-    return WheelsOccupied(shape,pose,ignore);
+    return false;
   }
   SpawnStatus Water(const SpawnRequest& request,const JPH::Shape& shape,Pose& pose) const {
     if (request.body.motion!=MotionKind::Boat || request.requiredSurface!=0) return SpawnStatus::Invalid;
@@ -793,12 +865,6 @@ struct PhysicsWorld::Impl {
       const auto result=FitChassisGround(physics,request,shape,definition->bounds,
           SurfaceBody(request.requiredSurface),ignored,water);
       pose=result.pose; surface=Surface(result.support);
-      if (result.status==SpawnStatus::Created)
-        for (std::size_t i=0;i<result.wheels.size();++i) {
-          const auto& axle=request.body.chassis.axles[i/2];
-          const JPH::CylinderShape tire(float(axle.width*.5),float(axle.radius),0);
-          if (WheelsOccupied(tire,result.wheels[i],request.body.unit)) return SpawnStatus::Occupied;
-        }
       return result.status;
     }
     const OnlySurface filter(SurfaceBody(request.requiredSurface));
@@ -890,6 +956,13 @@ PlacementResult PhysicsWorld::CheckPlacement(const SpawnRequest& request) const 
   if (request.mode==SpawnMode::Airborne && IsChassis(request.body.motion)) {
     result.status=world.CheckWheels(request.body,pose,request.body.chassis.suspensionMaximum);
     if (result.status!=SpawnStatus::Created) return result;
+  }
+  if (IsChassis(request.body.motion)) {
+    const auto collision=BuildChassisCollisionShape(request.body,shape);
+    if (!world.Fits(*collision,pose)) { result.status=SpawnStatus::OutOfBounds; return result; }
+    if (world.Occupied(*collision,pose,request.body.unit,UnitsOnly{})) {
+      result.status=SpawnStatus::Occupied; return result;
+    }
   }
   result.status=SpawnStatus::Created;
   result.pose=pose;
@@ -1177,13 +1250,13 @@ bool PhysicsWorld::TryAnimateSurfaces(const std::vector<RigidSurfaceUpdate>& rig
     const auto center=bodies.GetPosition(id)+rotation*((high+low)*0.5f);
     JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
     impl_->physics.GetNarrowPhaseQuery().CollideShape(&swept,JPH::Vec3::sReplicate(1),
-        RigidTransform(rotation,center),{},center,hits,{},UnitsOnly{});
+        RigidTransform(rotation,center),{},center,hits,{},UnitsOnly{},{},ChassisHullQueryFilter{});
     for (const auto& hit : hits.mHits) {
       if (!removesOnly && hit.mPenetrationDepth>0.0005f) return RefuseSurface(failure,Reason::Occupied,update.surface);
       wake.insert(hit.mBodyID2.GetIndexAndSequenceNumber());
     }
-    // Suspension wheels are query geometry, outside the hull's Unit body.
-    // Include their actual volumes before allowing a cap to enter that gap.
+    // Mechanisms interact with actual tyres, not the larger constant guards
+    // used for Unit contacts. Keep clear space below a loaded wheel available.
     if (!removesOnly)
       for (const auto& chassis : impl_->chassis)
         if (chassis.second->OverlapsWheels(swept,RigidTransform(rotation,center),
@@ -1221,10 +1294,6 @@ void PhysicsWorld::Tick() {
   for (auto& entry : impl_->characters)
     entry.second.tickStart=P(entry.second.character->GetPosition());
   impl_->RefreshSwimming();
-  std::vector<ChassisNeighbour> neighbours;
-  neighbours.reserve(impl_->chassis.size());
-  for (const auto& entry:impl_->chassis)
-    neighbours.push_back({entry.second.get(),impl_->units.at(entry.first).createdTick==impl_->tick});
   for (unsigned substep=0; substep<2; ++substep) {
     impl_->StepSurfaces(substep);
     for (auto& unit : impl_->units) {
@@ -1238,7 +1307,8 @@ void PhysicsWorld::Tick() {
           // Solid terrain excludes the hull from dry ground. A hull straddling
           // the shore can remain partly immersed even with its center on land.
           if (SampleTerrainHeight(impl_->definition->terrain,position.GetX(),position.GetZ(),floor))
-            StepAmphibianBuoyancy(impl_->physics,unit.second.body,unit.second.definition,*impl_->definition->scene.waterHeight);
+            StepAmphibianBuoyancy(impl_->physics,unit.second.body,unit.second.definition,
+                *impl_->chassis.at(unit.first)->Hull(),*impl_->definition->scene.waterHeight);
         }
       }
       if (IsFlight(unit.second.definition.motion)) StepFlight(impl_->physics,unit.second.body,unit.second.definition,unit.second.flight);
@@ -1249,14 +1319,13 @@ void PhysicsWorld::Tick() {
           StepBoat(impl_->physics,unit.second.body,unit.second.definition,unit.second.boat,*impl_->definition->scene.waterHeight,kSubstep);
       }
     }
-    for (auto& unit : impl_->chassis) unit.second->PrepareStep(!impl_->units.at(unit.first).swimming,neighbours);
+    for (auto& unit : impl_->chassis) unit.second->PrepareStep(!impl_->units.at(unit.first).swimming);
     impl_->StepCharacters();
-    const auto error=impl_->physics.Update(kSubstep,1,&impl_->allocator,&impl_->jobs);
+    const auto error=impl_->StepNative();
     if (error!=JPH::EPhysicsUpdateError::None) {
       impl_->failed=true;
       throw std::runtime_error("physics solver capacity exceeded; session stopped");
     }
-    for (auto& neighbour:neighbours) neighbour.beforeFirstStep=false;
     impl_->RefreshSwimming();
   }
   // CharacterVirtual keeps its requested velocity after a wall stops motion.

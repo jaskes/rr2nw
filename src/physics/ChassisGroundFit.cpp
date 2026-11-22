@@ -332,7 +332,6 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
   result.status=Clear(physics,hull,state.pose,bounds,ignoredUnit);
   if (result.status!=SpawnStatus::Created) return result;
   const auto rotation=Q(state.pose.rotation);
-  result.wheels.reserve(fit.count);
   for (unsigned i=0; i<fit.count; ++i) {
     const auto& axle=p.axles[i/2];
     const JPH::CylinderShape tire(float(axle.width*0.5),float(axle.radius),0);
@@ -342,7 +341,6 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
     wheel.rotation=Q(rotation*JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),JPH::JPH_PI*0.5f));
     result.status=Clear(physics,tire,wheel,bounds,ignoredUnit);
     if (result.status!=SpawnStatus::Created) return result;
-    result.wheels.push_back(wheel);
   }
   result.pose=state.pose;
   return result;
