@@ -17,6 +17,7 @@ void Geometry(LegacyUnitProfile& profile, CViewObjectModel* model);
 CViewObjectModel* SkinModel(SimulationContext& context, const std::string& name);
 void Validate(const LegacyUnitProfile& profile);
 LegacyUnitProfile People(SimulationContext&, KR_Object&, const LegacyUnitKey&);
+LegacyPeopleRoute PeopleRoute(SimulationContext&, KR_Object&);
 LegacyUnitProfile Tank(SimulationContext&, KR_Object&, const LegacyUnitKey&);
 LegacyUnitProfile Vehicle(SimulationContext&, KR_Object&, const LegacyUnitKey&);
 LegacyUnitProfile Taxi(SimulationContext&, KR_Object&, const LegacyUnitKey&);

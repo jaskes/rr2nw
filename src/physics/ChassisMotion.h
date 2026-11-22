@@ -5,15 +5,21 @@
 
 namespace rr2nw::physics {
 struct ChassisNeighbour;
+inline SurfaceId RegisteredSurface(const std::vector<JPH::BodyID>& surfaces,JPH::BodyID body) {
+  const auto index=body.GetIndex();
+  return index<surfaces.size() && surfaces[index]==body ? index+1 : 0;
+}
 // Internal controller; PhysicsWorld alone owns its body and lifecycle.
 class ChassisMotion {
  public:
-  ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const BodyDefinition& definition);
+  ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const BodyDefinition& definition,
+      const JPH::Shape* hull);
   ~ChassisMotion();
   ChassisMotion(const ChassisMotion&)=delete;
   ChassisMotion& operator=(const ChassisMotion&)=delete;
   void PrepareStep(bool groundDrive,const std::vector<ChassisNeighbour>& neighbours);
-  void ReadWheels(std::vector<WheelState>& output,bool beforeFirstTick) const;
+  void ReadWheels(std::vector<WheelState>& output,bool beforeFirstTick,
+      const std::vector<JPH::BodyID>& surfaces={}) const;
   // Query a shape at its world COM transform against the actual wheel volumes.
   // Before the first step, resolve suspension just as the initial wheel read
   // does; native wheel lengths still contain the unloaded constructor values.
@@ -22,7 +28,9 @@ class ChassisMotion {
                      JPH::Vec3Arg direction,bool beforeFirstTick) const;
   double speed=0,steering=0;
   const JPH::VehicleConstraint& Constraint() const { return *vehicle; }
+  const JPH::Shape* Hull() const { return hull_; }
  private:
+  JPH::RefConst<JPH::Shape> hull_;
   double ClearSpeed(double requested,const std::vector<ChassisNeighbour>& neighbours) const;
   bool PivotClear(const std::vector<ChassisNeighbour>& neighbours) const;
   bool SteeringClear(const std::vector<ChassisNeighbour>& neighbours) const;

@@ -1,4 +1,5 @@
 #include "LegacyMovementProfiles.h"
+#include "RetailGuideRoute.h"
 #include "LegacyAnimatedWorld.h"
 #include "LegacyTerrain.h"
 #include "RecoveredDrawableSceneRuntime.h"
@@ -529,7 +530,7 @@ void CheckJeepSpawn(const std::shared_ptr<const WorldDefinition>& definition,
 
 int main(int argc,char** argv) {
   if (argc!=3) {
-    std::cerr << "expected retail Level.03N directory and output CSV path, --mission-spawn or --jeep-spawn\n";
+    std::cerr << "expected retail Level.03N directory and output CSV path, --mission-spawn, --jeep-spawn or --jeep-route\n";
     return 1;
   }
   struct Lifetime { ~Lifetime() { ZAV_Deinit(); RecoveredModRuntime_Release(); } } lifetime;
@@ -537,7 +538,8 @@ int main(int argc,char** argv) {
     // Legacy level initialization changes the process working directory.
     // Resolve caller paths first so diagnostics never land in retail assets.
     const auto directory=std::filesystem::absolute(argv[1]);
-    const bool jeepSpawn=std::string(argv[2])=="--jeep-spawn";
+    const bool jeepRoute=std::string(argv[2])=="--jeep-route";
+    const bool jeepSpawn=std::string(argv[2])=="--jeep-spawn" || jeepRoute;
     const bool missionSpawn=std::string(argv[2])=="--mission-spawn" || jeepSpawn;
     const auto csv=missionSpawn ? std::filesystem::path{} : std::filesystem::absolute(argv[2]);
     std::cout << std::setprecision(17);
@@ -572,7 +574,9 @@ int main(int argc,char** argv) {
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
     if (missionSpawn) {
-      if (jeepSpawn) CheckJeepSpawn(definition,sources);
+      if (jeepRoute) CheckRetailJeepRoute(definition,*g_super.m_context,ExtractLegacyUnitProfile(*g_super.m_context,
+          {LegacyUnitFamily::People,"m.unit.ms25.jp00",0}));
+      else if (jeepSpawn) CheckJeepSpawn(definition,sources);
       else CheckMissionSpawn(definition,sources);
       Require(Continuation()==before,"physics admission mutated mission continuation");
       std::cout << "retail-mission-spawn PASS legacy=unchanged\n";

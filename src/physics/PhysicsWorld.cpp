@@ -385,7 +385,7 @@ struct PhysicsWorld::Impl {
     for (const auto id : statics) { bodies.RemoveBody(id); bodies.DestroyBody(id); }
   }
   void CreateChassis(const UnitRecord& unit) {
-    chassis.emplace(unit.definition.unit,std::make_unique<ChassisMotion>(physics,unit.body,unit.definition));
+    chassis.emplace(unit.definition.unit,std::make_unique<ChassisMotion>(physics,unit.body,unit.definition,Shape(unit.definition)));
   }
   std::vector<SavedChassis> ChassisStates() const {
     std::vector<SavedChassis> states;
@@ -557,8 +557,7 @@ struct PhysicsWorld::Impl {
     }
   }
   SurfaceId Surface(JPH::BodyID body) const {
-    const auto index=body.GetIndex();
-    return index<statics.size() && statics[index]==body ? index+1 : 0;
+    return RegisteredSurface(statics,body);
   }
   JPH::BodyID SurfaceBody(SurfaceId surface) const {
     return surface>0 && surface<=statics.size() ? statics[surface-1] : JPH::BodyID();
@@ -955,7 +954,40 @@ bool PhysicsWorld::Drive(BodyHandle handle,double speed,double steering) {
 bool PhysicsWorld::ReadWheels(BodyHandle handle,std::vector<WheelState>& wheels) const {
   const auto* record=impl_->Resolve(handle);
   if (!record || !IsChassis(record->definition.motion)) return false;
-  impl_->chassis.at(handle.unit)->ReadWheels(wheels,record->createdTick==impl_->tick);
+  impl_->chassis.at(handle.unit)->ReadWheels(wheels,record->createdTick==impl_->tick,impl_->statics);
+  return true;
+}
+bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,double travel,double slope,double& distance) const {
+  const auto* record=impl_->Resolve(handle);
+  if (!record || !IsChassis(record->definition.motion) || !std::isfinite(travel) ||
+      std::abs(travel)>100 || !std::isfinite(slope) || slope<0 || slope>1.4) return false;
+  distance=std::abs(travel);
+  if (!travel) return true;
+  const auto& system=impl_->physics;
+  const auto transform=system.GetBodyInterface().GetCenterOfMassTransform(record->body);
+  const auto direction=transform.Multiply3x3(JPH::Vec3(0,0,float(travel)));
+  const auto shape=impl_->chassis.at(handle.unit)->Hull();
+  const JPH::RShapeCast cast(shape,JPH::Vec3::sOne(),transform,direction);
+  JPH::ShapeCastSettings settings;
+  settings.mReturnDeepestPoint=true;
+  struct Blocker final:JPH::CastShapeCollector {
+    const std::vector<JPH::BodyID>& surfaces;
+    JPH::Vec3 direction;
+    double walkable;
+    float fraction=1;
+    Blocker(const std::vector<JPH::BodyID>& ids,JPH::Vec3Arg delta,double y)
+        :surfaces(ids),direction(delta),walkable(y) {}
+    void AddHit(const JPH::ShapeCastResult& hit) override {
+      if (hit.mFraction>=fraction) return;
+      const auto n=-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+      if (n.Dot(direction)>=-1e-6f || (RegisteredSurface(surfaces,hit.mBodyID2) && n.GetY()>=walkable)) return;
+      fraction=hit.mFraction;
+      if (fraction==0) ForceEarlyOut(); else UpdateEarlyOutFraction(fraction);
+    }
+  } hits(impl_->statics,direction,std::cos(slope));
+  system.GetNarrowPhaseQuery().CastShape(cast,settings,transform.GetTranslation(),hits,{}, {},
+      JPH::IgnoreSingleBodyFilter(record->body));
+  distance*=hits.fraction;
   return true;
 }
 bool PhysicsWorld::Fly(BodyHandle handle,const FlightIntent& intent) {

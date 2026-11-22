@@ -69,6 +69,12 @@ Point3 LegacyModelToPhysicsLocal(Point3 point);
 // animation envelope. Call at startup before rendering for a startup catalogue.
 LegacyUnitProfile ExtractLegacyUnitProfile(
     SimulationContext& context, const LegacyUnitKey& key);
+struct LegacyPeopleRoute {
+  std::string name;
+  std::vector<Point3> nodes;
+  int previous=0,next=0,backSpaceNode=0;
+};
+LegacyPeopleRoute ReadLegacyPeopleRoute(SimulationContext& context,const LegacyUnitKey& key);
 std::vector<LegacyUnitProfile> BuildLegacyUnitProfiles(SimulationContext& context);
 void WriteLegacyUnitProfileCatalog(
     std::ostream& output, const std::vector<LegacyUnitProfile>& profiles);

@@ -170,20 +170,29 @@ LegacyUnitProfile ExtractOwner(SimulationContext& context, const Owner& owner, c
   legacy_profiles::Validate(result);
   return result;
 }
-}  // namespace
-
-LegacyUnitProfile ExtractLegacyUnitProfile(SimulationContext& context, const LegacyUnitKey& key) {
+Owner FindOwner(SimulationContext& context,const LegacyUnitKey& key) {
   (void)LegacyUnitFamilyName(key.family);
   Require(g_arena.getContext() == &context, "context does not own the open Arena");
   Require(!key.name.empty(), "empty owner name");
   std::uint32_t occurrence = 0;
   for (const auto& owner : FamilyRoster(context, key.family)) {
     if (owner.name != key.name) continue;
-    if (occurrence++ == key.occurrence) return ExtractOwner(context, owner, key);
+    if (occurrence++ == key.occurrence) return owner;
   }
   throw std::runtime_error("legacy unit profile: missing current roster occurrence " +
       std::string(LegacyUnitFamilyName(key.family)) + "/" + key.name + "/" +
       std::to_string(key.occurrence));
+}
+}  // namespace
+
+LegacyUnitProfile ExtractLegacyUnitProfile(SimulationContext& context, const LegacyUnitKey& key) {
+  return ExtractOwner(context,FindOwner(context,key),key);
+}
+LegacyPeopleRoute ReadLegacyPeopleRoute(SimulationContext& context,const LegacyUnitKey& key) {
+  Require(key.family==LegacyUnitFamily::People,"route requires a People subject");
+  auto* object=static_cast<KR_Object*>(context.queryInterface(FindOwner(context,key).id,IUnknownIID));
+  Require(object!=nullptr,"route owner has no object interface");
+  return legacy_profiles::PeopleRoute(context,*object);
 }
 
 std::vector<LegacyUnitProfile> BuildLegacyUnitProfiles(SimulationContext& context) {

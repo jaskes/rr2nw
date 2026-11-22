@@ -1,8 +1,28 @@
 #include "LegacyUnitProfilesInternal.h"
 #include "obase/people/People.h"
 #include "kernel/h/context.h"
+#include "i/route.i"
+#include <cmath>
 
 namespace rr2nw::physics::legacy_profiles {
+LegacyPeopleRoute PeopleRoute(SimulationContext& context,KR_Object& object) {
+  const auto* people=dynamic_cast<const ::People*>(&object);
+  if (!people) throw std::runtime_error("route owner is not People");
+  auto* route=static_cast<IRouteObject*>(context.queryInterface(people->m_routeID,IRouteObjectIID));
+  if (!route) throw std::runtime_error("People route is unbound");
+  const int count=route->GetNodeCnt();
+  if (count<2 || people->m_previousRouteNode<0 || people->m_previousRouteNode>=count ||
+      people->m_curNode<0 || people->m_curNode>=count) throw std::runtime_error("invalid active route segment");
+  LegacyPeopleRoute result{Name(context,people->m_routeID),{},people->m_previousRouteNode,
+      people->m_curNode,people->m_startBackSpaceNode};
+  result.nodes.reserve(count);
+  for (int i=0;i<count;++i) {
+    const auto p=Point(route->GetNode(i));
+    if (!(std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z))) throw std::runtime_error("nonfinite route node");
+    result.nodes.push_back(p);
+  }
+  return result;
+}
 LegacyUnitProfile People(SimulationContext& context, KR_Object& object, const LegacyUnitKey& key) {
   auto* people = dynamic_cast<::People*>(&object);
   if (!people) throw std::runtime_error("legacy unit profile: " + key.name + " is not People");

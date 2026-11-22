@@ -91,8 +91,9 @@ bool SameChassis(const ChassisProfile& a,const ChassisProfile& b) {
   return true;
 }
 
-ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const BodyDefinition& definition)
-    : physics(world),profile(definition) {
+ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const BodyDefinition& definition,
+    const JPH::Shape* hull)
+    : hull_(hull),physics(world),profile(definition) {
   const auto& p=profile.chassis;
   const bool tracked=profile.motion==MotionKind::Tracked;
   const auto count=static_cast<unsigned>(p.axles.size()*2);
@@ -171,7 +172,8 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
 }
 ChassisMotion::~ChassisMotion() { physics.RemoveStepListener(vehicle); physics.RemoveConstraint(vehicle); }
 
-void ChassisMotion::ReadWheels(std::vector<WheelState>& output,bool beforeFirstTick) const {
+void ChassisMotion::ReadWheels(std::vector<WheelState>& output,bool beforeFirstTick,
+    const std::vector<JPH::BodyID>& surfaces) const {
   output.clear();
   const auto* body=vehicle->GetVehicleBody();
   const auto transform=body->GetWorldTransform();
@@ -179,6 +181,7 @@ void ChassisMotion::ReadWheels(std::vector<WheelState>& output,bool beforeFirstT
     const auto* wheel=vehicle->GetWheel(index);
     float length=wheel->GetSuspensionLength();
     bool contact=wheel->HasContact();
+    auto support=wheel->GetContactBodyID();
     if (beforeFirstTick) {
       // The native constraint fills contacts at the first solver step. The
       // first render uses the same collision tester without advancing time.
@@ -190,8 +193,10 @@ void ChassisMotion::ReadWheels(std::vector<WheelState>& output,bool beforeFirstT
       contact=vehicle->GetVehicleCollisionTester()->Collide(physics,*vehicle,index,
           transform*settings->mPosition,transform.Multiply3x3(settings->mSuspensionDirection),
           body->GetID(),ground,subshape,position,normal,length);
+      support=contact && ground ? ground->GetID() : JPH::BodyID();
     }
-    output.push_back({wheel->GetRotationAngle(),wheel->GetAngularVelocity(),wheel->GetSteerAngle(),length,contact});
+    output.push_back({wheel->GetRotationAngle(),wheel->GetAngularVelocity(),wheel->GetSteerAngle(),length,
+        contact,RegisteredSurface(surfaces,support)});
   }
 }
 

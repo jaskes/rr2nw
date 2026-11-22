@@ -126,7 +126,11 @@ struct CharacterSupport {
   SurfaceId surface=0;
   Point3 point{0,0,0},normal{0,0,0},velocity{0,0,0};
 };
-struct WheelState { double rotation, angularVelocity, steering, suspensionLength; bool contact; };
+struct WheelState {
+  double rotation, angularVelocity, steering, suspensionLength;
+  bool contact;
+  SurfaceId surface=0; // Zero without a registered world support.
+};
 struct WorldLimits { unsigned bodies=16384, pairs=32768, contacts=16384; };
 
 // Opaque exact-backend checkpoint for this process/geometry identity. Disk save
@@ -169,6 +173,10 @@ class PhysicsWorld {
   // Signed local forward speed; steering [-1,1], positive yaw turns +Z to +X.
   // Zero speed brakes, except a tracked pivot with nonzero steering.
   bool Drive(BodyHandle handle, double speed, double steering);
+  // Linear cast of the oriented chassis hull at its current pitch and yaw.
+  // Returns the distance to an opposing wall/unit, or abs(travel) if clear.
+  // Tyres, turn curvature and continuation of the support layer are separate.
+  bool ChassisHullClearance(BodyHandle handle,double travel,double maximumSlopeRadians,double& distance) const;
   bool ReadWheels(BodyHandle handle,std::vector<WheelState>& wheels) const;
   bool Fly(BodyHandle handle,const FlightIntent& intent);
   // Neutral underwater motion for amphibious chassis. Character swimmers use
