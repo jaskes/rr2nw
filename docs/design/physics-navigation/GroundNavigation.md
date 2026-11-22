@@ -94,8 +94,8 @@ search expansions. Default query limits: 16,384 nodes, 4,096 corridor/corner
 entries, 256 expansions per advance, 65,536 total expansions. Native references
 use the pinned library's `RECASTNAVIGATION_DT_POLYREF64` option, propagated by
 the Detour target. A compile-time check requires an 8-byte `dtPolyRef`; the
-process remains Win32 with 4-byte pointers. The adapter still permits at most
-8,192 tiles and 4,096 polygons/tile (default and hard maximum), with the same
+process remains Win32 with 4-byte pointers. One mesh can hold at most
+8,192 tiles and 4,096 polygons/tile (hard limits), with the same
 64 MiB resident limit. Larger reference capacity does not authorize a larger
 allocation budget. Native vertex indices still require fewer than 65,535
 vertices/tile. Public endpoint references are checked for native validity and
@@ -179,3 +179,35 @@ Run `rr2nw_retail_ground_navigation_admission.exe <Level.03N> <report.jsonl> <ti
 to reproduce the physical routes. Omit the CSV for bake/query only. Add
 `--full` after the CSV to measure one 6,400-tile bake per profile, repeating
 the fixed query on each mesh. This run retains the process memory limits.
+
+## Dense retail geometry and clearance
+
+The full 03N soldier run stopped at tile (40,18). Its 64 m square contained
+4,746 polygons, 6,186 vertices and 725,587 compact spans before adding the tile.
+At refusal the mesh used 44,475,244 resident bytes. The full map and the second
+profile were not completed. The original report is
+`build/physics-admission/full03-20261122-211838/report.jsonl`.
+
+Run the retail admission with `<Level.03N> <report.jsonl> --dense` to bake
+that same square as four 32 m tiles with the original voxel size, erosion and
+contours. The soldier produced 4,696 polygons (largest tile 1,653) and used
+714,772 resident bytes. The walker produced 1,055 polygons (largest tile 444)
+and used 160,616 bytes. Per-profile content hashes matched on both bakes.
+This measures geometry construction only. The existing 16-tile sector still
+exercises physical following.
+
+Detour indexes a resident tile slot independently of its world coordinates.
+Each sector now allocates exactly enough slots for its rectangle. World tile
+indices along each axis remain bounded by 8,192. A 32 m grid over 03N has
+25,600 possible tiles. Routes across unloaded sectors still need a world-level
+planner and bounded loading. A query outside the resident rectangle returns
+`UnknownCoverage`.
+
+An isolated 64 m tile experiment allowed one cell of contour deviation and
+included that allowance in the erosion radius. It reduced the dense soldier
+tile to 633 polygons and the walker tile to 175. In an independent 30-degree
+passage test, the smallest tested widths returning Full increased from 1.30
+to 1.70 m for the soldier and from 4.90 to 5.40 m for the walker. These are
+samples, not exact width thresholds. The production recipe keeps zero contour
+deviation. The analytical suite checks direct physics placement and route
+classification in wide and sub-diameter passages at that angle for both units.

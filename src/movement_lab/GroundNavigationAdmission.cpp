@@ -98,8 +98,8 @@ GroundPathResult Route(const GroundNavMesh& mesh,const PhysicsWorld& physics,con
   return Run(search,slice);
 }
 void ExpectPath(std::shared_ptr<WorldDefinition> definition,const BodyDefinition& body,
-    Point3 from,Point3 to,GroundPathStatus expected,const char* label) {
-  const auto mesh=BakeGroundNavigation(definition,body,{0,0,4,2},Settings(body));
+    Point3 from,Point3 to,GroundPathStatus expected,const char* label,GroundTileRect tiles={0,0,4,2}) {
+  const auto mesh=BakeGroundNavigation(definition,body,tiles,Settings(body));
   PhysicsWorld physics(definition);
   const auto result=Route(mesh,physics,body,from,to);
   if (result.status!=expected)
@@ -143,6 +143,23 @@ void GeometryCases(const BodyDefinition& body) {
   ExpectPath(narrow,body,{4,0,-8},{28,0,-8},GroundPathStatus::Partial,"sub-capsule width blocks corridor");
   auto open=Scene("nav-wide"); Corridor(*open,wide);
   ExpectPath(open,body,{4,0,-8},{28,0,-8},GroundPathStatus::Full,"wide corridor admits profile");
+  for (const bool fits:{false,true}) {
+    auto oblique=Scene("oblique-corridor");
+    oblique->bounds={{-8,-10,-32},{40,50,16}};
+    Corridor(*oblique,fits ? wide : 2*body.dimensions.x-.1);
+    auto& placement=oblique->scene.placements.front();
+    const double c=std::cos(kPi/6),s=std::sin(kPi/6);
+    placement.transform[0][0]=placement.transform[2][2]=c;
+    placement.transform[0][2]=s; placement.transform[2][0]=-s;
+    placement.transform[0][3]=16-16*c+8*s; placement.transform[2][3]=-8+16*s+8*c;
+    PhysicsWorld world(oblique);
+    const auto throat=world.CheckPlacement(Request(body,TransformPoint(placement,{16,0,-8})));
+    Require(throat.status==(fits ? SpawnStatus::Created : SpawnStatus::Occupied),
+        "oblique passage width disagrees with physical capsule clearance");
+    ExpectPath(oblique,body,TransformPoint(placement,{4,0,-8}),TransformPoint(placement,{28,0,-8}),
+        fits ? GroundPathStatus::Full : GroundPathStatus::Partial,
+        fits ? "oblique corridor across seams admits profile" : "oblique sub-capsule corridor blocks route",{0,0,6,6});
+  }
   auto low=Scene("nav-low"); Corridor(*low,wide);
   Box(*low,{12,height-.1,-8-wide*.5},{20,height+.1,-8+wide*.5});
   ExpectPath(low,body,{4,0,-8},{28,0,-8},GroundPathStatus::Partial,"sub-capsule headroom blocks corridor");
@@ -295,6 +312,23 @@ void FailureAndLifetimeCases() {
   ExpectBakeFailure(GroundReason::SpanCapacity,[&] { BakeGroundNavigation(definition,body,{0,0,4,2},spans); },"span budget not enforced"); EmptyMemory();
   auto tiles=settings; tiles.maximumTiles=1;
   ExpectBakeFailure(GroundReason::TileCapacity,[&] { BakeGroundNavigation(definition,body,{0,0,4,2},tiles); },"tile work cap not enforced"); EmptyMemory();
+  {
+    auto large=std::make_shared<WorldDefinition>(*definition);
+    large->bounds.minimum.z=-2048; large->bounds.maximum.x=2048;
+    const auto sector=BakeGroundNavigation(large,body,{0,254,4,2},settings);
+    PhysicsWorld physics(large);
+    const auto a=ResolveGroundEndpoint(sector,physics,Request(body,{4,0,-8}));
+    const auto b=ResolveGroundEndpoint(sector,physics,Request(body,{28,0,-8}));
+    Require(!sector.Report().fullWorldCoverage&&sector.Report().tiles==8&&
+        a.reason==GroundReason::None&&b.reason==GroundReason::None,"small resident sector lost its world coordinates");
+    auto search=BeginGroundPath(sector,a,b);
+    Require(Run(search).status==GroundPathStatus::Full,"local route failed in a world with more than 8192 possible tiles");
+    Require(ResolveGroundEndpoint(sector,physics,Request(body,{400,0,-8})).reason==GroundReason::UnknownCoverage,
+        "unloaded world region was treated as navigable");
+    ExpectBakeFailure(GroundReason::TileCapacity,[&] { BakeGroundNavigation(large,body,{0,0,256,256},settings); },
+        "expanded world coordinates bypassed the resident tile limit");
+  }
+  EmptyMemory();
   auto dynamic=std::make_shared<WorldDefinition>(*definition); dynamic->scene.placements[0].kinematic=true;
   ExpectBakeFailure(GroundReason::DynamicGeometryUnsupported,[&] { BakeGroundNavigation(dynamic,body,{0,0,4,2},settings); },"kinematic geometry silently frozen"); EmptyMemory();
   auto tall=std::make_shared<WorldDefinition>(*definition); Floor(*tall,0,32,-16,0,500);

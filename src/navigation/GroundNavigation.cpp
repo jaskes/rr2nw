@@ -269,8 +269,8 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
   Require(std::abs(tileCells-std::round(tileCells))<1e-9,GroundReason::InvalidInput,"tile size must be an integer number of cells");
   const double columns=std::ceil((bounds.maximum.x-bounds.minimum.x)/settings.tileSize);
   const double rows=std::ceil((bounds.maximum.z-bounds.minimum.z)/settings.tileSize);
-  Require(columns<=kMaximumTiles&&rows<=kMaximumTiles&&columns*rows<=kMaximumTiles,
-      GroundReason::TileCapacity,"world tile grid exceeds bounded tile capacity");
+  Require(columns<=kMaximumTiles&&rows<=kMaximumTiles,
+      GroundReason::TileCapacity,"world tile coordinate exceeds bounded range");
   Require(tiles.width&&tiles.height&&std::uint64_t(tiles.x)+tiles.width<=columns&&
       std::uint64_t(tiles.z)+tiles.height<=rows&&std::uint64_t(tiles.width)*tiles.height<=settings.maximumTiles,
       GroundReason::TileCapacity,"selected tile rectangle exceeds bounds/work budget");
@@ -347,7 +347,9 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
   dtNavMeshParams navParams{};
   navParams.orig[0]=float(bounds.minimum.x); navParams.orig[2]=float(bounds.minimum.z);
   navParams.tileWidth=navParams.tileHeight=float(settings.tileSize);
-  navParams.maxTiles=kMaximumTiles; navParams.maxPolys=kMaximumPolygons;
+  // Detour hashes world tile coordinates independently of its resident slot index.
+  navParams.maxTiles=int(tiles.width*tiles.height);
+  navParams.maxPolys=int(settings.maximumPolygonsPerTile);
   dtStatus initialized=0;
   try { initialized=initializingNav->init(&navParams); }
   catch (const NativeBudgetExceeded&) {
@@ -478,7 +480,7 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
           "spans=%u compact_spans=%d contours=%d contour_vertices=%llu raw_contour_vertices=%llu "
           "walkable_before_ledges=%u ledge_filtered_spans=%u "
           "scratch_live_bytes=%zu scratch_peak_bytes_bake=%zu resident_live_bytes=%zu resident_peak_bytes=%zu",
-          x,z,polys->npolys,polys->nverts,settings.maximumPolygonsPerTile,sizeof(dtPolyRef),kMaximumTiles,
+          x,z,polys->npolys,polys->nverts,settings.maximumPolygonsPerTile,sizeof(dtPolyRef),unsigned(navParams.maxTiles),
           settings.cellSize,settings.cellHeight,config.width,
           tile.minimum.x,tile.maximum.x,tile.minimum.z,tile.maximum.z,
           double(config.bmin[1]),double(config.bmax[1]),overlappingPlacements,terrainMesh.triangles.size(),

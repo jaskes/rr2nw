@@ -35,6 +35,7 @@ using namespace rr2nw::physics;
 using namespace rr2nw::navigation;
 constexpr std::uint64_t kMiB=1024u*1024u;
 constexpr GroundTileRect kSector{10,42,4,4}; // X640..896,Z-2432..-2176 in5120m world.
+constexpr GroundTileRect kDenseSector{80,36,2,2}; // Same footprint as the 64 m tile (40,18).
 
 void Require(bool condition,const std::string& message) {
   if (!condition) throw std::runtime_error(message);
@@ -240,8 +241,9 @@ void EmptyNavigation() {
 
 int main(int argc,char** argv) {
   const bool full=argc==5&&std::string(argv[4])=="--full";
-  const bool follow=argc==4||full;
-  if (argc!=3&&!follow) { std::cerr << "expected Level.03N directory, output JSONL [physical route CSV [--full]]\n"; return 1; }
+  const bool dense=argc==4&&std::string(argv[3])=="--dense";
+  const bool follow=(argc==4&&!dense)||full;
+  if (argc!=3&&!dense&&!follow) { std::cerr << "expected Level.03N directory, output JSONL [--dense | physical route CSV [--full]]\n"; return 1; }
   struct Lifetime { ~Lifetime() { ZAV_Deinit(); RecoveredModRuntime_Release(); } } lifetime;
   std::ofstream out;
   try {
@@ -295,7 +297,7 @@ int main(int argc,char** argv) {
         "fixed source scene geometry inventory changed");
     out << "{\"kind\":\"world\",\"directory\":"; String(out,directory.string());
     out << ",\"identity\":"; String(out,definition->identity);
-    const GroundTileRect rect=full ? GroundTileRect{0,0,80,80} : kSector;
+    const GroundTileRect rect=full ? GroundTileRect{0,0,80,80} : (dense ? kDenseSector : kSector);
     out << ",\"tile_rect\":[" << rect.x << ',' << rect.z << ',' << rect.width << ',' << rect.height << "],\"terrain_triangles\":524288"
         << ",\"shared_model_triangles\":" << sharedTriangles << ",\"instanced_scene_triangles\":" << placedTriangles
         << ",\"models\":115,\"placements\":6527,\"world_time\":" << Session::m_viewTime
@@ -306,8 +308,10 @@ int main(int argc,char** argv) {
     MemoryGate(out,"world_created",baseline);
     for (const auto& choice:choices) {
       const auto& profile=choice.profile; const auto& source=*choice.source;
-      const auto fixture=FixedFixture(profile.body.profile); CheckWitness(*definition,fixture);
+      const auto fixture=FixedFixture(profile.body.profile);
+      if (!dense) CheckWitness(*definition,fixture);
       GroundBakeSettings settings; settings.cellSize=profile.body.profile==1002 ? .25 : .125;
+      if (dense) settings.tileSize=32;
       settings.maximumTiles=rect.width*rect.height;
       out << "{\"kind\":\"profile\",\"name\":"; String(out,profile.name);
       out << ",\"attribute\":"; String(out,source.attribute); out << ",\"model\":"; String(out,source.model);
@@ -321,7 +325,8 @@ int main(int argc,char** argv) {
           << ",\"step_up\":" << profile.body.character.stepUp << ",\"step_down\":" << profile.body.character.stepDown
           << ",\"cell_size\":" << settings.cellSize << ",\"cell_height\":" << settings.cellHeight
           << ",\"maximum_polygons_per_tile\":" << settings.maximumPolygonsPerTile
-          << ",\"tile_size\":64,\"physical_padding\":0.001,\"wall_placement\":0,\"wall_triangle\":" << fixture.triangle;
+          << ",\"tile_size\":" << settings.tileSize << ",\"physical_padding\":0.001";
+      if (!dense) out << ",\"wall_placement\":0,\"wall_triangle\":" << fixture.triangle;
       EndLine(out);
       std::uint64_t firstHash=0; GroundPathResult firstPath;
       std::vector<Point3> firstRun;
@@ -352,17 +357,23 @@ int main(int argc,char** argv) {
               << ",\"build_ms\":" << report.milliseconds;
           EndLine(out);
           MemoryGate(out,"sector_baked",baseline,report.scratchPeakBytes);
-          auto path=Query(out,profile,mesh,physics,fixture,repetition);
-          if (full) SamePath(path,Query(out,profile,mesh,physics,fixture,1));
-          if (follow) {
-            auto run=Follow(physicalTrace,profile,mesh,physics,fixture,repetition);
-            if (!repetition) firstRun=std::move(run);
-            else Require(firstRun.size()==run.size()&&std::equal(firstRun.begin(),firstRun.end(),run.begin(),
-                [](Point3 a,Point3 b){return a.x==b.x&&a.y==b.y&&a.z==b.z;}),"physical trajectory replay diverged");
+          if (!repetition) firstHash=report.contentHash;
+          else Require(report.contentHash==firstHash,"sector rebake changed the tile data");
+          if (dense) {
+            Require(report.emptyTiles==0&&report.polygons>0,"dense sector lost geometry");
+          } else {
+            auto path=Query(out,profile,mesh,physics,fixture,repetition);
+            if (full) SamePath(path,Query(out,profile,mesh,physics,fixture,1));
+            if (!repetition) firstPath=std::move(path);
+            else SamePath(firstPath,path);
+            if (follow) {
+              auto run=Follow(physicalTrace,profile,mesh,physics,fixture,repetition);
+              if (!repetition) firstRun=std::move(run);
+              else Require(firstRun.size()==run.size()&&std::equal(firstRun.begin(),firstRun.end(),run.begin(),
+                  [](Point3 a,Point3 b){return a.x==b.x&&a.y==b.y&&a.z==b.z;}),"physical trajectory replay diverged");
+            }
           }
-          if (repetition==0) { firstHash=report.contentHash; firstPath=std::move(path); }
-          else { Require(firstHash==report.contentHash,"repeated retail sector bake hash changed"); SamePath(firstPath,path); }
-          std::cout << "sector-query PASS profile=" << profile.name << " repetition=" << repetition
+          std::cout << (dense ? "dense-bake" : "sector-query") << " PASS profile=" << profile.name << " repetition=" << repetition
               << " polygons=" << report.polygons << " rasterized=" << report.rasterizedTriangles
               << " scratch_peak=" << report.scratchPeakBytes << " build_ms=" << report.milliseconds << '\n';
         }
@@ -373,7 +384,7 @@ int main(int argc,char** argv) {
     Require(before==Continuation(),"navigation changed live campaign continuation");
     MemoryGate(out,"completed",baseline);
     out << "{\"kind\":\"result\",\"pass\":true,\"profiles\":2,\"legacy_continuation\":\"unchanged\",\"scope\":";
-    String(out,full ? "full_level" : "fixed_sector");
+    String(out,full ? "full_level" : (dense ? "dense_sector_bake" : "fixed_sector"));
     out << ",\"physical_follower\":" << (follow?"true":"false"); EndLine(out);
     std::cout << "retail-ground-navigation PASS profiles=2 live_state=unchanged report=" << std::quoted(output.string()) << '\n';
     return 0;
