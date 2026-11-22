@@ -26,7 +26,7 @@ class GroundCharacterFollower {
   GroundReason Reason() const { return reason_; }
  private:
   bool Plan();
-  bool TryLocalRoute();
+  GroundReason SearchLocal();
   GroundReason SearchOn(const GroundNavMesh& mesh);
   void Stop(FollowStatus status,GroundReason reason=GroundReason::None);
   physics::PhysicsWorld& world_;

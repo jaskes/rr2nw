@@ -8,6 +8,9 @@ using namespace physics;
 namespace {
 constexpr double dt=PhysicsWorld::TickSeconds;
 constexpr unsigned stallTicks=80,recoveryTicks=400;
+bool MissingGeometry(GroundReason reason) {
+  return reason==GroundReason::NoPolygon || reason==GroundReason::UnknownCoverage;
+}
 }
 GroundCharacterFollower::GroundCharacterFollower(PhysicsWorld& world,const GroundNavMesh& mesh,BodyHandle body,
     const GroundNavMesh* localMesh)
@@ -43,16 +46,20 @@ bool GroundCharacterFollower::Retry(std::uint64_t sequence) {
 }
 bool GroundCharacterFollower::Plan() {
   usingLocalMesh_=false;
-  const auto reason=SearchOn(mesh_);
+  auto reason=SearchOn(mesh_);
+  if (MissingGeometry(reason)) {
+    const auto local=SearchLocal();
+    if (!MissingGeometry(local)) reason=local;
+  }
   if (reason==GroundReason::None) return true;
-  if ((reason==GroundReason::NoPolygon || reason==GroundReason::UnknownCoverage) && TryLocalRoute()) return true;
   Stop(FollowStatus::Rejected,reason);
   return false;
 }
-bool GroundCharacterFollower::TryLocalRoute() {
-  if (!localMesh_ || localMesh_==&mesh_ || usingLocalMesh_) return false;
-  usingLocalMesh_=SearchOn(*localMesh_)==GroundReason::None;
-  return usingLocalMesh_;
+GroundReason GroundCharacterFollower::SearchLocal() {
+  if (!localMesh_ || localMesh_==&mesh_ || usingLocalMesh_) return GroundReason::UnknownCoverage;
+  const auto reason=SearchOn(*localMesh_);
+  usingLocalMesh_=reason==GroundReason::None;
+  return reason;
 }
 GroundReason GroundCharacterFollower::SearchOn(const GroundNavMesh& mesh) {
   BodyState state;
@@ -110,7 +117,14 @@ FollowStatus GroundCharacterFollower::Update() {
   }
   const auto& path=AdvanceGroundPath(*search_);
   if (path.status==GroundPathStatus::Pending) return status_;
-  if (path.status==GroundPathStatus::Partial && TryLocalRoute()) return status_;
+  if (path.status==GroundPathStatus::Partial) {
+    const auto local=SearchLocal();
+    if (local==GroundReason::None) return status_;
+    if (!MissingGeometry(local)) {
+      Stop(FollowStatus::Rejected,local);
+      return status_;
+    }
+  }
   if (path.status!=GroundPathStatus::Full || path.corners.empty()) {
     Stop(path.status==GroundPathStatus::Partial ? FollowStatus::Partial : FollowStatus::Rejected,path.reason);
     return status_;

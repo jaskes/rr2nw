@@ -313,6 +313,25 @@ void FailureAndLifetimeCases() {
   auto tiles=settings; tiles.maximumTiles=1;
   ExpectBakeFailure(GroundReason::TileCapacity,[&] { BakeGroundNavigation(definition,body,{0,0,4,2},tiles); },"tile work cap not enforced"); EmptyMemory();
   {
+    const auto base=BakeGroundNavigation(definition,body,{0,0,1,2},settings);
+    const auto local=BakeGroundNavigation(definition,body,{0,0,4,2},settings);
+    const auto wrong=BakeGroundNavigation(definition,Walker(),{0,0,4,2},Settings(Walker()));
+    PhysicsWorld world(definition);
+    const auto spawn=world.Spawn(Request(body,{4,0,-8}));
+    Require(spawn.status==SpawnStatus::Created,"missing sector fallback start");
+    world.Tick();
+    const GroundDestination goal{28,-8,-.15,.15};
+    {
+      GroundCharacterFollower follower(world,base,spawn.body,&local);
+      Require(follower.Begin(1,goal)&&follower.Update()==FollowStatus::Moving,
+          "a loaded local sector did not cover a missing endpoint");
+    }
+    GroundCharacterFollower misconfigured(world,base,spawn.body,&wrong);
+    Require(!misconfigured.Begin(1,goal)&&misconfigured.Reason()==GroundReason::InvalidProfile,
+        "missing base coverage masked a mismatched local profile");
+  }
+  EmptyMemory();
+  {
     auto large=std::make_shared<WorldDefinition>(*definition);
     large->bounds.minimum.z=-2048; large->bounds.maximum.x=2048;
     const auto sector=BakeGroundNavigation(large,body,{0,254,4,2},settings);
