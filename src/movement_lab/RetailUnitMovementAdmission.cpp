@@ -461,11 +461,75 @@ void CheckMissionSpawn(const std::shared_ptr<const WorldDefinition>& definition,
   settle();
   Require(world.SamePhysicalState(expected),"mission spawn replay diverged");
 }
+void CheckJeepSpawn(const std::shared_ptr<const WorldDefinition>& definition,
+    const std::vector<LegacyUnitProfile>& sources) {
+  const auto guide=std::find_if(sources.begin(),sources.end(),[](const auto& p) {
+    return p.key.name=="m.unit.ms25.jp00";
+  });
+  Require(guide!=sources.end() && !guide->notCreated,"expected active S25 guide");
+  const auto profile=PrepareLegacyJeepPlacement(*g_super.m_context,*guide,1);
+  PhysicsWorld world(definition);
+  SpawnRequest request;
+  request.body=profile.body;
+  request.pose=PhysicsPoseForLegacyModel(*guide,profile.modelCOM);
+  request.supportMinimumY=guide->modelOrigin.y-3;
+  request.supportMaximumY=guide->modelOrigin.y+.25;
+  const auto spawned=world.Spawn(request);
+  Require(spawned.status==SpawnStatus::Created,"S25 Jeep placement status "+std::to_string(int(spawned.status)));
+  BodyState state;
+  Require(world.Read(spawned.body,state),"S25 Jeep body missing");
+  const auto start=state.pose.position;
+  const auto model=LegacyModelPlacement(state.pose,profile.modelCOM);
+  const auto origin=TransformPoint(model,{0,0,0});
+  double maxGap=0;
+  for (const auto& axle:profile.body.chassis.axles) for (double side:{-1.,1.}) {
+    const auto bottom=TransformPoint(model,{side*axle.attachment.x,0,profile.modelCOM.z-axle.attachment.z});
+    double height=0;
+    Require(SampleTerrainHeight(definition->terrain,bottom.x,bottom.z,height),"Jeep tyre outside terrain");
+    maxGap=(std::max)(maxGap,std::abs(bottom.y-height));
+  }
+  Require(maxGap<.005 && std::abs(guide->modelOrigin.y-origin.y-2)<.005,"S25 visual rest tyres off terrain");
+  SpawnRequest probe;
+  probe.mode=SpawnMode::Airborne;
+  probe.body.unit=2;
+  probe.body.dimensions={.04,.04,.04};
+  probe.pose.position=TransformPoint(model,{0,4.1,1.48});
+  Require(world.CheckPlacement(probe).status==SpawnStatus::Occupied,"Jeep turret has no collision");
+  probe.pose.position=TransformPoint(model,{.75,4.1,1.48});
+  Require(world.CheckPlacement(probe).status==SpawnStatus::Created,"Jeep turret is a full hull-width box");
+  probe.pose.position=TransformPoint(model,{1.31,.83,1.62});
+  Require(world.CheckPlacement(probe).status==SpawnStatus::Occupied,"Jeep tyre has no collision at spawn");
+  const auto initial=world.Capture();
+  const auto run=[&] {
+    const auto body=world.Find(1);
+    for (unsigned tick=0;tick<80;++tick) {
+      world.Tick();
+      Require(world.Read(body,state) && Length(Sub(state.pose.position,start))<.02,"S25 Jeep drifts at rest");
+      std::vector<WheelState> wheels;
+      Require(world.ReadWheels(body,wheels) && wheels.size()==4 &&
+          std::all_of(wheels.begin(),wheels.end(),[](const auto& w){return w.contact;}),
+          "S25 Jeep missing resting wheel contact");
+    }
+    Require(world.Drive(body,5,0),"S25 Jeep drive intent refused");
+    for (unsigned tick=0;tick<100;++tick) world.Tick();
+    Require(world.Read(body,state),"S25 Jeep lost after drive");
+    const auto travel=Sub(state.pose.position,start);
+    Require(Dot(travel,guide->forward)>7,"S25 Jeep failed to leave its actual marker under power");
+    return Dot(travel,guide->forward);
+  };
+  const double distance=run();
+  const auto end=world.Capture();
+  Require(world.Restore(initial),"S25 Jeep spawn restore failed");
+  run();
+  Require(world.SamePhysicalState(end),"S25 Jeep replay diverged");
+  std::cout<<"retail-jeep-spawn PASS authored_y="<<guide->modelOrigin.y<<" accepted_y="<<origin.y
+           <<" max_tyre_gap_m="<<maxGap<<" forward_m="<<distance<<" rest_ticks=80 drive_ticks=100 replay=exact\n";
+}
 } // namespace
 
 int main(int argc,char** argv) {
   if (argc!=3) {
-    std::cerr << "expected retail Level.03N directory and either output CSV path or --mission-spawn\n";
+    std::cerr << "expected retail Level.03N directory and output CSV path, --mission-spawn or --jeep-spawn\n";
     return 1;
   }
   struct Lifetime { ~Lifetime() { ZAV_Deinit(); RecoveredModRuntime_Release(); } } lifetime;
@@ -473,7 +537,8 @@ int main(int argc,char** argv) {
     // Legacy level initialization changes the process working directory.
     // Resolve caller paths first so diagnostics never land in retail assets.
     const auto directory=std::filesystem::absolute(argv[1]);
-    const bool missionSpawn=std::string(argv[2])=="--mission-spawn";
+    const bool jeepSpawn=std::string(argv[2])=="--jeep-spawn";
+    const bool missionSpawn=std::string(argv[2])=="--mission-spawn" || jeepSpawn;
     const auto csv=missionSpawn ? std::filesystem::path{} : std::filesystem::absolute(argv[2]);
     std::cout << std::setprecision(17);
     RecoveredGameServices_UseRuntime();
@@ -484,8 +549,8 @@ int main(int argc,char** argv) {
       RecruitCenterMissionProbeSummary mission{};
       bool staged=false;
       Require(RecruitCenterSubjectState_StageMissionExecutionProbeForCenter(g_super.m_context,
-          Session::m_viewTime,"Inhabitants.Recruit.0",&staged,&mission) && staged &&
-          std::string(mission.projectName)=="ProjectS22","S22 mission activation failed");
+          Session::m_viewTime,jeepSpawn ? "Marauders.Recruit.0" : "Inhabitants.Recruit.0",&staged,&mission) && staged &&
+          std::string(mission.projectName)==(jeepSpawn ? "ProjectS25" : "ProjectS22"),"guide mission activation failed");
       const double start=Session::m_viewTime;
       for (unsigned tick=1;tick<=40;++tick)
         Require(RecoveredGameServices_RunFrameAt(start+tick*kTick),"mission frame failed");
@@ -507,9 +572,10 @@ int main(int argc,char** argv) {
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
     if (missionSpawn) {
-      CheckMissionSpawn(definition,sources);
+      if (jeepSpawn) CheckJeepSpawn(definition,sources);
+      else CheckMissionSpawn(definition,sources);
       Require(Continuation()==before,"physics admission mutated mission continuation");
-      std::cout << "retail-mission-spawn PASS guide=1 parked=3 rest_ticks=80 replay=exact legacy=unchanged\n";
+      std::cout << "retail-mission-spawn PASS legacy=unchanged\n";
       return 0;
     }
     {

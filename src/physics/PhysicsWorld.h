@@ -2,6 +2,7 @@
 #include "LegacyTerrain.h"
 #include <array>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace rr2nw::physics {
@@ -34,13 +35,14 @@ struct WorldDefinition {
   std::string identity;
 };
 
-// Local +X is the axis of each fixed transverse drum. Coordinates are relative
-// to the chosen body COM. The two drums share a bottom tangent in the rest pose.
+// Hull vertices are relative to the chosen COM. Wheeled/tracked bodies use
+// suspension for support. Fixed drums use local +X axes and a common bottom
+// tangent in the rest pose.
 struct SupportDrum { double y,z,radius,halfWidth; };
-struct DrumHull;
-std::shared_ptr<const DrumHull> PrepareDrumHull(const std::vector<std::vector<Point3>>& hulls,
-    std::array<SupportDrum,2> rearAndFront);
-enum class ShapeKind { Box, Capsule, DrumHull };
+struct VehicleHull;
+std::shared_ptr<const VehicleHull> PrepareVehicleHull(const std::vector<std::vector<Point3>>& hulls,
+    std::optional<std::array<SupportDrum,2>> rearAndFront=std::nullopt);
+enum class ShapeKind { Box, Capsule, VehicleHull };
 enum class MotionKind { Rigid, Character, Wheeled, Tracked, Hover, Plane, Boat };
 struct CharacterProfile {
   double speed=3.5, acceleration=14, slopeRadians=0.6981317007977318;
@@ -89,7 +91,7 @@ struct BodyDefinition {
   std::uint32_t profile=0;
   ShapeKind shape=ShapeKind::Box;
   // Box: half extents. Capsule: x=radius, y=half cylinder, z=radius.
-  // DrumHull uses its prepared geometry for extents and ground contact.
+  // VehicleHull uses its prepared geometry for extents and ground contact.
   Point3 dimensions{0.5,0.5,0.5};
   double mass=100, friction=0.6;
   MotionKind motion=MotionKind::Rigid;
@@ -98,7 +100,7 @@ struct BodyDefinition {
   FlightProfile flight;
   BoatProfile boat;
   SwimProfile swim;
-  std::shared_ptr<const DrumHull> drumHull;
+  std::shared_ptr<const VehicleHull> vehicleHull;
 };
 enum class SpawnMode { Grounded, Airborne, Waterborne };
 enum class SpawnStatus { Created, Invalid, DuplicateUnit, OutOfBounds, NoSupport, Occupied, Capacity };

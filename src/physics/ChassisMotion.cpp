@@ -1,4 +1,5 @@
 #include "ChassisMotion.h"
+#include "VehicleHull.h"
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Vehicle/WheeledVehicleController.h>
 #include <Jolt/Physics/Vehicle/TrackedVehicleController.h>
@@ -39,7 +40,7 @@ JPH::Vec3 ChassisForcePoint(const ChassisProfile& p,JPH::Vec3Arg attachment) {
 JPH::AABox ChassisEnvelope(const BodyDefinition& body) {
   const auto& p=body.chassis;
   const JPH::Vec3 hull(float(body.dimensions.x),float(body.dimensions.y),float(body.dimensions.z));
-  JPH::AABox bounds(-hull,hull);
+  JPH::AABox bounds=body.vehicleHull ? body.vehicleHull->shape->GetLocalBounds() : JPH::AABox(-hull,hull);
   for (std::size_t i=0;i<p.axles.size();++i) {
     const auto extent=WheelExtent(body,i);
     const auto point=p.axles[i].attachment;
@@ -54,7 +55,7 @@ JPH::AABox ChassisEnvelope(const BodyDefinition& body) {
 bool ValidChassis(const BodyDefinition& body) {
   const auto& p=body.chassis;
   const auto within=[](double x,double low,double high) { return std::isfinite(x) && x>=low && x<=high; };
-  if (body.shape!=ShapeKind::Box || p.axles.size()<2 || p.axles.size()>6 ||
+  if ((body.shape!=ShapeKind::Box && body.shape!=ShapeKind::VehicleHull) || p.axles.size()<2 || p.axles.size()>6 ||
       !within(p.suspensionMinimum,0.01,10) || !within(p.suspensionMaximum,p.suspensionMinimum+0.02,12) ||
       !within(p.restCompression,0.01,p.suspensionMaximum-p.suspensionMinimum-0.01) ||
       !within(p.speed,0.1,100) || !within(p.reverseSpeed,0,100) || !within(p.acceleration,0.1,100) ||

@@ -21,6 +21,9 @@ std::optional<LegacyMovementProfile> SelectLegacyMovementProfile(
 // prepares a rest/spawn profile; powered motion is a separate controller.
 LegacyMovementProfile PrepareLegacyRollerPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);
+// Three decoded blocking assemblies and four cylinder tyre contacts.
+LegacyMovementProfile PrepareLegacyJeepPlacement(SimulationContext& context,
+    const LegacyUnitProfile& source,UnitId unit);
 
 // Exact model(-Z forward) <-> body(+Z forward) mapping. Grounded placement may
 // subsequently change body height; publish the accepted body pose through the

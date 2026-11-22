@@ -44,7 +44,7 @@ target_compile_features(rr2nw_unit_profile_adapter PUBLIC cxx_std_17)
 target_link_libraries(rr2nw_unit_profile_adapter PUBLIC rr2nw_world_geometry rr2nw_recovered_game_services_runtime)
 target_compile_definitions(rr2nw_unit_profile_adapter PRIVATE
   __NT__ _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS)
-add_library(rr2nw_movement_profile_adapter STATIC ../runtime/LegacyMovementProfiles.cpp ../runtime/LegacyRollerPlacement.cpp)
+add_library(rr2nw_movement_profile_adapter STATIC ../runtime/LegacyMovementProfiles.cpp ../runtime/LegacyVehiclePlacement.cpp)
 target_compile_definitions(rr2nw_movement_profile_adapter PRIVATE
   __NT__ _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(rr2nw_movement_profile_adapter PUBLIC rr2nw_physics rr2nw_unit_profile_adapter)

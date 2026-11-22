@@ -1,0 +1,115 @@
+#include "LegacyMovementProfiles.h"
+#include "LegacyUnitProfilesInternal.h"
+#include <cmath>
+#include <set>
+
+#define LAST_H__SCENE
+#include "game.h"
+
+namespace rr2nw::physics {
+namespace {
+struct ModelParts {
+  CViewObjectBase& base;
+  Point3 com;
+  std::vector<Point3> operator()(std::initializer_list<int> bodies) const {
+    std::vector<Point3> result;
+    std::set<const CFVector3*> seen;
+    for (int index:bodies) {
+      const auto& body=base.GetBody(index);
+      for (int f=0;f<body.ViewFigureCount();++f) {
+        const auto& face=body.Figure(f);
+        for (int v=0;v<face.VertexCount();++v) {
+          const auto& p=face.Vertex(v);
+          if (seen.insert(&p).second)
+            result.push_back(LegacyModelToPhysicsLocal({p.x-com.x,p.y-com.y,p.z-com.z}));
+        }
+      }
+    }
+    return result;
+  }
+};
+CViewObjectBase& Baseline(SimulationContext& context,const LegacyUnitProfile& source,
+    std::uint64_t fingerprint,int expectedBodies) {
+  auto* model=legacy_profiles::SkinModel(context,source.model);
+  LegacyUnitProfile decoded;
+  legacy_profiles::Geometry(decoded,model);
+  if (decoded.bounds.vertexFingerprint!=fingerprint || source.bounds.vertexFingerprint!=fingerprint)
+    throw std::runtime_error("vehicle collision requires the decoded rest pose: "+source.model);
+  auto& base=model->BaseSet(0).Base(0);
+  if (base.NumBodies()!=expectedBodies) throw std::runtime_error("unexpected model topology: "+source.model);
+  return base;
+}
+}
+LegacyMovementProfile PrepareLegacyRollerPlacement(SimulationContext& context,
+    const LegacyUnitProfile& source,UnitId unit) {
+  const bool npc=source.key.family==LegacyUnitFamily::People &&
+      source.attribute=="peop.attr.vhl_roll" && source.model=="sk.peop.vhl_roll" &&
+      source.motionSource=="People.ON_OBJ";
+  const bool taxi=source.key.family==LegacyUnitFamily::Taxi &&
+      source.attribute=="taxi.attr.vhl_roll" && source.model=="sk.taxi.vhl_roll" &&
+      source.motionSource=="Taxi.parked/Vehicle.CVesselWheels";
+  constexpr std::uint64_t baseline=1302390176287153327ULL;
+  if ((!npc && !taxi) || !source.modelOriginKnown || !unit)
+    throw std::runtime_error("unsupported Roller placement source");
+  auto& base=Baseline(context,source,baseline,13);
+  const Point3 com{0,1.55,-.55};
+  const ModelParts points{base,com};
+  const std::array<SupportDrum,2> drums={{{-.05,-3.35,1.5,2},{-.65,3.7,.9,1}}};
+  for (unsigned i=0;i<drums.size();++i) {
+    const auto vertices=points({i==0 ? 7 : 6});
+    const auto& d=drums[i];
+    if (vertices.size()!=20) throw std::runtime_error("unexpected Roller drum topology");
+    for (const auto& p:vertices)
+      if (std::abs(std::abs(p.x)-d.halfWidth)>1e-6 ||
+          std::abs(std::hypot(p.y-d.y,p.z-d.z)-d.radius)>1e-6)
+        throw std::runtime_error("Roller cylinder does not match decoded drum");
+  }
+  LegacyMovementProfile result{"roller_rest",{},com};
+  result.body.unit=unit;
+  result.body.profile=2001;
+  result.body.shape=ShapeKind::VehicleHull;
+  result.body.mass=4000; // Same physical machine for mission and parked versions.
+  result.body.vehicleHull=PrepareVehicleHull({points({3}),points({4}),points({5}),
+      points({0,1,2,8}),points({9})},drums);
+  return result;
+}
+LegacyMovementProfile PrepareLegacyJeepPlacement(SimulationContext& context,
+    const LegacyUnitProfile& source,UnitId unit) {
+  const bool npc=source.key.family==LegacyUnitFamily::People && source.attribute=="peop.attr.war_t07" &&
+      source.model=="sk.peop.war_t07" && source.motionSource=="People.ON_OBJ";
+  const bool taxi=source.key.family==LegacyUnitFamily::Taxi && source.attribute=="taxi.attr.war_t07" &&
+      source.model=="sk.taxi.war_t07" && source.motionSource=="Taxi.parked/Vehicle.CVesselWheels";
+  if ((!npc && !taxi) || !source.modelOriginKnown || !unit) throw std::runtime_error("unsupported Jeep placement source");
+  const Point3 com{0,1.6,.2996052991337898};
+  const ModelParts points{Baseline(context,source,14329754444642352471ULL,20),com};
+  LegacyMovementProfile result{"jeep_war_t07",{},com};
+  result.body.unit=unit;
+  result.body.profile=2002;
+  result.body.shape=ShapeKind::VehicleHull;
+  result.body.motion=MotionKind::Wheeled;
+  result.body.mass=2000;
+  result.body.vehicleHull=PrepareVehicleHull({points({0,1}),points({16}),points({14,15})});
+  auto& c=result.body.chassis;
+  c.suspensionMinimum=.1; c.suspensionMaximum=.5; c.restCompression=.2;
+  c.speed=18; c.reverseSpeed=12; c.acceleration=12; c.brakeAcceleration=18;
+  c.steeringRadians=28*3.14159265358979323846/180;
+  const double neutral=c.suspensionMaximum-c.restCompression;
+  for (int index:{5,2}) { // Rear, then front; the opposite-side tyre is index+6.
+    const double axleZ=index==5 ? -1.32 : 1.32;
+    constexpr double radius=.83, halfTrack=1.3140391903354272, width=.6280783806708543;
+    for (int side:{0,1}) {
+      const auto tyre=points({index+6*side});
+      if (tyre.size()!=16) throw std::runtime_error("unexpected Jeep tyre topology");
+      for (const auto& p:tyre) {
+        const double x=p.x-(side ? halfTrack : -halfTrack);
+        if (std::abs(std::abs(x)-width/2)>1e-6 ||
+            std::abs(std::hypot(p.y-(radius-com.y),p.z-axleZ)-radius)>1e-6)
+          throw std::runtime_error("Jeep suspension does not match the decoded tyre");
+      }
+    }
+    c.axles.push_back({{halfTrack,radius-com.y+neutral,axleZ},radius,width});
+  }
+  return result;
+}
+
+}

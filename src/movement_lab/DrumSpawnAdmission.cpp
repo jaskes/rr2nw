@@ -28,8 +28,8 @@ void Check() {
   const std::array<SupportDrum,2> drums={{{-.1,-2,.9,1.5},{-.5,2,.5,.75}}};
   SpawnRequest request;
   request.body.unit=1;
-  request.body.shape=ShapeKind::DrumHull;
-  request.body.drumHull=PrepareDrumHull({cabin},drums);
+  request.body.shape=ShapeKind::VehicleHull;
+  request.body.vehicleHull=PrepareVehicleHull({cabin},drums);
   request.pose.position={0,15,0};
   request.supportMinimumY=-6;
   request.supportMaximumY=6;
@@ -68,12 +68,12 @@ void Check() {
   PhysicsWorld narrow(Floor(.32));
   auto thin=drums;
   thin[0].halfWidth=thin[1].halfWidth=.1;
-  request.body.drumHull=PrepareDrumHull({cabin},thin);
+  request.body.vehicleHull=PrepareVehicleHull({cabin},thin);
   Require(narrow.CheckPlacement(request).status==SpawnStatus::NoSupport,"unstable COM projection admitted");
   auto bad=drums;
   bad[1].y+=.25;
   bool rejected=false;
-  try { (void)PrepareDrumHull({cabin},bad); } catch (const std::invalid_argument&) { rejected=true; }
+  try { (void)PrepareVehicleHull({cabin},bad); } catch (const std::invalid_argument&) { rejected=true; }
   Require(rejected,"inconsistent drum tangent plane admitted");
 }
 }
