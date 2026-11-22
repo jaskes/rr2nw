@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory = $true)][string]$CampaignScript,
     [Parameter(Mandatory = $true)][string]$ScratchRoot,
     [ValidateSet('Debug', 'Release', 'RelWithDebInfo')]
-    [string]$Configuration
+    [string]$Configuration,
+    [string]$BuildDirectory
 )
 
 Set-StrictMode -Version Latest
@@ -37,7 +38,7 @@ try {
     foreach ($suffix in @('a', 'b')) {
         $output = Join-Path $caseRoot "package-$suffix"
         & $packageScriptPath -DataRoot $dataRoot -Configuration $Configuration `
-            -OutputRoot $output -SkipBuild -SkipRuntimeSmoke | Out-Null
+            -OutputRoot $output -BuildDirectory $BuildDirectory -SkipBuild -SkipRuntimeSmoke | Out-Null
         $summaryPath = Join-Path $output 'windows-package-summary.json'
         if (-not [IO.File]::Exists($summaryPath)) { throw "Package summary missing: $summaryPath" }
         $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json

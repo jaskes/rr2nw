@@ -6,7 +6,8 @@ param(
     [ValidateRange(15, 300)][int]$TimeoutSeconds = 120,
     [string]$OutputRoot,
     [switch]$SkipBuild,
-    [switch]$SkipRuntimeSmoke
+    [switch]$SkipRuntimeSmoke,
+    [string]$BuildDirectory
 )
 
 Set-StrictMode -Version Latest
@@ -23,19 +24,18 @@ if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
 $outputPath = [IO.Path]::GetFullPath($OutputRoot)
 [IO.Directory]::CreateDirectory($outputPath) | Out-Null
 
+if ([string]::IsNullOrWhiteSpace($BuildDirectory)) {
+    $BuildDirectory = Join-Path $repositoryRoot 'build\windows-msvc-x86'
+}
+$BuildDirectory = [IO.Path]::GetFullPath($BuildDirectory)
 if (-not $SkipBuild) {
-    $buildPreset = switch ($Configuration) {
-        'Release' { 'windows-msvc-x86-release' }
-        'RelWithDebInfo' { 'windows-msvc-x86-playtest' }
-        default { 'windows-msvc-x86-debug' }
-    }
-    & cmake --build --preset $buildPreset --target rr2nw_game rr2nw_mod_validator --parallel
+    & cmake --build $BuildDirectory --config $Configuration --target rr2nw_game rr2nw_mod_validator --parallel
     if ($LASTEXITCODE -ne 0) {
         throw "$Configuration package target build failed with exit $LASTEXITCODE"
     }
 }
 
-$buildRoot = Join-Path $repositoryRoot "build\windows-msvc-x86\$Configuration"
+$buildRoot = Join-Path $BuildDirectory $Configuration
 $gameSource = Join-Path $buildRoot 'rr2nw.exe'
 $validatorSource = Join-Path $buildRoot 'rr2nw-mod-validator.exe'
 $gamePdbSource = Join-Path $buildRoot 'rr2nw.pdb'
@@ -55,7 +55,7 @@ if (-not $versionMatch.Success) {
     throw 'Could not read project version from CMakeLists.txt'
 }
 $version = $versionMatch.Groups[1].Value
-$revisionHeader = Join-Path $repositoryRoot 'build\windows-msvc-x86\generated\RR2NWBuildRevision.h'
+$revisionHeader = Join-Path $BuildDirectory 'generated\RR2NWBuildRevision.h'
 $revisionText = [IO.File]::ReadAllText($revisionHeader)
 $revisionMatch = [Regex]::Match($revisionText, 'RR2NW_BUILD_REVISION\s+"([^"]+)"')
 if (-not $revisionMatch.Success) {
