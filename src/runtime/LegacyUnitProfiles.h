@@ -3,6 +3,7 @@
 #include "WorldGeometry.h"
 #include <cstdint>
 #include <iosfwd>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -73,6 +74,10 @@ struct LegacyPeopleRoute {
   std::string name;
   std::vector<Point3> nodes;
   int previous=0,next=0,backSpaceNode=0;
+  std::optional<std::size_t> repeatFrom;
+  std::optional<double> pendingStartTime;
+  double startDelay=0;
+  bool moveScheduled=false;
 };
 LegacyPeopleRoute ReadLegacyPeopleRoute(SimulationContext& context,const LegacyUnitKey& key);
 std::vector<LegacyUnitProfile> BuildLegacyUnitProfiles(SimulationContext& context);

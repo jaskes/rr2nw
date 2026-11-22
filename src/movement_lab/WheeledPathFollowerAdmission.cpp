@@ -61,6 +61,27 @@ void Run() {
   run({{{0,start.y,-6},.8,.35,floor},{{-4,start.y,-10},.5,.35,floor}},WheelFollowStatus::Arrived);
   Require(world.Read(world.Find(1),state) && std::hypot(state.pose.position.x+4,state.pose.position.z+10)<.51 &&
       std::hypot(state.linearVelocity.x,state.linearVelocity.z)<=.15,"premature final waypoint");
+  Require(world.Restore(saved),"restore for cyclic course");
+  const std::vector<WheelPathPoint> patrol{{start,.55,.35,floor},{{0,start.y,-6},.55,.35,floor},
+      {{0,start.y,-14},.55,.35,floor}};
+  for (WheelPathTraversal invalid: {WheelPathTraversal{3,0},WheelPathTraversal{1,2}}) {
+    WheeledPathFollower bad(world,world.Find(1),patrol,4,invalid);
+    Require(bad.Update()==WheelFollowStatus::Invalid,"invalid traversal accepted");
+  }
+  WheeledPathFollower loop(world,world.Find(1),patrol,4,{1,0});
+  for (std::size_t expected:{1u,2u,0u,1u,2u,0u}) {
+    Require(loop.Next()==expected,"cyclic path selected the wrong node");
+    unsigned frames=0;
+    while (loop.Next()==expected && frames++<600) {
+      Require(loop.Update()==WheelFollowStatus::Driving,"cyclic course stopped");
+      if (loop.Next()!=expected) {
+        Require(world.Read(world.Find(1),state) && std::hypot(state.pose.position.x,
+            state.pose.position.z-patrol[expected].center.z)<=patrol[expected].radius,"cyclic waypoint skipped");
+      }
+      world.Tick();
+    }
+    Require(loop.Next()!=expected,"cyclic leg timed out");
+  }
 }
 }
 int main() {

@@ -3,6 +3,15 @@
 
 #include "PEOPLE.H"
 
+// Called after the last node. -1 ends the route, otherwise the returned node
+// starts the repeated part. A rewind beyond the beginning wraps to node zero.
+inline int PeopleRouteRestartNode(int count,int backSpaceNode)
+{
+    if (backSpaceNode == 0 || count < 2) return -1;
+    if (backSpaceNode < 0 || backSpaceNode >= count - 1) return 0;
+    return count - 1 - backSpaceNode;
+}
+
 class IPeopleRouteNodeSource
 {
 public:

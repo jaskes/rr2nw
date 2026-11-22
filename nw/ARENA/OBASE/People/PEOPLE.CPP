@@ -361,22 +361,15 @@ void People::nexNodeDefault(KR_Event &event)
     int nextRouteNode = m_curNode + 1;
     if(  nextRouteNode >= nodeCount  )
     {
-         if(  m_startBackSpaceNode > 0  )
-              nextRouteNode -= m_startBackSpaceNode + 1;
-         else
-         if(  m_startBackSpaceNode == 0  )
+         nextRouteNode = PeopleRouteRestartNode(nodeCount, m_startBackSpaceNode);
+         if(  nextRouteNode < 0  )
          {
               m_dir = CFVector3(0,0,0);
               return;
          }
-         else nextRouteNode = 0;
     }
-    if(  nextRouteNode < 0  )
-         nextRouteNode = 0;
-    else
-    if(  nextRouteNode >= nodeCount  )
-         nextRouteNode = nodeCount-1;
 
+    if(  nextRouteNode < 0  ) nextRouteNode = 0;
     m_curNode = nextRouteNode;
     CFVector3 nextNode( ri->GetNode(m_curNode) );
     m_nextNode = nextNode;

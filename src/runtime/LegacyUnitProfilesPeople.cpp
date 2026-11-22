@@ -1,7 +1,9 @@
 #include "LegacyUnitProfilesInternal.h"
 #include "obase/people/People.h"
+#include "obase/people/PeopleRouteMotion.h"
 #include "kernel/h/context.h"
 #include "i/route.i"
+#include "message/peopmsg.h"
 #include <cmath>
 
 namespace rr2nw::physics::legacy_profiles {
@@ -13,8 +15,22 @@ LegacyPeopleRoute PeopleRoute(SimulationContext& context,KR_Object& object) {
   const int count=route->GetNodeCnt();
   if (count<2 || people->m_previousRouteNode<0 || people->m_previousRouteNode>=count ||
       people->m_curNode<0 || people->m_curNode>=count) throw std::runtime_error("invalid active route segment");
-  LegacyPeopleRoute result{Name(context,people->m_routeID),{},people->m_previousRouteNode,
-      people->m_curNode,people->m_startBackSpaceNode};
+  LegacyPeopleRoute result;
+  result.name=Name(context,people->m_routeID);
+  result.previous=people->m_previousRouteNode;
+  result.next=people->m_curNode;
+  result.backSpaceNode=people->m_startBackSpaceNode;
+  const auto restart=PeopleRouteRestartNode(count,result.backSpaceNode);
+  if (restart>=0) result.repeatFrom=std::size_t(restart);
+  result.startDelay=people->m_startMoveDelay;
+  KR_Event events[2];
+  const auto pending=[&](int label) {
+    const auto found=context.copyEvents(label,people->getObjectID(),events,2);
+    if (found<0 || found>1) throw std::runtime_error("ambiguous People movement schedule");
+    return found==1;
+  };
+  if (pending(pe_EV_STARTMOVE)) result.pendingStartTime=events[0].timeStamp;
+  result.moveScheduled=pending(pe_EVC_MOVE);
   result.nodes.reserve(count);
   for (int i=0;i<count;++i) {
     const auto p=Point(route->GetNode(i));

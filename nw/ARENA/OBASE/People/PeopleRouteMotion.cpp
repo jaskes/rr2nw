@@ -114,15 +114,12 @@ bool AdvanceCursor(int nodeCount, int backSpaceNode, int *previousNode,
     int nextNode = *currentNode + 1;
     if (nextNode >= nodeCount)
     {
-        if (backSpaceNode > 0)
-            nextNode -= backSpaceNode + 1;
-        else if (backSpaceNode == 0)
+        nextNode = PeopleRouteRestartNode(nodeCount, backSpaceNode);
+        if (nextNode < 0)
         {
             nextNode = *currentNode;
             *stopped = true;
         }
-        else
-            nextNode = 0;
     }
     if (nextNode < 0)
         nextNode = 0;
