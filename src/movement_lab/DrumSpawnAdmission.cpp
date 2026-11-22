@@ -1,0 +1,83 @@
+#include "PhysicsWorld.h"
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+using namespace rr2nw::physics;
+void Require(bool ok,const char* message) { if (!ok) throw std::runtime_error(message); }
+
+std::shared_ptr<WorldDefinition> Floor(double slope,double halfWidth=10) {
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->bounds={{-12,-16,-12},{12,20,12}};
+  scene->identity="drum-spawn";
+  StaticModel floor;
+  for (const Point3 p:std::array<Point3,4>{{{-halfWidth,0,-10},{-halfWidth,0,10},
+      {halfWidth,0,10},{halfWidth,0,-10}}})
+    floor.mesh.vertices.push_back({p.x,p.x*slope,p.z});
+  floor.mesh.triangles={{0,1,2},{0,2,3}};
+  scene->scene.models.push_back(floor);
+  StaticPlacement placement{};
+  for (unsigned i=0;i<3;++i) placement.transform[i][i]=1;
+  scene->scene.placements.push_back(placement);
+  return scene;
+}
+void Check() {
+  std::vector<Point3> cabin;
+  for (double x:{-.3,.3}) for (double y:{0.,1.}) for (double z:{-1.,1.}) cabin.push_back({x,y,z});
+  const std::array<SupportDrum,2> drums={{{-.1,-2,.9,1.5},{-.5,2,.5,.75}}};
+  SpawnRequest request;
+  request.body.unit=1;
+  request.body.shape=ShapeKind::DrumHull;
+  request.body.drumHull=PrepareDrumHull({cabin},drums);
+  request.pose.position={0,15,0};
+  request.supportMinimumY=-6;
+  request.supportMaximumY=6;
+  PhysicsWorld flat(Floor(0));
+  Require(flat.Spawn(request).status==SpawnStatus::Created,"flat spawn failed");
+  SpawnRequest obstacle;
+  obstacle.mode=SpawnMode::Airborne;
+  obstacle.body.unit=2;
+  obstacle.body.dimensions={.06,.06,.06};
+  for (const auto p:{Point3{1.42,.95,-2},Point3{.71,.52,2},Point3{0,1.8,0}}) {
+    obstacle.pose.position=p;
+    Require(flat.CheckPlacement(obstacle).status==SpawnStatus::Occupied,"compound part has no collision");
+  }
+  obstacle.pose.position={1,.55,0};
+  Require(flat.CheckPlacement(obstacle).status==SpawnStatus::Created,"space between drums filled");
+  PhysicsWorld incline(Floor(.32));
+  const auto accepted=incline.CheckPlacement(request);
+  Require(accepted.status==SpawnStatus::Created && std::abs(accepted.pose.position.x)<1e-6 &&
+      std::abs(accepted.pose.position.y-1.001*std::hypot(1.,.32))<1e-4,"inclined plane fit");
+  request.maximumSlopeRadians=.2;
+  Require(incline.CheckPlacement(request).status==SpawnStatus::NoSupport,"excessive slope admitted");
+  request.maximumSlopeRadians=.7;
+  PhysicsWorld edge(Floor(0,1));
+  Require(edge.CheckPlacement(request).status==SpawnStatus::NoSupport,"unsupported rear drum admitted");
+  auto pads=Floor(0);
+  pads->scene={};
+  for (const auto& d:drums)
+    pads->boxSurfaces.push_back({{{0,-.2,d.z},{}},{d.halfWidth+.2,.2,.4},1});
+  PhysicsWorld gap(pads);
+  const auto bridge=gap.CheckPlacement(request);
+  Require(bridge.status==SpawnStatus::Created && bridge.surface==gap.SurfaceForBox(0),
+      "independent drum supports require a nonexistent center floor");
+  request.requiredSurface=gap.SurfaceForBox(0);
+  Require(gap.CheckPlacement(request).status==SpawnStatus::NoSupport,"drum selected a forbidden surface");
+  request.requiredSurface=0;
+  PhysicsWorld narrow(Floor(.32));
+  auto thin=drums;
+  thin[0].halfWidth=thin[1].halfWidth=.1;
+  request.body.drumHull=PrepareDrumHull({cabin},thin);
+  Require(narrow.CheckPlacement(request).status==SpawnStatus::NoSupport,"unstable COM projection admitted");
+  auto bad=drums;
+  bad[1].y+=.25;
+  bool rejected=false;
+  try { (void)PrepareDrumHull({cabin},bad); } catch (const std::invalid_argument&) { rejected=true; }
+  Require(rejected,"inconsistent drum tangent plane admitted");
+}
+}
+int main() {
+  try { Check(); std::cout<<"drum-spawn PASS\n"; return 0; }
+  catch (const std::exception& e) { std::cerr<<"drum-spawn FAIL "<<e.what()<<'\n'; return 1; }
+}

@@ -1,4 +1,5 @@
 #include "PhysicsWorld.h"
+#include "DrumHull.h"
 #include "ChassisMotion.h"
 #include "ChassisGroundFit.h"
 #include "FlightMotion.h"
@@ -159,6 +160,8 @@ Quaternion Rotation(const StaticPlacement& placement) {
 bool Valid(const BodyDefinition& body) {
   const auto d=body.dimensions;
   const auto& c=body.character;
+  if ((body.shape==ShapeKind::DrumHull)!=bool(body.drumHull) ||
+      (body.drumHull && (body.motion!=MotionKind::Rigid || body.swim.enabled))) return false;
   if (body.motion!=MotionKind::Rigid && body.motion!=MotionKind::Character && !IsChassis(body.motion) && !IsFlight(body.motion) && body.motion!=MotionKind::Boat) return false;
   if (IsChassis(body.motion) && !ValidChassis(body)) return false;
   if (IsFlight(body.motion) && !ValidFlight(body)) return false;
@@ -171,7 +174,7 @@ bool Valid(const BodyDefinition& body) {
   return body.unit!=0 && Finite(d) && d.x>=0.02 && d.y>=0.02 && d.z>=0.02 &&
       d.x<=100 && d.y<=100 && d.z<=100 && std::isfinite(body.mass) && body.mass>0 && body.mass<=1e7 &&
       std::isfinite(body.friction) && body.friction>=0 && body.friction<=4 &&
-      (body.shape==ShapeKind::Box || (body.shape==ShapeKind::Capsule && d.x==d.z));
+      (body.shape==ShapeKind::Box || body.shape==ShapeKind::DrumHull || (body.shape==ShapeKind::Capsule && d.x==d.z));
 }
 bool ValidRequest(const SpawnRequest& request) {
   if (!Valid(request.body) || !Finite(request.pose.position) || !Valid(request.pose.rotation) ||
@@ -183,6 +186,7 @@ bool ValidRequest(const SpawnRequest& request) {
       request.maximumSupportGap>=kSkin && request.maximumSupportGap<=0.1);
 }
 JPH::RefConst<JPH::Shape> Shape(const BodyDefinition& body) {
+  if (body.drumHull) return body.drumHull->shape;
   if (body.shape==ShapeKind::Box) return new JPH::BoxShape(V(body.dimensions),0.005f);
   return new JPH::CapsuleShape(float(body.dimensions.y),float(body.dimensions.x));
 }
@@ -714,6 +718,12 @@ struct PhysicsWorld::Impl {
       return result.status;
     }
     const OnlySurface filter(SurfaceBody(request.requiredSurface));
+    if (request.body.drumHull) {
+      JPH::BodyID support;
+      const auto status=FitDrumHull(physics,StaticOnly{},filter,request,kSkin,pose,support);
+      if (status==SpawnStatus::Created) surface=Surface(support);
+      return status;
+    }
     const auto top=JPH::RVec3(pose.position.x,request.supportMaximumY,pose.position.z);
     const float length=float(request.supportMaximumY-request.supportMinimumY);
     const JPH::RRayCast ray(top,JPH::Vec3(0,-length,0));
@@ -763,6 +773,12 @@ struct PhysicsWorld::Impl {
     return SpawnStatus::Created;
   }
 };
+
+std::shared_ptr<const DrumHull> PrepareDrumHull(const std::vector<std::vector<Point3>>& hulls,
+    std::array<SupportDrum,2> drums) {
+  InitializeBackend();
+  return BuildDrumHull(hulls,drums);
+}
 
 PhysicsWorld::PhysicsWorld(std::shared_ptr<const WorldDefinition> definition,WorldLimits limits) {
   InitializeBackend();
@@ -1220,7 +1236,7 @@ bool PhysicsWorld::SamePhysicalState(const WorldSnapshot& snapshot) const {
     if (found==impl_->units.end() || found->second.body!=expected.body || found->second.createdTick!=expected.createdTick) return false;
     const auto& a=found->second.definition;
     const auto& b=expected.definition;
-    if (a.profile!=b.profile || a.shape!=b.shape || a.mass!=b.mass || a.friction!=b.friction || a.motion!=b.motion ||
+    if (a.profile!=b.profile || a.shape!=b.shape || a.drumHull!=b.drumHull || a.mass!=b.mass || a.friction!=b.friction || a.motion!=b.motion ||
         a.dimensions.x!=b.dimensions.x || a.dimensions.y!=b.dimensions.y || a.dimensions.z!=b.dimensions.z) return false;
     if (a.motion==MotionKind::Character && (a.character.speed!=b.character.speed || a.character.acceleration!=b.character.acceleration ||
         a.character.slopeRadians!=b.character.slopeRadians || a.character.stepUp!=b.character.stepUp || a.character.stepDown!=b.character.stepDown)) return false;

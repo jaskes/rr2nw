@@ -25,6 +25,7 @@
 #define LAST_H__SCENE
 #include "game.h"
 #include "h/super.h"
+#include "obase/Recrcen/RecruitCenterSubjectState.h"
 #include "suavik.h"
 
 namespace {
@@ -390,11 +391,81 @@ void PrintCourse(const char* name,const char* phase,const Course& course) {
   }
   std::cout << '\n';
 }
+void CheckMissionSpawn(const std::shared_ptr<const WorldDefinition>& definition,
+    const std::vector<LegacyUnitProfile>& sources) {
+  PhysicsWorld world(definition);
+  unsigned guides=0,parked=0;
+  for (const auto& source:sources) {
+    if (source.model!="sk.peop.vhl_roll" && source.model!="sk.taxi.vhl_roll") continue;
+    const bool guide=source.key.family==LegacyUnitFamily::People;
+    if (guide) {
+      Require(source.key.name=="i.unit.ms22.rl00" && !source.notCreated,"expected visible S22 guide");
+      ++guides;
+    } else ++parked;
+    const auto profile=PrepareLegacyRollerPlacement(*g_super.m_context,source,1+guides+parked);
+    SpawnRequest request;
+    request.body=profile.body;
+    request.pose=PhysicsPoseForLegacyModel(source,profile.modelCOM);
+    request.supportMinimumY=source.modelOrigin.y-3;
+    request.supportMaximumY=source.modelOrigin.y+.25;
+    const auto placement=world.CheckPlacement(request);
+    Require(placement.status==SpawnStatus::Created,"ground placement refused "+source.key.name+
+        " status="+std::to_string(int(placement.status)));
+    const auto spawn=world.Spawn(request);
+    Require(spawn.status==SpawnStatus::Created && spawn.surface==placement.surface,"spawn disagrees with preflight");
+    BodyState state;
+    Require(world.Read(spawn.body,state),"spawned machine missing");
+    const auto pose=LegacyModelPlacement(state.pose,profile.modelCOM);
+    const auto origin=TransformPoint(pose,{0,0,0});
+    double worstGap=0;
+    for (double x:{-1.,0.,1.}) for (bool front:{false,true}) {
+      const auto foot=TransformPoint(pose,{x*(front ? 1. : 2.),0,front ? -4.25 : 2.8});
+      double floor=0;
+      Require(SampleTerrainHeight(definition->terrain,foot.x,foot.z,floor),"drum outside retail terrain");
+      worstGap=(std::max)(worstGap,std::abs(foot.y-floor));
+    }
+    Require(worstGap<.005,"retail drum clearance exceeds 5 mm");
+    if (guide) Require(std::abs(source.modelOrigin.y-origin.y-2)<.005,"expected authored two-metre offset");
+    auto duplicate=request;
+    duplicate.body.unit+=1000;
+    Require(world.Spawn(duplicate).status==SpawnStatus::Occupied,"overlapping machine accepted");
+    auto miss=request;
+    miss.supportMinimumY=source.modelOrigin.y+1;
+    miss.supportMaximumY=source.modelOrigin.y+2;
+    Require(world.CheckPlacement(miss).status==SpawnStatus::NoSupport,"missing support accepted");
+    std::cout << "retail-drum unit=" << source.key.name << " occurrence=" << source.key.occurrence
+              << " authored_y=" << source.modelOrigin.y << " accepted_y=" << origin.y
+              << " max_drum_gap_m=" << worstGap << " surface=" << spawn.surface << '\n';
+  }
+  Require(guides==1 && parked==3,"mission Roller roster differs");
+  const auto initial=world.Capture();
+  std::vector<Point3> starts;
+  for (UnitId id=2;id<=1+guides+parked;++id) {
+    BodyState state;
+    Require(world.Read(world.Find(id),state),"resting machine missing");
+    starts.push_back(state.pose.position);
+  }
+  const auto settle=[&] {
+    for (unsigned i=0;i<80;++i) {
+      world.Tick();
+      for (unsigned j=0;j<starts.size();++j) {
+        BodyState state;
+        Require(world.Read(world.Find(2+j),state) && Length(Sub(starts[j],state.pose.position))<.02,
+            "released Roller moved more than 2 cm at rest");
+      }
+    }
+  };
+  settle();
+  const auto expected=world.Capture();
+  Require(world.Restore(initial),"mission spawn restore failed");
+  settle();
+  Require(world.SamePhysicalState(expected),"mission spawn replay diverged");
+}
 } // namespace
 
 int main(int argc,char** argv) {
   if (argc!=3) {
-    std::cerr << "expected retail Level.03N directory and output CSV path\n";
+    std::cerr << "expected retail Level.03N directory and either output CSV path or --mission-spawn\n";
     return 1;
   }
   struct Lifetime { ~Lifetime() { ZAV_Deinit(); RecoveredModRuntime_Release(); } } lifetime;
@@ -402,12 +473,23 @@ int main(int argc,char** argv) {
     // Legacy level initialization changes the process working directory.
     // Resolve caller paths first so diagnostics never land in retail assets.
     const auto directory=std::filesystem::absolute(argv[1]);
-    const auto csv=std::filesystem::absolute(argv[2]);
+    const bool missionSpawn=std::string(argv[2])=="--mission-spawn";
+    const auto csv=missionSpawn ? std::filesystem::path{} : std::filesystem::absolute(argv[2]);
     std::cout << std::setprecision(17);
     RecoveredGameServices_UseRuntime();
     Require(ZAV_InitGraph(nullptr) && ZAV_InitLevel(directory.string().c_str()),"Level initialization failed");
     PIN_InitEverything(); SUA_InitEverything(); ZAV_BeginLoop();
     Require(RecoveredGameServices_IsReady() && g_super.m_context,"services not ready");
+    if (missionSpawn) {
+      RecruitCenterMissionProbeSummary mission{};
+      bool staged=false;
+      Require(RecruitCenterSubjectState_StageMissionExecutionProbeForCenter(g_super.m_context,
+          Session::m_viewTime,"Inhabitants.Recruit.0",&staged,&mission) && staged &&
+          std::string(mission.projectName)=="ProjectS22","S22 mission activation failed");
+      const double start=Session::m_viewTime;
+      for (unsigned tick=1;tick<=40;++tick)
+        Require(RecoveredGameServices_RunFrameAt(start+tick*kTick),"mission frame failed");
+    }
     const auto before=Continuation();
     const auto sources=BuildLegacyUnitProfiles(*g_super.m_context);
     struct Plan { LegacyMovementProfile profile; Course strip,wall; };
@@ -424,6 +506,12 @@ int main(int argc,char** argv) {
     definition->identity=directory.string()+"/real-unit-lab-frozen-authored-pose";
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
+    if (missionSpawn) {
+      CheckMissionSpawn(definition,sources);
+      Require(Continuation()==before,"physics admission mutated mission continuation");
+      std::cout << "retail-mission-spawn PASS guide=1 parked=3 rest_ticks=80 replay=exact legacy=unchanged\n";
+      return 0;
+    }
     {
       PhysicsWorld preflight(definition);
       for (const auto& source:sources) {

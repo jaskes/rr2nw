@@ -17,6 +17,11 @@ struct LegacyMovementProfile {
 std::optional<LegacyMovementProfile> SelectLegacyMovementProfile(
     const LegacyUnitProfile& source,UnitId unit);
 
+// Parked and mission versions of the retail Roller share rigid geometry. This
+// prepares a rest/spawn profile; powered motion is a separate controller.
+LegacyMovementProfile PrepareLegacyRollerPlacement(SimulationContext& context,
+    const LegacyUnitProfile& source,UnitId unit);
+
 // Exact model(-Z forward) <-> body(+Z forward) mapping. Grounded placement may
 // subsequently change body height; publish the accepted body pose through the
 // inverse mapping, never by copying the old subject position over physics.
