@@ -42,6 +42,9 @@ struct SupportDrum { double y,z,radius,halfWidth; };
 struct VehicleHull;
 std::shared_ptr<const VehicleHull> PrepareVehicleHull(const std::vector<std::vector<Point3>>& hulls,
     std::optional<std::array<SupportDrum,2>> rearAndFront=std::nullopt);
+// The lowest vertices must include all four corners of a symmetric landing
+// footprint. The full compound, including both skids, also collides in flight.
+std::shared_ptr<const VehicleHull> PrepareSkidHull(const std::vector<std::vector<Point3>>& hulls);
 enum class ShapeKind { Box, Capsule, VehicleHull };
 enum class MotionKind { Rigid, Character, Wheeled, Tracked, Hover, Plane, Boat, Drum };
 struct CharacterProfile {

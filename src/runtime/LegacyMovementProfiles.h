@@ -26,6 +26,8 @@ LegacyMovementProfile PrepareLegacyJeepPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);
 LegacyMovementProfile PrepareLegacyTrackedPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);
+LegacyMovementProfile PrepareLegacyParkedProfile(SimulationContext& context,
+    const LegacyUnitProfile& source,UnitId unit);
 
 // Exact model(-Z forward) <-> body(+Z forward) mapping. Grounded placement may
 // subsequently change body height; publish the accepted body pose through the

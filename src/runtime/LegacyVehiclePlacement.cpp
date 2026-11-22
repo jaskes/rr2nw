@@ -161,4 +161,39 @@ LegacyMovementProfile PrepareLegacyTrackedPlacement(SimulationContext& context,
   return result;
 }
 
+LegacyMovementProfile PrepareLegacyParkedProfile(SimulationContext& context,
+    const LegacyUnitProfile& source,UnitId unit) {
+  if (source.key.family!=LegacyUnitFamily::Taxi || !source.modelOriginKnown || !unit)
+    throw std::runtime_error("parked vehicle requires a Taxi source and model origin");
+  if (source.attribute=="taxi.attr.vhl_roll") return PrepareLegacyRollerPlacement(context,source,unit);
+  if (source.attribute=="taxi.attr.war_t07") return PrepareLegacyJeepPlacement(context,source,unit);
+  if (source.attribute=="taxi.attr.war_t00" || source.attribute=="taxi.attr.war_t01")
+    return PrepareLegacyTrackedPlacement(context,source,unit);
+  if (source.attribute!="taxi.attr.war_t06" || source.model!="sk.taxi.war_t06" ||
+      source.vesselProfile!="Emveshka" || source.linkedVehicleAttribute!="vehicle.attr.war_t06" ||
+      source.linkedTaxiAttribute!=source.attribute || source.motionSource!="Taxi.parked/Vehicle.CVesselEmv.Emv")
+    throw std::runtime_error("unsupported parked vehicle: "+source.attribute);
+  const Point3 com{0,1.6,-5.5}; // Inside the rectangle between the two physical skids.
+  const ModelParts points{Baseline(context,source,17783703978041520336ULL,21),com};
+  std::vector<std::vector<Point3>> hulls;
+  for (int i=0;i<21;++i) hulls.push_back(points({i}));
+  LegacyMovementProfile result{"hover_war_t06",{},com};
+  auto& body=result.body;
+  body.unit=unit;
+  body.profile=2005;
+  body.shape=ShapeKind::VehicleHull;
+  body.motion=MotionKind::Hover;
+  body.vehicleHull=PrepareSkidHull(hulls);
+  body.mass=LegacySourceValue(source,"vessel.fMass");
+  auto& f=body.flight;
+  f.speed=LegacySourceValue(source,"vessel.fMaxSpeed");
+  f.reverseSpeed=LegacySourceValue(source,"vessel.fMaxBackSpeed");
+  f.strafeSpeed=LegacySourceValue(source,"vessel.fHorzStrafeSpeed");
+  f.climbSpeed=LegacySourceValue(source,"vessel.fVertStrafeSpeed");
+  f.acceleration=f.speed/LegacySourceValue(source,"vessel.fMaxSpeedTime");
+  f.turnRate=LegacySourceValue(source,"vessel.fMaxTurnSpeed")*3.14159265358979323846/180;
+  f.angularAcceleration=f.turnRate/LegacySourceValue(source,"vessel.fMaxTurnSpeedTime");
+  return result;
+}
+
 }

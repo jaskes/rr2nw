@@ -6,13 +6,35 @@
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace rr2nw::physics {
 namespace {
 constexpr JPH::uint64 kDriveDrumTag=0x5252324452554dULL;
 void Check(bool ok,const char* message) { if (!ok) throw std::invalid_argument(message); }
+FixedFootprint SkidFootprint(const std::vector<std::vector<Point3>>& hulls) {
+  constexpr double epsilon=1e-6;
+  double bottom=std::numeric_limits<double>::infinity();
+  for (const auto& part:hulls) for (auto p:part) bottom=std::min(bottom,p.y);
+  std::vector<Point3> feet;
+  for (const auto& part:hulls) for (auto p:part) if (p.y-bottom<=epsilon) feet.push_back(p);
+  Check(bottom<0 && !feet.empty(),"invalid skid base");
+  double rear=feet.front().z,front=rear,width=0;
+  for (auto p:feet) {
+    rear=std::min(rear,p.z); front=std::max(front,p.z); width=std::max(width,std::abs(p.x));
+  }
+  Check(rear<-.02 && front>.02 && width>.02,"skid base does not straddle the center of mass");
+  for (double z:{rear,front}) for (double x:{-width,width}) {
+    const auto corner=std::find_if(feet.begin(),feet.end(),[&](Point3 p) {
+      return std::abs(p.x-x)<=epsilon && std::abs(p.z-z)<=epsilon;
+    });
+    Check(corner!=feet.end(),"skid base lacks a physical corner");
+  }
+  return {bottom,{rear,front},{width,width}};
+}
 void AddDrums(JPH::StaticCompoundShapeSettings& parts,const std::array<SupportDrum,2>& drums) {
   const double bottom=drums[0].y-drums[0].radius;
   Check(drums[0].z<0 && drums[1].z>0 && bottom<0,
@@ -36,7 +58,7 @@ std::optional<unsigned> DriveDrumIndex(const JPH::Shape& shape,const JPH::SubSha
   return std::nullopt;
 }
 std::shared_ptr<const VehicleHull> BuildVehicleHull(const std::vector<std::vector<Point3>>& hulls,
-    std::optional<std::array<SupportDrum,2>> drums) {
+    std::optional<std::array<SupportDrum,2>> drums,bool skids) {
   Check(!hulls.empty() && hulls.size()<=32,"invalid vehicle hull count");
   JPH::StaticCompoundShapeSettings parts;
   if (drums) AddDrums(parts,*drums);
@@ -58,12 +80,16 @@ std::shared_ptr<const VehicleHull> BuildVehicleHull(const std::vector<std::vecto
   auto result=std::make_shared<VehicleHull>();
   result->shape=new JPH::OffsetCenterOfMassShape(compound.Get(),-compound.Get()->GetCenterOfMass());
   result->drums=drums;
+  if (drums) {
+    const auto& d=*drums;
+    result->footprint=FixedFootprint{d[0].y-d[0].radius,{d[0].z,d[1].z},{d[0].halfWidth,d[1].halfWidth}};
+  } else if (skids) result->footprint=SkidFootprint(hulls);
   return result;
 }
 
-SpawnStatus FitDrumHull(const JPH::PhysicsSystem& physics,const JPH::ObjectLayerFilter& layers,
+SpawnStatus FitFixedFootprint(const JPH::PhysicsSystem& physics,const JPH::ObjectLayerFilter& layers,
     const JPH::BodyFilter& surfaces,const SpawnRequest& request,double skin,Pose& pose,JPH::BodyID& support) {
-  const auto& drums=*request.body.vehicleHull->drums;
+  const auto& foot=*request.body.vehicleHull->footprint;
   const auto& q=pose.rotation;
   const auto heading=JPH::Quat(float(q.x),float(q.y),float(q.z),float(q.w)).Normalized();
   if ((heading*JPH::Vec3::sAxisY()).GetY()<.99999f) return SpawnStatus::Invalid;
@@ -81,43 +107,42 @@ SpawnStatus FitDrumHull(const JPH::PhysicsSystem& physics,const JPH::ObjectLayer
     id=hit.mBodyID;
     return true;
   };
-  const double bottom=drums[0].y-drums[0].radius;
-  const auto drumEnd=[&](unsigned i,unsigned side,JPH::QuatArg rotation) {
-    const auto& d=drums[i];
-    const auto offset=rotation*JPH::Vec3(float(side ? d.halfWidth : -d.halfWidth),float(bottom),float(d.z));
+  const double bottom=foot.bottom;
+  const auto corner=[&](unsigned i,unsigned side,JPH::QuatArg rotation) {
+    const auto offset=rotation*JPH::Vec3(float(side ? foot.halfWidth[i] : -foot.halfWidth[i]),float(bottom),float(foot.z[i]));
     return JPH::RVec3(pose.position.x,pose.position.y,pose.position.z)+offset;
   };
-  // Solve the support plane from the actual four drum ends. A gap under the
+  // Solve the support plane from the four physical corners. A gap under the
   // middle of the chassis is valid. Final contacts are sampled after tilting.
   double mean[2]{},crossSlope=0;
   JPH::BodyID hit;
   for (unsigned i=0;i<2;++i) {
     double height[2];
     for (unsigned side=0;side<2;++side) {
-      const auto site=drumEnd(i,side,heading);
+      const auto site=corner(i,side,heading);
       if (!sample(site.GetX(),site.GetZ(),request.supportMinimumY,request.supportMaximumY,height[side],hit))
         return SpawnStatus::NoSupport;
     }
     mean[i]=.5*(height[0]+height[1]);
-    crossSlope+=(height[1]-height[0])/(4*drums[i].halfWidth);
+    crossSlope+=(height[1]-height[0])/(4*foot.halfWidth[i]);
   }
-  const double length=drums[1].z-drums[0].z;
+  const double length=foot.z[1]-foot.z[0];
   const double pitchSlope=(mean[1]-mean[0])/length;
   const auto normal=heading*JPH::Vec3(float(-crossSlope),1,float(-pitchSlope)).Normalized();
   if (normal.GetY()<minimumNormalY) return SpawnStatus::NoSupport;
   const auto rotation=(JPH::Quat::sFromTo(JPH::Vec3::sAxisY(),normal)*heading).Normalized();
   const auto down=rotation.Conjugated()*(-JPH::Vec3::sAxisY());
   const auto projected=down*float(bottom/down.GetY());
-  const double t=(projected.GetZ()-drums[0].z)/length;
-  if (t<=0 || t>=1 || std::abs(projected.GetX())>=drums[0].halfWidth+
-      t*(drums[1].halfWidth-drums[0].halfWidth)) return SpawnStatus::NoSupport;
+  const double t=(projected.GetZ()-foot.z[0])/length;
+  if (t<=0 || t>=1 || std::abs(projected.GetX())>=foot.halfWidth[0]+
+      t*(foot.halfWidth[1]-foot.halfWidth[0])) return SpawnStatus::NoSupport;
   pose.rotation={rotation.GetX(),rotation.GetY(),rotation.GetZ(),rotation.GetW()};
-  pose.position.y=mean[0]-drums[0].z*pitchSlope+(skin-bottom)/normal.GetY();
-  // A rigid drum has no suspension travel. Require each end to touch within
+  pose.position.y=mean[0]-foot.z[0]*pitchSlope+(skin-bottom)/normal.GetY();
+  // Fixed supports have no suspension travel. Require each end to touch within
   // the numerical skin, even when the caller allows a larger support gap.
   const double gap=(std::min)(request.maximumSupportGap,(skin+.0005)/normal.GetY());
   for (unsigned i=0;i<2;++i) for (unsigned side=0;side<2;++side) {
-    const auto site=drumEnd(i,side,rotation);
+    const auto site=corner(i,side,rotation);
     double height=0;
     if (!sample(site.GetX(),site.GetZ(),(std::max)(request.supportMinimumY-skin,site.GetY()-gap),
         (std::min)(request.supportMaximumY+skin,site.GetY()+.0005),height,hit)) return SpawnStatus::NoSupport;

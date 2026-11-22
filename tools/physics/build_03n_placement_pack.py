@@ -1,4 +1,4 @@
-"""Build a data-pack overlay for the two defective retail 03N parking markers."""
+"""Build a data-pack overlay for the defective retail 03N parking markers."""
 
 import argparse
 import hashlib
@@ -15,12 +15,13 @@ def build(retail: Path, destination: Path) -> None:
     for original, corrected in (
         (b"[3143.218,84.500, -1888.453]", b"[3143.218,1888.453,84.500]"),
         (b"[3476.854,927.970,98.250]", b"[3476.854,933.970,98.250]"),
+        (b"[4432.666,3744.147,126.050]", b"[4432.416,3744.147,126.050]"),
     ):
         if source.count(original) != 1:
             raise ValueError("expected a single occurrence of " + original.decode())
         source = source.replace(original, corrected)
     manifest = {
-        "schema": 1, "engine_api": 1, "id": "rr2nw.03n-parking", "version": "1.0.0",
+        "schema": 1, "engine_api": 1, "id": "rr2nw.03n-parking", "version": "1.1.0",
         "files": [{"source": "scripts/SET_TAXI.SCI", "target": relative.as_posix()}],
     }
     files = {"scripts/SET_TAXI.SCI": source, "mod.json": (json.dumps(manifest, indent=2) + "\n").encode()}

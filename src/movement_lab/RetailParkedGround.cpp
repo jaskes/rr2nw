@@ -14,6 +14,62 @@ struct Parked {
   unsigned wheels;
 };
 
+double SkidClearance(const PhysicsWorld& world,const Pose& pose,Point3 com) {
+  const auto model=LegacyModelPlacement(pose,com);
+  double worst=0;
+  // Independent witnesses from the decoded mesh: both edges of each rail.
+  for (double x:{-.8732310985,-.8018025271,.8018025271,.8732310985})
+    for (double z:{-4.2359126453,-6.9465497539}) {
+      const auto p=TransformPoint(model,{x,0,z});
+      double floor;
+      if (!world.SampleDriveSurface(p.x,p.z,p.y-.15,p.y+.15,floor))
+        throw std::runtime_error("aircraft skid has no nearby world surface");
+      worst=std::max(worst,std::abs(p.y-floor));
+    }
+  return worst;
+}
+
+void FlyFromParking(PhysicsWorld& world,UnitId unit,Point3 com) {
+  const auto handle=world.Find(unit);
+  BodyState initial,state;
+  if (!world.Read(handle,initial)) throw std::runtime_error("parked aircraft missing");
+  FlightIntent intent;
+  intent.attitude=initial.pose.rotation;
+  const auto stage=[&](Point3 velocity,unsigned ticks,bool powered=true) {
+    intent.velocity=velocity; intent.powered=powered;
+    if (!world.Fly(handle,intent)) throw std::runtime_error("parked aircraft rejected flight intent");
+    for (unsigned i=0;i<ticks;++i) world.Tick();
+    if (!world.Read(handle,state)) throw std::runtime_error("aircraft disappeared in flight");
+  };
+  stage({0,3,0},60);
+  const double rise=state.pose.position.y-initial.pose.position.y;
+  if (rise<3) throw std::runtime_error("aircraft failed to lift off its skids");
+  stage({0,0,3},80);
+  const double travel=std::hypot(state.pose.position.x-initial.pose.position.x,state.pose.position.z-initial.pose.position.z);
+  if (travel<4.5) throw std::runtime_error("aircraft failed to leave its parking position");
+  stage({0,0,0},60);
+  SpawnRequest landing;
+  if (!world.ReadDefinition(handle,landing.body)) throw std::runtime_error("missing aircraft profile");
+  landing.pose={state.pose.position,initial.pose.rotation};
+  landing.supportMinimumY=initial.pose.position.y-4;
+  landing.supportMaximumY=initial.pose.position.y+1;
+  if (world.CheckPlacement(landing).status!=SpawnStatus::NoSupport)
+    throw std::runtime_error("uneven landing site unexpectedly admitted");
+  stage({0,0,-3},80);
+  stage({0,0,0},60);
+  const double miss=std::hypot(state.pose.position.x-initial.pose.position.x,state.pose.position.z-initial.pose.position.z);
+  landing.pose.position=state.pose.position;
+  if (miss>.1 || world.CheckPlacement(landing).status!=SpawnStatus::Created)
+    throw std::runtime_error("aircraft failed to return over the original pad");
+  stage({0,-1,0},220);
+  stage({0,0,0},80,false);
+  const auto gap=SkidClearance(world,state.pose,com);
+  const double speed=std::hypot(state.linearVelocity.x,state.linearVelocity.y,state.linearVelocity.z);
+  std::cout<<"parked flight rise_m="<<rise<<" travel_m="<<travel<<" return_error_m="<<miss
+      <<" rejected_landing=NoSupport landed_skid_error_m="<<gap<<" rest_speed="<<speed<<'\n';
+  if (gap>.005 || speed>.05) throw std::runtime_error("aircraft failed to settle on its skids");
+}
+
 void CheckTrackedShape(PhysicsWorld& world,const BodyHandle& handle,const Pose& pose,Point3 com) {
   const auto model=LegacyModelPlacement(pose,com);
   SpawnRequest probe;
@@ -68,13 +124,13 @@ void CheckRetailParkedGround(const std::shared_ptr<const WorldDefinition>& defin
   std::vector<Parked> parked;
   std::map<std::string,unsigned> counts;
   unsigned rejected=0;
+  UnitId aircraft=0;
+  Point3 aircraftCOM{};
+  double maxSkidGap=0;
   for (const auto& source:sources) {
     if (source.key.family!=LegacyUnitFamily::Taxi || source.dead || source.notCreated) continue;
-    if (source.motionSource=="Taxi.parked/Vehicle.CVesselEmv.Emv") continue;
     const UnitId id=parked.size()+1;
-    const auto profile=source.attribute=="taxi.attr.vhl_roll" ? PrepareLegacyRollerPlacement(context,source,id) :
-        source.attribute=="taxi.attr.war_t07" ? PrepareLegacyJeepPlacement(context,source,id) :
-        PrepareLegacyTrackedPlacement(context,source,id);
+    const auto profile=PrepareLegacyParkedProfile(context,source,id);
     ++counts[source.attribute];
     const auto request=GroundSpawnForLegacyModel(source,profile,source.modelOrigin.y-3,source.modelOrigin.y+2);
     const auto spawned=world.Spawn(request);
@@ -88,12 +144,17 @@ void CheckRetailParkedGround(const std::shared_ptr<const WorldDefinition>& defin
     if (!world.Read(spawned.body,state)) throw std::runtime_error("missing parked vehicle");
     if (profile.body.motion==MotionKind::Tracked && counts[source.attribute]==1)
       CheckTrackedShape(world,spawned.body,state.pose,profile.modelCOM);
+    if (profile.body.motion==MotionKind::Hover) {
+      maxSkidGap=std::max(maxSkidGap,SkidClearance(world,state.pose,profile.modelCOM));
+      if (!aircraft) { aircraft=id; aircraftCOM=profile.modelCOM; }
+    }
     parked.push_back({id,state.pose.position,source.forward,static_cast<unsigned>(profile.body.chassis.axles.size()*2)});
   }
   if (counts!=std::map<std::string,unsigned>{{"taxi.attr.war_t00",33},{"taxi.attr.war_t01",10},
-      {"taxi.attr.war_t07",16},{"taxi.attr.vhl_roll",2}})
-    throw std::runtime_error("03N initial ground Taxi roster changed");
+      {"taxi.attr.war_t07",16},{"taxi.attr.vhl_roll",2},{"taxi.attr.war_t06",32}})
+    throw std::runtime_error("03N initial Taxi roster changed");
   if (rejected) throw std::runtime_error("parked ground vehicles rejected: "+std::to_string(rejected));
+  if (maxSkidGap>.005) throw std::runtime_error("aircraft skid placement error exceeds 5 mm");
   const auto start=world.Capture();
   double maxDrift=0;
   const auto idle=[&] {
@@ -126,9 +187,12 @@ void CheckRetailParkedGround(const std::shared_ptr<const WorldDefinition>& defin
   idle();
   if (!world.SamePhysicalState(end)) throw std::runtime_error("parked roster replay diverged");
   DriveBothTanks(world,parked);
+  FlyFromParking(world,aircraft,aircraftCOM);
   const auto stopped=world.Capture();
   if (!world.Restore(end)) throw std::runtime_error("tracked vehicle restore failed");
   DriveBothTanks(world,parked);
+  FlyFromParking(world,aircraft,aircraftCOM);
   if (!world.SamePhysicalState(stopped)) throw std::runtime_error("tracked vehicle drive replay diverged");
-  std::cout<<"parked-ground PASS tanks=43 jeeps=16 rollers=2 max_idle_drift_m="<<maxDrift<<" ticks=80 replay=exact\n";
+  std::cout<<"parked-ground PASS tanks=43 jeeps=16 rollers=2 aircraft=32 max_skid_error_m="<<maxSkidGap
+      <<" max_idle_drift_m="<<maxDrift<<" idle_ticks=80 replay=exact\n";
 }

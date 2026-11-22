@@ -3,6 +3,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 using namespace rr2nw::physics;
@@ -40,6 +41,38 @@ BodyState Read(PhysicsWorld& world,BodyHandle handle) {
   BodyState state; Require(world.Read(handle,state),"aircraft handle unavailable"); return state;
 }
 void Ticks(PhysicsWorld& world,unsigned count) { while (count--) world.Tick(); }
+void SkidParking() {
+  PhysicsWorld world(Scene());
+  std::vector<std::vector<Point3>> rails;
+  for (double side:{-1.,1.}) {
+    std::vector<Point3> rail;
+    for (double x:{.6,.8}) for (double y:{-.5,-.3}) for (double z:{-1.,1.})
+      rail.push_back({side*x,y,z});
+    rails.push_back(std::move(rail));
+  }
+  auto request=Aircraft(31,MotionKind::Hover);
+  request.mode=SpawnMode::Grounded;
+  request.body.shape=ShapeKind::VehicleHull;
+  request.body.vehicleHull=PrepareSkidHull(rails);
+  request.supportMinimumY=-.1; request.supportMaximumY=.1;
+  const auto parked=world.Spawn(request);
+  Require(parked.status==SpawnStatus::Created,"aircraft refused physical landing rails");
+  Require(world.ApplyImpulse(parked.body,{0,3000,0}),"parked aircraft impulse rejected");
+  Ticks(world,120);
+  const auto rest=Read(world,parked.body);
+  Require(std::abs(rest.pose.position.y-.5)<.005 && std::abs(rest.linearVelocity.y)<.05,
+      "grounded aircraft counteracts gravity with engines off");
+  request.body.unit=32; request.pose.position.x=3;
+  request.supportMinimumY=1; request.supportMaximumY=2;
+  Require(world.CheckPlacement(request).status==SpawnStatus::NoSupport,"skids selected a surface outside the requested layer");
+  // Dropping one outer bottom corner makes a triangle instead of a complete
+  // rectangular bearing surface. Its axis-aligned bounds still look correct.
+  rails.back().erase(rails.back().begin()+4);
+  bool invalid=false;
+  try { PrepareSkidHull(rails); } catch (const std::invalid_argument&) { invalid=true; }
+  Require(invalid,"incomplete skid footprint accepted from bounds only");
+  std::cout<<"PASS skid-corners grounded-power-off support-layer\n";
+}
 void Hover() {
   PhysicsWorld world(Scene());
   const auto aircraft=world.Spawn(Aircraft(1,MotionKind::Hover));
@@ -148,6 +181,6 @@ void Contacts() {
 }
 }
 int main() {
-  try { Hover(); Plane(); CollisionAndRestore(); Contacts(); return 0; }
+  try { SkidParking(); Hover(); Plane(); CollisionAndRestore(); Contacts(); return 0; }
   catch (const std::exception& e) { std::cerr << "flight FAIL " << e.what() << '\n'; return 1; }
 }

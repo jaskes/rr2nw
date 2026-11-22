@@ -164,8 +164,15 @@ bool Valid(const BodyDefinition& body) {
   const auto d=body.dimensions;
   const auto& c=body.character;
   if ((body.shape==ShapeKind::VehicleHull)!=bool(body.vehicleHull)) return false;
-  if (body.vehicleHull && (body.swim.enabled || (body.vehicleHull->drums ?
-      (body.motion!=MotionKind::Rigid && body.motion!=MotionKind::Drum) : !IsChassis(body.motion)))) return false;
+  if (body.vehicleHull) {
+    const auto& hull=*body.vehicleHull;
+    if (body.swim.enabled) return false;
+    if (hull.drums) {
+      if (body.motion!=MotionKind::Rigid && body.motion!=MotionKind::Drum) return false;
+    } else if (hull.footprint) {
+      if (body.motion!=MotionKind::Rigid && !IsFlight(body.motion)) return false;
+    } else if (!IsChassis(body.motion)) return false;
+  }
   if (body.motion!=MotionKind::Rigid && body.motion!=MotionKind::Character && !IsChassis(body.motion) && !IsFlight(body.motion) &&
       body.motion!=MotionKind::Boat && body.motion!=MotionKind::Drum) return false;
   if (body.motion==MotionKind::Drum && !ValidDrum(body)) return false;
@@ -885,7 +892,7 @@ struct PhysicsWorld::Impl {
     const OnlySurface filter(SurfaceBody(request.requiredSurface));
     if (request.body.vehicleHull) {
       JPH::BodyID support;
-      const auto status=FitDrumHull(physics,StaticOnly{},filter,request,kSkin,pose,support);
+      const auto status=FitFixedFootprint(physics,StaticOnly{},filter,request,kSkin,pose,support);
       if (status==SpawnStatus::Created) surface=Surface(support);
       return status;
     }
@@ -943,6 +950,10 @@ std::shared_ptr<const VehicleHull> PrepareVehicleHull(const std::vector<std::vec
     std::optional<std::array<SupportDrum,2>> drums) {
   InitializeBackend();
   return BuildVehicleHull(hulls,drums);
+}
+std::shared_ptr<const VehicleHull> PrepareSkidHull(const std::vector<std::vector<Point3>>& hulls) {
+  InitializeBackend();
+  return BuildVehicleHull(hulls,std::nullopt,true);
 }
 
 PhysicsWorld::PhysicsWorld(std::shared_ptr<const WorldDefinition> definition,WorldLimits limits) {
@@ -1008,6 +1019,7 @@ SpawnResult PhysicsWorld::Spawn(const SpawnRequest& request) {
   const auto inserted=world.units.emplace(request.body.unit,UnitRecord{request.body,{},NextHandleGeneration(),world.tick,{},{},{},false});
   auto& record=inserted.first->second;
   record.flight.attitude=pose.rotation;
+  if (IsFlight(request.body.motion)) record.flight.powered=request.mode!=SpawnMode::Grounded;
   record.swimming=world.Swimming(request.body,pose,false);
   const auto slot=std::find(world.slots.begin(),world.slots.end(),UnitId(0))-world.slots.begin();
   const auto sequence=std::uint8_t(world.sequences[slot]+1);
