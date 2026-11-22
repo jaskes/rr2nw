@@ -20,6 +20,7 @@
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/Shape/EmptyShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
@@ -184,7 +185,8 @@ bool Valid(const BodyDefinition& body) {
       !Finite(c.speed) || c.speed<=0 || c.speed>100 || !Finite(c.acceleration) || c.acceleration<=0 || c.acceleration>1000 ||
       !Finite(c.slopeRadians) || c.slopeRadians<0 || c.slopeRadians>1.4 ||
       !Finite(c.stepUp) || c.stepUp<0 || c.stepUp>d.x+d.y || !Finite(c.stepDown) || c.stepDown<0 || c.stepDown>d.x+d.y)) return false;
-  return body.unit!=0 && Finite(d) && d.x>=0.02 && d.y>=0.02 && d.z>=0.02 &&
+  const bool sphere=body.shape==ShapeKind::Capsule && d.y==0;
+  return body.unit!=0 && Finite(d) && d.x>=0.02 && (sphere || d.y>=0.02) && d.z>=0.02 &&
       d.x<=100 && d.y<=100 && d.z<=100 && std::isfinite(body.mass) && body.mass>0 && body.mass<=1e7 &&
       std::isfinite(body.friction) && body.friction>=0 && body.friction<=4 &&
       (body.shape==ShapeKind::Box || body.shape==ShapeKind::VehicleHull || (body.shape==ShapeKind::Capsule && d.x==d.z));
@@ -201,6 +203,7 @@ bool ValidRequest(const SpawnRequest& request) {
 JPH::RefConst<JPH::Shape> Shape(const BodyDefinition& body) {
   if (body.vehicleHull) return body.vehicleHull->shape;
   if (body.shape==ShapeKind::Box) return new JPH::BoxShape(V(body.dimensions),0.005f);
+  if (body.dimensions.y==0) return new JPH::SphereShape(float(body.dimensions.x));
   return new JPH::CapsuleShape(float(body.dimensions.y),float(body.dimensions.x));
 }
 JPH::BodyCreationSettings Settings(const BodyDefinition& body,const Pose& pose) {

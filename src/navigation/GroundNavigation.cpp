@@ -256,7 +256,7 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
   const auto vehicle=drum ? GroundVehicleBounds(profile) : std::optional<Bounds>{};
   Require(vehicle || (profile.motion==MotionKind::Character&&profile.shape==ShapeKind::Capsule&&Finite(profile.dimensions)&&
       profile.dimensions.x>=.02&&profile.dimensions.x<=100&&profile.dimensions.x==profile.dimensions.z&&
-      profile.dimensions.y>=.02&&profile.dimensions.y<=100&&profile.chassis.axles.empty()&&Finite(profile.character.slopeRadians)&&
+      (profile.dimensions.y==0||profile.dimensions.y>=.02)&&profile.dimensions.y<=100&&profile.chassis.axles.empty()&&Finite(profile.character.slopeRadians)&&
       profile.character.slopeRadians>=0&&profile.character.slopeRadians<=1.4&&Finite(profile.character.stepUp)&&
       profile.character.stepUp>=0&&profile.character.stepUp<=profile.dimensions.x+profile.dimensions.y),
       GroundReason::InvalidProfile,"unsupported ground navigation profile");

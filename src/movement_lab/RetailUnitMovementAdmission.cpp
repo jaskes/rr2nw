@@ -1,4 +1,5 @@
 #include "LegacyMovementProfiles.h"
+#include "LegacyPhysicsSession.h"
 #include "RetailVehicleAdmission.h"
 #include "LegacyAnimatedWorld.h"
 #include "LegacyTerrain.h"
@@ -620,7 +621,7 @@ void CheckJeepSpawn(const std::shared_ptr<const WorldDefinition>& definition,
 int main(int argc,char** argv) {
   const bool withPack=argc==5 && std::string(argv[2])=="--parked-ground" && std::string(argv[3])=="--mod-dir";
   if (argc!=3 && !withPack) {
-    std::cerr << "expected retail Level.03N directory and output CSV path, --parked-ground [--mod-dir path], --mission-spawn, --roller-drive, --roller-patrol, --jeep-spawn, --jeep-route or --jeep-patrol\n";
+    std::cerr << "expected retail Level.03N directory and output CSV path, --parked-ground [--mod-dir path], --raw-parking-refusal, --mission-spawn, --roller-drive, --roller-patrol, --jeep-spawn, --jeep-route or --jeep-patrol\n";
     return 1;
   }
   struct Lifetime { ~Lifetime() { ZAV_Deinit(); RecoveredModRuntime_Release(); } } lifetime;
@@ -636,8 +637,9 @@ int main(int argc,char** argv) {
     const bool rollerDrive=std::string(argv[2])=="--roller-drive";
     const bool rollerPatrol=std::string(argv[2])=="--roller-patrol";
     const bool parkedGround=std::string(argv[2])=="--parked-ground";
+    const bool rawRefusal=std::string(argv[2])=="--raw-parking-refusal";
     const bool missionSpawn=std::string(argv[2])=="--mission-spawn" || rollerDrive || rollerPatrol || jeepSpawn;
-    const auto csv=missionSpawn || parkedGround ? std::filesystem::path{} : std::filesystem::absolute(argv[2]);
+    const auto csv=missionSpawn || parkedGround || rawRefusal ? std::filesystem::path{} : std::filesystem::absolute(argv[2]);
     std::cout << std::setprecision(17);
     RecoveredGameServices_UseRuntime();
     Require(ZAV_InitGraph(nullptr) && ZAV_InitLevel(directory.string().c_str()),"Level initialization failed");
@@ -669,6 +671,18 @@ int main(int argc,char** argv) {
     definition->identity=directory.string()+"/real-unit-lab-frozen-authored-pose";
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
+    if (rawRefusal) {
+      try {
+        LegacyPhysicsSession session(definition,*g_super.m_context);
+      } catch (const LegacySpawnFailure& refusal) {
+        Require(refusal.owner.family==LegacyUnitFamily::Taxi && refusal.owner.occurrence==42 &&
+            refusal.status==SpawnStatus::Occupied,"unexpected first raw marker refusal: "+std::string(refusal.what()));
+        Require(Continuation()==before,"failed startup mutated live campaign continuation");
+        std::cout<<"raw-parking-refusal PASS "<<refusal.what()<<" continuation=unchanged\n";
+        return 0;
+      }
+      throw std::runtime_error("initial physics session unexpectedly accepted the overlapping raw aircraft");
+    }
     if (parkedGround) {
       CheckRetailParkedGround(definition,*g_super.m_context,sources);
       Require(Continuation()==before,"parked vehicle admission mutated campaign continuation");

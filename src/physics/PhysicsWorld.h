@@ -100,6 +100,7 @@ struct BodyDefinition {
   std::uint32_t profile=0;
   ShapeKind shape=ShapeKind::Box;
   // Box: half extents. Capsule: x=radius, y=half cylinder, z=radius.
+  // A zero half cylinder uses a native sphere with the same radius.
   // VehicleHull uses its prepared geometry for extents and ground contact.
   Point3 dimensions{0.5,0.5,0.5};
   double mass=100, friction=0.6;

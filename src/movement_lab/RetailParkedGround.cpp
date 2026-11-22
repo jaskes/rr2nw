@@ -1,4 +1,5 @@
 #include "RetailVehicleAdmission.h"
+#include "LegacyPhysicsSession.h"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -116,44 +117,102 @@ void DriveBothTanks(PhysicsWorld& world,const std::vector<Parked>& parked) {
       throw std::runtime_error("tracked vehicle failed to stop");
   }
 }
+
+void WalkPlayer(LegacyPhysicsSession& session,const LegacyUnitProfile& source) {
+  auto& world=session.World();
+  const auto* binding=session.Binding(source.liveOwner);
+  if (!binding || !source.wheelSphere) throw std::runtime_error("missing active player binding");
+  const auto handle=world.Find(binding->unit);
+  BodyDefinition body;
+  BodyState state;
+  if (!world.ReadDefinition(handle,body) || body.shape!=ShapeKind::Capsule || body.dimensions.y!=0 ||
+      body.dimensions.x!=source.wheelSphere->radius || !world.Read(handle,state))
+    throw std::runtime_error("on-foot collision sphere differs from active legacy vessel");
+  const auto start=state.pose.position;
+  const double speed=3;
+  if (!world.MoveCharacter(handle,{source.forward.x*speed,0,source.forward.z*speed}))
+    throw std::runtime_error("player rejected movement");
+  const auto eye=source.vesselOrigin,center=source.wheelSphere->center;
+  double peak=start.y,largestStep=0;
+  unsigned brakeTicks=0,airTicks=0;
+  CharacterSupport support;
+  for (unsigned tick=0;tick<160 && brakeTicks<20;++tick) {
+    const auto pos=state.pose.position;
+    if (brakeTicks || (pos.x-start.x)*source.forward.x+(pos.z-start.z)*source.forward.z>=6) {
+      ++brakeTicks;
+      if (!world.MoveCharacter(handle,{})) throw std::runtime_error("player rejected stop");
+    }
+    const auto last=state.pose.position;
+    world.Tick();
+    Point3 view;
+    if (!world.Read(handle,state) || !session.ReadPlayerView(source.liveOwner,view) ||
+        !world.ReadCharacterSupport(handle,support)) throw std::runtime_error("walking player read failed");
+    const auto p=state.pose.position;
+    double floor;
+    if (!world.SampleDriveSurface(p.x,p.z,p.y-5,p.y,floor) || p.y-floor<body.dimensions.x-.005)
+      throw std::runtime_error("player sphere penetrated the starting structure or terrain");
+    if (!support.grounded) ++airTicks;
+    peak=std::max(peak,p.y);
+    // The real route crosses a raised model edge. A verified fall may add
+    // kinetic energy to the horizontal walk, including a deflection on contact.
+    const double step=std::hypot(p.x-last.x,p.y-last.y,p.z-last.z);
+    largestStep=std::max(largestStep,step);
+    if (step>std::sqrt(speed*speed+2*9.81*(peak-p.y))*PhysicsWorld::TickSeconds+.005 ||
+        std::abs(view.y-p.y-(eye.y-center.y))>1e-8 ||
+        std::hypot(view.x-p.x-(eye.x-center.x),view.z-p.z-(eye.z-center.z))>1e-8)
+      throw std::runtime_error("discontinuous player movement or camera offset");
+  }
+  const double travel=std::hypot(state.pose.position.x-start.x,state.pose.position.z-start.z);
+  std::cout<<"player walk_m="<<travel<<" sphere_radius="<<body.dimensions.x<<" eye_above_center="<<eye.y-center.y
+      <<" air_ticks="<<airTicks<<" largest_tick_m="<<largestStep<<'\n';
+  if (brakeTicks!=20 || !airTicks || !support.grounded || !world.IsTerrainSurface(support.surface) ||
+      std::hypot(state.linearVelocity.x,state.linearVelocity.y,state.linearVelocity.z)>.05)
+    throw std::runtime_error("player did not walk and stop");
+}
 }
 
 void CheckRetailParkedGround(const std::shared_ptr<const WorldDefinition>& definition,
     SimulationContext& context,const std::vector<LegacyUnitProfile>& sources) {
-  PhysicsWorld world(definition);
+  LegacyPhysicsSession session(definition,context);
+  auto& world=session.World();
   std::vector<Parked> parked;
   std::map<std::string,unsigned> counts;
-  unsigned rejected=0;
+  const LegacyUnitProfile* player=nullptr;
+  unsigned dormant=0;
   UnitId aircraft=0;
   Point3 aircraftCOM{};
   double maxSkidGap=0;
   for (const auto& source:sources) {
-    if (source.key.family!=LegacyUnitFamily::Taxi || source.dead || source.notCreated) continue;
-    const UnitId id=parked.size()+1;
-    const auto profile=PrepareLegacyParkedProfile(context,source,id);
-    ++counts[source.attribute];
-    const auto request=GroundSpawnForLegacyModel(source,profile,source.modelOrigin.y-3,source.modelOrigin.y+2);
-    const auto spawned=world.Spawn(request);
-    if (spawned.status!=SpawnStatus::Created) {
-      ++rejected;
-      std::cerr<<"parked refused "<<source.attribute<<" occurrence="<<source.key.occurrence<<" status="
-          <<int(spawned.status)<<" marker="<<source.modelOrigin.x<<','<<source.modelOrigin.y<<','<<source.modelOrigin.z<<'\n';
+    const auto* binding=session.Binding(source.liveOwner);
+    if (source.dead || source.notCreated) {
+      if (binding) throw std::runtime_error("dormant actor acquired physics");
+      ++dormant;
       continue;
     }
-    BodyState state;
-    if (!world.Read(spawned.body,state)) throw std::runtime_error("missing parked vehicle");
-    if (profile.body.motion==MotionKind::Tracked && counts[source.attribute]==1)
-      CheckTrackedShape(world,spawned.body,state.pose,profile.modelCOM);
-    if (profile.body.motion==MotionKind::Hover) {
-      maxSkidGap=std::max(maxSkidGap,SkidClearance(world,state.pose,profile.modelCOM));
-      if (!aircraft) { aircraft=id; aircraftCOM=profile.modelCOM; }
+    if (!binding || binding->family!=source.key.family) throw std::runtime_error("active owner lost its binding");
+    if (source.key.family==LegacyUnitFamily::Vehicle) {
+      if (player) throw std::runtime_error("duplicate active player");
+      player=&source; continue;
     }
-    parked.push_back({id,state.pose.position,source.forward,static_cast<unsigned>(profile.body.chassis.axles.size()*2)});
+    if (source.key.family!=LegacyUnitFamily::Taxi) throw std::runtime_error("unexpected active owner at initial 03N boundary");
+    const UnitId id=binding->unit;
+    const auto handle=world.Find(id);
+    BodyDefinition body;
+    ++counts[source.attribute];
+    BodyState state;
+    if (!world.Read(handle,state) || !world.ReadDefinition(handle,body)) throw std::runtime_error("missing parked vehicle");
+    if (body.motion==MotionKind::Tracked && counts[source.attribute]==1)
+      CheckTrackedShape(world,handle,state.pose,binding->modelCOM);
+    if (body.motion==MotionKind::Hover) {
+      maxSkidGap=std::max(maxSkidGap,SkidClearance(world,state.pose,binding->modelCOM));
+      if (!aircraft) { aircraft=id; aircraftCOM=binding->modelCOM; }
+    }
+    parked.push_back({id,state.pose.position,source.forward,static_cast<unsigned>(body.chassis.axles.size()*2)});
   }
   if (counts!=std::map<std::string,unsigned>{{"taxi.attr.war_t00",33},{"taxi.attr.war_t01",10},
       {"taxi.attr.war_t07",16},{"taxi.attr.vhl_roll",2},{"taxi.attr.war_t06",32}})
     throw std::runtime_error("03N initial Taxi roster changed");
-  if (rejected) throw std::runtime_error("parked ground vehicles rejected: "+std::to_string(rejected));
+  if (!player || dormant!=99 || world.UnitCount()!=94) throw std::runtime_error("incomplete active 03N bootstrap");
   if (maxSkidGap>.005) throw std::runtime_error("aircraft skid placement error exceeds 5 mm");
   const auto start=world.Capture();
   double maxDrift=0;
@@ -188,11 +247,13 @@ void CheckRetailParkedGround(const std::shared_ptr<const WorldDefinition>& defin
   if (!world.SamePhysicalState(end)) throw std::runtime_error("parked roster replay diverged");
   DriveBothTanks(world,parked);
   FlyFromParking(world,aircraft,aircraftCOM);
+  WalkPlayer(session,*player);
   const auto stopped=world.Capture();
   if (!world.Restore(end)) throw std::runtime_error("tracked vehicle restore failed");
   DriveBothTanks(world,parked);
   FlyFromParking(world,aircraft,aircraftCOM);
+  WalkPlayer(session,*player);
   if (!world.SamePhysicalState(stopped)) throw std::runtime_error("tracked vehicle drive replay diverged");
-  std::cout<<"parked-ground PASS tanks=43 jeeps=16 rollers=2 aircraft=32 max_skid_error_m="<<maxSkidGap
+  std::cout<<"parked-ground PASS players=1 tanks=43 jeeps=16 rollers=2 aircraft=32 dormant=99 max_skid_error_m="<<maxSkidGap
       <<" max_idle_drift_m="<<maxDrift<<" idle_ticks=80 replay=exact\n";
 }

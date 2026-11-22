@@ -809,6 +809,8 @@ public:
 	TCCFVector3 Speed() { return m_speed; }
 	bool TouchingGround() const { return m_bTouchGround; }
 	TCCFVector3 GroundNormal() const { return m_groundNormal; }
+	const CFVector3 &CollisionCenter() const { return m_position; }
+	double CollisionRadius() const { return m_fBumpRadius; }
 	TCCFMatrix3x4 &BaseDirection() const { return m_base; }
 	double SuspensionTravel() const { return m_fRessoreWay; }
 	double AccelerationFactor() const { return m_fAccelFactor; }

@@ -40,7 +40,7 @@ std::vector<Owner> FamilyRoster(SimulationContext& context, LegacyUnitFamily fam
   Roster roster{&context, {}};
   if (table != ct_NULLID) g_arena.userFind(table, Collect, &roster);
   // The allocator's current ID only breaks ties inside this observation. It is
-  // neither exported as identity nor expected to survive world reconstruction.
+  // never used as a persistent identity across world reconstruction.
   std::sort(roster.owners.begin(), roster.owners.end(), [](const Owner& a, const Owner& b) {
     return a.name != b.name ? a.name < b.name : a.id.id < b.id.id;
   });
@@ -153,6 +153,8 @@ void Validate(const LegacyUnitProfile& profile) {
   Require(Finite(profile.subjectOrigin) && Finite(profile.legacyCollisionCenter) &&
       (!profile.modelOriginKnown || Finite(profile.modelOrigin)) &&
       (!profile.vesselOriginKnown || Finite(profile.vesselOrigin)), profile.key.name + " has invalid origin");
+  if (profile.wheelSphere) Require(Finite(profile.wheelSphere->center) && std::isfinite(profile.wheelSphere->radius) &&
+      profile.wheelSphere->radius>0,profile.key.name+" has an invalid active vessel sphere");
   const auto x = profile.modelRight, y = profile.modelUp, z = profile.modelBack;
   Require(Finite(x) && Finite(y) && Finite(z) &&
       std::abs(Dot(x,x)-1) < 1e-5 && std::abs(Dot(y,y)-1) < 1e-5 &&
@@ -177,6 +179,7 @@ LegacyUnitProfile ExtractOwner(SimulationContext& context, const Owner& owner, c
     case LegacyUnitFamily::Vehicle: result = legacy_profiles::Vehicle(context, *object, key); break;
     case LegacyUnitFamily::Taxi: result = legacy_profiles::Taxi(context, *object, key); break;
   }
+  result.liveOwner=owner.id.id;
   legacy_profiles::Validate(result);
   return result;
 }
@@ -237,6 +240,10 @@ void WriteLegacyUnitProfileCatalog(std::ostream& out, const std::vector<LegacyUn
     PrintPoint(out, profile.subjectOrigin);
     out << "\tvessel_origin_known=" << profile.vesselOriginKnown << "\tvessel_origin=";
     PrintPoint(out, profile.vesselOrigin);
+    if (profile.wheelSphere) {
+      out << "\twheel_sphere_center="; PrintPoint(out,profile.wheelSphere->center);
+      out << "\twheel_sphere_radius=" << profile.wheelSphere->radius;
+    }
     out << "\tmodel_origin_known=" << profile.modelOriginKnown << "\tmodel_origin=";
     PrintPoint(out, profile.modelOrigin);
     out << "\tmodel_right="; PrintPoint(out, profile.modelRight);

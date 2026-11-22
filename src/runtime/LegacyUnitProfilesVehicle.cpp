@@ -101,6 +101,11 @@ LegacyUnitProfile Vehicle(SimulationContext& context, KR_Object& object, const L
   profile.subjectOrigin = Point(vehicle->getPosition());
   profile.vesselOrigin = Point(vehicle->Pos());
   profile.vesselOriginKnown = true;
+  CFVector3 center;
+  double radius=0;
+  if (vehicle->ReadWheelSphere(center,radius)) profile.wheelSphere=LegacyWheelSphere{Point(center),radius};
+  if (profile.wheelSphere.has_value()!=(profile.motionSource=="Vehicle.CVesselWheels"))
+    throw std::runtime_error("legacy unit profile: active vessel disagrees with "+profile.vesselProfile);
   CFMatrix3x4 rotation;
   vehicle->getMatrix(rotation); // Transposes the vessel's view-space rotation.
   Orientation(profile, rotation);

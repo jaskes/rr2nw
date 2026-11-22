@@ -297,6 +297,15 @@ bool Vehicle::ApplyExplosionImpulse(const CFVector3 &impulse, double factor)
            std::isfinite(appliedSpeed.z);
 }
 
+bool Vehicle::ReadWheelSphere(CFVector3 &center, double &radius) const
+{
+    const CVesselWheels *wheels = dynamic_cast<const CVesselWheels *>(m_vessel);
+    if (wheels == NULL) return false;
+    center = wheels->CollisionCenter();
+    radius = wheels->CollisionRadius();
+    return true;
+}
+
 double Vehicle::VesselMass() const
 {
     return m_vessel == 0 ? 0.0 : m_vessel->GetMass();

@@ -34,8 +34,10 @@ struct LegacyModelBounds {
   std::uint32_t vertices = 0;
   std::uint64_t vertexFingerprint = 0;
 };
+struct LegacyWheelSphere { Point3 center; double radius; };
 struct LegacyUnitProfile {
   LegacyUnitKey key;
+  std::int32_t liveOwner=-1; // Current Arena ID, invalidated when the Arena is rebuilt.
   std::string attribute, model, linkedVehicleAttribute, linkedTaxiAttribute;
   // Describes the existing algorithm, never guesses wheels/tracks from a name.
   std::string motionSource, vesselProfile;
@@ -47,6 +49,9 @@ struct LegacyUnitProfile {
   // head/view position. Neither is the occupied model's proved origin.
   Point3 vesselOrigin{};
   bool vesselOriginKnown = false;
+  // The live CVesselWheels collision sphere, independent of subject, camera,
+  // visual model and the defaults currently loaded from VESSELS.CFG.
+  std::optional<LegacyWheelSphere> wheelSphere;
   Point3 legacyCollisionCenter{}; // Local center reported by IDynamicObject.
   double legacyCollisionRadius = 0, legacyInterfaceMass = 0;
   // Columns of the model-to-world rotation. Model forward is local -Z.

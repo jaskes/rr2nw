@@ -287,6 +287,7 @@ public:
     CFVector3	 Speed() { return m_vessel->Speed(); }
     bool         ApplyExplosionImpulse(const CFVector3 &impulse,
                                        double factor);
+    bool         ReadWheelSphere(CFVector3 &center, double &radius) const;
     double       VesselMass() const;
     const void  *SaveVesselRuntimeState();
     bool         LoadVesselRuntimeState(const void *state);
