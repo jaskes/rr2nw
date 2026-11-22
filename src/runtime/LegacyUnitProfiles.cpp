@@ -180,6 +180,7 @@ LegacyUnitProfile ExtractOwner(SimulationContext& context, const Owner& owner, c
     case LegacyUnitFamily::Taxi: result = legacy_profiles::Taxi(context, *object, key); break;
   }
   result.liveOwner=owner.id.id;
+  result.liveSlot=owner.id.getCachePos();
   legacy_profiles::Validate(result);
   return result;
 }

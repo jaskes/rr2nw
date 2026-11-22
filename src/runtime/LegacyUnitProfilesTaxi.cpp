@@ -23,6 +23,7 @@ LegacyUnitProfile Taxi(SimulationContext& context, KR_Object& object, const Lega
     throw std::runtime_error("legacy unit profile: unresolved Taxi " + key.name);
   LegacyUnitProfile profile;
   profile.key = key;
+  profile.liveAttribute=taxi->m_taxiAttrID.id;
   profile.attribute = Name(context, taxi->m_taxiAttrID);
   if (&Attribute(context, profile.attribute) != taxi->m_attr)
     throw std::runtime_error("legacy unit profile: Taxi attribute pointer disagrees with its ID");

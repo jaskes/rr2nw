@@ -8,6 +8,7 @@ LegacyUnitProfile Tank(SimulationContext& context, KR_Object& object, const Lega
     throw std::runtime_error("legacy unit profile: unresolved Tank " + key.name);
   LegacyUnitProfile profile;
   profile.key = key;
+  profile.liveAttribute=tank->m_tankAttrID.id;
   profile.attribute = Name(context, tank->m_tankAttrID);
   auto& attribute = Attribute(context, profile.attribute);
   if (&attribute != tank->m_attr)

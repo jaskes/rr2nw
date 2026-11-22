@@ -230,6 +230,12 @@ void CheckRetailHeavyWalker(LegacyPhysicsSession& session,const LegacyUnitProfil
   if (!session.Remove(source.liveOwner) || session.Binding(source.liveOwner) || world.Read(handle,initial))
     throw std::runtime_error("despawn retained a binding or a usable body handle");
   const auto empty=world.Capture();
+  auto wrongSlot=source;
+  ++wrongSlot.liveSlot;
+  bool staleRejected=false;
+  try { session.Activate(wrongSlot); } catch (const std::runtime_error&) { staleRejected=true; }
+  if (!staleRejected || session.Binding(source.liveOwner) || !world.SamePhysicalState(empty))
+    throw std::runtime_error("stale Arena slot acquired a physics body");
   auto invalid=source;
   invalid.modelOrigin.y-=1000;
   bool rejected=false;

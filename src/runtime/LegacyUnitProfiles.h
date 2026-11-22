@@ -38,6 +38,7 @@ struct LegacyWheelSphere { Point3 center; double radius; };
 struct LegacyUnitProfile {
   LegacyUnitKey key;
   std::int32_t liveOwner=-1; // Current Arena ID, invalidated when the Arena is rebuilt.
+  std::int32_t liveSlot=-1,liveAttribute=-1;
   std::string attribute, model, linkedVehicleAttribute, linkedTaxiAttribute;
   // Describes the existing algorithm, never guesses wheels/tracks from a name.
   std::string motionSource, vesselProfile;

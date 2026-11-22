@@ -68,6 +68,7 @@ LegacyUnitProfile People(SimulationContext& context, KR_Object& object, const Le
     throw std::runtime_error("legacy unit profile: invalid People owner or attribute for " + key.name);
   auto profile=PeopleArchetype(context,Name(context,people->m_peopleAttrID));
   profile.key=key;
+  profile.liveAttribute=people->m_peopleAttrID.id;
   if (SkinModel(context,profile.model)!=people->m_skin.Model())
     throw std::runtime_error("legacy unit profile: People model reference mismatch");
   profile.subjectOrigin = Point(people->getPosition());

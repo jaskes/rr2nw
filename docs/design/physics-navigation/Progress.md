@@ -7,7 +7,7 @@
 | Этап | Статус | Доказательства |
 | --- | --- | --- |
 | P0 | IN PROGRESS | Win32 backend build; synthetic contacts/restore; весь terrain и static geometry девяти Levels импортированы в Jolt и проверены лучами |
-| P1 | IN PROGRESS, NOT ACCEPTED | Owner API, транзакционный rigid spawn и exact topology restore; связи с gameplay пока нет |
+| P1 | IN PROGRESS, NOT ACCEPTED | Сеанс 03N размещает активные тела и передаёт позы трёх семейств в Arena. Проверены матрицы отрисовки и камера в двух миссиях без окна |
 | P2–P4 | NOT ACCEPTED | Новая физика ещё не включена в игровую симуляцию |
 | P5 | NOT ACCEPTED | Боевой AI ещё не заменён |
 

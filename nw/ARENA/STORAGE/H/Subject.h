@@ -179,6 +179,10 @@ class ct_Arena: public ct_Storage
                                     double             sceneDepth
                                    );
     ct_ClassTableID  addClassTable( const char *name, int poolQnty );
+    static bool containsSubjectPosition(const CFVector3 &p) {
+        return p.x >= SCENE_DELTA && p.x <= m_sceneWidth_S &&
+               p.z <= -SCENE_DELTA && p.z >= m_sceneDepth_S;
+    }
     void                 closeSeance();
 
     ct_ClassTableID      findFirstSubjectTableID();

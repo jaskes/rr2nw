@@ -1,0 +1,122 @@
+#include "LegacyPhysicsSession.h"
+#include <cmath>
+#include <stdexcept>
+#include <vector>
+
+#include "obase/people/People.h"
+#include "obase/taxi/Taxi.h"
+class CGRPanel;
+#include "h/vehicle.h"
+#include "kernel/h/context.h"
+
+namespace rr2nw::physics {
+namespace {
+CFVector3 Vector(Point3 p) { return {p.x,p.y,p.z}; }
+struct Publication {
+  LegacyBodyBinding* binding=nullptr;
+  ct_Subject* subject=nullptr;
+  BodyState state{};
+  CFMatrix3x4 orientation;
+  CFVector3 position;
+  CharacterSupport support{};
+  Point3 eyeOffset{};
+  double yaw=0,pitch=0,roll=0;
+};
+}
+
+ct_Subject& LegacyPhysicsSession::ResolveOwner(std::int32_t owner,const LegacyBodyBinding& binding) const {
+  if (g_arena.getContext()!=&context_) throw std::runtime_error("physics session no longer owns the Arena");
+  const KR_ObjectID id(owner,binding.slot);
+  auto* object=static_cast<KR_Object*>(context_.queryInterface(id,IUnknownIID));
+  switch (binding.family) {
+    case LegacyUnitFamily::Vehicle: {
+      auto* actor=dynamic_cast<Vehicle*>(object);
+      if (actor && actor->m_vehicleAttrID.id==binding.attribute && !Vehicle::m_dead) return *actor;
+      break;
+    }
+    case LegacyUnitFamily::People: {
+      auto* actor=dynamic_cast<People*>(object);
+      if (actor && actor->m_peopleAttrID.id==binding.attribute && !actor->m_isNotCreate && actor->m_killed==KILL_NONE) return *actor;
+      break;
+    }
+    case LegacyUnitFamily::Taxi: {
+      auto* actor=dynamic_cast<Taxi*>(object);
+      if (actor && actor->m_taxiAttrID.id==binding.attribute && actor->m_damage>0) return *actor;
+      break;
+    }
+    case LegacyUnitFamily::Tank: break;
+  }
+  throw std::runtime_error("missing or changed live physics owner "+std::to_string(owner));
+}
+
+void LegacyPhysicsSession::Publish(double time) {
+  if (g_arena.getContext()!=&context_ || !std::isfinite(time))
+    throw std::runtime_error("physics publication outside its Arena or time domain");
+  const auto tick=world_.TickNumber();
+  if (publishedTick_ && (tick!=*publishedTick_+1 || std::abs(time-publishedTime_-PhysicsWorld::TickSeconds)>1e-7))
+    throw std::runtime_error("physics publication requires one fixed step since the last accepted pose");
+  std::vector<Publication> ready;
+  ready.reserve(bindings_.size());
+  for (auto& entry:bindings_) {
+    auto& binding=entry.second;
+    auto& frame=ready.emplace_back();
+    frame.binding=&binding;
+    const auto handle=world_.Find(binding.unit);
+    if (!world_.Read(handle,frame.state)) throw std::runtime_error("missing physical body at publication");
+    frame.subject=&ResolveOwner(entry.first,binding);
+    if (binding.family==LegacyUnitFamily::Vehicle) {
+      auto* actor=static_cast<Vehicle*>(frame.subject);
+      CFVector3 center;
+      double radius=0;
+      if (!actor->ReadWheelSphere(center,radius) || !world_.ReadCharacterSupport(handle,frame.support))
+        throw std::runtime_error("walking player changed before physics publication");
+      const auto offset=actor->Pos()-center;
+      frame.eyeOffset={offset.x,offset.y,offset.z};
+      frame.position=Vector(frame.state.pose.position)+offset;
+    } else {
+      const auto model=LegacyModelPlacement(frame.state.pose,binding.modelCOM);
+      for (unsigned r=0;r<3;++r) {
+        for (unsigned c=0;c<3;++c) frame.orientation.m[r][c]=model.transform[r][c];
+        frame.orientation.m[r][3]=0;
+      }
+      frame.position={model.transform[0][3],model.transform[1][3]-binding.subjectToModelY,model.transform[2][3]};
+      if (binding.family==LegacyUnitFamily::People) {
+        frame.orientation.RestoreEuler(CFMatrix3x4::AXIS_OY,frame.yaw,CFMatrix3x4::AXIS_OX,frame.pitch,
+            CFMatrix3x4::AXIS_OZ,frame.roll);
+      }
+    }
+    if (!std::isfinite(frame.position.y) || !ct_Arena::containsSubjectPosition(frame.position))
+      throw std::runtime_error("accepted pose is outside the Arena subject grid");
+  }
+  // Resolve every slot, attribute, body, transform and grid coordinate before
+  // any setter updates the spatial index. The commit sends no Arena events.
+  for (auto& frame:ready) {
+    auto& binding=*frame.binding;
+    if (binding.family==LegacyUnitFamily::Vehicle) {
+      auto* actor=static_cast<Vehicle*>(frame.subject);
+      actor->PublishWalkingState(Vector(frame.state.pose.position),Vector(frame.state.linearVelocity),
+          frame.support.grounded,frame.support.grounded ? Vector(frame.support.normal) : CFVector3(0,1,0));
+      binding.viewOffset=frame.eyeOffset;
+    } else {
+      frame.subject->ct_Subject::setPosition(frame.position);
+      if (binding.family==LegacyUnitFamily::People) {
+        auto* actor=static_cast<People*>(frame.subject);
+        actor->m_rotateOy=frame.yaw; actor->m_rotateOx=frame.pitch; actor->m_rotateOz=frame.roll;
+        actor->m_hAngle=binding.headingOffset-1.5707963267948966-frame.yaw;
+        actor->m_dir=Vector(frame.state.linearVelocity);
+        actor->m_lastMovePos=binding.published ? Vector(binding.publishedPosition) : frame.position;
+        actor->m_lastMoveTimeStamp=time;
+        actor->m_lastMoveDeltaT=binding.published ? PhysicsWorld::TickSeconds : 0;
+      } else {
+        auto* actor=static_cast<Taxi*>(frame.subject);
+        actor->m_taxiDir=frame.orientation;
+        actor->SetDir(frame.orientation);
+      }
+    }
+    binding.published=true;
+    binding.publishedPosition={frame.position.x,frame.position.y,frame.position.z};
+  }
+  publishedTick_=tick;
+  publishedTime_=time;
+}
+}

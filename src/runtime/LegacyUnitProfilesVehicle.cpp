@@ -94,6 +94,7 @@ LegacyUnitProfile Vehicle(SimulationContext& context, KR_Object& object, const L
     throw std::runtime_error("legacy unit profile: unresolved Vehicle vessel for " + key.name);
   LegacyUnitProfile profile;
   profile.key = key;
+  profile.liveAttribute=vehicle->m_vehicleAttrID.id;
   profile.attribute = Name(context, vehicle->m_vehicleAttrID);
   VehicleAttribute(profile, context, profile.attribute);
   if (!profile.linkedTaxiAttribute.empty())

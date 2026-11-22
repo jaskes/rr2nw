@@ -306,6 +306,14 @@ bool Vehicle::ReadWheelSphere(CFVector3 &center, double &radius) const
     return true;
 }
 
+void Vehicle::PublishWalkingState(const CFVector3 &center, const CFVector3 &velocity,
+                                  bool supported, const CFVector3 &normal)
+{
+    // Caller checked the current vessel and Arena owner before publication.
+    static_cast<CVesselWheels *>(m_vessel)->PublishWalkingState(center, velocity, supported, normal);
+    ct_Subject::setPosition(Pos());
+}
+
 double Vehicle::VesselMass() const
 {
     return m_vessel == 0 ? 0.0 : m_vessel->GetMass();

@@ -4,6 +4,8 @@ namespace rr2nw::physics { class LegacyPhysicsSession; }
 
 void CheckRetailHeavyWalker(rr2nw::physics::LegacyPhysicsSession& session,
     const rr2nw::physics::LegacyUnitProfile& source);
+void CheckRetailPublishedPoses(rr2nw::physics::LegacyPhysicsSession& session,SimulationContext& context,
+    const std::vector<rr2nw::physics::LegacyUnitProfile>& sources,double time);
 
 void CheckRetailParkedGround(const std::shared_ptr<const rr2nw::physics::WorldDefinition>& definition,
     SimulationContext& context,const std::vector<rr2nw::physics::LegacyUnitProfile>& sources);

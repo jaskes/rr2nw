@@ -55,7 +55,7 @@ LegacySpawnFailure::LegacySpawnFailure(const LegacyUnitProfile& source,SpawnStat
         " ("+source.attribute+"), status="+std::to_string(int(reason))),owner(source.key),status(reason) {}
 
 LegacyPhysicsSession::LegacyPhysicsSession(std::shared_ptr<const WorldDefinition> definition,SimulationContext& context)
-    :world_(std::move(definition)) {
+    :world_(std::move(definition)),context_(context) {
   for (const auto& source:BuildLegacyPeopleArchetypes(context)) {
     if (auto profile=PeopleTemplate(context,source))
       templates_.emplace(source.attribute,ModelTemplate{source.key.family,source.model,source.motionSource,std::move(*profile)});
@@ -68,9 +68,12 @@ LegacyPhysicsSession::LegacyPhysicsSession(std::shared_ptr<const WorldDefinition
 }
 
 void LegacyPhysicsSession::Activate(const LegacyUnitProfile& source) {
-  if (source.liveOwner==-1 || source.dead || source.notCreated || !nextUnit_)
+  if (source.liveOwner==-1 || source.liveSlot<0 || source.liveAttribute==-1 || source.dead || source.notCreated || !nextUnit_)
     throw std::runtime_error("invalid physical owner activation: "+source.key.name);
   LegacyBodyBinding binding{nextUnit_,source.key.family};
+  binding.slot=source.liveSlot;
+  binding.attribute=source.liveAttribute;
+  ResolveOwner(source.liveOwner,binding);
   SpawnRequest request;
   if (binding.family==LegacyUnitFamily::Vehicle) {
     request=PlayerSpawn(source,binding.unit);
@@ -83,6 +86,9 @@ void LegacyPhysicsSession::Activate(const LegacyUnitProfile& source) {
       throw std::runtime_error("missing physical template for "+source.key.name+"/"+source.attribute);
     const auto& profile=it->second.movement;
     binding.modelCOM=profile.modelCOM;
+    binding.subjectToModelY=source.modelOrigin.y-source.subjectOrigin.y;
+    if (binding.family==LegacyUnitFamily::People)
+      binding.headingOffset=LegacySourceValue(source,"m_addRoll");
     // People route nodes can be authored several metres above the walking
     // surface (3.8 m for the S25 soldiers). Keep the downward search bounded.
     const double below=binding.family==LegacyUnitFamily::People ? 5 : 3;

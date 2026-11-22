@@ -811,6 +811,13 @@ public:
 	TCCFVector3 GroundNormal() const { return m_groundNormal; }
 	const CFVector3 &CollisionCenter() const { return m_position; }
 	double CollisionRadius() const { return m_fBumpRadius; }
+    void PublishWalkingState(const CFVector3 &center, const CFVector3 &velocity,
+                             bool supported, const CFVector3 &normal) {
+        m_position = center;
+        m_speed = velocity;
+        m_bTouchGround = supported;
+        m_groundNormal = normal;
+    }
 	TCCFMatrix3x4 &BaseDirection() const { return m_base; }
 	double SuspensionTravel() const { return m_fRessoreWay; }
 	double AccelerationFactor() const { return m_fAccelFactor; }

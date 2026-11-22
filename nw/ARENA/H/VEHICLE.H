@@ -288,6 +288,8 @@ public:
     bool         ApplyExplosionImpulse(const CFVector3 &impulse,
                                        double factor);
     bool         ReadWheelSphere(CFVector3 &center, double &radius) const;
+    void         PublishWalkingState(const CFVector3 &center, const CFVector3 &velocity,
+                                     bool supported, const CFVector3 &normal);
     double       VesselMass() const;
     const void  *SaveVesselRuntimeState();
     bool         LoadVesselRuntimeState(const void *state);

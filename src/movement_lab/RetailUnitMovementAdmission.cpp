@@ -126,6 +126,14 @@ void CheckPopulation(const std::shared_ptr<const WorldDefinition>& definition,bo
   const auto beforeDrive=Continuation();
   CheckRetailHeavyWalker(session,ExtractLegacyUnitProfile(context,{LegacyUnitFamily::People,"r.unit.rb47.1",0}));
   Require(Continuation()==beforeDrive,"heavy walker drive mutated the live mission");
+  const auto checkpoint=session.World().Capture();
+  const auto last=session.Binding(*previous.rbegin());
+  Require(last && session.World().Remove(session.World().Find(last->unit)),"could not stage missing final body");
+  bool rejected=false;
+  try { session.Publish(Session::m_viewTime); } catch (const std::runtime_error&) { rejected=true; }
+  Require(rejected && Continuation()==beforeDrive && session.World().Restore(checkpoint),
+      "partial publication changed the Arena after a missing body");
+  CheckRetailPublishedPoses(session,context,BuildLegacyUnitProfiles(context),Session::m_viewTime);
   std::cout<<"retail-population PASS initial="<<initial<<" final="<<session.World().UnitCount()
       <<" additions="<<additions<<" heavy_walkers="<<heavyCount<<" guide="<<guide<<'\n';
 }
