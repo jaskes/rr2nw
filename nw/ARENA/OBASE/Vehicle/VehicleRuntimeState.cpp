@@ -280,7 +280,7 @@ bool VesselTouchesGround(const AttributeVehicle *attribute)
 bool PhysicalPlayerOwnsMotion()
 {
     return g_owner.context && g_owner.context->movement && g_owner.vehicle &&
-           g_owner.context->movement->Owns(g_owner.vehicle->getObjectID());
+           (Vehicle::m_dead || g_owner.context->movement->Owns(g_owner.vehicle->getObjectID()));
 }
 
 void RecordFrameCollision()

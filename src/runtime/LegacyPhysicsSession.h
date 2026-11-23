@@ -52,9 +52,11 @@ public:
   bool CanBoard(const Vehicle& player,const KR_ObjectID& taxi) const;
   void Board(Vehicle& player,const KR_ObjectID& taxi);
   bool Dismount(Vehicle& player,double time);
+  bool Eject(Vehicle& player,double time,bool destroyed=true);
   void ApplyDriverInput(Vehicle& player,double time);
 private:
   void PublishDriver(Vehicle& player,LegacyBodyBinding& binding,const BodyState& state);
+  void PublishReleasedPassenger(Vehicle& player,BodyHandle foot,const StaticPlacement& model,Point3 velocity);
   BodyDefinition walkingBody_;
   Point3 standingViewOffset_{};
   std::optional<BodyDefinition> drivenBody_;

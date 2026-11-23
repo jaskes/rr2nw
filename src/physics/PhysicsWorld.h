@@ -187,7 +187,11 @@ class PhysicsWorld {
   // Spawn immediately. Both the passenger's path out and final volume must
   // be clear. The occupied vehicle remains present throughout the query.
   SpawnStatus FindPassengerExit(BodyHandle vehicle,const BodyDefinition& passenger,
-      Point3 passengerCenterAtSeat,Point3 preferredLocalDirection,SpawnRequest& exit) const;
+      Point3 passengerCenterAtSeat,Point3 preferredLocalDirection,SpawnRequest& exit,
+      SpawnMode mode=SpawnMode::Grounded) const;
+  // Replace a destroyed carrier with its passenger at the cabin when every
+  // door is obstructed. Other bodies and world geometry still block placement.
+  SpawnResult ReleasePassengerAtSeat(BodyHandle carrier,const BodyDefinition& passenger,Point3 seat);
   bool Remove(BodyHandle handle);
   BodyHandle Find(UnitId unit) const;
   bool Read(BodyHandle handle, BodyState& state) const;
@@ -263,6 +267,8 @@ class PhysicsWorld {
   bool SamePhysicalState(const WorldSnapshot& snapshot) const;
 
  private:
+  PlacementResult PlacementIgnoring(const SpawnRequest& request,UnitId ignore) const;
+  SpawnResult SpawnIgnoring(const SpawnRequest& request,UnitId ignore);
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };

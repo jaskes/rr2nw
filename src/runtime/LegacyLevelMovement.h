@@ -17,6 +17,7 @@ public:
     bool CanBoard(const Vehicle &player,const KR_ObjectID &taxi) const override;
     void Board(Vehicle &player,const KR_ObjectID &taxi) override;
     bool Dismount(Vehicle &player,double time) override;
+    bool Eject(Vehicle &player,double time) override;
     bool ReadBody(const KR_ObjectID &actor,rr2nw::physics::BodyHandle &handle,rr2nw::physics::BodyState &state) const;
     void Show(People &actor) override;
     void Place(Taxi &actor) override;

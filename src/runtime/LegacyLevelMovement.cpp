@@ -85,6 +85,7 @@ void LegacyLevelMovement::StartRoute(People& actor) { impl_->people.Start(actor)
 bool LegacyLevelMovement::CanBoard(const Vehicle& player,const KR_ObjectID& taxi) const { return impl_->session.CanBoard(player,taxi); }
 void LegacyLevelMovement::Board(Vehicle& player,const KR_ObjectID& taxi) { impl_->session.Board(player,taxi); }
 bool LegacyLevelMovement::Dismount(Vehicle& player,double time) { return impl_->session.Dismount(player,time); }
+bool LegacyLevelMovement::Eject(Vehicle& player,double time) { return impl_->session.Eject(player,time); }
 void LegacyLevelMovement::StopRoute(People& actor) { impl_->people.Stop(actor.getObjectID().id); }
 void LegacyLevelMovement::Tick(double time) {
   if (!std::isfinite(time) || std::abs(time-impl_->lastTime-PhysicsWorld::TickSeconds)>1e-7)
@@ -95,9 +96,11 @@ void LegacyLevelMovement::Tick(double time) {
     const auto* binding=impl_->session.Binding(impl_->player.id);
     auto* object=static_cast<KR_Object*>(impl_->context.queryInterface(impl_->player,IUnknownIID));
     auto* vehicle=dynamic_cast<Vehicle*>(object);
-    if (!binding || binding->slot!=impl_->player.getCachePos() || !vehicle)
+    if (!vehicle || (!vehicle->m_dead && (!binding || binding->slot!=impl_->player.getCachePos())))
       throw std::runtime_error("lost physical player before control");
-    if (binding->parkedAttribute!=-1) impl_->session.ApplyDriverInput(*vehicle,time);
+    if (vehicle->m_dead) {
+      if (binding) throw std::logic_error("deceased player retained a physical body");
+    } else if (binding->parkedAttribute!=-1) impl_->session.ApplyDriverInput(*vehicle,time);
     else {
       const auto handle=world.Find(binding->unit);
       CFVector3 velocity,jumpImpulse;

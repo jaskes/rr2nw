@@ -78,7 +78,7 @@ void Vehicle::UpdatePos(){
 
 	
     double fDeltaT = curTime-m_lastTime;
-    if (!context->movement || !context->movement->Owns(getObjectID())) {
+    if (!context->movement || (!m_dead && !context->movement->Owns(getObjectID()))) {
         m_vessel->AccumPreStep(fDeltaT);
         m_vessel->PreStep(fDeltaT);
         m_vessel->NextFrame();

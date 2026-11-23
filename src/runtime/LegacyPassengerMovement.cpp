@@ -9,6 +9,14 @@ class CGRPanel;
 
 namespace rr2nw::physics {
 namespace {
+CFMatrix3x4 ModelDirection(const StaticPlacement& model) {
+  CFMatrix3x4 direction;
+  for (unsigned r=0;r<3;++r) {
+    for (unsigned c=0;c<3;++c) direction.m[r][c]=model.transform[r][c];
+    direction.m[r][3]=0;
+  }
+  return direction;
+}
 Quaternion Multiply(Quaternion a,Quaternion b) {
   return {a.w*b.x+a.x*b.w+a.y*b.z-a.z*b.y,a.w*b.y-a.x*b.z+a.y*b.w+a.z*b.x,
           a.w*b.z+a.x*b.y-a.y*b.x+a.z*b.w,a.w*b.w-a.x*b.x-a.y*b.y-a.z*b.z};
@@ -63,7 +71,10 @@ bool LegacyPhysicsSession::Dismount(Vehicle& player,double time) {
   const auto& attr=player.CurrentAttribute();
   // Authored X/Z offsets use the model basis (-X,-Z relative to the body).
   const auto start=PassengerCenterAtSeat(state.pose,seat,standingViewOffset_);
-  if (world_.FindPassengerExit(car,passenger,start,{-attr.m_outOfsX,0,-attr.m_outOfsZ},exit)!=SpawnStatus::Created) return false;
+  if (world_.FindPassengerExit(car,passenger,start,{-attr.m_outOfsX,0,-attr.m_outOfsZ},exit)!=SpawnStatus::Created) {
+    bool grounded=false;
+    return world_.ReadVehicleGrounded(car,grounded) && !grounded && Eject(player,time,false);
+  }
   const auto foot=world_.Spawn(exit);
   if (foot.status!=SpawnStatus::Created) return false;
   KR_ObjectID parked=KR_ObjectID::NUL();
@@ -74,11 +85,7 @@ bool LegacyPhysicsSession::Dismount(Vehicle& player,double time) {
     world_.Remove(foot.body);
   };
   const auto model=LegacyModelPlacement(state.pose,seat.modelCOM);
-  CFMatrix3x4 direction;
-  for (unsigned r=0;r<3;++r) {
-    for (unsigned c=0;c<3;++c) direction.m[r][c]=model.transform[r][c];
-    direction.m[r][3]=0;
-  }
+  const auto direction=ModelDirection(model);
   try {
     parked=g_arena.newObject("Taxi","Taxi.Object");
     if (parked.isNUL()) { rollback(); return false; }
@@ -99,23 +106,63 @@ bool LegacyPhysicsSession::Dismount(Vehicle& player,double time) {
   const auto kind=drivenBody_->motion;
   if (kind==MotionKind::Hover || kind==MotionKind::Plane) world_.Fly(car,{{},state.pose.rotation,false});
   else world_.Drive(car,0,0);
+  PublishReleasedPassenger(player,foot.body,model,{});
+  return true;
+}
+
+bool LegacyPhysicsSession::Eject(Vehicle& player,double time,bool destroyed) {
+  const auto& seat=bindings_.at(player.getObjectID().id);
+  if (!drivenBody_ || !nextUnit_) throw std::logic_error("missing occupied vehicle at ejection");
+  const auto car=world_.Find(seat.unit);
+  BodyState state;
+  if (!world_.Read(car,state)) throw std::logic_error("lost vehicle at ejection");
+  auto passenger=walkingBody_;
+  passenger.unit=nextUnit_;
+  const auto model=LegacyModelPlacement(state.pose,seat.modelCOM);
+  const auto center=PassengerCenterAtSeat(state.pose,seat,standingViewOffset_);
+  const auto& attr=player.CurrentAttribute();
+  const Point3 side{-attr.m_outOfsX,0,-attr.m_outOfsZ};
+  SpawnRequest door;
+  const bool clearDoor=(destroyed && world_.FindPassengerExit(car,passenger,center,side,door)==SpawnStatus::Created) ||
+      world_.FindPassengerExit(car,passenger,center,side,door,SpawnMode::Airborne)==SpawnStatus::Created;
+  if (!clearDoor && !destroyed) return false;
+  // The original wreck event reads the driver's current camera and velocity.
+  // It becomes the sole owner of the debris once the chassis is removed.
+  auto wreck=player.DropVehicle(time,true);
+  if (wreck.isNUL()) throw std::runtime_error("could not create abandoned vehicle");
+  const auto foot=clearDoor ? world_.Spawn(door) : world_.ReleasePassengerAtSeat(car,passenger,center);
+  if (foot.status!=SpawnStatus::Created) {
+    if (destroyed && !clearDoor && (foot.status==SpawnStatus::Occupied || foot.status==SpawnStatus::OutOfBounds)) return false;
+    context_.removeObject(wreck);
+    throw std::runtime_error("could not create ejected passenger");
+  }
+  if (!player.SwitchToWalking(time)) throw std::logic_error("original walking attribute disappeared at ejection");
+  if (clearDoor && !world_.Remove(car)) throw std::logic_error("lost abandoned chassis");
+  const auto v=state.linearVelocity;
+  if (!world_.ApplyImpulse(foot.body,{v.x*passenger.mass,v.y*passenger.mass,v.z*passenger.mass}))
+    throw std::logic_error("lost ejected passenger velocity");
+  PublishReleasedPassenger(player,foot.body,model,v);
+  return true;
+}
+
+void LegacyPhysicsSession::PublishReleasedPassenger(Vehicle& player,BodyHandle foot,const StaticPlacement& model,Point3 velocity) {
   drivenBody_.reset();
+  auto& seat=bindings_.at(player.getObjectID().id);
   seat={nextUnit_++,LegacyUnitFamily::Vehicle};
   seat.slot=player.getObjectID().getCachePos();
   seat.attribute=player.m_vehicleAttrID.id;
   BodyState walker;
   CharacterSupport support;
   bool swimming=false;
-  if (!world_.Read(foot.body,walker) || !world_.ReadCharacterSupport(foot.body,support) || !world_.ReadSwimming(foot.body,swimming))
+  if (!world_.Read(foot,walker) || !world_.ReadCharacterSupport(foot,support) || !world_.ReadSwimming(foot,swimming))
     throw std::logic_error("lost passenger at dismount");
   CFMatrix3x4 view;
-  view.LoadTransposed(direction);
+  view.LoadTransposed(ModelDirection(model));
   player.SetDir(view);
   player.PublishWalkingState({walker.pose.position.x,walker.pose.position.y,walker.pose.position.z},
-      {0,0,0},support.grounded,support.grounded ? CFVector3(support.normal.x,support.normal.y,support.normal.z) : CFVector3(0,1,0),swimming);
+      {velocity.x,velocity.y,velocity.z},support.grounded,support.grounded ? CFVector3(support.normal.x,support.normal.y,support.normal.z) : CFVector3(0,1,0),swimming);
   const auto eye=player.Pos();
   seat.viewOffset={eye.x-walker.pose.position.x,eye.y-walker.pose.position.y,eye.z-walker.pose.position.z};
-  return true;
 }
 
 void LegacyPhysicsSession::ApplyDriverInput(Vehicle& player,double time) {

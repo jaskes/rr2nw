@@ -49,6 +49,7 @@ bool RefuseSurface(SurfaceAnimationFailure* failure,SurfaceAnimationFailureReaso
 }
 bool Finite(double x) { return std::isfinite(x) && std::abs(x)<=1e7; }
 bool Finite(Point3 p) { return Finite(p.x) && Finite(p.y) && Finite(p.z); }
+bool PassengerCarrier(MotionKind kind) { return IsChassis(kind) || IsFlight(kind) || kind==MotionKind::Drum; }
 JPH::RVec3 R(Point3 p) { return {p.x,p.y,p.z}; }
 JPH::Vec3 V(Point3 p) { return {float(p.x),float(p.y),float(p.z)}; }
 Point3 P(JPH::RVec3 p) { return {p.GetX(),p.GetY(),p.GetZ()}; }
@@ -1032,6 +1033,10 @@ std::optional<Bounds> GroundVehicleBounds(const BodyDefinition& body) {
 }
 
 PlacementResult PhysicsWorld::CheckPlacement(const SpawnRequest& request) const {
+  return PlacementIgnoring(request,request.body.unit);
+}
+
+PlacementResult PhysicsWorld::PlacementIgnoring(const SpawnRequest& request,UnitId ignore) const {
   const auto& world=*impl_;
   Check(!world.failed,"physics world stopped after solver failure");
   PlacementResult result;
@@ -1047,7 +1052,7 @@ PlacementResult PhysicsWorld::CheckPlacement(const SpawnRequest& request) const 
     if (result.status!=SpawnStatus::Created) return result;
   }
   if (!world.Fits(*shape,pose)) { result.status=SpawnStatus::OutOfBounds; return result; }
-  if (world.Occupied(*shape,pose,request.body.unit)) { result.status=SpawnStatus::Occupied; return result; }
+  if (world.Occupied(*shape,pose,ignore)) { result.status=SpawnStatus::Occupied; return result; }
   if (request.mode==SpawnMode::Airborne && IsChassis(request.body.motion)) {
     result.status=world.CheckWheels(request.body,pose,request.body.chassis.suspensionMaximum);
     if (result.status!=SpawnStatus::Created) return result;
@@ -1055,7 +1060,7 @@ PlacementResult PhysicsWorld::CheckPlacement(const SpawnRequest& request) const 
   if (IsChassis(request.body.motion)) {
     const auto collision=BuildChassisCollisionShape(request.body,shape);
     if (!world.Fits(*collision,pose)) { result.status=SpawnStatus::OutOfBounds; return result; }
-    if (world.Occupied(*collision,pose,request.body.unit,UnitsOnly{})) {
+    if (world.Occupied(*collision,pose,ignore,UnitsOnly{})) {
       result.status=SpawnStatus::Occupied; return result;
     }
   }
@@ -1065,13 +1070,14 @@ PlacementResult PhysicsWorld::CheckPlacement(const SpawnRequest& request) const 
 }
 
 SpawnStatus PhysicsWorld::FindPassengerExit(BodyHandle vehicle,const BodyDefinition& passenger,
-    Point3 passengerCenterAtSeat,Point3 preferred,SpawnRequest& exit) const {
+    Point3 passengerCenterAtSeat,Point3 preferred,SpawnRequest& exit,SpawnMode mode) const {
   const auto* carrier=impl_->Resolve(vehicle);
   if (!carrier || !Valid(passenger) || passenger.motion!=MotionKind::Character ||
-      passenger.shape!=ShapeKind::Capsule || !Finite(passengerCenterAtSeat) || !Finite(preferred) || impl_->units.count(passenger.unit))
+      passenger.shape!=ShapeKind::Capsule || !Finite(passengerCenterAtSeat) || !Finite(preferred) ||
+      (mode!=SpawnMode::Grounded && mode!=SpawnMode::Airborne) || impl_->units.count(passenger.unit))
     return SpawnStatus::Invalid;
   const auto kind=carrier->definition.motion;
-  if (!IsChassis(kind) && !IsFlight(kind) && kind!=MotionKind::Drum) return SpawnStatus::Invalid;
+  if (!PassengerCarrier(kind)) return SpawnStatus::Invalid;
   const auto& system=impl_->physics;
   const auto& bodies=system.GetBodyInterface();
   const auto center=bodies.GetPosition(carrier->body);
@@ -1086,6 +1092,7 @@ SpawnStatus PhysicsWorld::FindPassengerExit(BodyHandle vehicle,const BodyDefinit
   const auto bottom=center+rotation*JPH::Vec3(0,bounds.mMin.GetY(),0);
   SpawnRequest request;
   request.body=passenger;
+  request.mode=mode;
   request.pose={P(center),{0,std::sin(yaw*.5),0,std::cos(yaw*.5)}};
   request.supportMinimumY=bottom.GetY()-height-passenger.character.stepDown;
   request.supportMaximumY=bottom.GetY()+height+passenger.character.stepUp;
@@ -1104,6 +1111,7 @@ SpawnStatus PhysicsWorld::FindPassengerExit(BodyHandle vehicle,const BodyDefinit
     if (horizontal.IsNearZero()) continue;
     const auto door=center+horizontal*(edge+float(radius)+.04f);
     request.pose.position=P(door);
+    if (mode==SpawnMode::Airborne) request.pose.position.y=passengerCenterAtSeat.y;
     const auto placed=CheckPlacement(request);
     if (placed.status!=SpawnStatus::Created) {
       if (placed.status==SpawnStatus::Occupied) status=SpawnStatus::Occupied;
@@ -1112,23 +1120,39 @@ SpawnStatus PhysicsWorld::FindPassengerExit(BodyHandle vehicle,const BodyDefinit
     if (!impl_->PassengerSweep(shape,start,R(placed.pose.position),JPH::IgnoreSingleBodyFilter(carrier->body))) {
       status=SpawnStatus::Occupied; continue;
     }
-    auto supported=request;
-    supported.requiredSurface=placed.surface;
-    if (CheckPlacement(supported).status!=SpawnStatus::Created) continue;
-    exit=supported;
-    return SpawnStatus::Created;
+    request.requiredSurface=placed.surface;
+    if (CheckPlacement(request).status==SpawnStatus::Created) { exit=request; return SpawnStatus::Created; }
+    request.requiredSurface=0;
   }
   return status;
 }
 
 SpawnResult PhysicsWorld::Spawn(const SpawnRequest& request) {
+  return SpawnIgnoring(request,request.body.unit);
+}
+SpawnResult PhysicsWorld::ReleasePassengerAtSeat(BodyHandle carrier,const BodyDefinition& passenger,Point3 seat) {
+  const auto* record=impl_->Resolve(carrier);
+  if (!record || !Valid(passenger) || passenger.motion!=MotionKind::Character || !Finite(seat) ||
+      !PassengerCarrier(record->definition.motion)) return {};
+  const auto& bodies=impl_->physics.GetBodyInterface();
+  auto cabin=bodies.GetShape(record->body)->GetLocalBounds();
+  cabin.ExpandBy(JPH::Vec3(float(passenger.dimensions.x),float(passenger.dimensions.y+passenger.dimensions.x),float(passenger.dimensions.z)));
+  const auto local=bodies.GetRotation(record->body).Conjugated()*JPH::Vec3(R(seat)-bodies.GetPosition(record->body));
+  if (!cabin.Contains(local)) return {};
+  SpawnRequest request;
+  request.body=passenger; request.mode=SpawnMode::Airborne; request.pose.position=seat;
+  const auto result=SpawnIgnoring(request,carrier.unit);
+  if (result.status==SpawnStatus::Created) Check(Remove(carrier),"lost destroyed passenger carrier");
+  return result;
+}
+SpawnResult PhysicsWorld::SpawnIgnoring(const SpawnRequest& request,UnitId ignore) {
   auto& world=*impl_;
   Check(!world.failed,"physics world stopped after solver failure");
   SpawnResult result;
   if (!ValidRequest(request)) return result;
   if (world.units.count(request.body.unit)) { result.status=SpawnStatus::DuplicateUnit; return result; }
   if (world.units.size()+world.statics.size()>=world.limits.bodies) { result.status=SpawnStatus::Capacity; return result; }
-  const auto placement=CheckPlacement(request);
+  const auto placement=PlacementIgnoring(request,ignore);
   result.status=placement.status; result.surface=placement.surface;
   if (result.status!=SpawnStatus::Created) return result;
   const auto pose=placement.pose;
@@ -1225,7 +1249,7 @@ bool PhysicsWorld::ReadCharacterSupport(BodyHandle handle,CharacterSupport& supp
 bool PhysicsWorld::CanReachCabin(BodyHandle passenger,BodyHandle vehicle,Point3 passengerCenterAtSeat,double activationDistance) const {
   const auto* person=impl_->Resolve(passenger);
   const auto* car=impl_->Resolve(vehicle);
-  if (!person || !car || person->definition.motion!=MotionKind::Character ||
+  if (!person || !car || person->definition.motion!=MotionKind::Character || !PassengerCarrier(car->definition.motion) ||
       !Finite(passengerCenterAtSeat) || !Finite(activationDistance) || activationDistance<=0) return false;
   const auto& character=*impl_->characters.at(passenger.unit).character;
   const auto start=character.GetPosition();

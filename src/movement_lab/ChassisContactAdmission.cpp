@@ -278,6 +278,15 @@ void PassengerExit() {
   const auto airborne=world.Spawn(high);
   Require(airborne.status==SpawnStatus::Created && world.FindPassengerExit(airborne.body,person,{12,13,0},{1,0,0},exit)==SpawnStatus::NoSupport,
       "airborne chassis offered a ground exit onto a distant floor");
+  Require(world.FindPassengerExit(airborne.body,person,{12,13,0},{1,0,0},exit,SpawnMode::Airborne)==SpawnStatus::Created &&
+      exit.mode==SpawnMode::Airborne && exit.pose.position.y==13,"airborne ejection snapped to floor");
+  const auto sealed=world.Capture();
+  Require(world.ReleasePassengerAtSeat(vehicle,person,{0,.25,0}).status==SpawnStatus::Occupied &&
+      world.SamePhysicalState(sealed),"sealed cabin released passenger inside the floor");
+  const auto pilot=world.ReleasePassengerAtSeat(vehicle,person,{0,1.3,0});
+  BodyState walker;
+  Require(pilot.status==SpawnStatus::Created && !world.Read(vehicle,walker) && world.Read(pilot.body,walker) &&
+      std::abs(walker.pose.position.y-1.3)<1.e-6,"destroyed cabin and pilot have conflicting bodies");
 }
 }
 void CheckChassisUnitContacts() {

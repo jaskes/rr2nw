@@ -5,6 +5,7 @@
  */
 #define LAST_H__VIEW
 #include <cmath>
+#include <stdexcept>
 
 #include "game.h"
 #include "scene.h"
@@ -363,6 +364,7 @@ bool Vehicle::SwitchToWalking(double time)
     closePanel(time);
     m_vehicleAttrID=m_vehicleAttrDefaultID;
     if (!setVehicleAttr()) { m_vehicleAttrID=previous; openPanel(time); return false; }
+    m_damage=m_player.getDamage();
     openPanel(time);
     return true;
 }
@@ -1051,7 +1053,8 @@ void Vehicle::onChangeVehicle(double ts)
 		{
 			
             if (context->movement && context->movement->Owns(getObjectID())) {
-                context->movement->Dismount(*this,ts);
+                auto* previous=m_attr;
+                if (context->movement->Dismount(*this,ts)) PlayExitBriefing(*previous);
                 break;
             }
 			double dropTime;
@@ -1082,21 +1085,52 @@ void Vehicle::onChangeVehicle(double ts)
 }
 
 
+KR_ObjectID Vehicle::DropVehicle(double time,bool wreck)
+{
+    auto object=wreck ? g_arena.newObject("Orphan","Orphan.Object") : g_arena.newObject("Taxi","Taxi.Object");
+    if (object.isNUL()) return object;
+    KR_Event event;
+    event.destination=object;
+    event.label=EV_VEHICLE_DROP_TAXI;
+    event.source=getObjectID();
+    event.timeStamp=time;
+    const auto position=getPosition();
+    event.data.open(EDO_WRITE).putObjectID(m_attr->m_taxiID)
+        .putDouble(position.x).putDouble(position.y).putDouble(position.z)
+        .putDouble(m_damage).putInt(m_secBulletCnt).close();
+    context->sendEventNow(event);
+    return context->isExist(object) ? object : KR_ObjectID::NUL();
+}
+
+void Vehicle::PlayExitBriefing(AttributeVehicle &attribute)
+{
+    if (!attribute.m_outFlicName[0]) return;
+    const bool previous=m_playedBrief;
+    m_playedBrief=true;
+    g_briefing.PlayBriefing(attribute.m_outFlicName);
+    m_playedBrief=previous;
+}
+
 void Vehicle::LeaveVehicle(double ts, BOOL makeOrphan)
 {
 	
 	if (m_dead)
 		return;
 	
-	if(  m_attr->m_outFlicName[0]!= 0  )
-	{
-		bool oldStat = m_playedBrief;
-		m_playedBrief = true;
-		g_briefing.PlayBriefing(m_attr->m_outFlicName);
-		m_playedBrief = oldStat;
-	}
-	
-	KR_Event event;
+	PlayExitBriefing(*m_attr);
+
+	if (m_attr->m_type!=0 && context->movement && context->movement->Owns(getObjectID())) {
+        const auto position=Pos();
+        const auto heading=GetDir();
+        if (context->movement->Eject(*this,ts)) return;
+        // The destroyed cabin and every exit are inside solid geometry.
+        // Run the ordinary death sequence at the last accepted pose.
+        if (!SwitchToWalking(ts)) throw std::logic_error("missing original walking attribute");
+        SetDir(heading);
+        SetPos(position);
+    }
+
+    KR_Event event;
 	CFMatrix3x4    tdir = g_vehicle->GetDir();     
 	CFVector3      toDir(m_attr->m_outOfsX,0,m_attr->m_outOfsZ),				
 	
@@ -1124,32 +1158,7 @@ void Vehicle::LeaveVehicle(double ts, BOOL makeOrphan)
 	if (!mustDie)
 	{
 		
-		if (makeOrphan)	// создаем сироту
-		{
-			event.destination = g_arena.newObject("Orphan","Orphan.Object");	
-			if(  event.destination.isNUL()  )
-				return;
-		}
-		else	// Создаем такси, для того, чтобы его бросить
-		{								
-			event.destination = g_arena.newObject("Taxi","Taxi.Object");
-			if(  event.destination.isNUL()  )
-				return;
-		}
-		
-		event.label       = EV_VEHICLE_DROP_TAXI;
-		
-		event.source      = getObjectID();
-		event.timeStamp   = ts;
-		event.data.open(EDO_WRITE)
-			.putObjectID(m_attr->m_taxiID)
-			.putDouble(getPosition().x)
-			.putDouble(getPosition().y)
-			.putDouble(getPosition().z)
-			.putDouble(m_damage)
-                        .putInt(m_secBulletCnt)
-			.close();
-		context->sendEventNow( event );
+		if (DropVehicle(ts,makeOrphan!=FALSE).isNUL()) return;
 		SetPos( from+toDir*clzTime );
 	}
 		else	// труп
@@ -1157,6 +1166,7 @@ void Vehicle::LeaveVehicle(double ts, BOOL makeOrphan)
 		
 
 		
+		if (context->movement) context->movement->Remove(getObjectID());
 		m_dead  = true;
 		m_isTakingTaxiNow = 1;
 		m_currentTaxiOurPos = - g_vehicle->Pos();
@@ -1264,6 +1274,7 @@ bool Vehicle::tryTakeTaxi(const KR_ObjectID &nearest, double timeStamp,
 		openPanel(timeStamp);
 
 	m_secBulletCnt = ti->taxiGetBulletCnt();
+    if (movement) m_player.getDamage()=m_damage;
     m_damage = unit->getDamage();
     if (movement) {
         movement->Board(*this,nearest);

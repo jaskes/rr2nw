@@ -114,6 +114,7 @@ void LegacyPhysicsSession::Activate(const LegacyUnitProfile& source) {
 bool LegacyPhysicsSession::Remove(std::int32_t liveOwner) {
   const auto it=bindings_.find(liveOwner);
   if (it==bindings_.end() || !world_.Remove(world_.Find(it->second.unit))) return false;
+  if (it->second.parkedAttribute!=-1) drivenBody_.reset();
   ReleaseSkin(liveOwner,it->second);
   bindings_.erase(it);
   return true;

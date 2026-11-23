@@ -196,6 +196,7 @@ class Vehicle :
     
 
     void LeaveVehicle(double ts, BOOL makeOrphan);
+    void PlayExitBriefing(AttributeVehicle &attribute);
 	bool setVehicleAttr();
 	void InitSound();
 private:
@@ -296,6 +297,7 @@ public:
     void         PublishDriverState(const CFMatrix3x4 &model,const CFVector3 &position,
                                     const CFVector3 &speed,bool supported);
     bool         SwitchToWalking(double time);
+    KR_ObjectID  DropVehicle(double time,bool wreck);
     AttributeVehicle &CurrentAttribute() const { return *m_attr; }
     bool         ReadWalkingIntent(double now, CFVector3 &velocity, CFVector3 &jumpImpulse);
     bool         ReadWheelSphere(CFVector3 &center, double &radius) const;

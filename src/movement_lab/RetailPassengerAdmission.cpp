@@ -8,6 +8,7 @@ class CGRPanel;
 #include "h/super.h"
 #include "hardware.h"
 #include "obase/taxi/TaxiSubjectState.h"
+#include "obase/orphan/OrphanSubjectState.h"
 #include "obase/vehicle/VehicleRuntimeState.h"
 #include <cmath>
 #include <iostream>
@@ -34,15 +35,18 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
   };
   Frames(10); control(MOVE_FORWARD,1); Frames(30); control(MOVE_FORWARD,0); Frames(90);
   const auto before=actor();
-  const char* variant=mode=="--runtime-board-jeep" ? "war_t07" : mode=="--runtime-board-roller" ? "vhl_roll" :
-      mode=="--runtime-board-hover" ? "war_t06" : "war_t00";
+  const bool jeep=mode=="--runtime-board-jeep" || mode=="--runtime-eject-jeep";
+  const bool voluntaryBail=mode=="--runtime-bail-hover";
+  const bool air=mode=="--runtime-board-hover" || mode=="--runtime-eject-hover" || voluntaryBail;
+  const char* variant=jeep ? "war_t07" : mode=="--runtime-board-roller" ? "vhl_roll" :
+      air ? "war_t06" : "war_t00";
   const std::string attribute=std::string("taxi.attr.")+variant;
   KR_ObjectID taxi;
   STaxiDebugSpawnPlacement placed{};
   std::string failure;
   const auto forward=-before.direction.Row(2),right=before.direction.Row(0);
   // Fixed parking markers beside the 03N start, chosen for each silhouette.
-  const auto offset=mode=="--runtime-board-jeep" ? -right*9. : mode=="--runtime-board-tank" ?
+  const auto offset=jeep ? -right*9. : mode=="--runtime-board-tank" ?
       (right-forward)*5. : (forward-right)*5.;
   const bool spawned=TaxiSubjectState_DebugSpawn(&context,attribute.c_str(),"Passenger.Admission",
       before.position+offset,0,Session::m_viewTime,&taxi,&placed,&failure);
@@ -64,13 +68,10 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
   const auto board=actor();
   Check(std::string(VehicleRuntimeState_AttributeName(&context,player))==std::string("vehicle.attr.")+variant &&
       Abs(board.position-board.subjectPosition)<.001,"occupied camera or attribute disagrees");
-  const bool air=mode=="--runtime-board-hover";
   if (air) {
     control(STRAFE_UP,1); Frames(30); control(STRAFE_UP,0);
     Check(actor().position.y>board.position.y+3,"aircraft did not climb");
-    control(CHANGE_VEHICLE,1); control(CHANGE_VEHICLE,0); Frames(1);
-    Check(movement->ReadBody(player,current,state) && current.unit==vehicleHandle.unit,
-        "airborne dismount left the aircraft");
+    Frames(1);
   }
   control(MOVE_FORWARD,1); Frames(25);
   const auto straight=actor();
@@ -119,6 +120,35 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
       "second boarding lost the parked chassis");
   Check(actor().damage==damaged.damage && actor().secondaryBulletCount==damaged.secondaryBulletCount,
       "reboarding changed damage or ammunition");
+  if (mode=="--runtime-eject-jeep" || mode=="--runtime-eject-hover" || voluntaryBail) {
+    if (air) { control(STRAFE_UP,1); Frames(30); control(STRAFE_UP,0); }
+    const auto occupied=actor();
+    SOrphanSubjectRuntimeTelemetry oldWrecks{},wrecks{};
+    Check(OrphanSubjectState_RuntimeTelemetry(&context,&oldWrecks),"missing wreck telemetry");
+    if (voluntaryBail) { control(CHANGE_VEHICLE,1); control(CHANGE_VEHICLE,0); }
+    else Check(VehicleRuntimeState_DebugDestroyOccupiedVehicle(&context,occupied.lastTime),"vehicle destruction rejected");
+    const auto ejected=actor();
+    Check(!ejected.dead && ejected.attribute==before.attribute && ejected.damage==before.damage && movement->ReadBody(player,current,state) &&
+        current.unit!=vehicleHandle.unit && Abs(ejected.position-occupied.position)<20,
+        "destroyed vehicle lost the passenger");
+    if (air) Check(ejected.position.y>board.position.y+3,"ejection teleported pilot to the ground");
+    // Start the fall with the vehicle's climb velocity. Wait for both the
+    // pilot and the wreck; their flight times differ on the real map.
+    unsigned elapsed=0;
+    for (;elapsed<400;++elapsed) {
+      Frames(1);
+      Check(OrphanSubjectState_RuntimeTelemetry(&context,&wrecks),"lost wreck telemetry");
+      if (actor().touchingGround && Abs(actor().speed)<.15 && wrecks.impacts>oldWrecks.impacts) break;
+    }
+    Check(OrphanSubjectState_RuntimeTelemetry(&context,&wrecks) && wrecks.acceptedDrops==oldWrecks.acceptedDrops+1 &&
+        wrecks.impacts>oldWrecks.impacts && wrecks.explosionStarts>oldWrecks.explosionStarts,"missing wreck impact");
+    const auto landed=actor();
+    Check(landed.touchingGround && !landed.dead && Abs(landed.speed)<.15,
+        "ejected passenger did not settle: height="+std::to_string(landed.position.y)+
+        " speed="+std::to_string(Abs(landed.speed))+" dead="+std::to_string(landed.dead));
+    std::cout<<"ejection PASS "<<variant<<" displacement_m="<<Abs(ejected.position-occupied.position)
+        <<" start_y="<<ejected.position.y<<" landing_y="<<landed.position.y<<" ticks="<<elapsed+1<<" wreck_impact=1\n";
+  }
   std::cout<<"passenger PASS "<<variant<<" travel_m="<<travel<<" forward_m="<<forwardTravel
       <<" turn_right="<<turn<<" reverse_m="<<reverse<<" exit_m="<<exitDistance<<" chassis_retained=1\n";
 }

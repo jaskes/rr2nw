@@ -730,16 +730,19 @@ int main(int argc,char** argv) {
   const bool population=mode=="--population-s22" || mode=="--population-s25";
   const bool longPatrol=mode=="--runtime-patrol-s22" || mode=="--runtime-patrol-s25";
   const bool walk=mode=="--runtime-walk";
+  const bool death=mode=="--runtime-death";
   const bool board=mode=="--runtime-board-jeep" || mode=="--runtime-board-tank" ||
-      mode=="--runtime-board-roller" || mode=="--runtime-board-hover";
-  const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || walk || board;
-  const bool preview=argc==7 && runtime && !walk && std::string(argv[5])=="--preview";
+      mode=="--runtime-board-roller" || mode=="--runtime-board-hover" || mode=="--runtime-eject-jeep" ||
+      mode=="--runtime-eject-hover" || mode=="--runtime-bail-hover";
+  const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || walk || board || death;
+  const bool preview=argc==7 && runtime && !walk && !death && std::string(argv[5])=="--preview";
   const bool withPack=(argc==5 || preview) && (mode=="--parked-ground" || population || runtime) && std::string(argv[3])=="--mod-dir";
   if (argc!=3 && !withPack) {
     std::cerr << "expected Level.03N directory followed by a CSV path or a mode:\n"
               << "  --raw-parking-refusal, --mission-spawn, --roller-drive, --roller-patrol, --jeep-spawn, --jeep-route, --jeep-patrol\n"
-              << "  --parked-ground, --population-s22, --population-s25, --runtime-walk, --runtime-s22, --runtime-s25,\n"
-              << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-board-{jeep,roller,tank,hover} [--mod-dir path] [--preview file.png]\n";
+              << "  --parked-ground, --population-s22, --population-s25, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
+              << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-board-{jeep,roller,tank,hover},\n"
+              << "  --runtime-eject-{jeep,hover}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;
   }
   struct Lifetime {
@@ -772,6 +775,26 @@ int main(int argc,char** argv) {
     PIN_InitEverything(); SUA_InitEverything(); ZAV_BeginLoop();
     Require(RecoveredGameServices_IsReady() && g_super.m_context,
         std::string("services not ready: ")+RecoveredGameServices_LastFrameFailure());
+    if (death) {
+      auto& context=*g_super.m_context;
+      const auto player=context.searchObject("Vehicle.Default");
+      Require(context.movement && context.movement->Owns(player),"walking player missing before death");
+      Require(RecoveredGameServices_RunScheduledPresentation(kTick) && VehicleRuntimeState_DebugKill(&context,Session::m_viewTime),
+          "ordinary player death rejected");
+      Require(!context.movement->Owns(player),"corpse retained the living player's collider");
+      SRecoveredVehicleCameraTelemetry camera{};
+      const unsigned limit=unsigned(std::ceil((CViewFigure::HazeMin()+CViewFigure::HazeMax())/(8*kTick)))+10;
+      unsigned ticks=0;
+      while (ticks<limit && !camera.deathCompletions) {
+        Require(RecoveredGameServices_RunScheduledPresentation(kTick),RecoveredGameServices_LastFrameFailure());
+        Require(VehicleRuntimeState_InspectCamera(&context,&camera) && !context.movement->Owns(player),
+            "lost death camera or resurrected collider");
+        ++ticks;
+      }
+      Require(camera.deathFrames && camera.deathCompletions==1,"death camera failed to complete");
+      std::cout<<"game-death PASS ticks="<<ticks<<" completions="<<camera.deathCompletions<<'\n';
+      return 0;
+    }
     if (board) {
       CheckRetailBoarding(*g_super.m_context,mode);
       if (preview) SaveFramePreview(previewFile);
