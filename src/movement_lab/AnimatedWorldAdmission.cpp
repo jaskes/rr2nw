@@ -181,12 +181,12 @@ void InspectAnimatedWorld(CViewScene& scene,const rr2nw::physics::LegacyTerrain&
           "invalid animated world admission time window");
   LegacyAnimatedGeometry geometry(scene);
   auto exported=ExportLegacyAnimatedWorld(scene,geometry,initialTime,
-      LegacyFlagSheetPolicy::DecorativeNonColliding,100);
+      LegacyFlagSheetPolicy::DecorativeNonColliding);
   const double initialVertexError=CheckMapping(geometry,exported,scene.StaticPlacements().size(),initialTime);
   const auto placements=geometry.PlacementIndices();
   if (exported.mapping.decorativeSheets) {
     bool rejected=false;
-    try { (void)ExportLegacyAnimatedWorld(scene,geometry,initialTime,LegacyFlagSheetPolicy::Reject,100); }
+    try { (void)ExportLegacyAnimatedWorld(scene,geometry,initialTime,LegacyFlagSheetPolicy::Reject); }
     catch (const std::runtime_error& error) {
       rejected=std::string(error.what())=="flag sheet collision policy requires explicit admission";
     }

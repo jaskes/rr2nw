@@ -117,6 +117,14 @@ void HoverRoute() {
   Require(aircraft.status==SpawnStatus::Created,"route aircraft spawn");
   const Point3 goal{0,24,50};
   Require(!world.ClearHoverLeg(aircraft.body,Read(world,aircraft.body).pose.position,goal),"direct leg missed wall");
+  HoverFollower train;
+  const auto station=Read(world,aircraft.body).pose.position;
+  for (int tick=0;tick<45;++tick) {
+    Require(train.Update(world,aircraft.body,goal,15,true)==HoverStatus::Waiting,"rail vehicle left blocked guideway");
+    world.Tick();
+  }
+  const auto held=Read(world,aircraft.body).pose.position;
+  Require(std::hypot(held.x-station.x,held.y-station.y,held.z-station.z)<.03,"rail vehicle drifted while waiting");
   HoverFollower route;
   BodyState previous=Read(world,aircraft.body);
   bool crossed=false,arrived=false;

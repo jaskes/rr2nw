@@ -104,10 +104,9 @@ std::map<Key,std::size_t> PartIndex(const LegacyAnimatedGeometry& animated) {
 
 LegacyAnimatedWorldGeometry ExportLegacyAnimatedWorld(
     CViewScene& source,const LegacyAnimatedGeometry& animated,double initialTime,
-    LegacyFlagSheetPolicy flags,double maximumPointSpeed) {
-  if (!std::isfinite(initialTime) || !std::isfinite(maximumPointSpeed) ||
-      maximumPointSpeed<=0 || maximumPointSpeed>100)
-    throw std::runtime_error("invalid animated world time or owner speed limit");
+    LegacyFlagSheetPolicy flags) {
+  constexpr double maximumPointSpeed=100; // Retail mechanism limit in world units per second.
+  if (!std::isfinite(initialTime)) throw std::runtime_error("invalid animated world time");
   if (flags!=LegacyFlagSheetPolicy::Reject && flags!=LegacyFlagSheetPolicy::DecorativeNonColliding)
     throw std::runtime_error("unknown flag sheet collision policy");
   auto original=ExportLegacySceneGeometry(source);

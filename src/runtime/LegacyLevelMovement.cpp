@@ -45,7 +45,7 @@ struct LegacyLevelMovement::Impl {
   double lastTime;
   Impl(CViewScene& scene,SimulationContext& arena,const char* name,double time)
       :context(arena),geometry(scene),exported(ExportLegacyAnimatedWorld(scene,geometry,time,
-          LegacyFlagSheetPolicy::DecorativeNonColliding,20)),definition(BuildLevelWorld(scene,exported,name)),
+          LegacyFlagSheetPolicy::DecorativeNonColliding)),definition(BuildLevelWorld(scene,exported,name)),
        session(definition,context),mechanisms(scene,geometry,exported.mapping,session.World(),time),
        people(definition,session),player(arena.searchObject("Vehicle.Default")),lastTime(time) {
     session.Publish(time);

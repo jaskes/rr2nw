@@ -304,7 +304,7 @@ int main(int argc,char** argv) {
     }
     Require(choices.size()==2&&selected.count(1001)&&selected.count(1002),"both exact source capsule profiles are required");
     auto& scene=*RecoveredDrawableScene_Get(); LegacyAnimatedGeometry animation(scene);
-    auto exported=ExportLegacyAnimatedWorld(scene,animation,Session::m_viewTime,LegacyFlagSheetPolicy::DecorativeNonColliding,20);
+    auto exported=ExportLegacyAnimatedWorld(scene,animation,Session::m_viewTime,LegacyFlagSheetPolicy::DecorativeNonColliding);
     auto definition=std::make_shared<WorldDefinition>();
     definition->scene=std::move(exported.scene); definition->boxSurfaces=std::move(exported.boxSurfaces);
     definition->terrain=LoadLegacyTerrain(directory/"1.sce",directory/"covh7.spr");

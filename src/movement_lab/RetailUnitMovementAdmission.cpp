@@ -748,10 +748,10 @@ struct PatrolCourse {
   std::size_t nodes;
   unsigned tickLimit;
   bool air;
-  decltype(&PrepareLegacyHoverPlacement) profile;
+  decltype(&PrepareLegacyWalkerPlacement) groundProfile;
 };
 constexpr std::array<PatrolCourse,3> patrolCourses{{
-    {"--runtime-air-patrol","air","E.Unit.05G.fly4","People.NO_LAND",19,7200,true,PrepareLegacyHoverPlacement},
+    {"--runtime-air-patrol","air","E.Unit.05G.fly4","People.NO_LAND",19,7200,true,nullptr},
     {"--runtime-walker-patrol","walker","E.Unit.01G.robt0","People.ON_OBJ",4,2000,false,PrepareLegacyWalkerPlacement},
     {"--runtime-crawler-patrol","crawler","E.Unit.1G.msl0","People.ON_LAND",5,4800,false,PrepareLegacyCrawlerPlacement}
 }};
@@ -766,7 +766,8 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
   Point3 previous=source.subjectOrigin;
   int last=0;
   bool observed=false;
-  const auto com=course.profile(context,source,1).modelCOM;
+  const auto profile=course.air ? SelectLegacyHoverPlacement(context,source,1).value() : course.groundProfile(context,source,1);
+  const auto com=profile.modelCOM;
   const double subjectOffset=source.modelOrigin.y-source.subjectOrigin.y;
   const auto preview=[&] {
     if (previewFile.empty()) return;
@@ -807,6 +808,21 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
   throw std::runtime_error(std::string(course.label)+" patrol stopped after node "+std::to_string(last)+
       " horizontal miss_m="+std::to_string(Horizontal(delta)));
 }
+struct FootingCourse {
+  const char* mode;
+  const char* firstAttribute;
+  const char* secondAttribute;
+  decltype(&PrepareLegacyWalkerPlacement) profile;
+  unsigned count,nightCount;
+};
+constexpr FootingCourse footingCourses[]={
+    {"--walker-footing","Peop.Attr.vhl_robt","",PrepareLegacyWalkerPlacement,5,5},
+    {"--jeep-footing","Peop.Attr.vhl_jeep","",PrepareLegacyJeepPlacement,7,7},
+    {"--crawler-footing","Peop.Attr.msl_torp","Peop.Attr.vhl_cpil",PrepareLegacyCrawlerPlacement,48,48},
+    {"--dozer-footing","Peop.Attr.Car.Buldoser","",PrepareLegacyHighwayGroundPlacement,5,5},
+    {"--city-walker-footing","Peop.Attr.Robot.Huge.Land","",PrepareLegacyWalkerPlacement,7,6},
+    {"--city-traffic-footing","Peop.Attr.Car.Small","Peop.Attr.Car.SmallSpeed",PrepareLegacyTrackedPlacement,12,12},
+    {"--city-tank-footing","Peop.Attr.Tank.Havy","Peop.Attr.Tank.Medium",PrepareLegacyHighwayGroundPlacement,14,11}};
 } // namespace
 
 int main(int argc,char** argv) {
@@ -823,18 +839,20 @@ int main(int argc,char** argv) {
       [&](const PatrolCourse& patrol) { return mode==patrol.mode; });
   const bool nativePatrol=course!=patrolCourses.end();
   const bool parkedFooting=mode=="--taxi-footing";
-  const bool dozerFooting=mode=="--dozer-footing";
-  const bool footing=mode=="--walker-footing" || mode=="--crawler-footing" || mode=="--jeep-footing" || parkedFooting || dozerFooting;
+  const bool guideway=mode=="--guideway-placement";
+  const auto footing=std::find_if(std::begin(footingCourses),std::end(footingCourses),
+      [&](const FootingCourse& c){return mode==c.mode;});
+  const bool groundCourse=footing!=std::end(footingCourses);
   const bool board=mode=="--runtime-board-jeep" || mode=="--runtime-board-tower-jeep" || mode=="--runtime-board-tank" ||
       mode=="--runtime-board-roller" || mode=="--runtime-board-hover" || mode=="--runtime-eject-jeep" ||
       mode=="--runtime-eject-hover" || mode=="--runtime-bail-hover";
   const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || death || levelStart || nativePatrol;
-  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || population || runtime || footing) && std::string(argv[3])=="--mod-dir";
+  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || population || runtime || parkedFooting || groundCourse || guideway) && std::string(argv[3])=="--mod-dir";
   const int previewArg=withPack ? 5 : 3;
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && std::string(argv[previewArg])=="--preview";
   if (argc!=3 && !(argc==5 && withPack) && !preview) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
-              << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi,dozer}-footing, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
+              << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi,dozer,city-walker,city-traffic,city-tank}-footing, --guideway-placement, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-{air,walker,crawler}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,hover},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
@@ -1127,7 +1145,7 @@ int main(int argc,char** argv) {
     auto& scene=*RecoveredDrawableScene_Get();
     LegacyAnimatedGeometry animation(scene);
     auto exported=ExportLegacyAnimatedWorld(scene,animation,Session::m_viewTime,
-        LegacyFlagSheetPolicy::DecorativeNonColliding,20);
+        LegacyFlagSheetPolicy::DecorativeNonColliding);
     auto definition=std::make_shared<WorldDefinition>();
     definition->scene=std::move(exported.scene);
     definition->boxSurfaces=std::move(exported.boxSurfaces);
@@ -1179,19 +1197,46 @@ int main(int argc,char** argv) {
       std::cout<<"taxi-footing PASS markers="<<parked<<'\n';
       return 0;
     }
-    if (footing) {
+    if (guideway) {
+      const LegacyUnitKey key{LegacyUnitFamily::People,"Train.00",0};
+      const auto source=ExtractLegacyUnitProfile(*g_super.m_context,key);
+      const auto profile=SelectLegacyHoverPlacement(*g_super.m_context,source,1).value();
+      PhysicsWorld world(definition);
+      SpawnRequest request;
+      request.body=profile.body;
+      request.mode=SpawnMode::Airborne;
+      request.pose=PhysicsPoseForLegacyModel(source,profile.modelCOM);
+      const auto pos=request.pose.position;
+      const auto start=world.CheckPlacement(request);
+      std::cout<<"guideway marker "; PrintPoint(source.subjectOrigin);
+      std::cout<<" body "; PrintPoint(pos);
+      std::cout<<" status "<<int(start.status)<<std::endl;
+      const auto route=ReadLegacyPeopleRoute(*g_super.m_context,key);
+      const double renderY=source.modelOrigin.y-source.subjectOrigin.y;
+      unsigned clear=0;
+      for (std::size_t i=0;i<route.nodes.size();++i) {
+        const auto marker=route.nodes[i];
+        const auto direction=i+1<route.nodes.size() ? Sub(route.nodes[i+1],marker) : Sub(marker,route.nodes[i-1]);
+        if (Horizontal(direction)<1e-6) continue;
+        const double yaw=std::atan2(direction.x,direction.z);
+        auto probe=request;
+        probe.pose.rotation={0,std::sin(.5*yaw),0,std::cos(.5*yaw)};
+        probe.pose.position=Add(marker,RotateVector(probe.pose.rotation,LegacyModelToPhysicsLocal(profile.modelCOM)));
+        probe.pose.position.y+=renderY;
+        if (world.CheckPlacement(probe).status==SpawnStatus::Created) ++clear;
+      }
+      std::cout<<"guideway placements at route nodes render_offset "<<renderY<<" clear "<<clear<<" total "<<route.nodes.size()<<std::endl;
+      Require(start.status==SpawnStatus::Created,"original wagon hull overlaps at station");
+      return 0;
+    }
+    if (groundCourse) {
       const bool walker=mode=="--walker-footing";
-      const bool compact=mode=="--jeep-footing";
       PhysicsWorld world(definition);
       unsigned placed=0,examined=0;
       for (const auto& source:sources) {
-        if (dozerFooting ? source.attribute!="Peop.Attr.Car.Buldoser" :
-            walker ? source.attribute!="Peop.Attr.vhl_robt" : compact ? source.attribute!="Peop.Attr.vhl_jeep" :
-            (source.attribute!="Peop.Attr.msl_torp" && source.attribute!="Peop.Attr.vhl_cpil")) continue;
-        const auto profile=dozerFooting ? PrepareLegacyHighwayGroundPlacement(*g_super.m_context,source,1) :
-            walker ? PrepareLegacyWalkerPlacement(*g_super.m_context,source,1) : compact ?
-            PrepareLegacyJeepPlacement(*g_super.m_context,source,1) :
-            PrepareLegacyCrawlerPlacement(*g_super.m_context,source,1);
+        if (source.key.family!=LegacyUnitFamily::People || (source.attribute!=footing->firstAttribute &&
+            (!*footing->secondAttribute || source.attribute!=footing->secondAttribute))) continue;
+        const auto profile=footing->profile(*g_super.m_context,source,1);
         const auto origin=source.modelOrigin;
         auto request=GroundSpawnForLegacyModel(source,profile,origin.y-5,origin.y+2);
         double floor=0;
@@ -1218,10 +1263,24 @@ int main(int argc,char** argv) {
               site.x*=side;
               site=Add(p,RotateVector(request.pose.rotation,site));
               double height=0;
-              if (SampleTerrainHeight(definition->terrain,site.x,site.z,height)) std::cout<<' '<<height;
+              if (world.SampleDriveSurface(site.x,site.z,request.supportMinimumY,request.supportMaximumY,height)) std::cout<<' '<<height;
               else std::cout<<" missing";
             }
             std::cout<<'\n';
+          }
+          const auto authoredRoute=ReadLegacyPeopleRoute(*g_super.m_context,source.key);
+          const auto leg=Sub(authoredRoute.nodes.at(authoredRoute.next),authoredRoute.nodes.at(authoredRoute.previous));
+          const double length=Horizontal(leg);
+          for (double distance=.25;distance<length && distance<=40;distance+=.25) {
+            const auto shift=Scale(leg,distance/length);
+            auto candidate=request;
+            candidate.pose.position=Add(candidate.pose.position,shift);
+            candidate.supportMaximumY=origin.y+shift.y+2;
+            if (!world.SelectGroundLayer(candidate,source.motionSource=="People.ON_LAND") ||
+                world.CheckPlacement(candidate).status!=SpawnStatus::Created) continue;
+            std::cout<<"first clear point along route distance_m "<<distance<<" marker ";
+            PrintPoint(Add(origin,shift)); std::cout<<std::endl;
+            break;
           }
           continue;
         }
@@ -1241,6 +1300,12 @@ int main(int argc,char** argv) {
         const bool bearing=sideBearing[0] && sideBearing[1] &&
             (!walker || ((feet[4].contact || feet[6].contact) && (feet[5].contact || feet[7].contact)));
         const auto settled=end.pose.position;
+        if (drift>=.12) {
+          std::cout<<"unsettled "<<source.key.name<<" delta_m "; PrintPoint(Sub(settled,start.pose.position));
+          std::cout<<" velocity_m_s "; PrintPoint(end.linearVelocity);
+          std::cout<<" initial_up "; PrintPoint(RotateVector(start.pose.rotation,{0,1,0}));
+          std::cout<<" final_up "; PrintPoint(RotateVector(end.pose.rotation,{0,1,0})); std::cout<<'\n';
+        }
         Require(world.Drive(placement.body,3,0),"ground drive refused");
         for (unsigned tick=0;tick<100;++tick) world.Tick();
         Require(world.Read(placement.body,end),"ground body lost while driving");
@@ -1249,7 +1314,7 @@ int main(int argc,char** argv) {
         if (bearing && drift<.12 && progress>4) ++placed;
         std::cout<<"footing "<<source.key.name<<" bearing="<<bearing<<" max_rest_drift_m="<<drift<<" drive_m="<<progress<<std::endl;
       }
-      const unsigned expected=dozerFooting || walker ? 5u : compact ? 7u : 48u;
+      const auto expected=directory.filename()=="Level.01N" ? footing->nightCount : footing->count;
       Require(expected && examined==expected && placed==examined,"incomplete ground placements");
       std::cout<<mode<<" PASS markers="<<placed<<std::endl;
       return 0;

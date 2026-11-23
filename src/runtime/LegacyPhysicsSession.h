@@ -17,6 +17,7 @@ struct LegacyBodyBinding {
   Point3 modelCOM{},viewOffset{};
   double soleY=0;
   bool terrainOnly=false;
+  bool fixedGuideway=false;
   std::int32_t slot=-1,attribute=-1;
   double subjectToModelY=0,headingOffset=0,turnRate=0;
   double seatHeight=0;

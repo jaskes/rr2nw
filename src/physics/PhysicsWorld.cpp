@@ -427,9 +427,6 @@ struct PhysicsWorld::Impl {
           "invalid resizable surface definition");
       incomingSurfaceDistance=(std::max)(incomingSurfaceDistance,float(box.maximumPointSpeed)*kSubstep);
     }
-    // Kinematic bodies do not stop for CCD. Generate speculative constraints
-    // before a moving surface can cross a stationary dynamic body in one step.
-    tuning.mSpeculativeContactDistance=(std::max)(tuning.mSpeculativeContactDistance,incomingSurfaceDistance+float(kSkin));
     tuning.mPenetrationSlop=0.001f;
     // The backend default waits until one body moves 75% of its inner radius.
     // Two approaching units can already overlap visibly below that threshold.
@@ -476,8 +473,8 @@ struct PhysicsWorld::Impl {
     const float radius=JPH::Vec3::sMax(bounds.mMin.Abs(),bounds.mMax.Abs()).Length();
     return (body.GetLinearVelocity().Length()+radius*body.GetAngularVelocity().Length())*kSubstep;
   }
-  float UnitPairContactDistance(float base) const {
-    if (units.size()<2) return base;
+  float PairContactDistance(float base) const {
+    if (units.empty() || (units.size()==1 && surfaceTargets.empty())) return base;
     // The owner calls this between solver updates, when the live registry and
     // native body poses are immutable. A remote fast body only widens the
     // broadphase search. It cannot increase the solver's contact distance.
@@ -485,13 +482,10 @@ struct PhysicsWorld::Impl {
     float maximum=0;
     for (const auto& entry:units) maximum=std::max(maximum,TravelBound(*lookup.TryGetBody(entry.second.body)));
     const float margin=float(kSkin)+physics.GetGravity().Length()*kSubstep*kSubstep;
-    if (2*maximum+margin<=base) return base;
     float distance=base;
     JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> nearby;
-    for (const auto& entry:units) {
-      const auto& body=*lookup.TryGetBody(entry.second.body);
-      const float own=TravelBound(body);
-      if (2*own+margin<=base) continue; // A faster partner issues the query.
+    const auto includeNearby=[&](const JPH::Body& body,float own) {
+      if (own+maximum+margin<=distance) return;
       auto bounds=body.GetWorldSpaceBounds();
       bounds.ExpandBy(JPH::Vec3::sReplicate(own+maximum+margin));
       nearby.Reset();
@@ -505,6 +499,19 @@ struct PhysicsWorld::Impl {
         swept.ExpandBy(JPH::Vec3::sReplicate(reach));
         if (swept.Overlaps(other.GetWorldSpaceBounds())) distance=reach;
       }
+    };
+    if (2*maximum+margin>base) for (const auto& entry:units) {
+      const auto& body=*lookup.TryGetBody(entry.second.body);
+      const float own=TravelBound(body);
+      if (2*own+margin>distance) includeNearby(body,own); // Faster partner issues the query.
+    }
+    // A moving kinematic can cross a stationary unit between CCD updates.
+    // Only its actual travel near a unit calls for longer solver contacts.
+    // The asset's rated speed never changes a parked vehicle's road contacts.
+    for (const auto& entry:surfaceTargets) if (entry.second) {
+      const auto& body=*lookup.TryGetBody(SurfaceBody(entry.first));
+      const auto travel=TravelBound(body);
+      if (travel>0) includeNearby(body,travel);
     }
     return distance;
   }
@@ -514,7 +521,7 @@ struct PhysicsWorld::Impl {
     // speculative contacts for this substep; external placement queries
     // always observe the world's ordinary settings at a tick boundary.
     const auto original=physics.GetPhysicsSettings();
-    const float distance=UnitPairContactDistance(std::max(original.mSpeculativeContactDistance,drumReach));
+    const float distance=PairContactDistance(std::max(original.mSpeculativeContactDistance,drumReach));
     if (distance==original.mSpeculativeContactDistance) return physics.Update(kSubstep,1,&allocator,&jobs);
     auto expanded=original;
     expanded.mSpeculativeContactDistance=distance;

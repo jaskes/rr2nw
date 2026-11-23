@@ -26,7 +26,7 @@ struct Fixture {
   std::unique_ptr<LegacyAnimatedClock> clock;
   Fixture(CViewScene& source,const LegacyTerrain& terrain,const std::string& identity,double initialTime)
       :scene(source),geometry(source),exported(ExportLegacyAnimatedWorld(source,geometry,initialTime,
-          LegacyFlagSheetPolicy::DecorativeNonColliding,100)),definition(std::make_shared<WorldDefinition>()) {
+          LegacyFlagSheetPolicy::DecorativeNonColliding)),definition(std::make_shared<WorldDefinition>()) {
     definition->scene=std::move(exported.scene); definition->boxSurfaces=std::move(exported.boxSurfaces);
     definition->terrain=terrain; definition->identity=identity+"/animated-clock";
     Require(terrain.width && terrain.height && terrain.cellSize>0,"clock admission requires the complete terrain");

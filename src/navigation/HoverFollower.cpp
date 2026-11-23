@@ -8,8 +8,9 @@ namespace {
 Point3 Offset(Point3 p,Point3 v) { return {p.x+v.x,p.y+v.y,p.z+v.z}; }
 double Yaw(Quaternion q) { return std::atan2(2*(q.w*q.y+q.x*q.z),1-2*(q.x*q.x+q.y*q.y)); }
 
-unsigned PlanLeg(const PhysicsWorld& world,BodyHandle unit,Point3 p,Point3 goal,std::array<Point3,3>& path) {
+unsigned PlanLeg(const PhysicsWorld& world,BodyHandle unit,Point3 p,Point3 goal,std::array<Point3,3>& path,bool fixedGuideway) {
   if (world.ClearHoverLeg(unit,p,goal)) { path[0]=goal; return 1; }
+  if (fixedGuideway) return 0;
   GroundObstacle footprint;
   if (!world.ReadObstacle(unit,footprint) || !world.ClearHoverLeg(unit,goal,goal)) return 0;
   const auto box=footprint.Envelope();
@@ -32,11 +33,11 @@ unsigned PlanLeg(const PhysicsWorld& world,BodyHandle unit,Point3 p,Point3 goal,
 }
 }
 
-HoverStatus HoverFollower::Update(PhysicsWorld& world,BodyHandle unit,Point3 goal,double speed) {
+HoverStatus HoverFollower::Update(PhysicsWorld& world,BodyHandle unit,Point3 goal,double speed,bool fixedGuideway) {
   BodyState state;
   if (!world.Read(unit,state) || !std::isfinite(speed) || speed<=0 ||
       !std::isfinite(goal.x) || !std::isfinite(goal.y) || !std::isfinite(goal.z)) return HoverStatus::Invalid;
-  if (!goal_ || goal_->x!=goal.x || goal_->y!=goal.y || goal_->z!=goal.z) {
+  if (!goal_ || goal_->x!=goal.x || goal_->y!=goal.y || goal_->z!=goal.z || (fixedGuideway && count_>1)) {
     count_=0;
     retryTick_=0;
     goal_=goal;
@@ -50,7 +51,7 @@ HoverStatus HoverFollower::Update(PhysicsWorld& world,BodyHandle unit,Point3 goa
   if (count_ && !world.ClearHoverLeg(unit,p,path_[next_])) count_=0;
   if (!count_) {
     next_=0;
-    count_=PlanLeg(world,unit,p,goal,path_);
+    count_=PlanLeg(world,unit,p,goal,path_,fixedGuideway);
     if (!count_) {
       retryTick_=world.TickNumber()+40;
       return hold(HoverStatus::Waiting);

@@ -11,15 +11,17 @@ std::optional<LegacyMovementProfile> PeopleTemplate(SimulationContext& context,c
       source.attribute=="Peop.Attr.vhl_jeep")
     return PrepareLegacyJeepPlacement(context,source,1);
   if (source.attribute=="peop.attr.war_t04" || source.attribute=="peop.attr.Robot.P2" ||
-      source.attribute=="Peop.Attr.vhl_robt")
+      source.attribute=="Peop.Attr.vhl_robt" || source.attribute=="Peop.Attr.Robot.Huge.Land")
     return PrepareLegacyWalkerPlacement(context,source,1);
   if (source.attribute=="Peop.Attr.msl_torp" || source.attribute=="Peop.Attr.vhl_cpil")
     return PrepareLegacyCrawlerPlacement(context,source,1);
-  if (source.attribute=="Peop.Attr.vhl_fly" || source.attribute=="Peop.Attr.Flyer.Fly" || source.attribute=="Peop.Attr.Flyer.Falcon")
-    return PrepareLegacyHoverPlacement(context,source,1);
   if (source.attribute=="Peop.Attr.Car.Small" || source.attribute=="Peop.Attr.Car.SmallSpeed")
     return PrepareLegacyTrackedPlacement(context,source,1);
-  if (source.attribute=="Peop.Attr.Robot.Medium" || source.attribute=="Peop.Attr.Tank.Havy" || source.attribute=="Peop.Attr.Car.Buldoser")
+  if (source.motionSource=="People.NO_LAND")
+    return SelectLegacyHoverPlacement(context,source,1);
+  if (source.attribute=="Peop.Attr.Robot.Medium" || source.attribute=="Peop.Attr.Tank.Havy" ||
+      source.attribute=="Peop.Attr.Tank.Medium" || source.attribute=="Peop.Attr.Tank.Medium.Guide" ||
+      source.attribute=="Peop.Attr.Car.Buldoser")
     return PrepareLegacyHighwayGroundPlacement(context,source,1);
   return SelectLegacyMovementProfile(source,1);
 }
@@ -65,6 +67,7 @@ void LegacyPhysicsSession::Activate(const LegacyUnitProfile& source) {
     if (profile.body.motion==MotionKind::Drum && binding.family==LegacyUnitFamily::People)
       BindDrumSkin(source.liveOwner,binding);
     binding.modelCOM=profile.modelCOM;
+    binding.fixedGuideway=profile.fixedGuideway;
     binding.soleY=profile.soleY;
     binding.subjectToModelY=source.modelOrigin.y-source.subjectOrigin.y;
     if (binding.family==LegacyUnitFamily::Taxi) binding.seatHeight=LegacySourceValue(source,"m_bornY");

@@ -10,6 +10,7 @@ struct LegacyMovementProfile {
   BodyDefinition body;
   Point3 modelCOM; // Chosen physical center in the legacy model's local basis.
   double soleY=0;  // Local model height at ground contact in the rest pose.
+  bool fixedGuideway=false;
 };
 
 // Initial, explicitly selected real-model profiles. Call against the decoded
@@ -34,7 +35,7 @@ LegacyMovementProfile PrepareLegacyCrawlerPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);
 LegacyMovementProfile PrepareLegacyHighwayGroundPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);
-LegacyMovementProfile PrepareLegacyHoverPlacement(SimulationContext& context,
+std::optional<LegacyMovementProfile> SelectLegacyHoverPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);
 LegacyMovementProfile PrepareLegacyParkedProfile(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);

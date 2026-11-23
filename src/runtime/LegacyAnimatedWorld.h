@@ -39,7 +39,7 @@ struct LegacyAnimatedWorldGeometry {
 // chosen owner safety bound; it is not an estimate of the authored velocity.
 LegacyAnimatedWorldGeometry ExportLegacyAnimatedWorld(
     CViewScene& scene, const LegacyAnimatedGeometry& animated,
-    double initialTime, LegacyFlagSheetPolicy flags, double maximumPointSpeed);
+    double initialTime, LegacyFlagSheetPolicy flags);
 
 struct LegacyRigidSurfaceProposal { std::size_t placement; Pose pose; };
 struct LegacyBoxSurfaceProposal { std::size_t box; Pose pose; Point3 halfExtents; };

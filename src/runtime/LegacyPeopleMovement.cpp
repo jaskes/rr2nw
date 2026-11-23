@@ -165,7 +165,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     const double x=marker.x-com.z*fx-com.x*fz,z=marker.z-com.z*fz+com.x*fx;
     visited.emplace(to,r.path.size());
     if (body.motion==MotionKind::Hover) {
-      r.path.push_back({{x,marker.y+com.y,z},.55,.55});
+      r.path.push_back({{x,marker.y+binding.subjectToModelY+com.y,z},.55,.55});
     } else {
       // The first support below an ON_OBJ marker retains bridges above terrain.
       double land=0,floor=0;
@@ -358,7 +358,7 @@ void LegacyPeopleMovement::Update() {
       r.finished=status==VehicleFollowStatus::Arrived;
       r.target=r.vehicle->Next();
     } else if (r.motion==MotionKind::Hover) {
-      const auto status=r.hover.Update(world,handle,r.path[r.target].center,r.speed);
+      const auto status=r.hover.Update(world,handle,r.path[r.target].center,r.speed,binding->fixedGuideway);
       if (status==HoverStatus::Invalid) throw std::runtime_error("invalid airborne route owner");
       if (status==HoverStatus::Arrived) advance();
     } else {
