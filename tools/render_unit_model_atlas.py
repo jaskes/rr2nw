@@ -46,7 +46,7 @@ def load_model(path, entry):
                 total_faces += 1
                 if face['view']:
                     view_faces += 1
-                    visible.append(([points[v] for v in corners], normal))
+                    visible.append(([points[v] for v in corners], normal, (base_index, body['body'])))
         for group in base['named_vertices']:
             require(len(group['members']) == group['count'], 'named vertex group count mismatch')
             for reference in group['members']:
@@ -103,7 +103,7 @@ def font(size):
     return ImageFont.load_default(size=size)
 
 
-def draw_sheet(data, polygons, path):
+def draw_sheet(data, polygons, path, highlighted=()):
     scale = 2
     width, height = 1260, 510
     image = Image.new('RGB', (width * scale, height * scale), '#f5f6f7')
@@ -125,6 +125,12 @@ def draw_sheet(data, polygons, path):
     max_span = max(spans)
     require(max_span > 0, 'zero-size model')
     pixels = 315 / max_span  # Same scale in all three views.
+    lowest_points = []
+    for part in sorted(highlighted):
+        vertices = {tuple(v) for face, _, body in polygons if body == part for v in face}
+        low_y = min(v[1] for v in vertices)
+        sole = [v for v in sorted(vertices) if v[1] <= low_y + .001]
+        lowest_points.append([sum(axis)/len(sole) for axis in zip(*sole)])
     for view_index, (label, horizontal, hs, vertical, vs, depth, reverse) in enumerate(views):
         left = 10 + 420*view_index
         text(left+12, 74, label)
@@ -137,20 +143,29 @@ def draw_sheet(data, polygons, path):
                     (center_y-(vs*point[vertical]-middle_v)*pixels)*scale)
 
         draw.rectangle((left*scale, 102*scale, (left+410)*scale, 456*scale), outline='#c5cbd0', width=scale)
-        for points, normal in sorted(polygons, key=lambda p: sum(v[depth] for v in p[0])/len(p[0]), reverse=reverse):
+        for points, normal, part in sorted(polygons, key=lambda p: sum(v[depth] for v in p[0])/len(p[0]), reverse=reverse):
             norm = math.sqrt(sum(value*value for value in normal))
             # Neutral two-sided shading; no false color/material classification.
             intensity = 0.6 if norm == 0 else .48+.32*abs(sum(a*b for a, b in zip(normal, (.35,.8,-.48)))/norm)
             gray = int(max(95, min(220, 255*intensity)))
-            draw.polygon([project(point) for point in points], fill=(gray, gray, gray),
+            fill = (gray, gray, gray)
+            if part in highlighted:
+                fill = (min(255, gray + 55), int(gray * .78), int(gray * .38))
+            draw.polygon([project(point) for point in points], fill=fill,
                          outline='#46525c', width=scale)
+        if view_index > 0:
+            for site in lowest_points:
+                px, py = project(site)
+                radius = 5 * scale
+                draw.ellipse((px-radius, py-radius, px+radius, py+radius), outline='#ab4b0d', width=scale)
         # Model-origin cross, separate from its current bounding-box centre.
         ox, oy = project([0, 0, 0])
         if left*scale <= ox <= (left+410)*scale and 102*scale <= oy <= 456*scale:
             draw.line((ox-5*scale, oy, ox+5*scale, oy), fill='#aa4141', width=scale)
             draw.line((ox, oy-5*scale, ox, oy+5*scale), fill='#aa4141', width=scale)
-    text(20, 473, f"{data['counts']['vertices']} vertices; {data['counts']['view_faces']} view polygons; "
-         'wire edges; red cross = model origin; current pose, not animation envelope', small_font)
+    legend = ' | ochre = drums or feet | ring = lowest mesh points' if highlighted else ''
+    text(20, 473, f"{data['counts']['vertices']} vertices | {data['counts']['view_faces']} view polygons | "
+         'red cross = model origin | single pose' + legend, small_font)
     image.resize((width, height), Image.Resampling.LANCZOS).save(path)
 
 
