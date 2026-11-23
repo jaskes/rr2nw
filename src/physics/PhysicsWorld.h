@@ -132,6 +132,12 @@ struct BodyContacts {
   std::vector<SurfaceId> surfaces;
   std::vector<UnitId> units;
 };
+struct HullOverlap {
+  SurfaceId surface;
+  UnitId unit;
+  Point3 point;
+  double depth;
+};
 struct SwimProfile {
   bool enabled=false;
   double speed=10, strafeSpeed=10, verticalSpeed=10, acceleration=20, response=4;
@@ -294,6 +300,8 @@ class PhysicsWorld {
   bool ReadBoatTrim(BodyHandle handle,BoatTrim& trim) const;
   // Last completed native contact step. Intended for inspection on a failure.
   bool ReadContacts(BodyHandle handle,BodyContacts& contacts) const;
+  // Inspect a proposed pose using the same solid-body test as hover navigation.
+  bool InspectHullOverlaps(BodyHandle handle,const Pose& pose,std::vector<HullOverlap>& contacts) const;
   bool SetBoatImmersion(BodyHandle handle,double depth);
   // Neutral underwater motion for amphibious chassis. Character swimmers use
   // MoveCharacter in world coordinates. Commands never move the body directly.

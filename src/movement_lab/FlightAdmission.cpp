@@ -219,6 +219,12 @@ void InclinedPassage() {
   const auto vehicle=world.Spawn(request);
   Require(vehicle.status==SpawnStatus::Created && !world.ClearHoverLeg(vehicle.body,end,end,0.) &&
       world.ClearHoverMotion(vehicle.body,{end,slope},{end,slope}),"slope must require a pitched hull");
+  std::vector<HullOverlap> hits;
+  Require(world.InspectHullOverlaps(vehicle.body,{end,{}},hits) && !hits.empty(),"missing incline overlap");
+  for (const auto& hit:hits)
+    Require(hit.surface && !hit.unit && hit.depth>0 && std::abs(hit.point.z-end.z)<6,
+        "incline overlap lost its world surface or contact coordinates");
+  Require(world.InspectHullOverlaps(vehicle.body,{end,slope},hits) && hits.empty(),"stale incline overlap in clear pose");
   const Point3 com{0,1.7,0},offset=RotateVector(slope,com);
   const Point3 marker{end.x-offset.x,end.y-offset.y,end.z-offset.z};
   GuidewayPassage passage({end,slope},request.pose.position,8.25);

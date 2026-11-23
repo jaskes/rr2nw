@@ -1043,7 +1043,8 @@ int main(int argc,char** argv) {
   const bool shore=mode=="--mount-shore";
   const bool parkedFooting=mode=="--taxi-footing" || aircraftFooting || waterFooting;
   const bool bakeGuideway=mode=="--guideway-bake" || mode=="--guideway-bake-leg";
-  const bool guideway=bakeGuideway || mode=="--guideway-placement" || mode=="--guideway-course" || mode=="--guideway-leg" || mode=="--guideway-sweep" || mode=="--guideway-drive";
+  const bool overlapGuideway=mode=="--guideway-overlaps";
+  const bool guideway=bakeGuideway || overlapGuideway || mode=="--guideway-placement" || mode=="--guideway-course" || mode=="--guideway-leg" || mode=="--guideway-sweep" || mode=="--guideway-drive";
   const auto footing=std::find_if(std::begin(footingCourses),std::end(footingCourses),
       [&](const FootingCourse& c){return mode==c.mode;});
   const bool roadCourse=mode=="--road-footing";
@@ -1061,7 +1062,7 @@ int main(int argc,char** argv) {
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && std::string(argv[previewArg])=="--preview";
   if (argc!=3 && !(argc==5 && withPack) && !preview) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
-              << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-{placement,course,leg,sweep,drive,bake,bake-leg}, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
+              << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-{placement,course,leg,sweep,overlaps,drive,bake,bake-leg}, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --people-templates, --taxi-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,crawler,ship,submarine,lorry,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
@@ -1589,7 +1590,7 @@ int main(int argc,char** argv) {
       std::cout<<" status "<<int(start.status)<<std::endl;
       const auto route=ReadLegacyPeopleRoute(*g_super.m_context,key);
       const double renderY=source.modelOrigin.y-source.subjectOrigin.y;
-      if (mode=="--guideway-sweep" || mode=="--guideway-drive") {
+      if (mode=="--guideway-sweep" || mode=="--guideway-drive" || overlapGuideway) {
         const auto readPose=[](Pose& pose) {
           double yaw,pitch;
           if (!(std::cin>>pose.position.x)) { Require(std::cin.eof(),"invalid COM coordinate"); return false; }
@@ -1604,7 +1605,7 @@ int main(int argc,char** argv) {
         if (drive) {
           Require(bool(std::cin>>marker) && marker<route.nodes.size(),"expected original marker index");
           Require(readPose(request.pose),"missing guideway start pose");
-        } else {
+        } else if (!overlapGuideway) {
           Require(bool(std::cin>>clearance) && std::isfinite(clearance) && clearance>=0,
               "expected sweep clearance in metres before pose pairs");
         }
@@ -1614,7 +1615,24 @@ int main(int argc,char** argv) {
         Pose a,b;
         unsigned legs=0;
         while (readPose(a)) {
-          if (drive) {
+          if (overlapGuideway) {
+            std::vector<HullOverlap> hits;
+            Require(world.InspectHullOverlaps(vehicle.body,a,hits),"could not inspect guideway pose");
+            std::sort(hits.begin(),hits.end(),[](const auto& a,const auto& b) { return a.depth>b.depth; });
+            std::set<std::pair<SurfaceId,UnitId>> reported;
+            std::cout<<"pose "<<legs<<" overlaps "<<hits.size()<<std::endl;
+            for (const auto& hit:hits) if (reported.emplace(hit.surface,hit.unit).second) {
+              std::cout<<"surface "<<hit.surface<<" terrain "<<world.IsTerrainSurface(hit.surface);
+              if (hit.unit) std::cout<<" unit "<<hit.unit;
+              else for (std::size_t i=0;i<definition->scene.placements.size();++i)
+                if (world.SurfaceForPlacement(i)==hit.surface) {
+                  const auto& placement=definition->scene.placements[i];
+                  std::cout<<" placement "<<i<<" model "<<placement.model<<" origin ";
+                  PrintPoint(TransformPoint(placement,{0,0,0})); break;
+                }
+              std::cout<<" depth_m "<<hit.depth<<" at "; PrintPoint(hit.point); std::cout<<std::endl;
+            }
+          } else if (drive) {
             const auto speed=LegacySourceValue(source,"m_speed");
             auto status=rr2nw::navigation::HoverStatus::Moving;
             for (unsigned tick=0;tick<2400 && status==rr2nw::navigation::HoverStatus::Moving;++tick) {

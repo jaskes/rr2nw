@@ -908,7 +908,7 @@ struct PhysicsWorld::Impl {
     return false;
   }
   bool Occupied(const JPH::Shape& shape,const Pose& pose,UnitId ignore=0,
-                const JPH::ObjectLayerFilter& layerFilter={},float margin=0) const {
+                const JPH::ObjectLayerFilter& layerFilter={},float margin=0,std::vector<HullOverlap>* contacts=nullptr) const {
     JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
     JPH::CollideShapeSettings settings;
     settings.mMaxSeparationDistance=margin;
@@ -922,9 +922,14 @@ struct PhysicsWorld::Impl {
     for (const auto& hit : hits.mHits) {
       const float depth=cylinder && margin==0 ? ContactNormalPenetration(hit,physics.GetPhysicsSettings(),R(pose.position))
                                  : hit.mPenetrationDepth;
-      if (margin>0 ? depth>=-margin : depth>0.0005f) return true;
+      if (margin>0 ? depth>=-margin : depth>0.0005f) {
+        if (!contacts) return true;
+        const auto surface=Surface(hit.mBodyID2);
+        contacts->push_back({surface,surface ? 0 : physics.GetBodyInterface().GetUserData(hit.mBodyID2),
+            P(R(pose.position)+hit.mContactPointOn2),depth});
+      }
     }
-    return false;
+    return contacts && !contacts->empty();
   }
   SpawnStatus Water(const SpawnRequest& request,const JPH::Shape& shape,Pose& pose,const JPH::ObjectLayerFilter& occupancy,
       double immersion=0) const {
@@ -1729,6 +1734,14 @@ bool PhysicsWorld::ReadContacts(BodyHandle handle,BodyContacts& contacts) const 
     if (impl_->physics.WereBodiesInContact(record->body,impl_->statics[i])) contacts.surfaces.push_back(SurfaceId(i+1));
   for (const auto& [id,other]:impl_->units)
     if (id!=handle.unit && !other.body.IsInvalid() && impl_->physics.WereBodiesInContact(record->body,other.body)) contacts.units.push_back(id);
+  return true;
+}
+bool PhysicsWorld::InspectHullOverlaps(BodyHandle handle,const Pose& pose,std::vector<HullOverlap>& contacts) const {
+  contacts.clear();
+  const auto* record=impl_->Resolve(handle);
+  if (!record || record->body.IsInvalid() || !Finite(pose.position) || !Valid(pose.rotation)) return false;
+  const auto shape=impl_->physics.GetBodyInterface().GetShape(record->body);
+  impl_->Occupied(*shape,pose,handle.unit,{},0,&contacts);
   return true;
 }
 bool PhysicsWorld::Swim(BodyHandle handle,Point3 localVelocity,double steering) {
