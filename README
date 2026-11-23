@@ -12,10 +12,11 @@ Original files were provided by developer Svyatoslav Obraztsov (Suavik) with
 permission from Logos. Original attribution and [License.txt](License.txt) are
 preserved.
 
-The [geometry atlas](docs/geometry-atlas/README.md) shows 72 original models
-from the nine campaign maps. Each sheet gives dimensions in metres and three
-views at a common scale. Selected sheets identify the Roller's drums and the
-feet of rideable creatures.
+The [geometry atlas](docs/geometry-atlas/README.md) shows 106 original models
+from the nine campaign maps, including vehicles and creatures introduced by
+mission scripts. Each sheet gives dimensions in metres and three views at a
+common scale. Selected sheets identify the Roller's drums, the feet of rideable
+creatures and the wheels of the steam pusher and transporter.
 
 ## Current direction
 
