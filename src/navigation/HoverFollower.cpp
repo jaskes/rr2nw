@@ -20,6 +20,37 @@ Point3 CenterForAttitude(Point3 neutralCenter,Point3 markerOffset,Quaternion rot
 }
 constexpr double pi=3.14159265358979323846;
 
+// Offline only. Two close, angled apertures can each constrain one end of
+// the manoeuvre. Withdraw along the current axis, cross the space between
+// the frames, then enter on the destination axis. Validate all three sweeps.
+std::optional<std::array<Pose,3>> FindGuidewayTransfer(const PhysicsWorld& world,BodyHandle unit,
+    Pose start,Point3 goal,Point3 markerOffset,double length) {
+  const auto advance=[](Pose pose,Point3 axis,double run,double lift) {
+    pose.position=Offset(pose.position,{run*axis.x,run*axis.y+lift,run*axis.z});
+    return pose;
+  };
+  const auto forward=RotateVector(start.rotation,{0,0,1});
+  std::vector<Pose> exits;
+  for (double distance:{.45,.6,.35,.75,.25,1.}) for (int side:{1,-1}) {
+    const Pose exit=advance(start,forward,side*distance*length,0);
+    if (world.ClearHoverMotion(unit,start,exit,.003)) exits.push_back(exit);
+  }
+  if (exits.empty()) return {};
+  for (int yaw=0;yaw<360;yaw+=5) for (int pitch:{0,5,-5,10,-10,15,-15,25,-25}) {
+    const auto rotation=GuidewayAttitude(yaw*pi/180,pitch*pi/180);
+    const Pose end{CenterForAttitude(goal,markerOffset,rotation),rotation};
+    if (!world.ClearHoverMotion(unit,end,end,.025)) continue;
+    const auto axis=RotateVector(rotation,{0,0,1});
+    for (double distance:{.55,-.55,.375,-.375,.225,-.225}) for (double lift:{0.,.075,-.075,.15,-.15}) {
+      const Pose entry=advance(end,axis,distance*length,lift*length);
+      if (!world.ClearHoverMotion(unit,entry,end,.01)) continue;
+      for (const auto& exit:exits)
+        if (world.ClearHoverMotion(unit,exit,entry,.01)) return std::array<Pose,3>{exit,entry,end};
+    }
+  }
+  return {};
+}
+
 struct HoverClearance {
   const PhysicsWorld& world;
   BodyHandle unit;
@@ -286,6 +317,14 @@ unsigned HoverFollower::PlanGuideway(const PhysicsWorld& world,BodyHandle unit,P
   const unsigned candidates=simpleCandidates+headings*ringSamples;
   const unsigned end=std::min(candidates,guidewayCandidate_+(guidewayCandidate_<simpleCandidates ? 32 : 12));
   for (;guidewayCandidate_<end;++guidewayCandidate_) {
+    if (bake_ && guidewayCandidate_==headings && spanToGoal<diagonal && !freeTurn &&
+        flight.reverseSpeed>0 && flight.strafeSpeed>0) {
+      if (auto transfer=FindGuidewayTransfer(world,unit,state.pose,goal,markerOffset_,diagonal)) {
+        path_.clear();
+        for (const auto& pose:*transfer) path_.push_back({pose.position,Steering::TurnInTransit,pose.rotation});
+        return unsigned(path_.size());
+      }
+    }
     const bool outer=guidewayCandidate_>=simpleCandidates;
     unsigned index=outer ? guidewayCandidate_-simpleCandidates : guidewayCandidate_%passSize;
     double radius=0,angle=0;
