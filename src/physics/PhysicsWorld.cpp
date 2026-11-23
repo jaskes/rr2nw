@@ -963,6 +963,36 @@ struct PhysicsWorld::Impl {
     const JPH::RRayCast ray(top,JPH::Vec3(0,-length,0));
     JPH::RayCastResult hit;
     if (!physics.GetNarrowPhaseQuery().CastRay(ray,hit,{},StaticOnly{},filter)) return SpawnStatus::NoSupport;
+    if (request.body.motion==MotionKind::Character) {
+      const auto rotation=Q(pose.rotation).Normalized();
+      if ((rotation*JPH::Vec3::sAxisY()).GetY()<.99999f) return SpawnStatus::Invalid;
+      // The ray confirms a floor under the center. Fit the complete upright
+      // capsule to the supporting faces in the requested layer and band.
+      const auto bottomOffset=request.body.dimensions.y+request.body.dimensions.x;
+      const auto start=top+JPH::Vec3(0,float(bottomOffset+2*kSkin),0);
+      const auto drop=JPH::Vec3(0,-float(length+bottomOffset+2*kSkin),0);
+      const JPH::RShapeCast cast(&shape,JPH::Vec3::sOne(),RigidTransform(rotation,start),drop);
+      const double slope=std::min(request.maximumSlopeRadians,request.body.character.slopeRadians);
+      struct Support final:JPH::CastShapeCollector {
+        double origin,minimum,maximum,normalY;
+        JPH::BodyID body;
+        float fraction=1,up=0;
+        void AddHit(const JPH::ShapeCastResult& hit) override {
+          const auto y=origin+hit.mContactPointOn2.GetY();
+          const float vertical=-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetY();
+          if (hit.mFraction>=fraction || vertical<normalY || y<minimum-kSkin || y>maximum+kSkin) return;
+          fraction=hit.mFraction; up=vertical; body=hit.mBodyID2;
+          if (!fraction) ForceEarlyOut(); else UpdateEarlyOutFraction(fraction);
+        }
+      } contact;
+      contact.origin=start.GetY(); contact.minimum=request.supportMinimumY; contact.maximum=request.supportMaximumY;
+      contact.normalY=std::cos(slope);
+      physics.GetNarrowPhaseQuery().CastShape(cast,{},start,contact,{},StaticOnly{},filter);
+      if (contact.body.IsInvalid() || kSkin/contact.up>request.maximumSupportGap+1e-7) return SpawnStatus::NoSupport;
+      pose.position=P(start+contact.fraction*drop+JPH::Vec3(0,float(kSkin/contact.up),0));
+      surface=Surface(contact.body);
+      return SpawnStatus::Created;
+    }
     const auto point=ray.GetPointOnRay(hit.mFraction);
     JPH::Vec3 normal;
     {
@@ -970,17 +1000,14 @@ struct PhysicsWorld::Impl {
       if (!lock.Succeeded()) return SpawnStatus::NoSupport;
       normal=lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,point);
     }
-    const bool character=request.body.motion==MotionKind::Character;
-    const auto slope=character ? (std::min)(request.maximumSlopeRadians,request.body.character.slopeRadians) : request.maximumSlopeRadians;
-    if (normal.GetY()<std::cos(slope)) return SpawnStatus::NoSupport;
+    if (normal.GetY()<std::cos(request.maximumSlopeRadians)) return SpawnStatus::NoSupport;
     const auto initial=Q(pose.rotation).Normalized();
     if ((initial*JPH::Vec3::sAxisY()).GetY()<0.99999f) return SpawnStatus::Invalid;
-    const auto rotation=character ? initial : (JPH::Quat::sFromTo(JPH::Vec3::sAxisY(),normal)*initial).Normalized();
+    const auto rotation=(JPH::Quat::sFromTo(JPH::Vec3::sAxisY(),normal)*initial).Normalized();
     pose.rotation=Q(rotation);
     const double halfHeight=request.body.dimensions.y+
         (request.body.shape==ShapeKind::Capsule ? request.body.dimensions.x : 0);
-    pose.position=character ? P(point+JPH::Vec3(0,float(request.body.dimensions.y+
-        (request.body.dimensions.x+kSkin)/normal.GetY()),0)) : P(point+normal*float(halfHeight+kSkin));
+    pose.position=P(point+normal*float(halfHeight+kSkin));
     surface=Surface(hit.mBodyID);
     // Place against the selected supporting plane, then validate every foot
     // and the full volume. Casting down from above a bridge could select its
@@ -992,8 +1019,6 @@ struct PhysicsWorld::Impl {
       const auto d=V(request.body.dimensions);
       for (float x : {-d.GetX(),d.GetX()}) for (float z : {-d.GetZ(),d.GetZ()})
         probes.emplace_back(x,-d.GetY(),z);
-    } else if (character) {
-      probes.push_back(rotation.Conjugated()*(JPH::Vec3(0,-float(request.body.dimensions.y),0)-normal*float(request.body.dimensions.x)));
     } else probes.emplace_back(0.0f,-float(request.body.dimensions.x+request.body.dimensions.y),0.0f);
     for (const auto& local : probes) {
       const auto bottom=R(pose.position)+rotation*local;
@@ -1468,6 +1493,7 @@ SurfaceId PhysicsWorld::SurfaceForPlacement(std::size_t placement) const {
 bool PhysicsWorld::IsTerrainSurface(SurfaceId id) const {
   return id>=impl_->firstTerrainSurface && id<=impl_->statics.size();
 }
+const Bounds& PhysicsWorld::WorldBounds() const { return impl_->definition->bounds; }
 bool PhysicsWorld::SampleDriveSurface(double x,double z,double low,double high,double& height,SurfaceId* surface) const {
   if (!Finite(x) || !Finite(z) || !Finite(low) || !Finite(high) || high<=low) return false;
   const JPH::RRayCast ray({x,high,z},JPH::Vec3(0,float(low-high),0));

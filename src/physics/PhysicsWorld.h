@@ -232,6 +232,7 @@ class PhysicsWorld {
   bool ReadSwimming(BodyHandle handle,bool& swimming) const;
   SurfaceId SurfaceForPlacement(std::size_t placement) const;
   bool IsTerrainSurface(SurfaceId surface) const;
+  const Bounds& WorldBounds() const;
   // Highest world-surface hit below the top of an explicit vertical band.
   // Unit bodies are excluded.
   bool SampleDriveSurface(double x,double z,double minimumY,double maximumY,double& height,SurfaceId* surface=nullptr) const;

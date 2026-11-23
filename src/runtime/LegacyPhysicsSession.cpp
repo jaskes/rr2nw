@@ -5,41 +5,6 @@
 
 namespace rr2nw::physics {
 namespace {
-SpawnRequest PlayerSpawn(const LegacyUnitProfile& source,UnitId id) {
-  if (source.attribute!="Vehicle.Attr.default" || source.vesselProfile!="TankGenn0" ||
-      source.motionSource!="Vehicle.CVesselWheels" || !source.wheelSphere || !source.vesselOriginKnown)
-    throw std::runtime_error("unsupported occupied vehicle: "+source.attribute);
-  const auto& sphere=*source.wheelSphere;
-  const auto value=[&](const char* field){ return LegacySourceValue(source,field); };
-  SpawnRequest request;
-  auto& body=request.body;
-  body.unit=id; body.profile=3001;
-  body.motion=MotionKind::Character;
-  body.shape=ShapeKind::Capsule;
-  body.dimensions={sphere.radius,0,sphere.radius};
-  body.mass=value("runtime.vesselMass");
-  body.character.speed=value("vessel.fMaxSpeed");
-  body.character.acceleration=body.character.speed/value("vessel.fMaxSpeedTime");
-  body.character.slopeRadians=value("vessel.fMaxClimbAngle")*3.14159265358979323846/180;
-  body.character.stepUp=std::min(sphere.radius,value("vessel.fStepUp"));
-  // Suspension travel belongs to the old wheel solver. A walking player who
-  // leaves a ledge descends under gravity.
-  body.character.stepDown=0;
-  auto& swim=body.swim;
-  swim.enabled=value("vessel.bSwimming")!=0;
-  if (swim.enabled) {
-    swim.speed=value("vessel.fSwimmingSpeed"); swim.strafeSpeed=value("vessel.fSwimmingStrafeSpeed");
-    swim.verticalSpeed=swim.strafeSpeed;
-    swim.acceleration=swim.speed/value("vessel.fSwimmingAccelTime");
-  }
-  const double yaw=std::atan2(source.forward.x,source.forward.z);
-  request.pose={sphere.center,{0,std::sin(yaw*.5),0,std::cos(yaw*.5)}};
-  request.supportMinimumY=sphere.center.y-sphere.radius-3;
-  request.supportMaximumY=sphere.center.y-sphere.radius+2;
-  request.maximumSlopeRadians=body.character.slopeRadians;
-  return request;
-}
-
 std::optional<LegacyMovementProfile> PeopleTemplate(SimulationContext& context,const LegacyUnitProfile& source) {
   if (source.attribute=="peop.attr.vhl_roll") return PrepareLegacyRollerPlacement(context,source,1);
   if (source.attribute=="peop.attr.war_t07" || source.attribute=="peop.attr.Jeep.P1")
@@ -76,7 +41,7 @@ void LegacyPhysicsSession::Activate(const LegacyUnitProfile& source) {
   ResolveOwner(source.liveOwner,binding);
   SpawnRequest request;
   if (binding.family==LegacyUnitFamily::Vehicle) {
-    request=PlayerSpawn(source,binding.unit);
+    request=LegacyPlayerSpawn(source,binding.unit,world_);
     walkingBody_=request.body;
     const auto eye=source.vesselOrigin,center=source.wheelSphere->center;
     binding.viewOffset={eye.x-center.x,eye.y-center.y,eye.z-center.z};

@@ -1,8 +1,61 @@
 #include "LegacyMovementProfiles.h"
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
 namespace rr2nw::physics {
+SpawnRequest LegacyPlayerSpawn(const LegacyUnitProfile& source,UnitId id,const PhysicsWorld& world) {
+  if (source.attribute!="Vehicle.Attr.default" || source.vesselProfile!="TankGenn0" ||
+      source.motionSource!="Vehicle.CVesselWheels" || !source.wheelSphere || !source.vesselOriginKnown)
+    throw std::runtime_error("unsupported occupied vehicle: "+source.attribute);
+  const auto& sphere=*source.wheelSphere;
+  const auto value=[&](const char* field){ return LegacySourceValue(source,field); };
+  SpawnRequest request;
+  auto& body=request.body;
+  body.unit=id; body.profile=3001;
+  body.motion=MotionKind::Character;
+  body.shape=ShapeKind::Capsule;
+  body.dimensions={sphere.radius,0,sphere.radius};
+  body.mass=value("runtime.vesselMass");
+  body.character.speed=value("vessel.fMaxSpeed");
+  body.character.acceleration=body.character.speed/value("vessel.fMaxSpeedTime");
+  body.character.slopeRadians=value("vessel.fMaxClimbAngle")*3.14159265358979323846/180;
+  body.character.stepUp=std::min(sphere.radius,value("vessel.fStepUp"));
+  // Suspension travel belongs to the old wheel solver. A walking player who
+  // leaves a ledge descends under gravity.
+  body.character.stepDown=0;
+  auto& swim=body.swim;
+  swim.enabled=value("vessel.bSwimming")!=0;
+  if (swim.enabled) {
+    swim.speed=value("vessel.fSwimmingSpeed"); swim.strafeSpeed=value("vessel.fSwimmingStrafeSpeed");
+    swim.verticalSpeed=swim.strafeSpeed;
+    swim.acceleration=swim.speed/value("vessel.fSwimmingAccelTime");
+  }
+  const double yaw=std::atan2(source.forward.x,source.forward.z);
+  request.pose={sphere.center,{0,std::sin(yaw*.5),0,std::cos(yaw*.5)}};
+  request.supportMaximumY=sphere.center.y-sphere.radius+2;
+  request.supportMinimumY=world.WorldBounds().minimum.y;
+  double floor=0;
+  // The retail start marker is a viewpoint. A platform may be several
+  // metres below it. Select the first support and keep that layer explicit.
+  if (world.SampleDriveSurface(sphere.center.x,sphere.center.z,request.supportMinimumY,request.supportMaximumY,
+      floor,&request.requiredSurface)) request.supportMinimumY=floor-sphere.radius;
+  request.maximumSlopeRadians=body.character.slopeRadians;
+  // Original viewpoints are points, occasionally placed against the frame
+  // of a portal. Fit the initial body within its own radius on that floor
+  // before publishing it. Runtime movement never calls this search.
+  if (request.requiredSurface && world.CheckPlacement(request).status==SpawnStatus::Occupied) {
+    for (unsigned ring=1;ring<=8;++ring) for (unsigned bearing=0;bearing<8;++bearing) {
+      const double angle=yaw+bearing*.7853981633974483;
+      auto candidate=request;
+      candidate.pose.position.x+=ring*sphere.radius/8*std::sin(angle);
+      candidate.pose.position.z+=ring*sphere.radius/8*std::cos(angle);
+      if (world.CheckPlacement(candidate).status==SpawnStatus::Created) return candidate;
+    }
+  }
+  return request;
+}
+
 namespace {
 struct CharacterChoice {
   const char* name;

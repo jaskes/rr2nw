@@ -747,7 +747,7 @@ int main(int argc,char** argv) {
   const bool withPack=(argc==5 || preview) && (mode=="--parked-ground" || population || runtime) && std::string(argv[3])=="--mod-dir";
   if (argc!=3 && !withPack) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
-              << "  --raw-parking-refusal, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
+              << "  --raw-parking-refusal, --player-start, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,roller,tank,hover},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
@@ -1016,6 +1016,26 @@ int main(int argc,char** argv) {
     definition->identity=directory.string()+"/real-unit-lab-frozen-authored-pose";
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
+    if (mode=="--player-start") {
+      const auto player=std::find_if(sources.begin(),sources.end(),[](const auto& unit){return unit.key.family==LegacyUnitFamily::Vehicle;});
+      Require(player!=sources.end() && player->wheelSphere,"missing original walking player");
+      PhysicsWorld world(definition);
+      const auto request=LegacyPlayerSpawn(*player,1,world);
+      const auto marker=player->wheelSphere->center;
+      const auto spawn=world.Spawn(request);
+      Require(spawn.status==SpawnStatus::Created,"viewpoint placement refused: "+std::to_string(int(spawn.status)));
+      BodyState start;
+      Require(world.Read(spawn.body,start),"missing spawned body");
+      const double shift=std::hypot(start.pose.position.x-marker.x,start.pose.position.z-marker.z);
+      Require(shift<=player->wheelSphere->radius+.00001 && spawn.surface==request.requiredSurface,"player changed start layer or exceeded its footprint");
+      for(unsigned i=0;i<40;++i) world.Tick();
+      BodyState end; CharacterSupport support;
+      Require(world.Read(spawn.body,end) && world.ReadCharacterSupport(spawn.body,support) && support.grounded &&
+          support.surface==spawn.surface && std::abs(end.pose.position.y-start.pose.position.y)<.05,"fresh player did not stay supported on the start platform");
+      std::cout<<"player-start PASS level="<<directory.filename().string()<<" marker_y="<<marker.y<<" body_y="<<start.pose.position.y
+          <<" horizontal_shift="<<shift<<" native_support="<<support.surface<<" settle_dy="<<end.pose.position.y-start.pose.position.y<<'\n';
+      return 0;
+    }
     if (mode=="--roller-road-edge") {
       const auto model=std::find_if(sources.begin(),sources.end(),[](const auto& source){return source.model=="sk.taxi.vhl_roll";});
       Require(model!=sources.end(),"missing retail roller model");

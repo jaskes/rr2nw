@@ -4,6 +4,7 @@
 #include <optional>
 
 namespace rr2nw::physics {
+SpawnRequest LegacyPlayerSpawn(const LegacyUnitProfile& source,UnitId id,const PhysicsWorld& world);
 struct LegacyMovementProfile {
   const char* name;
   BodyDefinition body;
