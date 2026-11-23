@@ -7,10 +7,52 @@ using namespace physics;
 namespace {
 Point3 Offset(Point3 p,Point3 v) { return {p.x+v.x,p.y+v.y,p.z+v.z}; }
 double Yaw(Quaternion q) { return std::atan2(2*(q.w*q.y+q.x*q.z),1-2*(q.x*q.x+q.y*q.y)); }
+constexpr double pi=3.14159265358979323846;
+}
 
-unsigned PlanLeg(const PhysicsWorld& world,BodyHandle unit,Point3 p,Point3 goal,std::array<Point3,3>& path,bool fixedGuideway) {
-  if (world.ClearHoverLeg(unit,p,goal)) { path[0]=goal; return 1; }
-  if (fixedGuideway) return 0;
+unsigned HoverFollower::Plan(const PhysicsWorld& world,BodyHandle unit,Point3 p,Point3 goal,
+    std::optional<double> stableHeading,bool fixedGuideway) {
+  headings_={};
+  if (world.ClearHoverLeg(unit,p,goal)) { path_[0]=goal; return 1; }
+  BodyDefinition body;
+  if (!world.ReadDefinition(unit,body)) return 0;
+  const auto canTranslate=[&](Point3 a,Point3 b,double heading) {
+    const double dx=b.x-a.x,dz=b.z-a.z,s=std::sin(heading),c=std::cos(heading);
+    const double tolerance=1.e-6*std::max(1.,std::hypot(dx,dz));
+    if ((!body.flight.reverseSpeed && s*dx+c*dz < -tolerance) ||
+        (!body.flight.strafeSpeed && std::abs(c*dx-s*dz)>tolerance)) return false;
+    return world.ClearHoverLeg(unit,a,b,heading);
+  };
+  if (stableHeading && canTranslate(p,goal,*stableHeading)) {
+    headings_[0]=stableHeading;
+    path_[0]=goal;
+    return 1;
+  }
+  if (fixedGuideway) {
+    if (!stableHeading) return 0;
+    // Between two narrow portals a long wagon may have to leave one at
+    // the old heading and align in the open before entering the next.
+    const Point3 delta{goal.x-p.x,goal.y-p.y,goal.z-p.z};
+    const double course=std::atan2(delta.x,delta.z);
+    for (double fraction:{0.,.5,.25,.75}) {
+      const Point3 pivot{p.x+fraction*delta.x,p.y+fraction*delta.y,p.z+fraction*delta.z};
+      if (!world.ClearHoverLeg(unit,pivot,pivot) || (fraction && !canTranslate(p,pivot,*stableHeading))) continue;
+      std::optional<double> chosen;
+      double leastTurn=pi+1;
+      for (double degrees:{0.,5.,-5.,10.,-10.,15.,-15.}) for (double facing:{0.,pi}) {
+        const double heading=course+degrees*pi/180+facing;
+        const double turn=std::abs(std::remainder(heading-*stableHeading,2*pi));
+        if (turn<leastTurn && canTranslate(pivot,goal,heading)) { chosen=heading; leastTurn=turn; }
+      }
+      if (chosen) {
+        const unsigned last=fraction ? 1 : 0;
+        path_[0]=pivot; headings_[0]=stableHeading;
+        path_[last]=goal; headings_[last]=chosen;
+        return last+1;
+      }
+    }
+    return 0;
+  }
   GroundObstacle footprint;
   if (!world.ReadObstacle(unit,footprint) || !world.ClearHoverLeg(unit,goal,goal)) return 0;
   const auto box=footprint.Envelope();
@@ -25,22 +67,22 @@ unsigned PlanLeg(const PhysicsWorld& world,BodyHandle unit,Point3 p,Point3 goal,
       const Point3 offset{width*direction.x,width*direction.y,width*direction.z};
       const auto start=Offset(p,offset),end=Offset(goal,offset);
       if (world.ClearHoverLeg(unit,p,start) && world.ClearHoverLeg(unit,start,end) && world.ClearHoverLeg(unit,end,goal)) {
-        path={start,end,goal}; return 3;
+        path_={start,end,goal}; return 3;
       }
     }
   }
   return 0;
-}
 }
 
 HoverStatus HoverFollower::Update(PhysicsWorld& world,BodyHandle unit,Point3 goal,double speed,bool fixedGuideway) {
   BodyState state;
   if (!world.Read(unit,state) || !std::isfinite(speed) || speed<=0 ||
       !std::isfinite(goal.x) || !std::isfinite(goal.y) || !std::isfinite(goal.z)) return HoverStatus::Invalid;
-  if (!goal_ || goal_->x!=goal.x || goal_->y!=goal.y || goal_->z!=goal.z || (fixedGuideway && count_>1)) {
+  if (!goal_ || goal_->x!=goal.x || goal_->y!=goal.y || goal_->z!=goal.z || guideway_!=fixedGuideway) {
     count_=0;
     retryTick_=0;
     goal_=goal;
+    guideway_=fixedGuideway;
   }
   const auto p=state.pose.position;
   const double currentYaw=Yaw(state.pose.rotation);
@@ -48,12 +90,25 @@ HoverStatus HoverFollower::Update(PhysicsWorld& world,BodyHandle unit,Point3 goa
     return world.SteerHover(unit,{},currentYaw) ? status : HoverStatus::Invalid;
   };
   if (world.TickNumber()<retryTick_) return hold(HoverStatus::Waiting);
-  if (count_ && !world.ClearHoverLeg(unit,p,path_[next_])) count_=0;
+  if (count_ && !world.ClearHoverLeg(unit,p,path_[next_],headings_[next_])) count_=0;
+  // A body that is banking or spinning needs room to settle before
+  // taking a passage that rules out a turn.
+  const auto q=state.pose.rotation;
+  const auto w=state.angularVelocity;
+  const bool steady=std::hypot(q.x,q.z)<.001 && std::hypot(w.x,w.y,w.z)<.01;
   if (!count_) {
     next_=0;
-    count_=PlanLeg(world,unit,p,goal,path_,fixedGuideway);
+    count_=Plan(world,unit,p,goal,steady ? std::optional<double>(currentYaw) : std::nullopt,fixedGuideway);
     if (!count_) {
       retryTick_=world.TickNumber()+40;
+      return hold(HoverStatus::Waiting);
+    }
+  }
+  if (const auto heading=headings_[next_]) {
+    if (!steady || std::abs(std::remainder(*heading-currentYaw,2*pi))>.002) {
+      if (world.ClearHoverLeg(unit,p,p))
+        return world.SteerHover(unit,{},*heading) ? HoverStatus::Moving : HoverStatus::Invalid;
+      count_=0;
       return hold(HoverStatus::Waiting);
     }
   }
@@ -67,6 +122,6 @@ HoverStatus HoverFollower::Update(PhysicsWorld& world,BodyHandle unit,Point3 goa
   }
   const double gain=std::min(speed/std::max(.001,distance),1.2);
   const double heading=std::hypot(delta.x,delta.z)>.55 ? std::atan2(delta.x,delta.z) : currentYaw;
-  return world.SteerHover(unit,{gain*delta.x,gain*delta.y,gain*delta.z},heading) ? HoverStatus::Moving : HoverStatus::Invalid;
+  return world.SteerHover(unit,{gain*delta.x,gain*delta.y,gain*delta.z},headings_[next_].value_or(heading)) ? HoverStatus::Moving : HoverStatus::Invalid;
 }
 }

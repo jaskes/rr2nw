@@ -13,8 +13,12 @@ public:
   HoverStatus Update(physics::PhysicsWorld& world,physics::BodyHandle unit,physics::Point3 goal,double speed,
       bool fixedGuideway=false);
 private:
+  unsigned Plan(const physics::PhysicsWorld& world,physics::BodyHandle unit,physics::Point3 start,physics::Point3 goal,
+      std::optional<double> stableHeading,bool fixedGuideway);
   std::array<physics::Point3,3> path_{};
+  std::array<std::optional<double>,3> headings_{};
   std::optional<physics::Point3> goal_;
+  bool guideway_=false;
   unsigned count_=0,next_=0;
   std::uint64_t retryTick_=0;
 };

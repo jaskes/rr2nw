@@ -1594,18 +1594,35 @@ bool PhysicsWorld::SteerHover(BodyHandle handle,Point3 velocity,double heading) 
   const auto local=q.Conjugated()*V(velocity);
   return Fly(handle,{{local.GetX(),local.GetY(),local.GetZ()},{0,std::sin(heading*.5),0,std::cos(heading*.5)},true});
 }
-bool PhysicsWorld::ClearHoverLeg(BodyHandle handle,Point3 from,Point3 to) const {
+bool PhysicsWorld::ClearHoverLeg(BodyHandle handle,Point3 from,Point3 to,std::optional<double> heading) const {
   const auto* record=impl_->Resolve(handle);
   if (!record || record->definition.motion!=MotionKind::Hover || !Finite(from) || !Finite(to)) return false;
+  const auto hull=impl_->physics.GetBodyInterface().GetShape(record->body);
+  const JPH::IgnoreSingleBodyFilter ignore(record->body);
+  if (heading) {
+    if (!Finite(*heading)) return false;
+    const double halfAngle=.5*heading.value();
+    const Quaternion yaw{0,std::sin(halfAngle),0,std::cos(halfAngle)};
+    for (const auto p:{from,to})
+      if (!impl_->Fits(*hull,{p,yaw}) || impl_->Occupied(*hull,{p,yaw},handle.unit)) return false;
+    const auto travel=JPH::Vec3(R(to)-R(from));
+    if (travel.IsNearZero()) return true;
+    const JPH::RShapeCast cast(hull,JPH::Vec3::sOne(),RigidTransform(Q(yaw),R(from)),travel);
+    JPH::ShapeCastSettings settings;
+    settings.mBackFaceModeTriangles=JPH::EBackFaceMode::CollideWithBackFaces;
+    JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> hit;
+    impl_->physics.GetNarrowPhaseQuery().CastShape(cast,settings,R(from),hit,{}, {},ignore);
+    return !hit.HadHit();
+  }
   // The pilot turns during transit. Enclose all upright headings, including
   // wings and an offset nose, for the entire continuous translation.
-  const auto bounds=impl_->physics.GetBodyInterface().GetShape(record->body)->GetLocalBounds();
+  const auto bounds=hull->GetLocalBounds();
   const auto extent=JPH::Vec3::sMax(bounds.mMin.Abs(),bounds.mMax.Abs());
   const JPH::CylinderShape envelope(bounds.GetExtent().GetY()+.02f,std::hypot(extent.GetX(),extent.GetZ())+.02f,0);
   from.y+=bounds.GetCenter().GetY(); to.y+=bounds.GetCenter().GetY();
   if (!impl_->Fits(envelope,{from,{}}) || !impl_->Fits(envelope,{to,{}}) ||
       impl_->Occupied(envelope,{from,{}},handle.unit) || impl_->Occupied(envelope,{to,{}},handle.unit)) return false;
-  return impl_->ClearUprightSweep(&envelope,R(from),R(to),JPH::IgnoreSingleBodyFilter(record->body));
+  return impl_->ClearUprightSweep(&envelope,R(from),R(to),ignore);
 }
 bool PhysicsWorld::ClearWaterLeg(BodyHandle handle,Point3 from,Point3 to,double heading,double immersion,
     std::optional<double> arrivalImmersion) const {

@@ -137,6 +137,43 @@ void Hover() {
   Require(reversing.linearVelocity.x<-14 && reversing.linearVelocity.x>-15.1,"hover reverse limit or local frame is wrong");
   std::cout << "PASS hover hold-2000-ticks climb brake attitude reverse command-validation\n";
 }
+void NarrowStationExit() {
+  using namespace rr2nw::navigation;
+  auto level=Scene();
+  // The vehicle must back out of a slot slightly wider than its hull.
+  for (double x:{-1.5,1.5})
+    level->boxSurfaces.push_back({{{x,20,0},{}},{.25,3,12},1});
+  PhysicsWorld world(level);
+  auto request=Aircraft(1,MotionKind::Hover);
+  request.body.shape=ShapeKind::Box;
+  request.body.dimensions={1,.8,4};
+  const auto vehicle=world.Spawn(request);
+  Require(vehicle.status==SpawnStatus::Created,"station vehicle spawn");
+  const auto start=request.pose.position;
+  const Point3 goal{0,20,-20};
+  Require(!world.ClearHoverLeg(vehicle.body,start,goal) && world.ClearHoverLeg(vehicle.body,start,goal,0.) &&
+      !world.ClearHoverLeg(vehicle.body,start,goal,pi/2),"slot must accept only the aligned hull");
+  HoverFollower pilot;
+  for (unsigned tick=0;tick<400;++tick) {
+    const auto status=pilot.Update(world,vehicle.body,goal,8,true);
+    const auto state=Read(world,vehicle.body);
+    Require(std::abs(state.pose.rotation.y)<.001 && std::abs(state.pose.position.x)<.01,"vehicle turned into the wall");
+    if (status==HoverStatus::Arrived) {
+      Require(std::abs(state.pose.position.z-goal.z)<.55,"station exit reported a distant arrival");
+      Require(world.Remove(vehicle.body),"station exit could not clear first vehicle");
+      request.body.flight.reverseSpeed=0;
+      const auto forwardOnly=world.Spawn(request);
+      HoverFollower restricted;
+      Require(forwardOnly.status==SpawnStatus::Created &&
+          restricted.Update(world,forwardOnly.body,goal,8,true)==HoverStatus::Waiting,
+          "station accepted a reverse manoeuvre without a reverse drive");
+      return;
+    }
+    Require(status==HoverStatus::Moving,"aligned vehicle failed to leave station");
+    world.Tick();
+  }
+  throw std::runtime_error("station exit timed out");
+}
 void HoverRoute() {
   using namespace rr2nw::navigation;
   auto level=Scene(true);
@@ -273,6 +310,6 @@ void Contacts() {
 }
 }
 int main() {
-  try { SkidParking(); ThreeBearingFeet(); Hover(); HoverRoute(); Plane(); CollisionAndRestore(); Contacts(); return 0; }
+  try { SkidParking(); ThreeBearingFeet(); Hover(); HoverRoute(); NarrowStationExit(); Plane(); CollisionAndRestore(); Contacts(); return 0; }
   catch (const std::exception& e) { std::cerr << "flight FAIL " << e.what() << '\n'; return 1; }
 }

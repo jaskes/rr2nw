@@ -774,7 +774,8 @@ struct PatrolCourse {
   decltype(&PrepareLegacyWalkerPlacement) groundProfile;
   unsigned occurrence=0;
 };
-constexpr std::array<PatrolCourse,8> patrolCourses{{
+constexpr std::array<PatrolCourse,9> patrolCourses{{
+    {"--runtime-wagon-patrol","wagon","Train.00","People.NO_LAND",157,90000,true,nullptr},
     {"--runtime-island-walk","islander","Peop.Auto","People.ON_OBJ",12,10000,false,nullptr,56},
     {"--runtime-submarine-patrol","submarine","Peop.Auto","People.ON_WATER",204,145000,false,PrepareLegacyShipPlacement,61},
     {"--runtime-lorry-patrol","lorry","Peop.Auto","People.ON_OBJ",37,19000,false,
@@ -803,6 +804,8 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
       SelectLegacyHoverPlacement(context,source,1).value() : SelectLegacyMovementProfile(source,1).value();
   const auto com=profile.modelCOM;
   const double subjectOffset=source.modelOrigin.y-source.subjectOrigin.y;
+  Point3 lastMovingPosition=previous;
+  unsigned lastMovingTick=0;
   const auto preview=[&] {
     if (previewFile.empty()) return;
     const auto terrain=LoadLegacyTerrain(directory/"1.sce",directory/"covh7.spr");
@@ -816,6 +819,10 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
     Require(actor && movement.ReadBody(id,body,state),"patrol lost its native body");
     const auto v=actor->getPosition();
     const Point3 p{v.x,v.y,v.z};
+    if (profile.fixedGuideway) {
+      if (Length(Sub(p,lastMovingPosition))>.25) { lastMovingPosition=p; lastMovingTick=tick; }
+      if (tick-lastMovingTick>2400) break;
+    }
     if (observed || course.air) Require(Length(Sub(p,previous))<(course.air ? 1.1 : .5),"patrol position jumped");
     const auto model=LegacyModelPlacement(state.pose,com);
     const Point3 published{model.transform[0][3],model.transform[1][3]-subjectOffset,model.transform[2][3]};
@@ -920,7 +927,7 @@ int main(int argc,char** argv) {
   if (argc!=3 && !(argc==5 && withPack) && !preview) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-placement, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
-              << "  --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-{air,walker,crawler,ship,submarine,lorry,knight}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
+              << "  --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-{air,walker,crawler,ship,submarine,lorry,wagon,knight}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,hover,boat},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;
@@ -1423,18 +1430,27 @@ int main(int argc,char** argv) {
       const auto route=ReadLegacyPeopleRoute(*g_super.m_context,key);
       const double renderY=source.modelOrigin.y-source.subjectOrigin.y;
       unsigned clear=0;
+      std::vector<std::size_t> unavailable;
       for (std::size_t i=0;i<route.nodes.size();++i) {
         const auto marker=route.nodes[i];
         const auto direction=i+1<route.nodes.size() ? Sub(route.nodes[i+1],marker) : Sub(marker,route.nodes[i-1]);
         if (Horizontal(direction)<1e-6) continue;
-        const double yaw=std::atan2(direction.x,direction.z);
-        auto probe=request;
-        probe.pose.rotation={0,std::sin(.5*yaw),0,std::cos(.5*yaw)};
-        probe.pose.position=Add(marker,RotateVector(probe.pose.rotation,LegacyModelToPhysicsLocal(profile.modelCOM)));
-        probe.pose.position.y+=renderY;
-        if (world.CheckPlacement(probe).status==SpawnStatus::Created) ++clear;
+        const auto fits=[&](double yaw) {
+          auto probe=request;
+          probe.pose.rotation={0,std::sin(.5*yaw),0,std::cos(.5*yaw)};
+          probe.pose.position=Add(marker,RotateVector(probe.pose.rotation,LegacyModelToPhysicsLocal(profile.modelCOM)));
+          probe.pose.position.y+=renderY;
+          return world.CheckPlacement(probe).status==SpawnStatus::Created;
+        };
+        if (fits(std::atan2(direction.x,direction.z))) { ++clear; continue; }
+        int degrees=0;
+        while (degrees<360 && !fits(degrees*3.14159265358979323846/180)) degrees+=2;
+        if (degrees==360) unavailable.push_back(i);
       }
       std::cout<<"guideway placements at route nodes render_offset "<<renderY<<" clear "<<clear<<" total "<<route.nodes.size()<<std::endl;
+      std::cout<<"guideway no upright fit at sampled headings (authored or 2 degree grid): "<<unavailable.size()<<" nodes";
+      for (const auto i:unavailable) std::cout<<' '<<i;
+      std::cout<<std::endl;
       Require(start.status==SpawnStatus::Created,"original wagon hull overlaps at station");
       return 0;
     }
