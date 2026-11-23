@@ -17,7 +17,7 @@ std::optional<LegacyMovementProfile> PeopleTemplate(SimulationContext& context,c
     return PrepareLegacyCrawlerPlacement(context,source,1);
   if (source.attribute=="Peop.Attr.vhl_ml" || source.attribute=="Peop.Attr.vhl_wag")
     return PrepareLegacyCartPlacement(context,source,1);
-  if (source.motionSource=="People.ON_WATER" && source.model=="sk.ship.vhl_shp")
+  if (source.motionSource=="People.ON_WATER")
     return PrepareLegacyShipPlacement(context,source,1);
   if (source.attribute=="Peop.Attr.Car.Small" || source.attribute=="Peop.Attr.Car.SmallSpeed")
     return PrepareLegacyTrackedPlacement(context,source,1);
@@ -27,6 +27,7 @@ std::optional<LegacyMovementProfile> PeopleTemplate(SimulationContext& context,c
       source.attribute=="Peop.Attr.Tank.Medium" || source.attribute=="Peop.Attr.Tank.Medium.Guide" ||
       source.attribute=="Peop.Attr.Car.Buldoser")
     return PrepareLegacyHighwayGroundPlacement(context,source,1);
+  if (auto road=SelectLegacyRoadVehicle(context,source,1)) return road;
   return SelectLegacyMovementProfile(source,1);
 }
 }
@@ -79,8 +80,10 @@ bool LegacyPhysicsSession::Activate(const LegacyUnitProfile& source,bool waitFor
       binding.headingOffset=LegacySourceValue(source,"m_addRoll");
       binding.turnRate=LegacySourceValue(source,"m_rollSpeed");
     }
-    if (source.motionSource=="People.NO_LAND" || source.motionSource=="People.ON_WATER") {
-      request.mode=source.motionSource=="People.ON_WATER" ? SpawnMode::Waterborne : SpawnMode::Airborne;
+    if (profile.body.motion==MotionKind::Boat) {
+      request=WaterSpawnForLegacyModel(source,profile);
+    } else if (source.motionSource=="People.NO_LAND") {
+      request.mode=SpawnMode::Airborne;
       request.body=profile.body;
       request.pose=PhysicsPoseForLegacyModel(source,profile.modelCOM);
     } else {

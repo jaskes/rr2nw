@@ -339,6 +339,8 @@ bool Vehicle::ReadDriverInput(double now,double seconds,PhysicalDriverInput &inp
     if (auto *wheels=dynamic_cast<CVesselWheels *>(m_vessel)) {
         input.forward=wheels->ThrottleValue();
         input.turn=wheels->DriverTurn();
+        input.side=wheels->DriverStrafe();
+        input.up=wheels->DriverVertical();
         wheels->ResolveJump(input.jumpDeltaVelocity);
         return true;
     }

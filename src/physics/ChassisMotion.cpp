@@ -62,10 +62,11 @@ bool ValidChassis(const BodyDefinition& body) {
   const auto within=[](double x,double low,double high) { return std::isfinite(x) && x>=low && x<=high; };
   if (p.stanceLeanRadians && (body.motion!=MotionKind::Tracked || !within(*p.stanceLeanRadians,0,1.4))) return false;
   if (p.articulatedPads && body.motion!=MotionKind::Tracked) return false;
+  if (p.strafeSpeed && (!p.articulatedPads || !within(*p.strafeSpeed,0.1,100))) return false;
   if ((body.shape!=ShapeKind::Box && body.shape!=ShapeKind::VehicleHull) || p.axles.size()<2 || p.axles.size()>6 ||
       !within(p.suspensionMinimum,0.01,10) || !within(p.suspensionMaximum,p.suspensionMinimum+0.02,12) ||
       !within(p.restCompression,0.01,p.suspensionMaximum-p.suspensionMinimum-0.01) ||
-      !within(p.speed,0.1,100) || !within(p.reverseSpeed,0,100) || !within(p.acceleration,0.1,100) ||
+      !within(p.speed,0.1,100) || !within(p.reverseSpeed,0,100) || !within(p.acceleration,0.1,200) ||
       !within(p.gravity,0.1,100) || !within(p.brakeAcceleration,0.1,200) || !within(p.steeringRadians,0.01,1.2) ||
       !within(p.trackLateralFriction,0.01,4) || !within(p.pivotTurnRate,0.1,10) ||
       !within(p.slopeRadians,0,1.4)) return false;
@@ -89,7 +90,8 @@ bool SameChassis(const ChassisProfile& a,const ChassisProfile& b) {
       a.reverseSpeed!=b.reverseSpeed || a.acceleration!=b.acceleration || a.brakeAcceleration!=b.brakeAcceleration ||
       a.gravity!=b.gravity || a.steeringRadians!=b.steeringRadians || a.trackLateralFriction!=b.trackLateralFriction ||
       a.pivotTurnRate!=b.pivotTurnRate || a.slopeRadians!=b.slopeRadians ||
-      a.stanceLeanRadians!=b.stanceLeanRadians || a.articulatedPads!=b.articulatedPads || a.axles.size()!=b.axles.size()) return false;
+      a.stanceLeanRadians!=b.stanceLeanRadians || a.articulatedPads!=b.articulatedPads ||
+      a.strafeSpeed!=b.strafeSpeed || a.axles.size()!=b.axles.size()) return false;
   for (std::size_t i=0; i<a.axles.size(); ++i) {
     const auto& aa=a.axles[i]; const auto& ba=b.axles[i];
     if (aa.attachment.x!=ba.attachment.x || aa.attachment.y!=ba.attachment.y ||

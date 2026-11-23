@@ -78,9 +78,13 @@ constexpr CharacterChoice kCharacters[]={
   {"knight",484438428764347994ULL,1004,
       {.34,.77,.34},{0,1.086059374081867,0},95,{4,14,.6981317007977318,.3,.2}},
   {"peasant",12427651853118160929ULL,1005,
-      {.34,.77,.34},{0,1.086059374081867,0},75,{2,14,.6981317007977318,.3,.2}}
+      {.34,.77,.34},{0,1.086059374081867,0},75,{2,14,.6981317007977318,.3,.2}},
+  {"rifleman",8155629118974765423ULL,1006,
+      {.34,.67,.34},{0,.988235794619879,0},85,{3.5,14,.6981317007977318,.3,.2}},
+  {"civilian",14347866696832824596ULL,1007,
+      {.32,.575,.32},{0,-.105,0},70,{3,14,.6981317007977318,.3,.2}}
 };
-struct CharacterSource { const char* attribute; const char* model; const char* motion; unsigned choice; };
+struct CharacterSource { const char* attribute; const char* model; const char* motion; unsigned choice; double speed=0; };
 constexpr CharacterSource kCharacterSources[]={
   {"peop.attr.man_hc","sk.peop.man_hc","People.ON_OBJ",0},
   {"peop.attr.Man.P1","sk.peop.man_hc","People.ON_LAND",0},
@@ -90,7 +94,13 @@ constexpr CharacterSource kCharacterSources[]={
   {"Peop.Attr.man6","sk.People.man6","People.ON_OBJ",2},
   {"Peop.Attr.man_knht","sk.peop.man_knht","People.ON_OBJ",3},
   {"Peop.Attr.man_mknt","sk.peop.man_mknt","People.ON_OBJ",3},
-  {"Peop.Attr.man_peas","sk.peop.man_peas","People.ON_OBJ",4}
+  {"Peop.Attr.man_peas","sk.peop.man_peas","People.ON_OBJ",4},
+  {"Peop.Attr.man_01","sk.Peop.man_01","People.ON_OBJ",0},
+  {"Peop.Attr.man_a00","sk.Peop.man_a00","People.ON_OBJ",5},
+  {"Peop.Attr.man_a01","sk.Peop.man_a01","People.ON_OBJ",4,3.5},
+  {"Peop.Attr.man_wmn","sk.Peop.man_wmn","People.ON_OBJ",6},
+  {"peop.attr.man_c0","sk.peop.man_c0","People.ON_OBJ",0},
+  {"peop.attr.man_r1","sk.peop.man_r0","People.ON_LAND",0}
 };
 void Column(StaticPlacement& placement,unsigned column,Point3 value) {
   placement.transform[0][column]=value.x;
@@ -105,9 +115,10 @@ std::optional<LegacyMovementProfile> SelectLegacyMovementProfile(const LegacyUni
   for (const auto& entry:kCharacterSources) {
     if (source.attribute!=entry.attribute) continue;
     const auto& choice=kCharacters[entry.choice];
+    const double speed=entry.speed ? entry.speed : choice.movement.speed;
     if (source.model!=entry.model || source.motionSource!=entry.motion ||
         unit==0 || !source.bounds.available ||
-        source.bounds.vertexFingerprint!=choice.vertexFingerprint || LegacySourceValue(source,"m_speed")!=choice.movement.speed)
+        source.bounds.vertexFingerprint!=choice.vertexFingerprint || LegacySourceValue(source,"m_speed")!=speed)
       throw std::runtime_error(std::string("movement profile baseline mismatch: ")+choice.name);
     LegacyMovementProfile result{choice.name,{},choice.modelCOM,choice.modelCOM.y-choice.dimensions.x-choice.dimensions.y};
     result.body.unit=unit;
@@ -118,6 +129,7 @@ std::optional<LegacyMovementProfile> SelectLegacyMovementProfile(const LegacyUni
     result.body.mass=choice.mass;
     result.body.friction=.6;
     result.body.character=choice.movement;
+    result.body.character.speed=speed;
     return result;
   }
   return std::nullopt;
@@ -163,15 +175,57 @@ SpawnRequest GroundSpawnForLegacyModel(const LegacyUnitProfile& source,const Leg
   request.supportMaximumY=maximumY;
   return request;
 }
+SpawnRequest WaterSpawnForLegacyModel(const LegacyUnitProfile& source,const LegacyMovementProfile& profile) {
+  auto request=GroundSpawnForLegacyModel(source,profile,0,0);
+  if (source.requestedParking) {
+    // The original ground ray can put a moored boat on an inclined riverbed.
+    // Preserve its scripted mooring X/Z and let the hull determine the draft.
+    request.pose.position.x+=source.requestedParking->x-source.modelOrigin.x;
+    request.pose.position.z+=source.requestedParking->z-source.modelOrigin.z;
+  }
+  request.mode=SpawnMode::Waterborne;
+  return request;
+}
 std::optional<SpawnRequest> GroundSpawnAtLegacyMarker(const PhysicsWorld& world,const LegacyUnitProfile& source,
     const LegacyMovementProfile& profile) {
   const bool taxi=source.key.family==LegacyUnitFamily::Taxi;
-  // Aircraft can have their entire landing gear above or behind the model
-  // origin. Search the authored layer at the gear beneath the mass centre.
+  // Search beneath the mass centre. Gear far behind the model origin can
+  // be metres uphill even when all its feet stand on the same surface.
   double floor=source.modelOrigin.y;
-  if (taxi && IsFlight(profile.body.motion))
+  if (taxi)
     floor+=source.modelRight.y*profile.modelCOM.x+source.modelUp.y*profile.soleY+source.modelBack.y*profile.modelCOM.z;
   auto request=GroundSpawnForLegacyModel(source,profile,floor-(taxi ? 3 : 5),floor+2);
+  if (taxi && IsChassis(profile.body.motion)) {
+    // Bound the layer probe at all tyres or feet in the authored attitude.
+    // A long stance spans several metres vertically on a moderate grade.
+    // On flat parking decks this keeps the original narrow floor window.
+    const auto& c=profile.body.chassis;
+    request.maximumSlopeRadians=c.slopeRadians;
+    for (const auto& axle:c.axles) for (double side:{-1.,1.}) {
+      const auto& hub=axle.attachment;
+      const double modelY=profile.modelCOM.y+hub.y-axle.radius-c.suspensionMaximum+c.restCompression;
+      const double y=source.modelOrigin.y+source.modelRight.y*(profile.modelCOM.x-side*hub.x)+
+          source.modelUp.y*modelY+source.modelBack.y*(profile.modelCOM.z-hub.z);
+      request.supportMinimumY=std::min(request.supportMinimumY,y-3);
+      request.supportMaximumY=std::max(request.supportMaximumY,y+2);
+    }
+    // A change in grade between front and rear feet can exceed the plane
+    // inferred from the parked skin. Retry on the actual layer beneath the
+    // centre. Constrain this wider search to that deck or to native terrain.
+    if (source.modelUp.y<.99999 && world.CheckPlacement(request).status==SpawnStatus::NoSupport) {
+      double height=0;
+      SurfaceId layer=0;
+      const auto& center=request.pose.position;
+      if (world.SampleDriveSurface(center.x,center.z,request.supportMinimumY,request.supportMaximumY,height,&layer)) {
+        const bool terrain=world.IsTerrainSurface(layer);
+        auto sameLayer=request;
+        if (world.SelectGroundLayer(sameLayer,terrain)) {
+          if (!terrain) sameLayer.requiredSurface=layer;
+          return sameLayer;
+        }
+      }
+    }
+  }
   if ((!taxi || IsFlight(profile.body.motion)) && !world.SelectGroundLayer(request,source.motionSource=="People.ON_LAND")) {
     // A ground patrol node can lie beneath solid terrain. Keep any authored
     // floor or tunnel found by the first query. Otherwise fit to the native

@@ -152,6 +152,7 @@ void Validate(const LegacyUnitProfile& profile) {
       "incomplete source identity");
   Require(Finite(profile.subjectOrigin) && Finite(profile.legacyCollisionCenter) &&
       (!profile.modelOriginKnown || Finite(profile.modelOrigin)) &&
+      (!profile.requestedParking || Finite(*profile.requestedParking)) &&
       (!profile.vesselOriginKnown || Finite(profile.vesselOrigin)), profile.key.name + " has invalid origin");
   if (profile.wheelSphere) Require(Finite(profile.wheelSphere->center) && std::isfinite(profile.wheelSphere->radius) &&
       profile.wheelSphere->radius>0,profile.key.name+" has an invalid active vessel sphere");

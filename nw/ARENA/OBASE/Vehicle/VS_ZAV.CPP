@@ -1296,16 +1296,26 @@ void CVesselWheels::AccumulatePhysicalInput(double seconds)
     if (m_nJump) m_fJumpT += seconds;
 }
 
+double CVesselWheels::DriverStrafe() const
+{
+    return m_attr->bAllowStrafe ? MinMax((m_bStrafe ? m_fTurnReq : 0.) + m_fStrafe,-1.,1.) : 0.;
+}
+
+double CVesselWheels::DriverVertical() const
+{
+    return MinMax(m_fStrafeVert+m_fJump,-1.,1.);
+}
+
 CFVector3 CVesselWheels::WalkingIntent() const
 {
     const bool swimming = m_physicalSwimming;
-    const double strafe = m_attr->bAllowStrafe ? MinMax((m_bStrafe ? m_fTurnReq : 0.) + m_fStrafe,-1.,1.) : 0.;
+    const double strafe = DriverStrafe();
     const double forward = MinMax(m_fThrottle,-1.,1.);
     const double scale = Max(1.,hypot(strafe,forward));
     const double speed = swimming ? m_attr->fSwimmingSpeed : (forward >= 0 ? m_attr->fMaxSpeed : m_attr->fMaxBackSpeed);
     CFVector3 desired = (-forward*speed/scale)*m_base.Row(2) +
         (strafe*(swimming ? m_attr->fSwimmingStrafeSpeed : m_attr->fMaxStrafeSpeed)/scale)*m_base.Row(0);
-    desired.y = swimming ? MinMax(m_fStrafeVert+m_fJump,-1.,1.)*m_attr->fSwimmingStrafeSpeed : 0.;
+    desired.y = swimming ? DriverVertical()*m_attr->fSwimmingStrafeSpeed : 0.;
     return desired;
 }
 

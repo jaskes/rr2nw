@@ -21,11 +21,16 @@ bool ValidSwim(const BodyDefinition& definition) {
   const auto kind=definition.motion;
   const auto within=[](double x,double low,double high) { return std::isfinite(x) && x>=low && x<=high; };
   const double halfHeight=definition.dimensions.y+(definition.shape==ShapeKind::Capsule ? definition.dimensions.x : 0);
+  double bottom=-halfHeight,top=halfHeight;
+  if (definition.vehicleHull) {
+    const auto bounds=definition.vehicleHull->shape->GetLocalBounds();
+    bottom=bounds.mMin.GetY(); top=bounds.mMax.GetY();
+  }
   return (kind==MotionKind::Character || kind==MotionKind::Wheeled || kind==MotionKind::Tracked) &&
       within(p.speed,0.1,100) && within(p.strafeSpeed,0,100) && within(p.verticalSpeed,0.1,100) &&
       within(p.acceleration,0.1,1000) && within(p.response,0.1,20) && within(p.turnRate,0.1,10) &&
-      within(p.angularAcceleration,0.1,50) && within(p.referenceHeight,-halfHeight,halfHeight) &&
-      within(p.hysteresis,0.001,halfHeight);
+      within(p.angularAcceleration,0.1,50) && within(p.referenceHeight,bottom,top) &&
+      within(p.hysteresis,0.001,.5*(top-bottom));
 }
 bool SameSwim(const SwimProfile& a,const SwimProfile& b) {
   return a.enabled==b.enabled && (!a.enabled || (a.speed==b.speed && a.strafeSpeed==b.strafeSpeed &&
@@ -33,18 +38,30 @@ bool SameSwim(const SwimProfile& a,const SwimProfile& b) {
       a.turnRate==b.turnRate && a.angularAcceleration==b.angularAcceleration &&
       a.referenceHeight==b.referenceHeight && a.hysteresis==b.hysteresis));
 }
-double HullImmersion(const JPH::Shape& shape,const Pose& pose,double waterHeight) {
+namespace {
+struct Submerged { double fraction; HullDisplacement displacement; };
+Submerged MeasureWater(const JPH::Shape& shape,const Pose& pose,double waterHeight) {
   // Keep the fluid plane near the body's origin, as Body::GetSubmergedVolume
   // does, rather than reducing world positions to single precision.
   const JPH::Quat rotation(float(pose.rotation.x),float(pose.rotation.y),float(pose.rotation.z),float(pose.rotation.w));
   const auto surface=JPH::Plane::sFromPointAndNormal(JPH::Vec3(0,float(waterHeight-pose.position.y),0),JPH::Vec3::sAxisY());
   float total=0,submerged=0;
-  JPH::Vec3 center;
+  JPH::Vec3 center=JPH::Vec3::sZero();
   shape.GetSubmergedVolume(RotationMatrix(rotation),JPH::Vec3::sOne(),surface,total,submerged,center
       JPH_IF_DEBUG_RENDERER(, JPH::RVec3(pose.position.x,pose.position.y,pose.position.z)));
   if (!std::isfinite(total) || total<=0 || !std::isfinite(submerged))
     throw std::runtime_error("invalid amphibian submerged volume");
-  return std::clamp(double(submerged)/total,0.0,1.0);
+  return {std::clamp(double(submerged)/total,0.0,1.0),{submerged,{center.GetX(),center.GetY(),center.GetZ()}}};
+}
+}
+HullDisplacement DisplacementAtDraft(const VehicleHull& hull,double draft) {
+  const auto bounds=hull.shape->GetLocalBounds();
+  if (!std::isfinite(draft) || draft<=0 || draft>bounds.GetSize().GetY())
+    throw std::invalid_argument("draft outside hull");
+  return MeasureWater(*hull.shape,{},bounds.mMin.GetY()+draft).displacement;
+}
+double HullImmersion(const JPH::Shape& shape,const Pose& pose,double waterHeight) {
+  return MeasureWater(shape,pose,waterHeight).fraction;
 }
 void StepAmphibianBuoyancy(JPH::PhysicsSystem& world,JPH::BodyID id,
     const BodyDefinition& definition,const JPH::Shape& hull,double waterHeight) {
@@ -64,8 +81,8 @@ bool ValidBoat(const BodyDefinition& definition) {
   const auto within=[](double x,double low,double high) { return std::isfinite(x) && x>=low && x<=high; };
   if (definition.shape!=ShapeKind::Box && !definition.vehicleHull) return false;
   const double height=definition.vehicleHull ? definition.vehicleHull->shape->GetLocalBounds().GetSize().GetY() : 2*definition.dimensions.y;
-  return within(p.draft,0.05,height-0.01) &&
-      within(p.minimumDepth,p.draft,200) && within(p.speed,0.1,100) && within(p.reverseSpeed,0,100) &&
+  return within(p.draft,0.01,height-0.01) &&
+      within(p.minimumDepth,p.draft,200) && within(p.speed,0,100) && within(p.reverseSpeed,0,100) &&
       within(p.acceleration,0.1,100) && within(p.response,0.1,20) && within(p.turnRate,0.1,4) &&
       within(p.angularAcceleration,0.1,20) && within(p.linearDrag,0,5) && within(p.angularDrag,0,5);
 }

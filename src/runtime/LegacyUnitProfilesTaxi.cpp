@@ -2,6 +2,7 @@
 #define LAST_H__SCENE
 #include "game.h"
 #include "obase/taxi/Taxi.h"
+#include "obase/taxi/TaxiSubjectState.h"
 #include "kernel/h/context.h"
 
 namespace rr2nw::physics::legacy_profiles {
@@ -42,6 +43,9 @@ LegacyUnitProfile Taxi(SimulationContext& context, KR_Object& object, const Lega
   profile.modelOrigin = profile.subjectOrigin;
   profile.modelOrigin.y += taxi->m_attr->m_yOffset;
   profile.modelOriginKnown = true;
+  STaxiDebugSpawnPlacement parking;
+  if (taxi->inspectDebugSpawnPlacement(&parking) && parking.ready)
+    profile.requestedParking=Point(parking.requestedPosition);
   // The dynamic interface exposes identity/up constants, not this parked pose.
   Orientation(profile, taxi->GetDir());
   Geometry(profile, taxi->m_skin.Model());

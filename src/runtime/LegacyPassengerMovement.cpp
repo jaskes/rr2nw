@@ -71,9 +71,16 @@ bool LegacyPhysicsSession::Dismount(Vehicle& player,double time) {
   const auto& attr=player.CurrentAttribute();
   // Authored X/Z offsets use the model basis (-X,-Z relative to the body).
   const auto start=PassengerCenterAtSeat(state.pose,seat,standingViewOffset_);
-  if (world_.FindPassengerExit(car,passenger,start,{-attr.m_outOfsX,0,-attr.m_outOfsZ},exit)!=SpawnStatus::Created) {
-    bool grounded=false;
-    return world_.ReadVehicleGrounded(car,grounded) && !grounded && Eject(player,time,false);
+  const Point3 side{-attr.m_outOfsX,0,-attr.m_outOfsZ};
+  if (world_.FindPassengerExit(car,passenger,start,side,exit)!=SpawnStatus::Created) {
+    if (drivenBody_->motion==MotionKind::Boat) {
+      // Step overboard from the seat. The swimmer falls to the water while
+      // the unoccupied boat keeps its physical owner and buoyancy.
+      if (world_.FindPassengerExit(car,passenger,start,side,exit,SpawnMode::Airborne)!=SpawnStatus::Created) return false;
+    } else {
+      bool grounded=false;
+      return world_.ReadVehicleGrounded(car,grounded) && !grounded && Eject(player,time,false);
+    }
   }
   const auto foot=world_.Spawn(exit);
   if (foot.status!=SpawnStatus::Created) return false;
@@ -180,14 +187,27 @@ void LegacyPhysicsSession::ApplyDriverInput(Vehicle& player,double time) {
     intent.attitude=flightTarget_;
     intent.velocity={-input.side*f.strafeSpeed,input.up*f.climbSpeed,input.forward*(input.forward<0 ? f.reverseSpeed : f.speed)};
     if (!world_.Fly(handle,intent)) throw std::runtime_error("aircraft input refused");
+  } else if (body.motion==MotionKind::Boat) {
+    const auto speed=input.forward<0 ? body.boat.reverseSpeed : body.boat.speed;
+    if (!world_.Drive(handle,input.forward*speed,-input.turn)) throw std::runtime_error("boat input refused");
   } else {
+    bool swimming=false;
+    if (body.swim.enabled) {
+      if (!world_.ReadSwimming(handle,swimming)) throw std::runtime_error("lost amphibian driver");
+      if (swimming) {
+        if (!world_.Swim(handle,{-input.side*body.swim.strafeSpeed,input.up*body.swim.verticalSpeed,
+            input.forward*body.swim.speed},-input.turn)) throw std::runtime_error("swimming input refused");
+        return;
+      }
+    }
     const auto& delta=input.jumpDeltaVelocity;
     if ((delta.x!=0 || delta.y!=0 || delta.z!=0) && !world_.ApplyImpulse(handle,{delta.x*body.mass,delta.y*body.mass,delta.z*body.mass}))
       throw std::runtime_error("vehicle jump refused");
     const bool drum=body.motion==MotionKind::Drum;
     const auto speed=input.forward<0 ? (drum ? body.drum.reverseSpeed : body.chassis.reverseSpeed) :
         (drum ? body.drum.speed : body.chassis.speed);
-    if (!world_.Drive(handle,input.forward*speed,-input.turn)) throw std::runtime_error("chassis input refused");
+    if (!world_.Drive(handle,input.forward*speed,-input.turn,-input.side*body.chassis.strafeSpeed.value_or(0)))
+      throw std::runtime_error("chassis input refused");
   }
 }
 }

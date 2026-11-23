@@ -37,7 +37,8 @@ CViewObjectBase& Baseline(SimulationContext& context,const LegacyUnitProfile& so
   if (decoded.bounds.vertexFingerprint!=fingerprint || source.bounds.vertexFingerprint!=fingerprint)
     throw std::runtime_error("vehicle collision requires the decoded rest pose: "+source.model);
   auto& base=model->BaseSet(0).Base(0);
-  if (base.NumBodies()!=expectedBodies) throw std::runtime_error("unexpected model topology: "+source.model);
+  if ((expectedBodies>=0 && base.NumBodies()!=expectedBodies) || base.NumBodies()<=0 || base.NumBodies()>64)
+    throw std::runtime_error("unexpected model topology: "+source.model);
   return base;
 }
 struct FlightModel {
@@ -45,7 +46,30 @@ struct FlightModel {
   std::uint64_t fingerprint;
   int parts;
   Point3 com;
+  const char* parkedAlias=nullptr;
 };
+void SetParkedChassis(ChassisProfile& c,const LegacyUnitProfile& source) {
+  const auto value=[&](const char* key){return LegacySourceValue(source,key);};
+  c.speed=value("vessel.fMaxSpeed"); c.reverseSpeed=value("vessel.fMaxBackSpeed");
+  c.acceleration=c.speed/value("vessel.fMaxSpeedTime"); c.brakeAcceleration=c.speed/value("vessel.fStopTime");
+  c.slopeRadians=value("vessel.fMaxClimbAngle")*3.14159265358979323846/180;
+  c.pivotTurnRate=value("vessel.fMaxTurnSpeed")*3.14159265358979323846/180;
+  c.suspensionMaximum=c.suspensionMinimum+value("vessel.fMaxRessoreWay");
+  c.restCompression=value("vessel.fNormalRessoreWay");
+}
+void AddModelWheel(ChassisProfile& chassis,const std::vector<Point3>& vertices) {
+  if (vertices.empty()) throw std::runtime_error("missing wheel geometry");
+  const auto bounds=[&](double Point3::*axis) {
+    const auto ends=std::minmax_element(vertices.begin(),vertices.end(),[&](Point3 a,Point3 b){return a.*axis<b.*axis;});
+    return std::pair<double,double>{(*ends.first).*axis,(*ends.second).*axis};
+  };
+  const auto x=bounds(&Point3::x),y=bounds(&Point3::y),z=bounds(&Point3::z);
+  if (x.second<0) return; // The chassis constructs the mirrored tyre for each axle.
+  if (x.first<=0 || y.second<=y.first) throw std::runtime_error("invalid paired wheel geometry");
+  const auto radius=.5*(y.second-y.first);
+  const double neutral=chassis.suspensionMaximum-chassis.restCompression;
+  chassis.axles.push_back({{.5*(x.first+x.second),y.first+radius+neutral,.5*(z.first+z.second)},radius,x.second-x.first});
+}
 void AddSoleEnds(ChassisProfile& chassis,const std::vector<Point3>& vertices,double bottom,
     double rear,double front,double radius) {
   const auto neutral=chassis.suspensionMaximum-chassis.restCompression;
@@ -65,11 +89,18 @@ constexpr FlightModel cityWagon{"sk.train.wagon",11812352698315587114ULL,22,{0,1
 constexpr FlightModel parkedDragon{"sk.taxi.anl_02",7078435726232477017ULL,34,{0,1.85,4.45}};
 constexpr FlightModel flyingDragon{"sk.peop.anl_02",4250441273521116796ULL,27,{0,1.85,4.45}};
 constexpr FlightModel helix{"sk.peop.vhl_hel",16363328861748316942ULL,30,{0,3,0}};
+constexpr FlightModel autogyro{"sk.Peop.cln_f00",5167991021584270703ULL,39,{0,1.4,1.2},"sk.Taxi.cln_f00"};
+constexpr FlightModel biplane{"sk.Peop.cln_f01",1239124450967352722ULL,26,{0,1.3,-1},"sk.Taxi.cln_f01"};
+constexpr FlightModel rotorcraft{"sk.Peop.cln_f04",7175435645327029345ULL,28,{0,2,0}};
+constexpr FlightModel balloon{"sk.Peop.shiz_f0a",4093581688486022703ULL,29,{0,7,-1}};
+constexpr FlightModel dragonfly{"sk.taxi.srg_dfly",8090440729987087515ULL,34,{0,1,3}};
+constexpr FlightModel duck{"sk.taxi.srg_duck",8213214807416798530ULL,15,{0,.35,0}};
 constexpr FlightModel patrolFly{"sk.People.vhl_fly",6355770935035998496ULL,14,{0,1.8,1}};
 constexpr FlightModel parkedWarship{"sk.taxi.war_t06",17783703978041520336ULL,21,{0,1.6,-5.5}};
 
 std::vector<std::vector<Point3>> FlightHull(SimulationContext& context,const LegacyUnitProfile& source,const FlightModel& model) {
-  if (source.model!=model.name) throw std::runtime_error("unexpected flight model: "+source.model);
+  if (source.model!=model.name && (!model.parkedAlias || source.model!=model.parkedAlias))
+    throw std::runtime_error("unexpected flight model: "+source.model);
   const ModelParts points{Baseline(context,source,model.fingerprint,model.parts),model.com};
   std::vector<std::vector<Point3>> hulls;
   for (int i=0;i<model.parts;++i) hulls.push_back(points({i}));
@@ -348,13 +379,8 @@ static LegacyMovementProfile BipedMount(SimulationContext& context,const LegacyU
   body.unit=unit; body.profile=dinosaur ? 2025 : 2026; body.mass=LegacySourceValue(source,"vessel.fMass");
   body.shape=ShapeKind::VehicleHull; body.motion=MotionKind::Tracked;
   auto& c=body.chassis;
-  const auto value=[&](const char* key){return LegacySourceValue(source,key);};
-  c.speed=value("vessel.fMaxSpeed"); c.reverseSpeed=value("vessel.fMaxBackSpeed");
-  c.acceleration=c.speed/value("vessel.fMaxSpeedTime"); c.brakeAcceleration=c.speed/value("vessel.fStopTime");
-  c.slopeRadians=value("vessel.fMaxClimbAngle")*3.14159265358979323846/180;
-  c.pivotTurnRate=value("vessel.fMaxTurnSpeed")*3.14159265358979323846/180;
-  c.suspensionMinimum=.03; c.suspensionMaximum=c.suspensionMinimum+value("vessel.fMaxRessoreWay");
-  c.restCompression=value("vessel.fNormalRessoreWay");
+  c.suspensionMinimum=.03;
+  SetParkedChassis(c,source);
   const double neutral=c.suspensionMaximum-c.restCompression;
   std::vector<std::vector<Point3>> hulls;
   for (int i=0;i<parts;++i) {
@@ -371,23 +397,68 @@ static LegacyMovementProfile BipedMount(SimulationContext& context,const LegacyU
 }
 
 LegacyMovementProfile PrepareLegacyShipPlacement(SimulationContext& context,const LegacyUnitProfile& source,UnitId unit) {
-  if (!unit || source.key.family!=LegacyUnitFamily::People || source.motionSource!="People.ON_WATER" ||
-      source.model!="sk.ship.vhl_shp") throw std::runtime_error("unsupported ship: "+source.attribute);
-  // The underwater portions of the two hull sections displace 105.49 m³ at
-  // the scripted waterline. Ballast sits beneath their centre of buoyancy.
-  const Point3 com{0,-3,-1.36753};
-  const ModelParts points{Baseline(context,source,605551445762566923ULL,21),com};
+  struct Boat { const char* skin; const char* name; unsigned id; int count; std::uint64_t fingerprint; };
+  static constexpr Boat boats[]={
+      {"sk.ship.vhl_shp","sailing_ship",2033,21,605551445762566923ULL},
+      {"sk.ship.stay","moored_ship",2065,21,605551445762566923ULL},
+      {"sk.ship.gal","galley",2066,-1,6047603213660935643ULL},
+      {"sk.ship.gal.king","royal_galley",2067,-1,7851803532571445467ULL},
+      {"sk.Peop.cln_S00","sloop",2057,10,1101000613993485107ULL},
+      {"sk.Peop.cln_smn2","submarine",2058,13,3614809445115751617ULL},
+      {"sk.Peop.cln_smn1","submarine",2062,-1,17883947893315213376ULL},
+      {"sk.peop.wtr_stem","steamer",2063,-1,10420850546145384048ULL},
+      {"sk.peop.wtr_t06","swimming_turtle",2064,-1,17018068936141242371ULL},
+      {"sk.taxi.wtr_boat","motorboat",2059,5,6895054922201366066ULL},
+      {"sk.peop.wtr_boat","motorboat",2059,5,6895054922201366066ULL}};
+  const auto* boat=std::find_if(std::begin(boats),std::end(boats),[&](const Boat& b){return source.model==b.skin;});
+  const bool parked=source.key.family==LegacyUnitFamily::Taxi;
+  if (!unit || boat==std::end(boats) || (parked ? source.linkedVehicleAttribute!="vehicle.attr.wtr_boat" ||
+      source.motionSource!="Taxi.parked/Vehicle.CVesselWheels" : source.key.family!=LegacyUnitFamily::People ||
+      source.motionSource!="People.ON_WATER"))
+    throw std::runtime_error("unsupported ship: "+source.attribute);
+  const bool motor=boat->id==2059;
+  const ModelParts points{Baseline(context,source,boat->fingerprint,boat->count),{}};
   std::vector<std::vector<Point3>> parts;
-  for (int i=0;i<21;++i) parts.push_back(points({i}));
-  LegacyMovementProfile result{"sailing_ship",{},com,source.bounds.minimum.y};
+  for (int i=0;i<points.base.NumBodies();++i) parts.push_back(points({i}));
+  const double mass=parked ? LegacySourceValue(source,"vessel.fMass") : 1000;
+  double draft=parked ? 0 : -LegacySourceValue(source,"m_centerHeight")-source.bounds.minimum.y;
+  const auto hull=PrepareVehicleHull(parts);
+  if (motor) {
+    // The original powered boat supplies its mass. Solve for the draft at
+    // which its submerged volume displaces that mass of fresh water.
+    double low=0,high=source.bounds.maximum.y-source.bounds.minimum.y;
+    for (int i=0;i<24;++i) {
+      draft=.5*(low+high);
+      if (1000*DisplacementAtDraft(*hull,draft).volume<mass) low=draft;
+      else high=draft;
+    }
+  } else if (draft<=0) {
+    // A keel authored on the surface needs a working draft to displace
+    // water. Six percent of beam is 35 cm on the Victorian sloop.
+    draft=.06*(source.bounds.maximum.x-source.bounds.minimum.x);
+  }
+  const auto wet=DisplacementAtDraft(*hull,draft);
+  if (wet.volume<=0 || (motor && std::abs(1000*wet.volume-mass)>1))
+    throw std::runtime_error("no hydrostatic equilibrium for "+source.model);
+  auto ballast=wet.center;
+  ballast.y-=.04*draft;
+  const auto com=LegacyModelToPhysicsLocal(ballast);
+  for (auto& part:parts) for (auto& p:part) {
+    p.x-=ballast.x; p.y-=ballast.y; p.z-=ballast.z;
+  }
+  LegacyMovementProfile result{boat->name,{},com,source.bounds.minimum.y};
   auto& body=result.body;
-  body.unit=unit; body.profile=2033; body.mass=105490;
+  body.unit=unit; body.profile=boat->id;
+  body.mass=motor ? mass : 1000*wet.volume;
   body.motion=MotionKind::Boat; body.shape=ShapeKind::VehicleHull;
   body.vehicleHull=PrepareVehicleHull(parts);
-  body.boat.draft=-LegacySourceValue(source,"m_centerHeight")-source.bounds.minimum.y;
-  body.boat.minimumDepth=(std::max)(body.boat.draft,LegacySourceValue(source,"m_maxDeep"));
-  body.boat.speed=LegacySourceValue(source,"m_speed"); body.boat.reverseSpeed=0;
-  body.boat.turnRate=LegacySourceValue(source,"m_rollSpeed");
+  body.boat.draft=draft;
+  body.boat.minimumDepth=parked ? draft : (std::max)(draft,LegacySourceValue(source,"m_maxDeep"));
+  body.boat.speed=LegacySourceValue(source,parked ? "vessel.fMaxSpeed" : "m_speed");
+  body.boat.reverseSpeed=parked ? LegacySourceValue(source,"vessel.fMaxBackSpeed") : 0;
+  body.boat.turnRate=parked ? LegacySourceValue(source,"vessel.fMaxTurnSpeed")*3.14159265358979323846/180 :
+      LegacySourceValue(source,"m_rollSpeed");
+  if (parked) body.boat.acceleration=body.boat.speed/LegacySourceValue(source,"vessel.fMaxSpeedTime");
   return result;
 }
 
@@ -412,15 +483,7 @@ LegacyMovementProfile PrepareLegacyCartPlacement(SimulationContext& context,cons
     auto vertices=points({i});
     const bool wheel=mill ? (i==14 || i==16 || i==18 || i==20) : (i==3 || i==4);
     if (wheel) {
-      const auto bounds=[](const std::vector<Point3>& v,double Point3::*axis) {
-        const auto ends=std::minmax_element(v.begin(),v.end(),[&](Point3 a,Point3 b){return a.*axis<b.*axis;});
-        return std::pair<double,double>{(*ends.first).*axis,(*ends.second).*axis};
-      };
-      const auto x=bounds(vertices,&Point3::x),y=bounds(vertices,&Point3::y),z=bounds(vertices,&Point3::z);
-      if (x.first>0) {
-        const auto radius=.5*(y.second-y.first);
-        c.axles.push_back({{.5*(x.first+x.second),y.first+radius+neutral,.5*(z.first+z.second)},radius,x.second-x.first});
-      }
+      AddModelWheel(c,vertices);
       continue;
     }
     // On this model the horse's two side panels form its bearing sole.
@@ -432,6 +495,147 @@ LegacyMovementProfile PrepareLegacyCartPlacement(SimulationContext& context,cons
     c.axles.push_back({{.625,.15-com.y+neutral,com.z-z},.15,.25});
   std::sort(c.axles.begin(),c.axles.end(),[](const ChassisAxle& a,const ChassisAxle& b){return a.attachment.z<b.attachment.z;});
   body.vehicleHull=PrepareVehicleHull(hulls);
+  return result;
+}
+
+std::optional<LegacyMovementProfile> SelectLegacyRoadVehicle(SimulationContext& context,
+    const LegacyUnitProfile& source,UnitId unit) {
+  struct RoadModel {
+    const char* model;
+    const char* parked;
+    const char* name;
+    unsigned id;
+    int parts;
+    std::uint64_t fingerprint;
+    Point3 com;
+    std::array<int,4> wheels;
+  };
+  static constexpr RoadModel vehicles[]={
+      {"sk.Peop.cln_f08","sk.Taxi.cln_f08","steam_car",2050,13,13493606742345315945ULL,{0,1.4,0},{7,8,11,12}},
+      {"sk.Peop.lorr_f0b","","lorry",2051,26,15211331188135560091ULL,{0,1,-1.1},{0,1,2,3}},
+      {"sk.peop.wtr_t01","sk.taxi.wtr_t01","wtr_t01",2052,18,10504816435664122630ULL,{0,.85,-.3},{2,3,4,5}},
+      {"sk.peop.wtr_t02","","wtr_t02",2053,19,3303507077251336610ULL,{0,1.05,.25},{4,5,6,14}},
+      {"","sk.taxi.wtr_t05","wtr_t05",2054,27,1560247655981316102ULL,{0,1.2,-.1},{2,3,4,5}}};
+  const bool parked=source.key.family==LegacyUnitFamily::Taxi;
+  if (source.model.empty()) return std::nullopt;
+  const auto* model=std::find_if(std::begin(vehicles),std::end(vehicles),[&](const RoadModel& v){
+    return source.model==(parked ? v.parked : v.model);
+  });
+  if (model==std::end(vehicles)) return std::nullopt;
+  if (!unit || (parked ? source.motionSource!="Taxi.parked/Vehicle.CVesselWheels" ||
+      source.linkedTaxiAttribute!=source.attribute || source.linkedVehicleAttribute.empty() :
+      source.key.family!=LegacyUnitFamily::People || source.motionSource!="People.ON_OBJ"))
+    throw std::runtime_error("invalid road vehicle source: "+source.attribute);
+  const ModelParts points{Baseline(context,source,model->fingerprint,model->parts),model->com};
+  LegacyMovementProfile result{model->name,{},model->com,source.bounds.minimum.y};
+  auto& body=result.body;
+  body.unit=unit; body.profile=model->id; body.shape=ShapeKind::VehicleHull; body.motion=MotionKind::Wheeled;
+  const auto value=[&](const char* key){return LegacySourceValue(source,key);};
+  body.mass=parked ? value("vessel.fMass") : 1000;
+  auto& c=body.chassis;
+  if (parked) SetParkedChassis(c,source);
+  else {
+    c.speed=value("m_speed"); c.reverseSpeed=.5*c.speed; c.pivotTurnRate=value("m_rollSpeed");
+  }
+  std::vector<std::vector<Point3>> hulls;
+  for (int i=0;i<model->parts;++i) {
+    auto v=points({i});
+    if (std::find(model->wheels.begin(),model->wheels.end(),i)!=model->wheels.end()) AddModelWheel(c,v);
+    else hulls.push_back(std::move(v));
+  }
+  if (c.axles.size()!=2) throw std::runtime_error("road vehicle requires two wheel pairs: "+source.model);
+  std::sort(c.axles.begin(),c.axles.end(),[](const ChassisAxle& a,const ChassisAxle& b){return a.attachment.z<b.attachment.z;});
+  body.vehicleHull=PrepareVehicleHull(hulls);
+  return result;
+}
+
+static LegacyMovementProfile SteamArmour(SimulationContext& context,const LegacyUnitProfile& source,UnitId unit) {
+  const bool fourFeet=source.model=="sk.Taxi.cln_f03";
+  if ((!fourFeet && source.model!="sk.Taxi.cln_f05") || source.motionSource!="Taxi.parked/Vehicle.CVesselWheels" ||
+      source.linkedVehicleAttribute!=(fourFeet ? "Vehicle.Attr.f03" : "Vehicle.Attr.otank") ||
+      source.linkedTaxiAttribute!=source.attribute)
+    throw std::runtime_error("invalid steam armour source: "+source.attribute);
+  const Point3 com=fourFeet ? Point3{0,3,1.7} : Point3{0,1.8,2.54};
+  const auto count=fourFeet ? 32 : 16;
+  const ModelParts points{Baseline(context,source,fourFeet ? 14402527372849280347ULL : 2255798339851867546ULL,count),com};
+  LegacyMovementProfile result{fourFeet ? "steam_walker" : "steam_tank",{},com};
+  auto& body=result.body;
+  body.unit=unit; body.profile=fourFeet ? 2055 : 2056;
+  body.shape=ShapeKind::VehicleHull; body.motion=MotionKind::Tracked; body.mass=LegacySourceValue(source,"vessel.fMass");
+  auto& c=body.chassis;
+  SetParkedChassis(c,source);
+  if (fourFeet && LegacySourceValue(source,"vessel.bAllowStrafe")!=0) {
+    c.articulatedPads=true; c.strafeSpeed=LegacySourceValue(source,"vessel.fMaxStrafeSpeed");
+  }
+  std::vector<std::vector<Point3>> hulls;
+  for (int i=0;i<count;++i) {
+    auto v=points({i});
+    if (fourFeet ? i==24 || i==29 : i==2) {
+      double rear=100,front=-100;
+      for (const auto& p:v) if (std::abs(p.y+com.y)<1e-6) {
+        rear=(std::min)(rear,p.z); front=(std::max)(front,p.z);
+      }
+      AddSoleEnds(c,v,-com.y,rear,front,fourFeet ? .32 : .55);
+      if (!fourFeet) {
+        auto middle=c.axles.back(); middle.attachment.z=.5*(front+rear);
+        c.axles.push_back(middle);
+      }
+    }
+    for (auto& p:v) p.y=(std::max)(p.y,c.suspensionMaximum-c.restCompression-c.suspensionMinimum-com.y);
+    hulls.push_back(std::move(v));
+  }
+  std::sort(c.axles.begin(),c.axles.end(),[](const ChassisAxle& a,const ChassisAxle& b){return a.attachment.z<b.attachment.z;});
+  body.vehicleHull=PrepareVehicleHull(hulls);
+  return result;
+}
+
+static LegacyMovementProfile AmphibiousMount(SimulationContext& context,const LegacyUnitProfile& source,UnitId unit) {
+  const bool hopper=source.model=="sk.taxi.srg_ghop";
+  if ((!hopper && source.model!="sk.taxi.wtr_t06") || source.motionSource!="Taxi.parked/Vehicle.CVesselWheels" ||
+      source.linkedVehicleAttribute!=(hopper ? "vehicle.attr.srg_ghop" : "vehicle.attr.wtr_t06") ||
+      source.linkedTaxiAttribute!=source.attribute)
+    throw std::runtime_error("invalid amphibious mount: "+source.attribute);
+  const Point3 com=hopper ? Point3{0,1.8,6} : Point3{0,1.1,1.1};
+  const int count=hopper ? 31 : 20;
+  const ModelParts points{Baseline(context,source,hopper ? 15757807155503050852ULL : 17018068936141242371ULL,count),com};
+  LegacyMovementProfile result{hopper ? "grasshopper" : "turtle",{},com,source.bounds.minimum.y};
+  const auto value=[&](const char* key){return LegacySourceValue(source,key);};
+  auto& body=result.body;
+  body.unit=unit; body.profile=hopper ? 2060 : 2061; body.mass=value("vessel.fMass");
+  body.shape=ShapeKind::VehicleHull; body.motion=MotionKind::Tracked;
+  auto& c=body.chassis;
+  SetParkedChassis(c,source);
+  // The old sphere can compress by ten metres on the grasshopper. Use the
+  // authored step height as the upward reach of its physical feet.
+  c.suspensionMaximum=(std::min)(c.suspensionMaximum,c.suspensionMinimum+c.restCompression+value("vessel.fStepUp"));
+  c.articulatedPads=true; c.strafeSpeed=value("vessel.fMaxStrafeSpeed");
+  const auto neutral=c.suspensionMaximum-c.restCompression;
+  std::vector<std::vector<Point3>> hulls;
+  for (int i=0;i<count;++i) {
+    auto v=points({i});
+    if (hopper ? (i==21 || i==24 || i==27) : (i==6 || i==7)) {
+      const double low=std::min_element(v.begin(),v.end(),[](Point3 a,Point3 b){return a.y<b.y;})->y;
+      // Three vertices form each insect sole. A turtle flipper bears along
+      // its two low outer corners, sloped by as much as 9 cm in this pose.
+      double left=100,right=-100,rear=100,front=-100;
+      for (const auto p:v) if (p.y<=low+(hopper ? .001 : .09)) {
+        left=(std::min)(left,p.x); right=(std::max)(right,p.x);
+        rear=(std::min)(rear,p.z); front=(std::max)(front,p.z);
+      }
+      const double radius=(std::min)(.25,.5*(front-rear));
+      if (right>=0 || right<=left || radius<.05) throw std::runtime_error("missing amphibian sole");
+      c.axles.push_back({{-.5*(left+right),low+radius+neutral,.5*(front+rear)},radius,right-left});
+    }
+    for (auto& p:v) p.y=(std::max)(p.y,result.soleY-com.y+neutral-c.suspensionMinimum);
+    hulls.push_back(std::move(v));
+  }
+  std::sort(c.axles.begin(),c.axles.end(),[](const ChassisAxle& a,const ChassisAxle& b){return a.attachment.z<b.attachment.z;});
+  body.vehicleHull=PrepareVehicleHull(hulls);
+  auto& swim=body.swim;
+  swim.enabled=value("vessel.bSwimming")!=0; swim.speed=value("vessel.fSwimmingSpeed");
+  swim.strafeSpeed=value("vessel.fSwimmingStrafeSpeed"); swim.verticalSpeed=swim.strafeSpeed;
+  swim.acceleration=swim.speed/value("vessel.fSwimmingAccelTime");
+  swim.turnRate=c.pivotTurnRate; swim.angularAcceleration=swim.turnRate/value("vessel.fMaxTurnSpeedTime");
   return result;
 }
 
@@ -575,6 +779,10 @@ std::optional<LegacyMovementProfile> SelectLegacyHoverPlacement(SimulationContex
     const LegacyUnitProfile& source,UnitId unit) {
   struct Patrol { const char* attribute; const FlightModel& model; const char* name; unsigned id; double mass; };
   static constexpr Patrol patrols[]={
+      {"Peop.Attr.cln_f00",autogyro,"patrol_autogyro",2040,1000},
+      {"Peop.Attr.cln_f01",biplane,"patrol_biplane",2041,1000},
+      {"Peop.Attr.cln_f04",rotorcraft,"patrol_helicopter",2042,1000},
+      {"Peop.Attr.shiz_f0a",balloon,"patrol_balloon",2043,2000},
       {"Peop.Attr.vhl_hel",helix,"hover_helix",2027,1000},
       {"Peop.Attr.anl_02",flyingDragon,"flying_dragon",2028,1000},
       {"Peop.Attr.vhl_fly",patrolFly,"hover_vhl_fly",2012,2500},
@@ -605,12 +813,16 @@ static LegacyMovementProfile ParkedModel(SimulationContext& context,
   if (source.key.family!=LegacyUnitFamily::Taxi || !source.modelOriginKnown || !unit)
     throw std::runtime_error("parked vehicle requires a Taxi source and model origin");
   if (source.attribute=="taxi.attr.vhl_roll") return PrepareLegacyRollerPlacement(context,source,unit);
+  if (source.attribute=="taxi.attr.wtr_boat") return PrepareLegacyShipPlacement(context,source,unit);
   if (source.attribute=="Taxi.Attr.anl_00" || source.attribute=="Taxi.Attr.anl_01") return BipedMount(context,source,unit);
+  if (source.attribute=="taxi.attr.srg_ghop" || source.attribute=="taxi.attr.wtr_t06") return AmphibiousMount(context,source,unit);
+  if (source.attribute=="Taxi.Attr.cln_f03" || source.attribute=="Taxi.Attr.cln_f05") return SteamArmour(context,source,unit);
   if (source.attribute=="taxi.attr.war_t07" || source.attribute=="Taxi.Attr.Jeep") return PrepareLegacyJeepPlacement(context,source,unit);
   if (source.attribute=="taxi.attr.war_t00" || source.attribute=="taxi.attr.war_t01" || source.attribute=="Taxi.Attr.CarSmall")
     return PrepareLegacyTrackedPlacement(context,source,unit);
   if (source.attribute=="Taxi.Attr.MRobot" || source.attribute=="Taxi.Attr.MRobot.Dead" || source.attribute=="Taxi.Attr.HTank")
     return PrepareLegacyHighwayGroundPlacement(context,source,unit);
+  if (auto road=SelectLegacyRoadVehicle(context,source,unit)) return std::move(*road);
   struct Aircraft {
     const char* attribute;
     const char* vehicle;
@@ -622,6 +834,11 @@ static LegacyMovementProfile ParkedModel(SimulationContext& context,
     bool irregularSole;
   };
   static const Aircraft aircraft[]={
+      {"Taxi.Attr.cln_f00","Vehicle.Attr.f00","Emveshka",autogyro,"autogyro",2044,MotionKind::Hover,true},
+      {"Taxi.Attr.cln_f01","Vehicle.Attr.f01","Emveshka1",biplane,"biplane",2045,MotionKind::Plane,true},
+      {"Taxi.Attr.cln_f04","Vehicle.Attr.helicop","Emveshka",rotorcraft,"helicopter",2046,MotionKind::Hover,true},
+      {"taxi.attr.srg_dfly","vehicle.attr.srg_dfly","Emveshka",dragonfly,"dragonfly",2047,MotionKind::Hover,true},
+      {"taxi.attr.srg_duck","vehicle.attr.srg_duck","Dragon",duck,"duck",2048,MotionKind::Plane,true},
       {"taxi.attr.war_t06","vehicle.attr.war_t06","Emveshka",parkedWarship,"hover_war_t06",2005,MotionKind::Hover,false},
       {"Taxi.Attr.Fly","Vehicle.Attr.Fly","Emveshka",cityFly,"hover_fly",2014,MotionKind::Hover,false},
       {"Taxi.Attr.Falcon","Vehicle.Attr.Falcon","Emveshka1",cityFalcon,"plane_falcon",2015,MotionKind::Plane,false},

@@ -50,6 +50,9 @@ struct SupportDrum { double y,z,radius,halfWidth; };
 struct VehicleHull;
 std::shared_ptr<const VehicleHull> PrepareVehicleHull(const std::vector<std::vector<Point3>>& hulls,
     std::optional<std::array<SupportDrum,2>> rearAndFront=std::nullopt);
+struct HullDisplacement { double volume; Point3 center; };
+// Volume in cubic metres and local centre of buoyancy of the upright hull.
+HullDisplacement DisplacementAtDraft(const VehicleHull& hull,double draft);
 // The lowest vertices must include all four corners of a symmetric landing
 // footprint. The full compound, including both skids, also collides in flight.
 std::shared_ptr<const VehicleHull> PrepareSkidHull(const std::vector<std::vector<Point3>>& hulls);
@@ -79,6 +82,7 @@ struct ChassisProfile {
   double steeringRadians=0.5235987755982988;
   double trackLateralFriction=0.5;
   bool articulatedPads=false; // End sections of a segmented drive can follow the turn sideways.
+  std::optional<double> strafeSpeed; // Articulated feet may have a separate lateral speed.
   double pivotTurnRate=1;
   double slopeRadians=.6108652381980153;
   std::optional<double> stanceLeanRadians; // Additional body lean while powered feet bear on a slope.

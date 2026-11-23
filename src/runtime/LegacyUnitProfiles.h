@@ -46,6 +46,7 @@ struct LegacyUnitProfile {
   std::vector<LegacySourceNumber> numbers;
   LegacyModelBounds bounds;
   Point3 subjectOrigin{}, modelOrigin{}; // World-space origins, before interpolation.
+  std::optional<Point3> requestedParking; // XYZ from the original Taxi placement event.
   // Vehicle::Pos() is distinct from the subject origin: initial SetPos writes
   // the sphere center to its master, whereas ApplyStep later publishes the
   // head/view position. Neither is the occupied model's proved origin.

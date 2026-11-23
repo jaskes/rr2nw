@@ -9,7 +9,7 @@ from build_03n_placement_pack import placement_03n, write_pack
 
 def build(retail: Path, destination: Path) -> None:
     manifest, files = placement_03n(retail)
-    manifest.update(id="rr2nw.campaign-placement", version="1.3.0")
+    manifest.update(id="rr2nw.campaign-placement", version="1.4.0")
 
     def overlay(target: str, expected: str, moves: tuple, source: str) -> None:
         data = (retail / target).read_bytes()
@@ -67,6 +67,30 @@ def build(retail: Path, destination: Path) -> None:
              b"[1098.990000,83.390000,-3118.450000]", b"[1098.990000,83.390000,-3118.200000]"),
         ):
             overlay(f"Level.{level}/Route/{name}.rt", expected, ((before, after),), f"maps/{level}/{name}.rt")
+    # Keep the parked helicopter clear of static geometry. At the two road
+    # edges use the first full footprint along the original departure leg.
+    overlay("Level.04D/SCINC/SET_TAXI.SCI",
+            "c6583ebdd346371f933a497df12bbc5f0e4a37b5bc0f7292a9e708fb4fd9e967",
+            ((b"[768,2589,105]", b"[769.75,2589,105]"),), "scripts/04D/SET_TAXI.SCI")
+    overlay("Level.04D/Route/man37.RT",
+            "3b971560bad7182c661d287018f31c2038359364b42d365d88dc52f61f66cfc2",
+            ((b"[4130.600000,44.800000,-2989.740000]", b"[4131.670000,44.800000,-2990.791000]"),),
+            "maps/04D/man37.rt")
+    overlay("Level.05D/Route/car6.rt",
+            "daaa7d96c4e67cc23638bd12a5eff0b30e441e27fd850bc7ee83e2aad56286e8",
+            ((b"[2345.310000,41.050000,-3109.860000]", b"[2343.815505,41.050000,-3109.731609]"),),
+            "maps/05D/car6.rt")
+    # Three land vehicles straddle a ledge or fixed geometry, and one motorboat
+    # overlaps its mooring. An insect has its height and map axis transposed and
+    # repeats the next insect when corrected. Park the pair side by side.
+    overlay("Level.05D/SCINC/SET_TAXI.SCI",
+            "3064a3a559377acf5e96226590ea2d07ab07c7ec997a8dac75549cb38db59618",
+            ((b"[4329.270,3266.258,38.613]", b"[4329.270,3265.258,38.613]"),
+             (b"[727.669,1597.940,63.251]", b"[727.919,1597.940,63.251]"),
+             (b"[703.633,3452.004,99.660]", b"[703.633,3452.754,99.660]"),
+             (b"[1628.744,3623.792,46.601]", b"[1628.994,3623.792,46.601]"),
+             (b"[1777.475,148.998, -1175.852]", b"[1782.671,1178.852,148.998]")),
+            "scripts/05D/SET_TAXI.SCI")
     # Move the start along its original first leg. Preserve all later nodes,
     # event order, node count, actor attributes and the retail file encoding.
     for name, expected, before, after in (

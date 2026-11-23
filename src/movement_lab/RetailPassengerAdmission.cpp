@@ -34,8 +34,9 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
     return state;
   };
   const bool dinosaur=mode=="--runtime-jump-dinosaur",chicken=mode=="--runtime-jump-chicken";
+  const bool hopper=mode=="--runtime-jump-grasshopper",turtle=mode=="--runtime-jump-turtle";
   const bool mount=dinosaur || chicken;
-  const bool jump=mode=="--runtime-jump-tower-jeep" || mount;
+  const bool jump=mode=="--runtime-jump-tower-jeep" || mount || hopper || turtle;
   const bool authored=mode=="--runtime-board-tower-jeep" || mode=="--runtime-jump-tower-jeep";
   if (authored) Frames(40);
   else { Frames(10); control(MOVE_FORWARD,1); Frames(30); control(MOVE_FORWARD,0); Frames(90); }
@@ -43,7 +44,8 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
   const bool jeep=authored || mode=="--runtime-board-jeep" || mode=="--runtime-eject-jeep";
   const bool voluntaryBail=mode=="--runtime-bail-hover";
   const bool air=mode=="--runtime-board-hover" || mode=="--runtime-eject-hover" || voluntaryBail;
-  const char* variant=dinosaur ? "anl_00" : chicken ? "anl_01" : authored ? "Jeep" : jeep ? "war_t07" : mode=="--runtime-board-roller" ? "vhl_roll" :
+  const char* variant=dinosaur ? "anl_00" : chicken ? "anl_01" : hopper ? "srg_ghop" : turtle ? "wtr_t06" :
+      authored ? "Jeep" : jeep ? "war_t07" : mode=="--runtime-board-roller" ? "vhl_roll" :
       air ? "war_t06" : "war_t00";
   const std::string attribute=std::string(authored || mount ? "Taxi.Attr." : "taxi.attr.")+variant;
   auto taxi=KR_ObjectID::NUL();
@@ -58,11 +60,21 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
     std::string failure;
     const auto forward=-before.direction.Row(2),right=before.direction.Row(0);
     const auto offset=jeep ? -right*9. : mode=="--runtime-board-tank" ? (right-forward)*5. : (forward-right)*5.;
+    // Face along the island ridge so a fully charged jump has a landing area.
+    const auto stage=hopper ? CFVector3(1684,67,-2400) : turtle ? CFVector3(1668,66,-2400) : before.position+offset;
+    const double angle=(hopper || turtle) ? 1.5707963267948966 : 0.;
     const bool spawned=TaxiSubjectState_DebugSpawn(&context,attribute.c_str(),"Passenger.Admission",
-        before.position+offset,0,Session::m_viewTime,&taxi,&placed,&failure);
+        stage,angle,Session::m_viewTime,&taxi,&placed,&failure);
     Check(spawned,"could not park "+attribute+": "+failure);
   }
   Frames(10);
+  double expectedHeight=0,expectedRange=0,gravity=0;
+  if (jump) {
+    const auto source=ReadLiveUnitProfile(context,taxi,LegacyUnitFamily::Taxi);
+    expectedHeight=LegacySourceValue(source,"vessel.fMaxJumpHeight");
+    expectedRange=LegacySourceValue(source,"vessel.fMaxJumpDist");
+    gravity=LegacySourceValue(source,"vessel.g");
+  }
   BodyHandle vehicleHandle,walkingHandle,current;
   BodyState parked,walking,state;
   Check(movement->ReadBody(taxi,vehicleHandle,parked) && movement->ReadBody(player,walkingHandle,walking),
@@ -81,8 +93,13 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
       Abs(board.position-board.subjectPosition)<.001,"occupied camera or attribute disagrees");
   if (jump) {
     const auto start=state.pose.position;
+    // The original impulse is local to the standing chassis. Project that
+    // authored launch into world space before measuring a jump on a grade.
+    const double vertical=std::sqrt(2*gravity*expectedHeight);
+    const auto launch=RotateVector(state.pose.rotation,{0,vertical,expectedRange*gravity/(2*vertical)});
+    const double apex=launch.y*launch.y/(2*gravity);
     unsigned takeoff=0,landing=0;
-    double peak=0,range=0,previousUp=0;
+    double peak=0,range=0,landingHeight=0,previousUp=0;
     control(JUMP,1);
     for (unsigned tick=1;tick<=230;++tick) {
       Frames(1);
@@ -96,14 +113,17 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
       peak=(std::max)(peak,state.pose.position.y-start.y);
       if (takeoff && !landing && actor().touchingGround) {
         landing=tick;
+        landingHeight=state.pose.position.y-start.y;
         range=std::hypot(state.pose.position.x-start.x,state.pose.position.z-start.z);
       }
     }
-    std::cout<<"mounted-jump takeoff="<<takeoff<<" landing="<<landing<<" apex_m="<<peak<<" range_m="<<range<<std::endl;
-    const double expectedHeight=mount ? 3.5 : 20;
-    const double expectedRange=mount ? 8 : 50;
-    Check(takeoff && landing>takeoff && actor().touchingGround && peak>.85*expectedHeight && peak<1.1*expectedHeight &&
-        range>.85*expectedRange && range<1.1*expectedRange,
+    Check(launch.y>0 && landingHeight<=apex,"landing above the ballistic apex");
+    const double flightTime=(launch.y+std::sqrt(launch.y*launch.y-2*gravity*landingHeight))/gravity;
+    const double horizontal=std::hypot(launch.x,launch.z)*flightTime;
+    std::cout<<"mounted-jump takeoff="<<takeoff<<" landing="<<landing<<" apex_m="<<peak<<" range_m="<<range
+             <<" projected_apex_m="<<apex<<" projected_range_m="<<horizontal<<" landing_dy="<<landingHeight<<std::endl;
+    Check(takeoff && landing>takeoff && actor().touchingGround && peak>.85*apex && peak<1.1*apex &&
+        range>.85*horizontal && range<1.1*horizontal,
         "mounted jump missed its authored height or landing");
     std::cout<<"game-mounted-jump PASS"<<std::endl;
     return;

@@ -49,7 +49,7 @@ bool RefuseSurface(SurfaceAnimationFailure* failure,SurfaceAnimationFailureReaso
 }
 bool Finite(double x) { return std::isfinite(x) && std::abs(x)<=1e7; }
 bool Finite(Point3 p) { return Finite(p.x) && Finite(p.y) && Finite(p.z); }
-bool PassengerCarrier(MotionKind kind) { return IsChassis(kind) || IsFlight(kind) || kind==MotionKind::Drum; }
+bool PassengerCarrier(MotionKind kind) { return IsChassis(kind) || IsFlight(kind) || kind==MotionKind::Drum || kind==MotionKind::Boat; }
 JPH::RVec3 R(Point3 p) { return {p.x,p.y,p.z}; }
 JPH::Vec3 V(Point3 p) { return {float(p.x),float(p.y),float(p.z)}; }
 Point3 P(JPH::RVec3 p) { return {p.GetX(),p.GetY(),p.GetZ()}; }
@@ -172,7 +172,7 @@ bool Valid(const BodyDefinition& body) {
   if ((body.shape==ShapeKind::VehicleHull)!=bool(body.vehicleHull)) return false;
   if (body.vehicleHull) {
     const auto& hull=*body.vehicleHull;
-    if (body.swim.enabled) return false;
+    if (body.swim.enabled && !IsChassis(body.motion)) return false;
     if (hull.drums) {
       if (body.motion!=MotionKind::Rigid && body.motion!=MotionKind::Drum) return false;
     } else if (hull.footprint || !hull.landingVertices.empty()) {
@@ -1384,7 +1384,7 @@ bool PhysicsWorld::ReadVehicleGrounded(BodyHandle handle,bool& grounded) const {
     grounded=car->drumSupports[0].lowestId || car->drumSupports[1].lowestId;
     return true;
   }
-  if (!IsFlight(kind)) return false;
+  if (!IsFlight(kind) && kind!=MotionKind::Boat) return false;
   const auto& system=impl_->physics;
   const auto& bodies=system.GetBodyInterface();
   const auto transform=bodies.GetCenterOfMassTransform(car->body);
@@ -1447,11 +1447,12 @@ bool PhysicsWorld::Drive(BodyHandle handle,double speed,double steering,double s
   if (!IsChassis(record->definition.motion)) return false;
   auto& control=*impl_->chassis.at(handle.unit);
   control.speed=std::clamp(speed,-record->definition.chassis.reverseSpeed,record->definition.chassis.speed);
-  control.sideSpeed=std::clamp(sideSpeed,-record->definition.chassis.speed,record->definition.chassis.speed);
+  const double lateralLimit=record->definition.chassis.strafeSpeed.value_or(record->definition.chassis.speed);
+  control.sideSpeed=std::clamp(sideSpeed,-lateralLimit,lateralLimit);
   if (control.speed && control.sideSpeed) {
     const auto& chassis=record->definition.chassis;
     const double forwardLimit=control.speed>0 ? chassis.speed : chassis.reverseSpeed;
-    const double fraction=std::hypot(control.speed/forwardLimit,control.sideSpeed/chassis.speed);
+    const double fraction=std::hypot(control.speed/forwardLimit,control.sideSpeed/lateralLimit);
     if (fraction>1.) { control.speed/=fraction; control.sideSpeed/=fraction; }
   }
   control.steering=std::clamp(steering,-1.0,1.0);

@@ -3,6 +3,7 @@
 #include "LegacyLevelMovement.h"
 #include "LegacyPhysicsSession.h"
 #include "RetailVehicleAdmission.h"
+#include "RetailAmphibians.h"
 #include "LegacyAnimatedWorld.h"
 #include "LegacyTerrain.h"
 #include "RecoveredDrawableSceneRuntime.h"
@@ -67,7 +68,9 @@ void ReportClearNeighbor(PhysicsWorld& world,const LegacyUnitProfile& source,con
     auto shifted=source;
     const auto delta=Scale(dir,ring*.25);
     shifted.modelOrigin=Add(source.modelOrigin,delta);
-    const auto candidate=GroundSpawnAtLegacyMarker(world,shifted,profile);
+    if (shifted.requestedParking) shifted.requestedParking=Add(*shifted.requestedParking,delta);
+    const auto candidate=profile.body.motion==MotionKind::Boat ? WaterSpawnForLegacyModel(shifted,profile) :
+        GroundSpawnAtLegacyMarker(world,shifted,profile);
     if (candidate && world.CheckPlacement(*candidate).status==SpawnStatus::Created) {
       std::cout<<" clear_dx "<<delta.x<<" clear_dz "<<delta.z<<" floor "<<candidate->centerSupportY.value_or(shifted.modelOrigin.y);
       return;
@@ -99,9 +102,12 @@ void SaveFramePreview(const std::filesystem::path& file) {
 // The observer uses the same view for Arena's dynamic-object cull and drawing.
 void CaptureGuideView(const LegacyUnitProfile& guide,const std::filesystem::path& file,bool atWall=false,
     const LegacyTerrain* terrain=nullptr) {
-  const auto focus=Add(guide.modelOrigin,{0,atWall ? 1.2 : 2,0});
+  const auto center=guide.bounds.center;
+  const auto offset=Add(Scale(guide.modelRight,center.x),Add(Scale(guide.modelUp,center.y),Scale(guide.modelBack,center.z)));
+  const auto focus=Add(guide.modelOrigin,atWall ? Point3{0,1.2,0} : offset);
+  const auto distance=(std::max)(1.,guide.bounds.radius/6.);
   auto eye=atWall ? Add(focus,{-6,3,8}) :
-      Add(focus,Add(Scale(guide.modelRight,14),Add(Scale(guide.forward,7),{0,4,0})));
+      Add(focus,Scale(Add(Scale(guide.modelRight,14),Add(Scale(guide.forward,7),{0,4,0})),distance));
   if (terrain) {
     const auto ray=Sub(eye,focus);
     double lift=0;
@@ -846,6 +852,8 @@ constexpr FootingCourse footingCourses[]={
     {"--city-traffic-footing","Peop.Attr.Car.Small","Peop.Attr.Car.SmallSpeed",PrepareLegacyTrackedPlacement,12,12},
     {"--city-tank-footing","Peop.Attr.Tank.Havy","Peop.Attr.Tank.Medium",PrepareLegacyHighwayGroundPlacement,14,11},
     {"--cart-footing","Peop.Attr.vhl_ml","Peop.Attr.vhl_wag",PrepareLegacyCartPlacement,44,44},
+    {"--armour-footing","Taxi.Attr.cln_f03","Taxi.Attr.cln_f05",PrepareLegacyParkedProfile,6,6,LegacyUnitFamily::Taxi},
+    {"--amphibian-footing","taxi.attr.srg_ghop","taxi.attr.wtr_t06",PrepareLegacyParkedProfile,31,31,LegacyUnitFamily::Taxi},
     {"--mount-footing","Taxi.Attr.anl_00","Taxi.Attr.anl_01",PrepareLegacyParkedProfile,15,15,LegacyUnitFamily::Taxi}};
 } // namespace
 
@@ -865,25 +873,30 @@ int main(int argc,char** argv) {
   const bool nativePatrol=course!=patrolCourses.end();
   const bool infantryFooting=mode=="--infantry-footing";
   const bool shipCourse=mode=="--ship-course";
-  const bool parkedFooting=mode=="--taxi-footing";
+  const bool aircraftFooting=mode=="--aircraft-footing";
+  const bool waterFooting=mode=="--water-footing";
+  const bool shore=mode=="--mount-shore";
+  const bool parkedFooting=mode=="--taxi-footing" || aircraftFooting || waterFooting;
   const bool guideway=mode=="--guideway-placement";
   const auto footing=std::find_if(std::begin(footingCourses),std::end(footingCourses),
       [&](const FootingCourse& c){return mode==c.mode;});
-  const bool groundCourse=footing!=std::end(footingCourses);
-  const bool mountedJump=mode=="--runtime-jump-tower-jeep" || mode=="--runtime-jump-dinosaur" || mode=="--runtime-jump-chicken";
+  const bool roadCourse=mode=="--road-footing";
+  const bool groundCourse=roadCourse || footing!=std::end(footingCourses);
+  const bool mountedJump=mode=="--runtime-jump-tower-jeep" || mode=="--runtime-jump-dinosaur" ||
+      mode=="--runtime-jump-chicken" || mode=="--runtime-jump-grasshopper" || mode=="--runtime-jump-turtle";
   const bool board=mode=="--runtime-board-jeep" || mode=="--runtime-board-tower-jeep" || mountedJump || mode=="--runtime-board-tank" ||
       mode=="--runtime-board-roller" || mode=="--runtime-board-hover" || mode=="--runtime-eject-jeep" ||
       mode=="--runtime-eject-hover" || mode=="--runtime-bail-hover";
   const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || death || levelStart || sharedStart || nativePatrol;
-  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse) && std::string(argv[3])=="--mod-dir";
+  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) && std::string(argv[3])=="--mod-dir";
   const int previewArg=withPack ? 5 : 3;
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && std::string(argv[previewArg])=="--preview";
   if (argc!=3 && !(argc==5 && withPack) && !preview) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
-              << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --guideway-placement, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
+              << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-placement, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-{air,walker,crawler,ship}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,hover},\n"
-              << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
+              << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;
   }
   struct Lifetime {
@@ -1210,6 +1223,16 @@ int main(int argc,char** argv) {
     definition->identity=directory.string()+"/real-unit-lab-frozen-authored-pose";
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
+    if (shore) {
+      std::vector<BodyDefinition> profiles;
+      for (const auto* attribute:{"taxi.attr.srg_ghop","taxi.attr.wtr_t06"}) {
+        const auto found=std::find_if(sources.begin(),sources.end(),[&](const LegacyUnitProfile& p){return p.attribute==attribute;});
+        Require(found!=sources.end(),"missing amphibious mount");
+        profiles.push_back(PrepareLegacyParkedProfile(*g_super.m_context,*found,1).body);
+      }
+      RunRetailAmphibians(definition,std::move(profiles));
+      return 0;
+    }
     if (shipCourse) {
       const LegacyUnitKey key{LegacyUnitFamily::People,"k.unit.mdef.sh00",0};
       const auto source=ExtractLegacyUnitProfile(*g_super.m_context,key);
@@ -1280,14 +1303,27 @@ int main(int argc,char** argv) {
     if (parkedFooting) {
       PhysicsWorld world(definition);
       unsigned examined=0,parked=0;
+      if (waterFooting) for (const auto& source:BuildLegacyPeopleArchetypes(*g_super.m_context)) {
+        if (source.motionSource!="People.ON_WATER") continue;
+        std::cout<<"water archetype "<<source.model<<" geometry "<<source.bounds.vertexFingerprint<<' '<<std::flush;
+        const auto profile=PrepareLegacyShipPlacement(*g_super.m_context,source,1);
+        std::cout<<"displacement_kg "<<profile.body.mass<<" draft_m "<<profile.body.boat.draft<<std::endl;
+      }
       for (const auto& source:sources) {
-        if (source.key.family!=LegacyUnitFamily::Taxi || source.dead || source.notCreated) continue;
+        const bool missionShip=source.key.family==LegacyUnitFamily::People && source.motionSource=="People.ON_WATER";
+        if (waterFooting) {
+          if (!missionShip && source.attribute!="taxi.attr.wtr_boat") continue;
+        } else if (source.key.family!=LegacyUnitFamily::Taxi || source.dead || source.notCreated) continue;
+        if (aircraftFooting && source.motionSource.find("Vehicle.CVesselEmv.")==std::string::npos) continue;
         ++examined;
-        const auto profile=PrepareLegacyParkedProfile(*g_super.m_context,source,1);
+        const auto profile=missionShip ? PrepareLegacyShipPlacement(*g_super.m_context,source,1) :
+            PrepareLegacyParkedProfile(*g_super.m_context,source,1);
+        const bool boat=profile.body.motion==MotionKind::Boat;
         const auto origin=source.modelOrigin;
-        const auto request=GroundSpawnAtLegacyMarker(world,source,profile);
+        const auto request=boat ? WaterSpawnForLegacyModel(source,profile) : GroundSpawnAtLegacyMarker(world,source,profile);
         const auto placed=request ? world.Spawn(*request) : SpawnResult{SpawnStatus::NoSupport};
-        std::cout<<"taxi "<<source.key.occurrence<<' '<<source.attribute<<" marker "; PrintPoint(origin);
+        std::cout<<source.key.name<<'/'<<source.key.occurrence<<' '<<source.attribute<<" marker "; PrintPoint(origin);
+        if (boat) std::cout<<" draft_m "<<profile.body.boat.draft<<" mass_kg "<<profile.body.mass;
         std::cout<<" status "<<int(placed.status);
         if (placed.status==SpawnStatus::Created) {
           BodyState initial,settled;
@@ -1296,8 +1332,16 @@ int main(int argc,char** argv) {
           bool bearing=false;
           Require(world.Read(placed.body,settled) && world.ReadVehicleGrounded(placed.body,bearing),"lost parked vehicle");
           const auto drift=Length(Sub(settled.pose.position,initial.pose.position));
-          if (bearing && drift<.1) ++parked;
-          std::cout<<" grounded "<<bearing<<" drift_m "<<drift;
+          bool supported=bearing;
+          if (boat) {
+            const auto model=LegacyModelPlacement(settled.pose,profile.modelCOM);
+            const double line=model.transform[1][3]+source.bounds.minimum.y+profile.body.boat.draft;
+            const auto up=RotateVector(settled.pose.rotation,{0,1,0});
+            supported=definition->scene.waterHeight && std::abs(line-*definition->scene.waterHeight)<.1 && up.y>.99;
+            std::cout<<" afloat "<<supported;
+          } else std::cout<<" grounded "<<bearing;
+          if (supported && drift<.1) ++parked;
+          std::cout<<" drift_m "<<drift;
           Require(world.Remove(placed.body),"parked vehicle removal failed");
         } else if (placed.status==SpawnStatus::Occupied || placed.status==SpawnStatus::NoSupport) {
           ReportClearNeighbor(world,source,profile);
@@ -1305,7 +1349,7 @@ int main(int argc,char** argv) {
         std::cout<<std::endl;
       }
       Require(examined && parked==examined,"incomplete parked vehicle placements");
-      std::cout<<"taxi-footing PASS markers="<<parked<<'\n';
+      std::cout<<mode.substr(2)<<" PASS markers="<<parked<<'\n';
       return 0;
     }
     if (guideway) {
@@ -1345,9 +1389,12 @@ int main(int argc,char** argv) {
       PhysicsWorld world(definition);
       unsigned placed=0,examined=0;
       for (const auto& source:sources) {
-        if (source.key.family!=footing->family || (source.attribute!=footing->firstAttribute &&
-            (!*footing->secondAttribute || source.attribute!=footing->secondAttribute))) continue;
-        const auto profile=footing->profile(*g_super.m_context,source,1);
+        if (!roadCourse && (source.key.family!=footing->family || (source.attribute!=footing->firstAttribute &&
+            source.attribute!=footing->secondAttribute))) continue;
+        const std::optional<LegacyMovementProfile> movement=roadCourse ?
+            SelectLegacyRoadVehicle(*g_super.m_context,source,1) : footing->profile(*g_super.m_context,source,1);
+        if (!movement) continue;
+        const auto& profile=*movement;
         const auto origin=source.modelOrigin;
         const bool parked=source.key.family==LegacyUnitFamily::Taxi;
         const auto grounded=GroundSpawnAtLegacyMarker(world,source,profile);
@@ -1373,6 +1420,18 @@ int main(int argc,char** argv) {
                  <<" layer="<<layer<<" slope_deg="<<std::atan(std::hypot(right-left,front-back))*57.29578
                  <<" status="<<int(placement.status)<<std::endl;
         if (placement.status!=SpawnStatus::Created) {
+          std::cout<<"  support_window ["<<request.supportMinimumY<<", "<<request.supportMaximumY<<"] slope_limit "
+                   <<request.maximumSlopeRadians<<std::endl;
+          if (parked) {
+            auto anchored=request;
+            if (world.SelectGroundLayer(anchored,false)) {
+              const auto wider=world.CheckPlacement(anchored);
+              anchored.supportMinimumY=request.supportMinimumY;
+              anchored.supportMaximumY=request.supportMaximumY;
+              std::cout<<"  centre_layer "<<anchored.centerSupportY.value_or(0)<<" wide_status "<<int(wider.status)
+                       <<" authored_window_status "<<int(world.CheckPlacement(anchored).status)<<std::endl;
+            }
+          }
           double markerFloor=0,highest=0;
           if (world.SampleDriveSurface(origin.x,origin.z,definition->bounds.minimum.y,origin.y+2,markerFloor) &&
               world.SampleDriveSurface(origin.x,origin.z,definition->bounds.minimum.y,definition->bounds.maximum.y,highest))
@@ -1429,15 +1488,29 @@ int main(int argc,char** argv) {
           std::cout<<" initial_up "; PrintPoint(RotateVector(start.pose.rotation,{0,1,0}));
           std::cout<<" final_up "; PrintPoint(RotateVector(end.pose.rotation,{0,1,0})); std::cout<<'\n';
         }
-        Require(world.Drive(placement.body,3,0),"ground drive refused");
+        double forwardSpace=8,reverseSpace=8;
+        const bool checkObstruction=roadCourse || mode=="--amphibian-footing";
+        if (checkObstruction) {
+          Require(world.ChassisHullClearance(placement.body,8,profile.body.chassis.slopeRadians,forwardSpace) &&
+              world.ChassisHullClearance(placement.body,-8,profile.body.chassis.slopeRadians,reverseSpace),"missing clearance");
+          std::cout<<"straight clearance forward_m="<<forwardSpace<<" reverse_m="<<reverseSpace<<std::endl;
+        }
+        // A garage can face a wall. Depart through its open side, selected
+        // before motion from the complete hull at its resting attitude.
+        const bool reverse=checkObstruction && forwardSpace<=4 && reverseSpace>5;
+        const double direction=reverse ? -1. : 1.;
+        Require(world.Drive(placement.body,direction*3,0),"ground drive refused");
         for (unsigned tick=0;tick<100;++tick) world.Tick();
         Require(world.Read(placement.body,end),"ground body lost while driving");
         const double progress=Dot(Sub(end.pose.position,settled),source.forward);
+        const bool travelled=direction*progress>4;
         Require(world.Remove(placement.body),"ground teardown failed");
-        if (bearing && drift<.12 && progress>4) ++placed;
+        if (bearing && drift<.12 && travelled) ++placed;
         std::cout<<"footing "<<source.key.name<<" bearing="<<bearing<<" max_rest_drift_m="<<drift<<" drive_m="<<progress<<std::endl;
       }
-      const auto expected=directory.filename()=="Level.01N" ? footing->nightCount : footing->count;
+      const auto level=directory.filename();
+      const auto expected=roadCourse ? (level=="Level.04D" ? 32u : level=="Level.05D" ? 50u : 0u) :
+          level=="Level.01N" ? footing->nightCount : footing->count;
       Require(expected && examined==expected && placed==examined,"incomplete ground placements");
       std::cout<<mode<<" PASS markers="<<placed<<std::endl;
       return 0;
