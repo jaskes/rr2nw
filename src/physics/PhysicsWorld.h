@@ -10,6 +10,7 @@ using UnitId = std::uint64_t;
 using SurfaceId = std::uint32_t;
 struct Quaternion { double x=0, y=0, z=0, w=1; };
 Point3 RotateVector(Quaternion rotation,Point3 local);
+Quaternion InterpolateRotation(Quaternion from,Quaternion to,double fraction);
 struct Pose { Point3 position{0,0,0}; Quaternion rotation; };
 struct BodyHandle { UnitId unit=0; std::uint64_t generation=0; };
 struct Bounds {
@@ -278,6 +279,9 @@ class PhysicsWorld {
   bool ReadDrumRotation(BodyHandle handle,std::array<double,2>& rearAndFront) const;
   bool Fly(BodyHandle handle,const FlightIntent& intent);
   bool SteerHover(BodyHandle handle,Point3 worldVelocity,double heading);
+  bool SteerHover(BodyHandle handle,Point3 worldVelocity,Quaternion attitude);
+  // Linear COM translation with shortest-arc attitude interpolation.
+  bool ClearHoverMotion(BodyHandle handle,const Pose& from,const Pose& to,double clearance=0) const;
   // With a fixed heading, sweep the actual hull. Otherwise reserve room for
   // all headings, so the pilot can turn in flight.
   bool ClearHoverLeg(BodyHandle handle,Point3 from,Point3 to,std::optional<double> heading={}) const;

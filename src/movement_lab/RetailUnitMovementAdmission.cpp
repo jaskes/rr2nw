@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -60,6 +61,12 @@ double PenetrationEpsilon(const LegacyMovementProfile& profile) {
   return std::clamp(.005*height,.001,.02);
 }
 void PrintPoint(Point3 p) { std::cout << p.x << ',' << p.y << ',' << p.z; }
+void PrintGuidewayPose(const BodyState& state) {
+  const auto q=state.pose.rotation;
+  std::cout<<" body "; PrintPoint(state.pose.position);
+  std::cout<<" rotation "<<q.x<<','<<q.y<<','<<q.z<<','<<q.w;
+  std::cout<<" velocity "; PrintPoint(state.linearVelocity);
+}
 // Diagnostic only. A shifted candidate repeats the same layer selection as
 // a scripted placement at those coordinates. Nothing is moved in the game.
 void ReportClearNeighbor(PhysicsWorld& world,const LegacyUnitProfile& source,const LegacyMovementProfile& profile) {
@@ -885,7 +892,18 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
     const Point3 p{v.x,v.y,v.z};
     if (profile.fixedGuideway) {
       if (Length(Sub(p,lastMovingPosition))>.25) { lastMovingPosition=p; lastMovingTick=tick; }
-      if (tick-lastMovingTick>2400) break;
+      if (tick-lastMovingTick>2400) {
+        BodyContacts contacts;
+        Require(movement.ReadContacts(id,contacts),"wagon lost contact telemetry");
+        std::cout<<"guideway stopped at tick "<<tick;
+        PrintGuidewayPose(state);
+        std::cout<<" surfaces";
+        for (const auto surface:contacts.surfaces) std::cout<<' '<<surface;
+        std::cout<<" units";
+        for (const auto unit:contacts.units) std::cout<<' '<<unit;
+        std::cout<<std::endl;
+        break;
+      }
     }
     if (observed || course.air) Require(Length(Sub(p,previous))<(course.air ? 1.1 : .5),"patrol position jumped");
     const auto model=LegacyModelPlacement(state.pose,com);
@@ -919,7 +937,9 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
     ++last;
     const auto delta=Sub(route.nodes[last],p);
     const double miss=course.air ? Length(delta) : Horizontal(delta);
-    std::cout<<course.label<<" patrol node="<<last<<" tick="<<tick<<" miss_m="<<miss<<" altitude="<<p.y<<std::endl;
+    std::cout<<course.label<<" patrol node="<<last<<" tick="<<tick<<" miss_m="<<miss<<" altitude="<<p.y;
+    if (profile.fixedGuideway) PrintGuidewayPose(state);
+    std::cout<<std::endl;
     Require(miss<(course.air ? .8 : 1.5),"patrol advanced away from authored node");
     if (course.air && last==3) preview();
     if (last+1==int(route.nodes.size())) {
@@ -1021,7 +1041,7 @@ int main(int argc,char** argv) {
   const bool waterFooting=mode=="--water-footing";
   const bool shore=mode=="--mount-shore";
   const bool parkedFooting=mode=="--taxi-footing" || aircraftFooting || waterFooting;
-  const bool guideway=mode=="--guideway-placement" || mode=="--guideway-course";
+  const bool guideway=mode=="--guideway-placement" || mode=="--guideway-course" || mode=="--guideway-leg" || mode=="--guideway-sweep" || mode=="--guideway-drive";
   const auto footing=std::find_if(std::begin(footingCourses),std::end(footingCourses),
       [&](const FootingCourse& c){return mode==c.mode;});
   const bool roadCourse=mode=="--road-footing";
@@ -1039,7 +1059,7 @@ int main(int argc,char** argv) {
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && std::string(argv[previewArg])=="--preview";
   if (argc!=3 && !(argc==5 && withPack) && !preview) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
-              << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-{placement,course}, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
+              << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-{placement,course,leg,sweep,drive}, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --people-templates, --taxi-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,crawler,ship,submarine,lorry,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
@@ -1567,8 +1587,70 @@ int main(int argc,char** argv) {
       std::cout<<" status "<<int(start.status)<<std::endl;
       const auto route=ReadLegacyPeopleRoute(*g_super.m_context,key);
       const double renderY=source.modelOrigin.y-source.subjectOrigin.y;
-      if (mode=="--guideway-course") {
-        Require(start.status==SpawnStatus::Created,"wagon starts in occupied space");
+      if (mode=="--guideway-sweep" || mode=="--guideway-drive") {
+        const auto readPose=[](Pose& pose) {
+          double yaw,pitch;
+          if (!(std::cin>>pose.position.x)) { Require(std::cin.eof(),"invalid COM coordinate"); return false; }
+          Require(bool(std::cin>>pose.position.y>>pose.position.z>>yaw>>pitch),"expected com_x com_y com_z yaw pitch");
+          Require(std::isfinite(yaw) && std::isfinite(pitch),"invalid guideway attitude");
+          pose.rotation=rr2nw::navigation::GuidewayAttitude(yaw,pitch);
+          return true;
+        };
+        const bool drive=mode=="--guideway-drive";
+        std::size_t marker=0;
+        double clearance=0;
+        if (drive) {
+          Require(bool(std::cin>>marker) && marker<route.nodes.size(),"expected original marker index");
+          Require(readPose(request.pose),"missing guideway start pose");
+        } else {
+          Require(bool(std::cin>>clearance) && std::isfinite(clearance) && clearance>=0,
+              "expected sweep clearance in metres before pose pairs");
+        }
+        const auto vehicle=world.Spawn(request);
+        Require(vehicle.status==SpawnStatus::Created,"guideway probe needs a clear starting pose");
+        std::cin.tie(nullptr);
+        Pose a,b;
+        unsigned legs=0;
+        while (readPose(a)) {
+          if (drive) {
+            const auto speed=LegacySourceValue(source,"m_speed");
+            auto status=rr2nw::navigation::HoverStatus::Moving;
+            for (unsigned tick=0;tick<2400 && status==rr2nw::navigation::HoverStatus::Moving;++tick) {
+              status=rr2nw::navigation::FollowHoverPose(world,vehicle.body,a,speed);
+              world.Tick();
+            }
+            BodyState actual;
+            Require(world.Read(vehicle.body,actual),"lost guideway probe");
+            std::cout<<"guideway pose leg="<<legs+1; PrintGuidewayPose(actual); std::cout<<std::endl;
+            Require(status==rr2nw::navigation::HoverStatus::Arrived,"guideway drive stopped before the requested pose");
+          } else {
+            Require(readPose(b),"incomplete guideway sweep pair");
+            std::cout<<world.ClearHoverMotion(vehicle.body,a,b,clearance)<<'\n';
+          }
+          ++legs;
+        }
+        Require(legs>0,"no guideway segments supplied");
+        if (drive) {
+          BodyState state;
+          Require(world.Read(vehicle.body,state),"lost wagon at final marker");
+          const auto center=Add(Add(route.nodes[marker],{0,renderY,0}),
+              RotateVector(state.pose.rotation,LegacyModelToPhysicsLocal(profile.modelCOM)));
+          const double miss=Length(Sub(state.pose.position,center));
+          Require(miss<.55,"driven path missed the original route marker");
+          std::cout<<"guideway-drive PASS legs="<<legs<<" node="<<marker<<" ticks="<<world.TickNumber()<<" miss_m="<<miss<<std::endl;
+        }
+        return 0;
+      }
+      if (mode=="--guideway-course" || mode=="--guideway-leg") {
+        const bool single=mode=="--guideway-leg";
+        std::size_t node=1;
+        if (single) {
+          auto& p=request.pose.position; auto& q=request.pose.rotation;
+          Require(bool(std::cin>>node>>p.x>>p.y>>p.z>>q.x>>q.y>>q.z>>q.w) && node>0 && node<route.nodes.size(),
+              "expected next_node com_x com_y com_z qx qy qz qw on stdin");
+        }
+        const auto stop=single ? node+1 : route.nodes.size();
+        const auto first=node;
         const auto spawned=world.Spawn(request);
         Require(spawned.status==SpawnStatus::Created,"failed to spawn wagon");
         const auto handle=spawned.body;
@@ -1576,13 +1658,17 @@ int main(int argc,char** argv) {
         rr2nw::navigation::HoverFollower pilot;
         const auto speed=LegacySourceValue(source,"m_speed");
         Require(profile.modelCOM.x==0 && profile.modelCOM.z==0,"expected a centred wagon");
-        std::size_t node=1;
         unsigned idle=0;
         BodyState state;
-        auto lastMotion=pos;
-        for (unsigned tick=1;node<route.nodes.size() && tick<=130000;++tick) {
+        std::vector<double> pilotMilliseconds;
+        auto lastMotion=request.pose.position;
+        for (unsigned tick=1;node<stop && tick<=130000;++tick) {
           const auto goal=Add(route.nodes[node],{0,renderY+profile.modelCOM.y,0});
-          const auto command=pilot.Update(world,handle,goal,speed,true);
+          const auto marker=Add(route.nodes[node],{0,renderY,0});
+          const auto offset=LegacyModelToPhysicsLocal(profile.modelCOM);
+          const auto pilotStart=std::chrono::steady_clock::now();
+          const auto command=pilot.Update(world,handle,marker,speed,true,offset);
+          pilotMilliseconds.push_back(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-pilotStart).count());
           Require(command!=rr2nw::navigation::HoverStatus::Invalid,"invalid guideway intent");
           world.Tick();
           Require(world.Read(handle,state),"lost wagon body");
@@ -1594,13 +1680,20 @@ int main(int argc,char** argv) {
             break;
           }
           if (command==rr2nw::navigation::HoverStatus::Arrived) {
-            Require(Length(Sub(state.pose.position,goal))<.8,"guideway advanced outside the marker");
-            std::cout<<"guideway node="<<node<<" tick="<<tick<<std::endl;
+            Require(Length(Sub(state.pose.position,Add(marker,RotateVector(state.pose.rotation,offset))))<.55,"guideway advanced outside the marker");
+            std::cout<<"guideway node="<<node<<" tick="<<tick;
+            PrintGuidewayPose(state); std::cout<<std::endl;
             ++node; idle=0;
           }
         }
-        Require(node==route.nodes.size(),"incomplete guideway course");
-        std::cout<<"guideway-course PASS legs="<<node-1<<std::endl;
+        if (!pilotMilliseconds.empty()) {
+          const auto slowTick=1+std::distance(pilotMilliseconds.begin(),std::max_element(pilotMilliseconds.begin(),pilotMilliseconds.end()));
+          std::sort(pilotMilliseconds.begin(),pilotMilliseconds.end());
+          std::cout<<"guideway pilot_ms p99="<<pilotMilliseconds[(pilotMilliseconds.size()-1)*99/100]
+              <<" max="<<pilotMilliseconds.back()<<" slowest_tick="<<slowTick<<std::endl;
+        }
+        Require(node==stop,"incomplete guideway course");
+        std::cout<<mode.substr(2)<<" PASS legs="<<node-first<<std::endl;
         return 0;
       }
       unsigned clear=0;

@@ -353,6 +353,9 @@ class IndexedCharacters final : public JPH::CharacterVsCharacterCollision {
 };
 }
 
+Quaternion InterpolateRotation(Quaternion from,Quaternion to,double fraction) {
+  return Q(Q(from).Normalized().SLERP(Q(to).Normalized(),float(fraction)));
+}
 Point3 RotateVector(Quaternion q,Point3 v) {
   const Point3 t{2*(q.y*v.z-q.z*v.y),2*(q.z*v.x-q.x*v.z),2*(q.x*v.y-q.y*v.x)};
   return {v.x+q.w*t.x+q.y*t.z-q.z*t.y,v.y+q.w*t.y+q.z*t.x-q.x*t.z,
@@ -1590,32 +1593,68 @@ bool PhysicsWorld::Fly(BodyHandle handle,const FlightIntent& intent) {
   return true;
 }
 bool PhysicsWorld::SteerHover(BodyHandle handle,Point3 velocity,double heading) {
+  if (!Finite(heading)) return false;
+  return SteerHover(handle,velocity,Quaternion{0,std::sin(.5*heading),0,std::cos(.5*heading)});
+}
+bool PhysicsWorld::SteerHover(BodyHandle handle,Point3 velocity,Quaternion attitude) {
   const auto* record=impl_->Resolve(handle);
-  if (!record || record->definition.motion!=MotionKind::Hover || !Finite(velocity) || !std::isfinite(heading)) return false;
+  if (!record || record->definition.motion!=MotionKind::Hover || !Finite(velocity) || !Valid(attitude)) return false;
   const auto q=impl_->physics.GetBodyInterface().GetRotation(record->body);
   const auto local=q.Conjugated()*V(velocity);
-  return Fly(handle,{{local.GetX(),local.GetY(),local.GetZ()},{0,std::sin(heading*.5),0,std::cos(heading*.5)},true});
+  return Fly(handle,{{local.GetX(),local.GetY(),local.GetZ()},attitude,true});
+}
+bool PhysicsWorld::ClearHoverMotion(BodyHandle handle,const Pose& from,const Pose& to,double clearance) const {
+  const auto* record=impl_->Resolve(handle);
+  if (!record || record->definition.motion!=MotionKind::Hover || !Finite(from.position) || !Valid(from.rotation) ||
+      !Finite(to.position) || !Valid(to.rotation) || !Finite(clearance) || clearance<0) return false;
+  const auto hull=impl_->physics.GetBodyInterface().GetShape(record->body);
+  const auto box=hull->GetLocalBounds();
+  const double radius=JPH::Vec3::sMax(box.mMin.Abs(),box.mMax.Abs()).Length();
+  const JPH::IgnoreSingleBodyFilter self(record->body);
+  const auto clear=[&](Point3 center,Quaternion q,float margin) {
+    const Pose pose{center,q};
+    return impl_->Fits(*hull,pose,margin) && !impl_->Occupied(*hull,pose,handle.unit,{},margin);
+  };
+  const auto sweep=[&](Point3 a,Point3 b,Quaternion q,float margin) {
+    if (!clear(a,q,margin)) return false;
+    if (a.x==b.x && a.y==b.y && a.z==b.z) return true;
+    if (!clear(b,q,margin)) return false;
+    const JPH::RShapeCast cast(hull,JPH::Vec3::sOne(),RigidTransform(Q(q),R(a)),JPH::Vec3(R(b)-R(a)));
+    JPH::ShapeCastSettings settings;
+    settings.mBackFaceModeTriangles=JPH::EBackFaceMode::CollideWithBackFaces;
+    settings.mExtraConvexRadius=margin;
+    JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> hit;
+    impl_->physics.GetNarrowPhaseQuery().CastShape(cast,settings,R(a),hit,{}, {},self);
+    return !hit.HadHit();
+  };
+  unsigned visited=0;
+  const auto segment=[&](const auto& split,Point3 a,JPH::Quat qa,Point3 b,JPH::Quat qb,unsigned depth)->bool {
+    if (++visited>128) return false;
+    if (qa.Dot(qb)<0) qb=-qb;
+    // The quaternion chord is 2*sin(angle/4). Inflate the hull at the
+    // midpoint attitude by the maximum distance to either end of that arc.
+    const float chord=(qa-qb).GetXYZW().Length();
+    if (chord==0) return sweep(a,b,Q(qa),float(clearance));
+    const auto mid=Q((qa+qb).Normalized());
+    const float margin=float(radius*chord)+.0001f;
+    if (sweep(a,b,mid,margin+float(clearance))) return true;
+    const Point3 center{.5*(a.x+b.x),.5*(a.y+b.y),.5*(a.z+b.z)};
+    if (!depth || margin<.001f || !clear(center,mid,float(clearance))) return false;
+    return split(split,a,qa,center,Q(mid),depth-1) && split(split,center,Q(mid),b,qb,depth-1);
+  };
+  return segment(segment,from.position,Q(from.rotation).Normalized(),to.position,Q(to.rotation).Normalized(),12);
 }
 bool PhysicsWorld::ClearHoverLeg(BodyHandle handle,Point3 from,Point3 to,std::optional<double> heading) const {
-  const auto* record=impl_->Resolve(handle);
-  if (!record || record->definition.motion!=MotionKind::Hover || !Finite(from) || !Finite(to)) return false;
-  const auto hull=impl_->physics.GetBodyInterface().GetShape(record->body);
-  const JPH::IgnoreSingleBodyFilter ignore(record->body);
   if (heading) {
     if (!Finite(*heading)) return false;
     const double halfAngle=.5*heading.value();
     const Quaternion yaw{0,std::sin(halfAngle),0,std::cos(halfAngle)};
-    for (const auto p:{from,to})
-      if (!impl_->Fits(*hull,{p,yaw}) || impl_->Occupied(*hull,{p,yaw},handle.unit)) return false;
-    const auto travel=JPH::Vec3(R(to)-R(from));
-    if (travel.IsNearZero()) return true;
-    const JPH::RShapeCast cast(hull,JPH::Vec3::sOne(),RigidTransform(Q(yaw),R(from)),travel);
-    JPH::ShapeCastSettings settings;
-    settings.mBackFaceModeTriangles=JPH::EBackFaceMode::CollideWithBackFaces;
-    JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> hit;
-    impl_->physics.GetNarrowPhaseQuery().CastShape(cast,settings,R(from),hit,{}, {},ignore);
-    return !hit.HadHit();
+    return ClearHoverMotion(handle,{from,yaw},{to,yaw});
   }
+  const auto* record=impl_->Resolve(handle);
+  if (!record || record->definition.motion!=MotionKind::Hover || !Finite(from) || !Finite(to)) return false;
+  const auto hull=impl_->physics.GetBodyInterface().GetShape(record->body);
+  const JPH::IgnoreSingleBodyFilter ignore(record->body);
   // The pilot turns during transit. Enclose all upright headings, including
   // wings and an offset nose, for the entire continuous translation.
   const auto bounds=hull->GetLocalBounds();
@@ -1627,28 +1666,10 @@ bool PhysicsWorld::ClearHoverLeg(BodyHandle handle,Point3 from,Point3 to,std::op
   return impl_->ClearUprightSweep(&envelope,R(from),R(to),ignore);
 }
 bool PhysicsWorld::ClearHoverTurn(BodyHandle handle,Point3 center,double fromHeading,double toHeading) const {
-  const auto* record=impl_->Resolve(handle);
-  if (!record || record->definition.motion!=MotionKind::Hover || !Finite(center) || !Finite(fromHeading) || !Finite(toHeading)) return false;
-  const auto hull=impl_->physics.GetBodyInterface().GetShape(record->body);
-  const auto bounds=hull->GetLocalBounds();
-  const auto extent=JPH::Vec3::sMax(bounds.mMin.Abs(),bounds.mMax.Abs());
-  const double radius=std::hypot(extent.GetX(),extent.GetZ());
-  const auto clear=[&](double heading,float margin) {
-    const Pose pose{center,{0,std::sin(.5*heading),0,std::cos(.5*heading)}};
-    return impl_->Fits(*hull,pose,margin) && !impl_->Occupied(*hull,pose,handle.unit,{},margin);
-  };
-  if (!clear(fromHeading,0) || !clear(toHeading,0)) return false;
-  // Every point on the rotating hull stays within this chord distance of
-  // its midpoint pose. Subdivide tight arcs and reject unresolved clearance.
-  const auto arc=[&](const auto& self,double start,double delta,unsigned depth)->bool {
-    const double mid=start+.5*delta;
-    const float reach=float(2*radius*std::sin(.25*std::abs(delta)))+.0001f;
-    if (clear(mid,reach)) return true;
-    if (depth==0 || reach<.001f || !clear(mid,0)) return false;
-    return self(self,start,.5*delta,depth-1) && self(self,mid,.5*delta,depth-1);
-  };
-  const double delta=std::remainder(toHeading-fromHeading,2*3.14159265358979323846);
-  return Finite(delta) && (delta==0 || arc(arc,fromHeading,delta,12));
+  if (!Finite(fromHeading) || !Finite(toHeading)) return false;
+  const Quaternion from{0,std::sin(.5*fromHeading),0,std::cos(.5*fromHeading)};
+  const Quaternion to{0,std::sin(.5*toHeading),0,std::cos(.5*toHeading)};
+  return ClearHoverMotion(handle,{center,from},{center,to});
 }
 bool PhysicsWorld::ClearWaterLeg(BodyHandle handle,Point3 from,Point3 to,double heading,double immersion,
     std::optional<double> arrivalImmersion) const {

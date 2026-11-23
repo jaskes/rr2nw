@@ -192,7 +192,9 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     const double x=marker.x-com.z*fx-com.x*fz,z=marker.z-com.z*fz+com.x*fx;
     visited.emplace(to,r.path.size());
     if (body.motion==MotionKind::Hover) {
-      r.path.push_back({{x,marker.y+binding.subjectToModelY+com.y,z},.55,.55});
+      const Point3 center=binding.fixedGuideway ? Point3{marker.x,marker.y+binding.subjectToModelY,marker.z} :
+          Point3{x,marker.y+binding.subjectToModelY+com.y,z};
+      r.path.push_back({center,.55,.55});
     } else if (body.motion==MotionKind::Boat) {
       if (!level_->scene.waterHeight) throw GroundNavigationError(GroundReason::NoSupport,"no water on this level");
       const auto water=*level_->scene.waterHeight;
@@ -420,7 +422,8 @@ void LegacyPeopleMovement::Update() {
       r.finished=status==VehicleFollowStatus::Arrived;
       r.target=r.vehicle->Next();
     } else if (r.motion==MotionKind::Hover) {
-      const auto status=r.hover.Update(world,handle,r.path[r.target].center,r.speed,binding->fixedGuideway);
+      const auto status=r.hover.Update(world,handle,r.path[r.target].center,r.speed,binding->fixedGuideway,
+          binding->fixedGuideway ? LegacyModelToPhysicsLocal(binding->modelCOM) : Point3{0,0,0});
       if (status==HoverStatus::Invalid) throw std::runtime_error("invalid airborne route owner");
       if (status==HoverStatus::Arrived) advance();
     } else if (r.motion==MotionKind::Boat) {

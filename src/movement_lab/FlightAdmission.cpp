@@ -188,6 +188,64 @@ void CornerPost() {
       world.ClearHoverLeg(vehicle.body,p,p,pi/2) &&
       !world.ClearHoverTurn(vehicle.body,p,0,pi/2) && world.ClearHoverTurn(vehicle.body,p,0,-pi/2),
       "turn must detect a post between two clear headings and allow the opposite arc");
+  const Pose from{{-1,20,0},{}};
+  const Pose to{{1,20,0},{0,std::sin(pi/4),0,std::cos(pi/4)}};
+  Require(world.ClearHoverMotion(vehicle.body,from,from) && world.ClearHoverMotion(vehicle.body,to,to) &&
+      !world.ClearHoverMotion(vehicle.body,from,to),"moving and turning hull missed the post between its endpoints");
+  const Pose opposite{to.position,{0,-std::sin(pi/4),0,std::cos(pi/4)}};
+  Require(world.ClearHoverMotion(vehicle.body,from,opposite) &&
+      !world.ClearHoverMotion(vehicle.body,from,{to.position,{0,0,0,0}}),"invalid or clear motion misclassified");
+  const Pose nearPost{{1.85,20,2.6},{}};
+  Require(world.ClearHoverMotion(vehicle.body,nearPost,nearPost) && !world.ClearHoverMotion(vehicle.body,nearPost,nearPost,.25) &&
+      !world.ClearHoverMotion(vehicle.body,from,opposite,-1),"hover path ignored the requested clearance");
+}
+void InclinedPassage() {
+  using namespace rr2nw::navigation;
+  const double pitch=.32;
+  const Quaternion slope{-std::sin(.5*pitch),0,0,std::cos(.5*pitch)};
+  auto level=Scene();
+  const Point3 end{0,20+24*std::tan(pitch),24};
+  // Floor and ceiling admit the pitched hull throughout this incline.
+  const auto normal=RotateVector(slope,{0,1,0});
+  for (double h:{-1.1,1.1}) {
+    const Point3 center{0,end.y+h*normal.y,end.z+h*normal.z};
+    level->boxSurfaces.push_back({{center,slope},{7,.2,9},1});
+  }
+  PhysicsWorld world(level);
+  auto request=Aircraft(3,MotionKind::Hover);
+  request.body.dimensions={1,.6,4};
+  const auto vehicle=world.Spawn(request);
+  Require(vehicle.status==SpawnStatus::Created && !world.ClearHoverLeg(vehicle.body,end,end,0.) &&
+      world.ClearHoverMotion(vehicle.body,{end,slope},{end,slope}),"slope must require a pitched hull");
+  const Point3 com{0,1.7,0},offset=RotateVector(slope,com);
+  const Point3 marker{end.x-offset.x,end.y-offset.y,end.z-offset.z};
+  GuidewayPassage passage({end,slope},request.pose.position,8.25);
+  std::vector<Pose> path;
+  auto search=GuidewayPassage::Result::Searching;
+  for (unsigned tick=0;tick<200 && search==GuidewayPassage::Result::Searching;++tick)
+    search=passage.Advance(world,vehicle.body,request.pose,path);
+  Require(search==GuidewayPassage::Result::Connected && !path.empty() && path.back().position.z==end.z,
+      "backwards search did not connect the incline to its target");
+  auto from=request.pose;
+  for (const auto& pose:path) {
+    Require(world.ClearHoverMotion(vehicle.body,from,pose),"passage contained an unchecked link");
+    from=pose;
+  }
+  HoverFollower pilot;
+  for (unsigned tick=0;tick<900;++tick) {
+    const auto status=pilot.Update(world,vehicle.body,marker,10,true,com);
+    Require(status!=HoverStatus::Invalid,"pitched hover intent rejected");
+    world.Tick();
+    const auto state=Read(world,vehicle.body);
+    if (status==HoverStatus::Arrived) {
+      const auto actual=RotateVector(state.pose.rotation,com);
+      const auto p=state.pose.position;
+      Require(std::hypot(p.x-actual.x-marker.x,p.y-actual.y-marker.y,p.z-actual.z-marker.z)<.55,
+          "pitched vehicle advanced while its model origin was outside the marker");
+      return;
+    }
+  }
+  throw std::runtime_error("hover vehicle failed to enter the inclined passage");
 }
 void OffsetStationMarker() {
   using namespace rr2nw::navigation;
@@ -351,7 +409,7 @@ void Contacts() {
 }
 }
 int main() {
-  try { SkidParking(); ThreeBearingFeet(); Hover(); HoverRoute(); NarrowStationExit(); CornerPost(); OffsetStationMarker();
+  try { SkidParking(); ThreeBearingFeet(); Hover(); HoverRoute(); NarrowStationExit(); CornerPost(); OffsetStationMarker(); InclinedPassage();
     Plane(); CollisionAndRestore(); Contacts(); return 0; }
   catch (const std::exception& e) { std::cerr << "flight FAIL " << e.what() << '\n'; return 1; }
 }

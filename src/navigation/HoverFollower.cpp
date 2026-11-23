@@ -1,5 +1,6 @@
 #include "HoverFollower.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace rr2nw::navigation {
@@ -7,6 +8,15 @@ using namespace physics;
 namespace {
 Point3 Offset(Point3 p,Point3 v) { return {p.x+v.x,p.y+v.y,p.z+v.z}; }
 double Yaw(Quaternion q) { return std::atan2(2*(q.w*q.y+q.x*q.z),1-2*(q.x*q.x+q.y*q.y)); }
+double Separation(Quaternion a,Quaternion b) {
+  const double sign=a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w<0 ? -1 : 1;
+  const double chord=std::hypot(std::hypot(a.x-sign*b.x,a.y-sign*b.y),std::hypot(a.z-sign*b.z,a.w-sign*b.w));
+  return 4*std::asin(std::min(1.,.5*chord));
+}
+Point3 CenterForAttitude(Point3 neutralCenter,Point3 markerOffset,Quaternion rotation) {
+  const auto rotated=RotateVector(rotation,markerOffset);
+  return Offset(neutralCenter,{rotated.x-markerOffset.x,rotated.y-markerOffset.y,rotated.z-markerOffset.z});
+}
 constexpr double pi=3.14159265358979323846;
 
 struct HoverClearance {
@@ -38,23 +48,58 @@ struct HoverClearance {
   }
 };
 
+HoverStatus DrivePose(PhysicsWorld& world,BodyHandle unit,const BodyState& state,const FlightProfile& flight,
+    const Pose& target,double speed) {
+  const auto p=state.pose.position;
+  const Point3 delta{target.position.x-p.x,target.position.y-p.y,target.position.z-p.z};
+  const double distance=std::hypot(delta.x,delta.y,delta.z);
+  const double angle=Separation(state.pose.rotation,target.rotation);
+  const auto v=state.linearVelocity,w=state.angularVelocity;
+  if (distance<.008 && angle<.0005 && std::hypot(v.x,v.y,v.z)<.025 && std::hypot(w.x,w.y,w.z)<.003)
+    return world.SteerHover(unit,{},target.rotation) ? HoverStatus::Arrived : HoverStatus::Invalid;
+  // Match the position and attitude response so the hull follows the tested arc.
+  const double gain=std::min({1.2,speed/std::max(distance,.001),flight.turnRate/std::max(angle,.001),flight.response});
+  const auto desired=InterpolateRotation(state.pose.rotation,target.rotation,gain/flight.response);
+  return world.SteerHover(unit,{gain*delta.x,gain*delta.y,gain*delta.z},desired) ? HoverStatus::Moving : HoverStatus::Invalid;
 }
 
-unsigned HoverFollower::Plan(const PhysicsWorld& world,BodyHandle unit,Point3 p,Point3 goal,
+}
+
+HoverStatus FollowHoverPose(PhysicsWorld& world,BodyHandle unit,const Pose& target,double speed) {
+  BodyState state;
+  BodyDefinition body;
+  if (!std::isfinite(speed) || speed<=0 || !world.Read(unit,state) || !world.ReadDefinition(unit,body) ||
+      body.motion!=MotionKind::Hover || !body.flight.reverseSpeed || !body.flight.strafeSpeed) return HoverStatus::Invalid;
+  if (!world.ClearHoverMotion(unit,state.pose,target))
+    return world.SteerHover(unit,{},state.pose.rotation) ? HoverStatus::Waiting : HoverStatus::Invalid;
+  return DrivePose(world,unit,state,body.flight,target,speed);
+}
+
+HoverFollower::Leg HoverFollower::Aligned(Point3 end,double heading) {
+  return {end,Steering::AlignFirst,GuidewayAttitude(heading,0)};
+}
+
+unsigned HoverFollower::Plan(const PhysicsWorld& world,BodyHandle unit,const BodyState& state,Point3 goal,
     std::optional<double> stableHeading,bool fixedGuideway) {
-  headings_={};
-  if (world.ClearHoverLeg(unit,p,goal)) { path_[0]=goal; return 1; }
+  const auto p=state.pose.position;
+  const bool upright=std::hypot(state.pose.rotation.x,state.pose.rotation.z)<.001;
+  const bool centered=markerOffset_.x==0 && markerOffset_.z==0;
+  path_.resize(3);
+  if ((!fixedGuideway || (upright && centered)) && world.ClearHoverLeg(unit,p,goal)) { path_[0]={goal}; return 1; }
   BodyDefinition body;
   if (!world.ReadDefinition(unit,body)) return 0;
   const HoverClearance clearance{world,unit,body.flight};
-  if (stableHeading && clearance.Translate(p,goal,*stableHeading)) {
-    headings_[0]=stableHeading;
-    path_[0]=goal;
-    return 1;
+  if (upright && stableHeading) {
+    const auto center=CenterForAttitude(goal,markerOffset_,GuidewayAttitude(*stableHeading,0));
+    if (clearance.Translate(p,center,*stableHeading)) {
+      path_[0]=Aligned(center,*stableHeading);
+      return 1;
+    }
   }
   if (fixedGuideway) {
     if (!stableHeading) return 0;
-    return PlanGuideway(world,unit,p,goal,*stableHeading,body.flight);
+    flight_=body.flight;
+    return PlanGuideway(world,unit,p,goal,state,flight_);
   }
   GroundObstacle footprint;
   if (!world.ReadObstacle(unit,footprint) || !world.ClearHoverLeg(unit,goal,goal)) return 0;
@@ -70,7 +115,7 @@ unsigned HoverFollower::Plan(const PhysicsWorld& world,BodyHandle unit,Point3 p,
       const Point3 offset{width*direction.x,width*direction.y,width*direction.z};
       const auto start=Offset(p,offset),end=Offset(goal,offset);
       if (world.ClearHoverLeg(unit,p,start) && world.ClearHoverLeg(unit,start,end) && world.ClearHoverLeg(unit,end,goal)) {
-        path_={start,end,goal}; return 3;
+        path_={Leg{start},Leg{end},Leg{goal}}; return 3;
       }
     }
   }
@@ -78,16 +123,53 @@ unsigned HoverFollower::Plan(const PhysicsWorld& world,BodyHandle unit,Point3 p,
 }
 
 unsigned HoverFollower::PlanGuideway(const PhysicsWorld& world,BodyHandle unit,Point3 p,Point3 goal,
-    double heading,const FlightProfile& flight) {
+    const BodyState& state,const FlightProfile& flight) {
+  const double heading=Yaw(state.pose.rotation);
+  const bool upright=std::hypot(state.pose.rotation.x,state.pose.rotation.z)<.001;
   GroundObstacle footprint;
   if (!world.ReadObstacle(unit,footprint)) return 0;
   const auto a=footprint.base[0],b=footprint.base[2];
   const double diagonal=std::hypot(b.x-a.x,b.z-a.z);
+  if (passage_) {
+    std::vector<Pose> poses;
+    switch (passage_->Advance(world,unit,state.pose,poses)) {
+      case GuidewayPassage::Result::Searching: return 0;
+      case GuidewayPassage::Result::Exhausted: passage_.reset(); return 0;
+      case GuidewayPassage::Result::Connected:
+        path_.clear();
+        for (const auto& pose:poses) path_.push_back({pose.position,Steering::TurnInTransit,pose.rotation});
+        passage_.reset();
+        return unsigned(path_.size());
+    }
+  }
+  // Leave a pitched gate along the body's own axis before asking it to level.
+  // Turning too early can swing the end of a long vehicle into the frame.
+  if (!upright && !guidewayCandidate_ && flight.reverseSpeed && flight.strafeSpeed) {
+    const auto axis=RotateVector(state.pose.rotation,{0,0,1});
+    const double along=(goal.x-p.x)*axis.x+(goal.y-p.y)*axis.y+(goal.z-p.z)*axis.z;
+    const auto level=GuidewayAttitude(heading,0);
+    const Pose end{CenterForAttitude(goal,markerOffset_,level),level};
+    if (world.ClearHoverMotion(unit,end,end)) {
+      if (world.ClearHoverMotion(unit,state.pose,end)) {
+        path_[0]={end.position,Steering::TurnInTransit,level};
+        return 1;
+      }
+      for (int direction:{1,-1}) for (double fraction:{.125,.25,.5,1.}) {
+        const double run=std::copysign(fraction*diagonal,along)*direction;
+        const Pose exit{Offset(p,{run*axis.x,run*axis.y,run*axis.z}),state.pose.rotation};
+        if (world.ClearHoverMotion(unit,state.pose,exit) && world.ClearHoverMotion(unit,exit,end,.01)) {
+          path_[0]={exit.position,Steering::TurnInTransit,exit.rotation};
+          path_[1]={end.position,Steering::TurnInTransit,end.rotation};
+          return 2;
+        }
+      }
+    }
+  }
   const HoverClearance clearance{world,unit,flight};
   const auto planFrom=[&](Point3 exit,unsigned first,bool freeTurn,Point3 arrival,double facing)->unsigned {
     if (clearance.Translate(exit,arrival,facing) &&
         (freeTurn || world.ClearHoverTurn(unit,exit,heading,facing))) {
-      path_[first]=arrival; headings_[first]=facing;
+      path_[first]=Aligned(arrival,facing);
       return first+1;
     }
     if (!freeTurn) return 0;
@@ -95,32 +177,81 @@ unsigned HoverFollower::PlanGuideway(const PhysicsWorld& world,BodyHandle unit,P
     if (!entry) return 0;
     const auto course=std::atan2(entry->x-exit.x,entry->z-exit.z);
     if (!clearance.Translate(exit,*entry,course)) return 0;
-    path_[first]=*entry; headings_[first]=course;
-    path_[first+1]=arrival; headings_[first+1]=facing;
+    path_[first]=Aligned(*entry,course);
+    path_[first+1]=Aligned(arrival,facing);
     return first+2;
   };
   const bool freeTurn=world.ClearHoverLeg(unit,p,p);
   std::array<std::optional<Point3>,2> exits{};
-  if (!freeTurn) {
+  if (upright && !freeTurn) {
     exits[0]=clearance.Pivot(p,goal,heading,diagonal,false,1);
     if (flight.reverseSpeed>0) exits[1]=clearance.Pivot(p,goal,heading,diagonal,false,-1);
   }
+  constexpr unsigned headings=180,ringSamples=8;
+  constexpr unsigned passSize=headings*(1+2*ringSamples);
+  const auto moveAndTurn=[&](Point3 arrival,Quaternion rotation)->unsigned {
+    if (!flight.reverseSpeed || !flight.strafeSpeed) return 0;
+    arrival=CenterForAttitude(arrival,markerOffset_,rotation);
+    const Pose end{arrival,rotation};
+    if (!world.ClearHoverMotion(unit,end,end)) return 0;
+    if (!entrance_ && world.ClearHoverMotion(unit,end,end,.055)) entrance_=end;
+    if (world.ClearHoverMotion(unit,state.pose,end)) {
+      path_[0]={arrival,Steering::TurnInTransit,rotation}; return 1;
+    }
+    const Pose aligned{p,rotation};
+    if (world.ClearHoverMotion(unit,state.pose,aligned) && world.ClearHoverMotion(unit,aligned,end)) {
+      path_[0]={p,Steering::TurnInTransit,rotation};
+      path_[1]={arrival,Steering::TurnInTransit,rotation}; return 2;
+    }
+    const auto forward=RotateVector(rotation,{0,0,1});
+    const double along=(p.x-arrival.x)*forward.x+(p.y-arrival.y)*forward.y+(p.z-arrival.z)*forward.z;
+    // Approach the aperture with the complete vehicle already aligned.
+    for (double span:{.65,.35,1.}) {
+      const double run=std::copysign(span*diagonal,along);
+      const Pose entry{Offset(arrival,{run*forward.x,run*forward.y,run*forward.z}),rotation};
+      if (!world.ClearHoverMotion(unit,entry,end)) continue;
+      if (world.ClearHoverMotion(unit,state.pose,entry)) {
+        path_[0]={entry.position,Steering::TurnInTransit,rotation};
+        path_[1]={arrival,Steering::TurnInTransit,rotation}; return 2;
+      }
+      for (const auto& exit:exits) if (exit && world.ClearHoverMotion(unit,{*exit,state.pose.rotation},entry)) {
+        path_[0]=Aligned(*exit,heading);
+        path_[1]={entry.position,Steering::TurnInTransit,rotation};
+        path_[2]={arrival,Steering::TurnInTransit,rotation}; return 3;
+      }
+    }
+    for (const auto& exit:exits) if (exit && world.ClearHoverMotion(unit,{*exit,state.pose.rotation},end)) {
+      path_[0]=Aligned(*exit,heading);
+      path_[1]={arrival,Steering::TurnInTransit,rotation}; return 2;
+    }
+    return 0;
+  };
+  const double dx=goal.x-p.x,dy=goal.y-p.y,dz=goal.z-p.z;
+  const double grade=std::atan2(dy,std::hypot(dx,dz));
   const auto approach=[&](Point3 arrival,double facing)->unsigned {
-    if (!world.ClearHoverLeg(unit,arrival,arrival,facing)) return 0;
-    if (const auto count=planFrom(p,0,freeTurn,arrival,facing)) return count;
-    for (const auto& exit:exits) if (exit) {
-      path_[0]=*exit; headings_[0]=heading;
-      if (const auto count=planFrom(*exit,1,true,arrival,facing)) return count;
+    if (upright && guidewayCandidate_<passSize) {
+      arrival=CenterForAttitude(arrival,markerOffset_,GuidewayAttitude(facing,0));
+      if (!world.ClearHoverLeg(unit,arrival,arrival,facing)) return 0;
+      if (const auto count=planFrom(p,0,freeTurn,arrival,facing)) return count;
+      for (const auto& exit:exits) if (exit) {
+        path_[0]=Aligned(*exit,heading);
+        if (const auto count=planFrom(*exit,1,true,arrival,facing)) return count;
+      }
+      return 0;
+    }
+    if (const auto count=moveAndTurn(arrival,GuidewayAttitude(facing,0))) return count;
+    if (std::abs(grade)>.015) {
+      const double pitch=(dx*std::sin(facing)+dz*std::cos(facing)>=0 ? grade : -grade);
+      for (double ratio:{1.,.5}) if (const auto count=moveAndTurn(arrival,GuidewayAttitude(facing,pitch*ratio))) return count;
     }
     return 0;
   };
   // First search the marker itself. Then search two circles in the hull's
   // cross-section, both within the mission's 0.55 m arrival tolerance.
-  constexpr unsigned headings=180,ringSamples=8;
-  constexpr unsigned candidates=headings*(1+2*ringSamples);
+  const unsigned candidates=upright ? 2*passSize : passSize;
   const unsigned end=std::min(candidates,guidewayCandidate_+32);
   for (;guidewayCandidate_<end;++guidewayCandidate_) {
-    unsigned index=guidewayCandidate_;
+    unsigned index=guidewayCandidate_%passSize;
     double radius=0,angle=0;
     if (index>=headings) {
       index-=headings;
@@ -135,28 +266,45 @@ unsigned HoverFollower::PlanGuideway(const PhysicsWorld& world,BodyHandle unit,P
     const Point3 arrival{goal.x+side*std::cos(facing),goal.y+radius*std::sin(angle),goal.z-side*std::sin(facing)};
     if (const auto count=approach(arrival,facing)) return count;
   }
-  if (guidewayCandidate_==candidates) guidewayCandidate_=0;
+  if (guidewayCandidate_==candidates) {
+    guidewayCandidate_=0;
+    if (entrance_) passage_.emplace(*entrance_,p,diagonal);
+    entrance_.reset();
+  }
   return 0;
 }
 
-HoverStatus HoverFollower::Update(PhysicsWorld& world,BodyHandle unit,Point3 goal,double speed,bool fixedGuideway) {
+HoverStatus HoverFollower::Update(PhysicsWorld& world,BodyHandle unit,Point3 goal,double speed,bool fixedGuideway,Point3 localMarkerToCenter) {
   BodyState state;
-  if (!world.Read(unit,state) || !std::isfinite(speed) || speed<=0 ||
-      !std::isfinite(goal.x) || !std::isfinite(goal.y) || !std::isfinite(goal.z)) return HoverStatus::Invalid;
-  if (!goal_ || goal_->x!=goal.x || goal_->y!=goal.y || goal_->z!=goal.z || guideway_!=fixedGuideway) {
+  if (!world.Read(unit,state) || !std::isfinite(speed) || speed<=0) return HoverStatus::Invalid;
+  if (!fixedGuideway) localMarkerToCenter={0,0,0};
+  if (fixedGuideway) goal=Offset(goal,localMarkerToCenter);
+  if (!std::isfinite(goal.x) || !std::isfinite(goal.y) || !std::isfinite(goal.z)) return HoverStatus::Invalid;
+  if (!goal_ || markerOffset_.x!=localMarkerToCenter.x || markerOffset_.y!=localMarkerToCenter.y ||
+      markerOffset_.z!=localMarkerToCenter.z || goal_->x!=goal.x || goal_->y!=goal.y || goal_->z!=goal.z || guideway_!=fixedGuideway) {
     count_=0;
     retryTick_=0;
     guidewayCandidate_=0;
+    entrance_.reset(); passage_.reset();
     goal_=goal;
-    guideway_=fixedGuideway;
+    guideway_=fixedGuideway; markerOffset_=localMarkerToCenter;
   }
   const auto p=state.pose.position;
   const double currentYaw=Yaw(state.pose.rotation);
   const auto hold=[&](HoverStatus status) {
-    return world.SteerHover(unit,{},currentYaw) ? status : HoverStatus::Invalid;
+    return (fixedGuideway ? world.SteerHover(unit,{},state.pose.rotation) : world.SteerHover(unit,{},currentYaw)) ? status : HoverStatus::Invalid;
   };
   if (world.TickNumber()<retryTick_) return hold(HoverStatus::Waiting);
-  if (count_ && !world.ClearHoverLeg(unit,p,path_[next_],headings_[next_])) count_=0;
+  if (count_) {
+    const auto& leg=path_[next_];
+    bool clear=false;
+    switch (leg.steering) {
+      case Steering::FaceTravel: clear=world.ClearHoverLeg(unit,p,leg.end); break;
+      case Steering::AlignFirst: clear=world.ClearHoverMotion(unit,{p,leg.rotation},{leg.end,leg.rotation}); break;
+      case Steering::TurnInTransit: clear=world.ClearHoverMotion(unit,state.pose,{leg.end,leg.rotation}); break;
+    }
+    if (!clear) count_=0;
+  }
   // A body that is banking or spinning needs room to settle before
   // taking a passage that rules out a turn.
   const auto q=state.pose.rotation;
@@ -164,25 +312,35 @@ HoverStatus HoverFollower::Update(PhysicsWorld& world,BodyHandle unit,Point3 goa
   const bool steady=std::hypot(q.x,q.z)<.001 && std::hypot(w.x,w.y,w.z)<.01;
   if (!count_) {
     next_=0;
-    count_=Plan(world,unit,p,goal,steady ? std::optional<double>(currentYaw) : std::nullopt,fixedGuideway);
+    const bool settled=steady || (fixedGuideway && std::hypot(w.x,w.y,w.z)<.01);
+    count_=Plan(world,unit,state,goal,settled ? std::optional<double>(currentYaw) : std::nullopt,fixedGuideway);
     if (!count_) {
-      retryTick_=world.TickNumber()+(guidewayCandidate_ ? 1 : 40);
+      retryTick_=world.TickNumber()+(guidewayCandidate_ || passage_ ? 1 : 40);
       return hold(HoverStatus::Waiting);
     }
   }
   guidewayCandidate_=0;
-  if (const auto heading=headings_[next_]) {
-    if (!steady || std::abs(std::remainder(*heading-currentYaw,2*pi))>.002) {
-      if (world.ClearHoverLeg(unit,p,p) || (fixedGuideway && world.ClearHoverTurn(unit,p,currentYaw,*heading)))
-        return world.SteerHover(unit,{},*heading) ? HoverStatus::Moving : HoverStatus::Invalid;
+  entrance_.reset(); passage_.reset();
+  const auto& leg=path_[next_];
+  if (leg.steering==Steering::AlignFirst) {
+    const double heading=Yaw(leg.rotation);
+    if (!steady || std::abs(std::remainder(heading-currentYaw,2*pi))>.002) {
+      if (world.ClearHoverLeg(unit,p,p) || (fixedGuideway && world.ClearHoverTurn(unit,p,currentYaw,heading)))
+        return world.SteerHover(unit,{},leg.rotation) ? HoverStatus::Moving : HoverStatus::Invalid;
       count_=0;
       return hold(HoverStatus::Waiting);
     }
   }
-  const auto target=path_[next_];
+  const auto target=leg.end;
   const Point3 delta{target.x-p.x,target.y-p.y,target.z-p.z};
   const double distance=std::hypot(delta.x,delta.y,delta.z);
   const auto v=state.linearVelocity;
+  if (leg.steering==Steering::TurnInTransit) {
+    const auto status=DrivePose(world,unit,state,flight_,{target,leg.rotation},speed);
+    if (status!=HoverStatus::Arrived) return status;
+    if (++next_==count_) { count_=0; return HoverStatus::Arrived; }
+    return HoverStatus::Moving;
+  }
   const bool preciseStop=fixedGuideway && (next_+1<count_ || target.x!=goal.x || target.y!=goal.y || target.z!=goal.z);
   if (distance<(preciseStop ? .08 : .55) && std::hypot(v.x,v.y,v.z)<(preciseStop ? .15 : .8)) {
     if (++next_==count_) { count_=0; return hold(HoverStatus::Arrived); }
@@ -190,6 +348,6 @@ HoverStatus HoverFollower::Update(PhysicsWorld& world,BodyHandle unit,Point3 goa
   }
   const double gain=std::min(speed/std::max(.001,distance),1.2);
   const double heading=std::hypot(delta.x,delta.z)>.55 ? std::atan2(delta.x,delta.z) : currentYaw;
-  return world.SteerHover(unit,{gain*delta.x,gain*delta.y,gain*delta.z},headings_[next_].value_or(heading)) ? HoverStatus::Moving : HoverStatus::Invalid;
+  return world.SteerHover(unit,{gain*delta.x,gain*delta.y,gain*delta.z},leg.steering==Steering::AlignFirst ? Yaw(leg.rotation) : heading) ? HoverStatus::Moving : HoverStatus::Invalid;
 }
 }
