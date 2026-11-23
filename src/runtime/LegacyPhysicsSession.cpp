@@ -82,7 +82,7 @@ bool LegacyPhysicsSession::Activate(const LegacyUnitProfile& source,bool waitFor
     }
     if (profile.body.motion==MotionKind::Boat) {
       request=WaterSpawnForLegacyModel(source,profile);
-    } else if (source.motionSource=="People.NO_LAND") {
+    } else if (IsFlight(profile.body.motion) && source.motionSource=="People.NO_LAND") {
       request.mode=SpawnMode::Airborne;
       request.body=profile.body;
       request.pose=PhysicsPoseForLegacyModel(source,profile.modelCOM);

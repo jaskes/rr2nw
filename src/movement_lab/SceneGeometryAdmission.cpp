@@ -116,6 +116,13 @@ int main(int argc, char** argv) {
         contourRays.push_back({{world.x,world.y,world.z},{0,1,0},!contourRays.empty()});
       }
     }
+    if (directory.filename()=="Level.05D") {
+      // The harbour gangway rises two metres over seven metres in X.
+      // Convex clip planes at its toe and above the slope enclose no polygon.
+      contourRays.push_back({{3814,73.75+6./7.,-2791},{0,1,0},true});
+      contourRays.push_back({{3814,75.75,-2791},{0,1,0},false});
+      contourRays.push_back({{3817,74.25,-2793.5},{1,0,0},false});
+    }
     ProbeSceneGeometry(geometry,terrain,argc == 3,contourRays);
     return EXIT_SUCCESS;
   } catch (const std::exception& error) {

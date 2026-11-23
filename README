@@ -12,6 +12,11 @@ Original files were provided by developer Svyatoslav Obraztsov (Suavik) with
 permission from Logos. Original attribution and [License.txt](License.txt) are
 preserved.
 
+The [geometry atlas](docs/geometry-atlas/README.md) shows 72 original models
+from the nine campaign maps. Each sheet gives dimensions in metres and three
+views at a common scale. Selected sheets identify the Roller's drums and the
+feet of rideable creatures.
+
 ## Current direction
 
 Version 1.0 is Windows-first:
@@ -38,15 +43,13 @@ See the detailed [Windows-first roadmap](docs/Roadmap.md) and
 
 ## Current status
 
-Current development first designs a new arcade physics foundation with correct
-spawning and collision, then general navigation for all unit types, followed by
-campaign and combat quality. See the [architecture and design](docs/design/physics-navigation/README.md)
-for the selected approach, migration gates and acceptance criteria; it is not
-implemented yet. The latest user playtests report airborne ground-vehicle spawns,
-soldier position jumps, robot overlap, Rollers stuck on small hills, failed
-guide routes and ineffective enemy resistance. These gameplay failures remain
-open despite earlier automated passes. CTI and skirmish are long-term ideas,
-not the next milestone. See [NavigationAndCampaignPlan.md](docs/NavigationAndCampaignPlan.md).
+The opt-in movement build runs the new physics in all nine retail level starts.
+The Roller and Jeep have completed their authored 03N guide patrols in the game
+loop. On 05D a pedestrian has climbed the harbour ramp, crossed the deck and
+returned to the ground. Other routes still stall. Campaign completion, combat
+AI and player acceptance remain open. The [physics and navigation checkpoint](docs/design/physics-navigation/Progress.md)
+records the scenarios, results and outstanding work. The [design](docs/design/physics-navigation/README.md)
+describes the architecture and acceptance criteria.
 
 The current `develop` frontier produces a modern MSVC Win32 `rr2nw.exe` that
 loads all nine May retail Levels from an installation or mounted CD, constructs

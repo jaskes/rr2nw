@@ -98,6 +98,12 @@ std::shared_ptr<const LegacyAnimatedBodySource> BodySource(
       }
       corners.push_back(local->second);
     }
+    // A resizing primitive uses its six authored planes to prove its shape.
+    // Only the polygon prefix contributes triangles to a fixed or rigid mesh.
+    if (f>=body.ViewFigureCount()) {
+      result->faces.push_back(std::move(corners));
+      continue;
+    }
     std::vector<Point3> contour;
     for (const auto corner:corners) contour.push_back(result->mesh.vertices[corner]);
     PolygonTriangulation polygon;
@@ -278,6 +284,7 @@ LegacyAnimatedGeometry::LegacyAnimatedGeometry(CViewScene& scene):impl_(new Impl
       auto& base=model.BaseSet(s).Base(0);
       const bool affected=&base==mechanism->base;
       for (int b=0; b<base.NumBodies(); ++b) {
+        if (!base.GetBody(b).ViewFigureCount()) continue;
         LegacyAnimatedPart part;
         part.key={static_cast<std::uint32_t>(p),static_cast<std::uint32_t>(s),static_cast<std::uint32_t>(b)};
         part.mechanismName=mechanism->name;

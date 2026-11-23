@@ -30,7 +30,10 @@ StaticModel ExportModel(CViewObjectModel& source) {
       if (body.FirstBumpFigure() != 0 || body.FirstCutFigure() != body.FigureCount())
         throw std::runtime_error("unsupported static collision face range");
       ++result.bodies;
-      for (int f = 0; f < body.FigureCount(); ++f) {
+      // AdvancedBump uses the polygon prefix. The remaining records describe
+      // half-spaces for the convex clipper; their three points can lie outside
+      // the solid (e.g. a horizontal plane above a sloping gangway).
+      for (int f = 0; f < body.ViewFigureCount(); ++f) {
         const auto& face = body.Figure(f);
         ++result.figures;
         const auto first = static_cast<std::uint32_t>(result.mesh.vertices.size());
