@@ -89,20 +89,24 @@ LegacyMovementProfile PrepareLegacyJeepPlacement(SimulationContext& context,
       source.vesselProfile=="TankGenn1" && source.linkedVehicleAttribute=="Vehicle.Attr.Jeep";
   const bool taxi=source.key.family==LegacyUnitFamily::Taxi && source.motionSource=="Taxi.parked/Vehicle.CVesselWheels" &&
       ((source.attribute=="taxi.attr.war_t07" && source.model=="sk.taxi.war_t07") || towerJeep);
-  if ((!npc && !taxi) || !unit) throw std::runtime_error("unsupported Jeep placement source");
-  const Point3 com{0,1.6,.2996052991337898};
+  const bool compact=source.key.family==LegacyUnitFamily::People && source.model=="sk.People.vhl_jeep" &&
+      source.attribute=="Peop.Attr.vhl_jeep" && source.motionSource=="People.ON_OBJ";
+  if ((!npc && !taxi && !compact) || !unit) throw std::runtime_error("unsupported Jeep placement source");
+  const Point3 com=compact ? Point3{0,1.2,0} : Point3{0,1.6,.2996052991337898};
   // 07N stores the same twenty body point sets with different vertex indices.
-  const ModelParts points{Baseline(context,source,towerJeep ? 15786434894292327091ULL : 14329754444642352471ULL,20),com};
-  LegacyMovementProfile result{"jeep_war_t07",{},com};
+  const auto fingerprint=compact ? 14635036891385510335ULL : towerJeep ? 15786434894292327091ULL : 14329754444642352471ULL;
+  const ModelParts points{Baseline(context,source,fingerprint,compact ? 6 : 20),com};
+  LegacyMovementProfile result{compact ? "jeep_vhl_jeep" : "jeep_war_t07",{},com};
   result.body.unit=unit;
-  result.body.profile=towerJeep ? 2007 : 2002;
+  result.body.profile=compact ? 2009 : towerJeep ? 2007 : 2002;
   result.body.shape=ShapeKind::VehicleHull;
   result.body.motion=MotionKind::Wheeled;
   result.body.mass=2000;
-  result.body.vehicleHull=PrepareVehicleHull({points({0,1}),points({16}),points({14,15})});
+  result.body.vehicleHull=compact ? PrepareVehicleHull({points({0}),points({1})}) :
+      PrepareVehicleHull({points({0,1}),points({16}),points({14,15})});
   auto& c=result.body.chassis;
   c.suspensionMinimum=.1; c.suspensionMaximum=.5; c.restCompression=.2;
-  c.speed=npc ? LegacySourceValue(source,"m_speed") : 18;
+  c.speed=taxi ? 18 : LegacySourceValue(source,"m_speed");
   c.reverseSpeed=12; c.acceleration=12; c.brakeAcceleration=18;
   c.steeringRadians=28*3.14159265358979323846/180;
   if (towerJeep) {
@@ -114,20 +118,28 @@ LegacyMovementProfile PrepareLegacyJeepPlacement(SimulationContext& context,
     c.slopeRadians=LegacySourceValue(source,"vessel.fMaxClimbAngle")*3.14159265358979323846/180;
   }
   const double neutral=c.suspensionMaximum-c.restCompression;
-  for (int index:{5,2}) { // Rear, then front; the opposite-side tyre is index+6.
-    const double axleZ=index==5 ? -1.32 : 1.32;
-    constexpr double radius=.83, halfTrack=1.3140391903354272, width=.6280783806708543;
+  struct Tyres {
+    int rear,opposite;
+    std::size_t vertices;
+    double firstX,halfBase,width,loadedRadius,meshRadius;
+  };
+  // The seven-sided 06N tyre rests on a flat edge. Match its loaded radius
+  // to the distance from the hub to that edge at the initial model pose.
+  const Tyres wheels=compact ? Tyres{3,2,14,2,2,1,.9009688679024191,1} :
+      Tyres{5,6,16,-1.3140391903354272,1.32,.6280783806708543,.83,.83};
+  for (int index:{wheels.rear,2}) {
+    const double axleZ=index==wheels.rear ? -wheels.halfBase : wheels.halfBase;
     for (int side:{0,1}) {
-      const auto tyre=points({index+6*side});
-      if (tyre.size()!=16) throw std::runtime_error("unexpected Jeep tyre topology");
+      const auto tyre=points({index+wheels.opposite*side});
+      if (tyre.size()!=wheels.vertices) throw std::runtime_error("unexpected Jeep tyre topology");
       for (const auto& p:tyre) {
-        const double x=p.x-(side ? halfTrack : -halfTrack);
-        if (std::abs(std::abs(x)-width/2)>1e-6 ||
-            std::abs(std::hypot(p.y-(radius-com.y),p.z-axleZ)-radius)>1e-6)
+        const double x=p.x-(side ? -wheels.firstX : wheels.firstX);
+        if (std::abs(std::abs(x)-wheels.width/2)>1e-6 ||
+            std::abs(std::hypot(p.y-(wheels.loadedRadius-com.y),p.z-axleZ)-wheels.meshRadius)>1e-6)
           throw std::runtime_error("Jeep suspension does not match the decoded tyre");
       }
     }
-    c.axles.push_back({{halfTrack,radius-com.y+neutral,axleZ},radius,width});
+    c.axles.push_back({{std::abs(wheels.firstX),wheels.loadedRadius-com.y+neutral,axleZ},wheels.loadedRadius,wheels.width});
   }
   return result;
 }
@@ -175,47 +187,66 @@ LegacyMovementProfile PrepareLegacyTrackedPlacement(SimulationContext& context,
   return result;
 }
 
-LegacyMovementProfile PrepareLegacyHeavyWalker(SimulationContext& context,
+LegacyMovementProfile PrepareLegacyWalkerPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit) {
-  if (source.key.family!=LegacyUnitFamily::People || source.model!="sk.peop.war_t04" ||
-      !((source.attribute=="peop.attr.war_t04" && source.motionSource=="People.ON_OBJ") ||
-        (source.attribute=="peop.attr.Robot.P2" && source.motionSource=="People.ON_LAND")) ||
-      !unit) throw std::runtime_error("unsupported heavy walker: "+source.attribute);
-  const Point3 com{0,3.25,0};
-  const ModelParts points{Baseline(context,source,8649353052399102434ULL,32),com};
-  LegacyMovementProfile result{"walker_war_t04",{},com};
+  const bool biped=source.attribute=="Peop.Attr.vhl_robt" && source.model=="sk.People.vhl_robt" &&
+      source.motionSource=="People.ON_OBJ";
+  const bool fourFeet=source.model=="sk.peop.war_t04" &&
+      ((source.attribute=="peop.attr.war_t04" && source.motionSource=="People.ON_OBJ") ||
+       (source.attribute=="peop.attr.Robot.P2" && source.motionSource=="People.ON_LAND"));
+  if (source.key.family!=LegacyUnitFamily::People || !unit || !(biped || fourFeet))
+    throw std::runtime_error("unsupported walker: "+source.attribute);
+  // Put the projected mass centre between the bearing ends of the feet.
+  const Point3 com=biped ? Point3{0,2,-.876} : Point3{0,3.25,0};
+  const int parts=biped ? 22 : 32;
+  const ModelParts points{Baseline(context,source,biped ? 3265156191479005454ULL : 8649353052399102434ULL,parts),com};
+  LegacyMovementProfile result{biped ? "walker_vhl_robt" : "walker_war_t04",{},com};
   auto& body=result.body;
-  body.unit=unit; body.profile=2006;
+  body.unit=unit; body.profile=biped ? 2008 : 2006;
   body.shape=ShapeKind::VehicleHull;
-  // The four feet generate differential traction. The visual gait stays in
-  // the skin. The gaps between separate legs and between toes remain hollow.
+  // The feet generate differential traction. The skin owns the visual gait.
   body.motion=MotionKind::Tracked;
-  body.mass=7500;
+  body.mass=biped ? 5000 : 7500;
   auto& c=body.chassis;
   c.speed=LegacySourceValue(source,"m_speed");
   c.pivotTurnRate=LegacySourceValue(source,"m_rollSpeed");
   c.reverseSpeed=4; c.acceleration=12; c.brakeAcceleration=16;
-  // Each one-metre-tall toe has 0.3 m of travel either side of its rest pose.
-  c.suspensionMinimum=.1; c.suspensionMaximum=.7; c.restCompression=.3;
+  c.suspensionMinimum=biped ? .06 : .1; c.restCompression=biped ? .10 : .3;
+  c.suspensionMaximum=biped ? .46 : .7;
   const double neutral=c.suspensionMaximum-c.restCompression;
   std::vector<std::vector<Point3>> hulls;
-  for (int part=0;part<32;++part) {
+  for (int part=0;part<parts;++part) {
     auto vertices=points({part});
-    if (part==3 || part==4 || part==9 || part==10) {
-      // Each of these four toe soles has an identical partner on the opposite
-      // side. Read the support centers and widths directly from the sole.
+    const bool rearSole=biped && (part==14 || part==15 || part==17);
+    if (vertices.empty()) throw std::runtime_error("missing walker hull");
+    const auto lowest=rearSole ? std::min_element(vertices.begin(),vertices.end(),[](Point3 a,Point3 b){return a.y<b.y;})->y : -com.y;
+    if (biped ? (part==2 || part==15) : (part==3 || part==4 || part==9 || part==10)) {
+      // Each sole has a mirrored partner. On the biped a single long sole
+      // bears weight at both ends. Use its actual width at each station.
       Point3 lo{100,0,100},hi{-100,0,-100};
       unsigned sole=0;
-      for (const auto& p:vertices) if (std::abs(p.y+com.y)<1e-6) {
+      for (const auto& p:vertices) if (std::abs(p.y-lowest)<1e-6) {
         ++sole;
         lo.x=(std::min)(lo.x,p.x); hi.x=(std::max)(hi.x,p.x);
         lo.z=(std::min)(lo.z,p.z); hi.z=(std::max)(hi.z,p.z);
       }
-      if (sole!=4 || hi.x>=0 || hi.z-lo.z<=.1) throw std::runtime_error("missing heavy walker sole");
-      const double radius=.5*(hi.z-lo.z);
-      c.axles.push_back({{-.5*(lo.x+hi.x),radius-com.y+neutral,.5*(lo.z+hi.z)},radius,hi.x-lo.x});
+      if (sole!=(rearSole ? 5u : 4u) || hi.x>=0 || hi.z-lo.z<=.1) throw std::runtime_error("missing walker sole");
+      if (biped) {
+        const double radius=.22;
+        for (double end:{lo.z,hi.z}) {
+          double left=hi.x,right=lo.x;
+          for (auto p:vertices) if (std::abs(p.y-lowest)<1e-6 && std::abs(p.z-end)<1e-6) {
+            left=(std::min)(left,p.x); right=(std::max)(right,p.x);
+          }
+          const double z=end==lo.z ? lo.z+radius : hi.z-radius;
+          c.axles.push_back({{-.5*(left+right),radius+lowest+neutral,z},radius,right-left});
+        }
+      } else {
+        const double radius=.5*(hi.z-lo.z);
+        c.axles.push_back({{-.5*(lo.x+hi.x),radius-com.y+neutral,.5*(lo.z+hi.z)},radius,hi.x-lo.x});
+      }
     }
-    for (auto& p:vertices) p.y=(std::max)(p.y,neutral-c.suspensionMinimum-com.y);
+    for (auto& p:vertices) p.y=(std::max)(p.y,lowest+neutral-c.suspensionMinimum);
     hulls.push_back(std::move(vertices));
   }
   std::sort(c.axles.begin(),c.axles.end(),[](const ChassisAxle& a,const ChassisAxle& b) {

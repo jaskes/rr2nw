@@ -232,6 +232,43 @@ bool Stable(const Evaluation& state,unsigned count,double weight) {
   }
   return true;
 }
+bool Balance(const Fit& fit,const double seed[3],double lift,Evaluation& state) {
+  double parameters[3]={seed[0]+lift,seed[1],seed[2]};
+  if (!fit.Evaluate(parameters,state)) return false;
+  for (unsigned iteration=0; iteration<12 && state.Error()>1e-8; ++iteration) {
+    double derivative[3][3],rhs[3],step[3];
+    for (unsigned variable=0; variable<3; ++variable) {
+      double perturbed[3]={parameters[0],parameters[1],parameters[2]};
+      const double delta=variable==0 ? 0.002 : 0.001;
+      perturbed[variable]+=delta;
+      Evaluation sample;
+      // A derivative may be measured outside the admissible attitude set. It
+      // is never an accepted pose: every line-search trial still enforces the
+      // slope bound. Contact/layer/surface-normal filters remain unchanged.
+      if (!fit.Evaluate(perturbed,sample,false)) return false;
+      for (unsigned row=0; row<3; ++row)
+        derivative[row][variable]=(sample.residual[row]-state.residual[row])/delta;
+    }
+    for (unsigned row=0; row<3; ++row) rhs[row]=-state.residual[row];
+    if (!Solve(derivative,rhs,step)) return false;
+    // Trust bounds limit trial steps, never alter a committed position or a
+    // wheel's final travel. Every trial queries the actual scene again.
+    double scale=1;
+    if (std::abs(step[0])>0.25) scale=(std::min)(scale,0.25/std::abs(step[0]));
+    for (unsigned i=1; i<3; ++i) if (std::abs(step[i])>0.1) scale=(std::min)(scale,0.1/std::abs(step[i]));
+    bool improved=false;
+    for (unsigned trial=0; trial<7; ++trial,scale*=0.5) {
+      double candidate[3];
+      for (unsigned i=0; i<3; ++i) candidate[i]=parameters[i]+step[i]*scale;
+      Evaluation next;
+      if (fit.Evaluate(candidate,next) && next.Error()<state.Error()) {
+        std::copy(candidate,candidate+3,parameters); state=next; improved=true; break;
+      }
+    }
+    if (!improved) return false;
+  }
+  return state.Error()<=1e-8 && Stable(state,fit.count,fit.request.body.mass*9.81);
+}
 SpawnStatus Clear(const JPH::PhysicsSystem& physics,const JPH::Shape& shape,const Pose& pose,
                   const Bounds& bounds,JPH::BodyID ignore) {
   const auto transform=RigidTransform(Q(pose.rotation),R(pose.position));
@@ -264,43 +301,14 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
     result.status=SpawnStatus::Invalid; return result;
   }
   const Fit fit(physics,request,hull,requiredSupport,waterHeight);
-  double parameters[3];
-  if (!fit.Seed(parameters)) return result;
+  double seed[3];
+  if (!fit.Seed(seed)) return result;
   Evaluation state;
-  if (!fit.Evaluate(parameters,state)) return result;
-  for (unsigned iteration=0; iteration<12 && state.Error()>1e-8; ++iteration) {
-    double derivative[3][3],rhs[3],step[3];
-    for (unsigned variable=0; variable<3; ++variable) {
-      double perturbed[3]={parameters[0],parameters[1],parameters[2]};
-      const double delta=variable==0 ? 0.002 : 0.001;
-      perturbed[variable]+=delta;
-      Evaluation sample;
-      // A derivative may be measured outside the admissible attitude set. It
-      // is never an accepted pose: every line-search trial still enforces the
-      // slope bound. Contact/layer/surface-normal filters remain unchanged.
-      if (!fit.Evaluate(perturbed,sample,false)) return result;
-      for (unsigned row=0; row<3; ++row)
-        derivative[row][variable]=(sample.residual[row]-state.residual[row])/delta;
-    }
-    for (unsigned row=0; row<3; ++row) rhs[row]=-state.residual[row];
-    if (!Solve(derivative,rhs,step)) return result;
-    // Trust bounds limit trial steps, never alter a committed position or a
-    // wheel's final travel. Every trial queries the actual scene again.
-    double scale=1;
-    if (std::abs(step[0])>0.25) scale=(std::min)(scale,0.25/std::abs(step[0]));
-    for (unsigned i=1; i<3; ++i) if (std::abs(step[i])>0.1) scale=(std::min)(scale,0.1/std::abs(step[i]));
-    bool improved=false;
-    for (unsigned trial=0; trial<7; ++trial,scale*=0.5) {
-      double candidate[3];
-      for (unsigned i=0; i<3; ++i) candidate[i]=parameters[i]+step[i]*scale;
-      Evaluation next;
-      if (fit.Evaluate(candidate,next) && next.Error()<state.Error()) {
-        std::copy(candidate,candidate+3,parameters); state=next; improved=true; break;
-      }
-    }
-    if (!improved) return result;
-  }
-  if (state.Error()>1e-8 || !Stable(state,fit.count,request.body.mass*9.81)) return result;
+  // The centre rays seed a plane through the wheel stations. A wide foot
+  // can hit a sloping face above that plane. Try the unloaded spring height
+  // once if the initial contact set cannot balance the chassis.
+  if (!Balance(fit,seed,0,state) &&
+      !Balance(fit,seed,request.body.chassis.restCompression,state)) return result;
   const auto& p=request.body.chassis;
   for (unsigned i=0; i<fit.count; ++i) {
     const auto& wheel=state.wheels[i];

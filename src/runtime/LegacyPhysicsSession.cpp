@@ -7,10 +7,12 @@ namespace rr2nw::physics {
 namespace {
 std::optional<LegacyMovementProfile> PeopleTemplate(SimulationContext& context,const LegacyUnitProfile& source) {
   if (source.attribute=="peop.attr.vhl_roll") return PrepareLegacyRollerPlacement(context,source,1);
-  if (source.attribute=="peop.attr.war_t07" || source.attribute=="peop.attr.Jeep.P1")
+  if (source.attribute=="peop.attr.war_t07" || source.attribute=="peop.attr.Jeep.P1" ||
+      source.attribute=="Peop.Attr.vhl_jeep")
     return PrepareLegacyJeepPlacement(context,source,1);
-  if (source.attribute=="peop.attr.war_t04" || source.attribute=="peop.attr.Robot.P2")
-    return PrepareLegacyHeavyWalker(context,source,1);
+  if (source.attribute=="peop.attr.war_t04" || source.attribute=="peop.attr.Robot.P2" ||
+      source.attribute=="Peop.Attr.vhl_robt")
+    return PrepareLegacyWalkerPlacement(context,source,1);
   return SelectLegacyMovementProfile(source,1);
 }
 }

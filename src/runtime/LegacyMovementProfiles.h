@@ -27,7 +27,7 @@ LegacyMovementProfile PrepareLegacyJeepPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);
 LegacyMovementProfile PrepareLegacyTrackedPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);
-LegacyMovementProfile PrepareLegacyHeavyWalker(SimulationContext& context,
+LegacyMovementProfile PrepareLegacyWalkerPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);
 LegacyMovementProfile PrepareLegacyParkedProfile(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);

@@ -72,7 +72,9 @@ constexpr CharacterChoice kCharacters[]={
   {"soldier_man_hc",15529413922873402686ULL,1001,
       {.35,.7,.35},{0,1.028235794619879,0},85,{3.5,14,.6981317007977318,.3,.2}},
   {"walker_war_t05",12505544085284951636ULL,1002,
-      {1.95,1.05,1.95},{0,3,-.45},2500,{8,12,.6108652381980153,.55,.35}}
+      {1.95,1.05,1.95},{0,3,-.45},2500,{8,12,.6108652381980153,.55,.35}},
+  {"soldier_man6",18434320882852890352ULL,1003,
+      {.35,.7,.35},{0,1.028235794619879,0},85,{5,14,.6981317007977318,.3,.2}}
 };
 struct CharacterSource { const char* attribute; const char* model; const char* motion; unsigned choice; };
 constexpr CharacterSource kCharacterSources[]={
@@ -80,7 +82,8 @@ constexpr CharacterSource kCharacterSources[]={
   {"peop.attr.Man.P1","sk.peop.man_hc","People.ON_LAND",0},
   {"peop.attr.man_hw","sk.peop.man_hw","People.ON_OBJ",0},
   {"peop.attr.war_t05","sk.peop.war_t05","People.ON_OBJ",1},
-  {"peop.attr.Robot.P1","sk.peop.war_t05","People.ON_LAND",1}
+  {"peop.attr.Robot.P1","sk.peop.war_t05","People.ON_LAND",1},
+  {"Peop.Attr.man6","sk.People.man6","People.ON_OBJ",2}
 };
 Point3 Rotate(Quaternion q,Point3 v) {
   const Point3 t{2*(q.y*v.z-q.z*v.y),2*(q.z*v.x-q.x*v.z),2*(q.x*v.y-q.y*v.x)};

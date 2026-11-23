@@ -749,7 +749,7 @@ int main(int argc,char** argv) {
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && std::string(argv[previewArg])=="--preview";
   if (argc!=3 && !(argc==5 && withPack) && !preview) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
-              << "  --raw-parking-refusal, --player-start, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
+              << "  --raw-parking-refusal, --player-start, --walker-footing, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,hover},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
@@ -1046,6 +1046,43 @@ int main(int argc,char** argv) {
     definition->identity=directory.string()+"/real-unit-lab-frozen-authored-pose";
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
+    if (mode=="--walker-footing") {
+      PhysicsWorld world(definition);
+      unsigned placed=0,examined=0;
+      for (const auto& source:sources) {
+        if (source.attribute!="Peop.Attr.vhl_robt") continue;
+        const auto profile=PrepareLegacyWalkerPlacement(*g_super.m_context,source,1);
+        const auto origin=source.modelOrigin;
+        auto request=GroundSpawnForLegacyModel(source,profile,origin.y-5,origin.y+2);
+        double floor=0;
+        SurfaceId layer=0;
+        const bool hasFloor=world.SampleDriveSurface(request.pose.position.x,request.pose.position.z,
+            request.supportMinimumY,request.supportMaximumY,floor,&layer);
+        ++examined;
+        const auto placement=world.Spawn(request);
+        std::cout<<"walker marker="<<source.key.name<<" y="<<origin.y<<" floor="<<floor<<" has_floor="<<hasFloor
+                 <<" layer="<<layer<<" status="<<int(placement.status)<<std::endl;
+        if (placement.status!=SpawnStatus::Created) continue;
+        BodyState start,end;
+        Require(world.Read(placement.body,start),"missing walker at placement");
+        for (unsigned tick=0;tick<60;++tick) world.Tick();
+        std::vector<WheelState> feet;
+        Require(world.ReadWheels(placement.body,feet) && feet.size()==8,"missing walker contact stations");
+        Require((feet[4].contact || feet[6].contact) && (feet[5].contact || feet[7].contact),
+            "walker lost one of its feet at rest");
+        Require(world.Read(placement.body,end) && Length(Sub(end.pose.position,start.pose.position))<.12,
+            "walker did not retain its ground pose");
+        Require(world.Drive(placement.body,3,0),"walker drive refused");
+        for (unsigned tick=0;tick<100;++tick) world.Tick();
+        Require(world.Read(placement.body,end) && Dot(Sub(end.pose.position,start.pose.position),source.forward)>4,
+            "walker did not advance on its supports");
+        Require(world.Remove(placement.body),"walker teardown failed");
+        ++placed;
+      }
+      Require(examined==5 && placed==examined,"incomplete 06N walker placements");
+      std::cout<<"walker-footing PASS markers="<<placed<<std::endl;
+      return 0;
+    }
     if (mode=="--player-start") {
       const auto player=std::find_if(sources.begin(),sources.end(),[](const auto& unit){return unit.key.family==LegacyUnitFamily::Vehicle;});
       Require(player!=sources.end() && player->wheelSphere,"missing original walking player");
