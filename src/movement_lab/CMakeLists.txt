@@ -47,7 +47,7 @@ target_link_libraries(rr2nw_unit_profile_adapter PUBLIC rr2nw_world_geometry
 target_compile_definitions(rr2nw_unit_profile_adapter PRIVATE
   __NT__ _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS)
 add_library(rr2nw_movement_profile_adapter STATIC ../runtime/LegacyMovementProfiles.cpp ../runtime/LegacyVehiclePlacement.cpp
-  ../runtime/LegacyPhysicsSession.cpp ../runtime/LegacyPhysicsPublication.cpp
+  ../runtime/LegacyPhysicsSession.cpp ../runtime/LegacyPhysicsPublication.cpp ../runtime/LegacyPassengerMovement.cpp
   ../runtime/LegacyLevelMovement.cpp ../runtime/LegacyPeopleMovement.cpp)
 target_compile_definitions(rr2nw_movement_profile_adapter PRIVATE
   __NT__ _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS)
@@ -56,7 +56,7 @@ target_link_libraries(rr2nw_movement_profile_adapter PUBLIC rr2nw_physics rr2nw_
 if(MSVC)
   target_compile_options(rr2nw_movement_profile_adapter PRIVATE /W4 /permissive- /fp:precise)
 endif()
-add_executable(rr2nw_retail_unit_movement_admission RetailUnitMovementAdmission.cpp RetailGuideRoute.cpp
+add_executable(rr2nw_retail_unit_movement_admission RetailUnitMovementAdmission.cpp RetailGuideRoute.cpp RetailPassengerAdmission.cpp
   RetailRollerPatrol.cpp RetailParkedGround.cpp RetailPosePublication.cpp RetailAxlePresentation.cpp)
 target_link_libraries(rr2nw_retail_unit_movement_admission PRIVATE
   rr2nw_movement_profile_adapter rr2nw_animated_geometry_adapter rr2nw_ground_navigation rr2nw_recovered_game_services_runtime)

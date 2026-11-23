@@ -921,6 +921,7 @@ void	CVesselWheels::Init()
 	m_bTouchGround = FALSE;
 	m_fWalkPendulumArg = 0;
 	m_fJump = 0;
+    m_driverTurn = 0;
 	m_nJump = 0;
 	m_fJumpT = 0;
 	m_jumpOffset = CFVector3(0,0,0);
@@ -1385,7 +1386,9 @@ void CVesselWheels::AccumulateControls(double fDeltaT, bool move)
 	}
 
     //!!! modif
-    m_base.RotateOyL(AbsNoGreater(m_fTurnSpeed+fMouseTurnSpeed,Max(m_attr->_fMaxTurnSpeed,m_attr->_fMouseTurnSpeed))*fDeltaT);
+    const double turnRate=AbsNoGreater(m_fTurnSpeed+fMouseTurnSpeed,Max(m_attr->_fMaxTurnSpeed,m_attr->_fMouseTurnSpeed));
+    if (!move) m_driverTurn=MinMax(turnRate/Max(1e-6,m_attr->_fMaxTurnSpeed),-1.,1.);
+    m_base.RotateOyL(turnRate*fDeltaT);
 
 	//double fRotY = m_fTurnReq*fDeltaT*m_attr->_fMaxTurnSpeed;
 	//m_base.RotateOyL(fRotY);

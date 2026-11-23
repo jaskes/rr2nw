@@ -278,6 +278,7 @@ struct	SEmvAttrs	{
 };
 
 
+struct PhysicalDriverInput;
 class	CVesselEmv : public CVessel0 {
 public:
 	enum { SHOOTER_COUNT = 5 };
@@ -383,6 +384,13 @@ public:
  		ClipMotion(CFVector3(rect.left,0,rect.top),CFVector3(0,0,-1));
  		ClipMotion(CFVector3(rect.left,0,rect.bottom),CFVector3(0,0,1));
 	}
+    void ReadDriverInput(double seconds,PhysicalDriverInput &input);
+    void PublishDriverState(const CFMatrix3x4 &model,const CFVector3 &eye,const CFVector3 &speed,bool supported) {
+        m_dir.LoadTransposed(model);
+        m_speed=speed;
+        m_bTouchGround=supported;
+        SetPos(eye);
+    }
     TCvoid *SaveGame();
     bool LoadGame(TCvoid *pSavedGame);
 	void	Stop();
@@ -786,6 +794,7 @@ protected:
     void AccumulateControls(double seconds, bool move);
     void AccumulateJump(double seconds, bool canCharge);
     bool m_physicalSwimming = false;
+    double m_driverTurn = 0;
 	CFVector3	HeadOffset() { return m_head-CFVector3(0,m_fBumpRadius,0)+m_jumpOffset*m_fJumpOffsetFactor+m_walkPendulumWay; }
 public:
 	void	Init();
@@ -815,6 +824,15 @@ public:
 	const CFVector3 &CollisionCenter() const { return m_position; }
 	double CollisionRadius() const { return m_fBumpRadius; }
     void AccumulateWalkingInput(double seconds);
+    void AccumulateDriverLook(double seconds) { AccumulateControls(seconds,false); }
+    double DriverTurn() const { return m_driverTurn; }
+    void PublishDriverState(const CFMatrix3x4 &model,const CFVector3 &eye,const CFVector3 &speed,bool supported) {
+        m_base.LoadTransposed(model);
+        (m_dir=m_base).RotateOyL(m_fTower).RotateOxL(MinMax(m_fRaise+m_fMouseRaise,-m_attr->_fMaxRaise,m_attr->_fMaxRaise));
+        m_speed=speed;
+        m_bTouchGround=supported;
+        SetPos(eye);
+    }
     bool ResolveJump(CFVector3 &deltaVelocity);
     CFVector3 WalkingIntent() const;
     void PublishWalkingState(const CFVector3 &center, const CFVector3 &velocity,

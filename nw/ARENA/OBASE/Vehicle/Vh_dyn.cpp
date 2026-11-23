@@ -297,12 +297,28 @@ bool Vehicle::ApplyExplosionImpulse(const CFVector3 &impulse, double factor)
            std::isfinite(appliedSpeed.z);
 }
 
-bool Vehicle::AdvanceWalkingInput(double now)
+void CVesselEmv::ReadDriverInput(double seconds,PhysicalDriverInput &input)
+{
+    const double turn=MinMax(m_fInclineReq+m_joy.x+m_mouse.x/seconds,-1.,1.);
+    const double pitch=MinMax(m_fVertRotReq+m_joy.y+m_mouse.y/seconds,-1.,1.);
+    input.forward=m_fThrottle;
+    input.side=MinMax(m_fStrafeReq+(m_bStrafe ? turn : 0.),-1.,1.);
+    input.up=MinMax(m_fStrafeVertReq-(m_bStrafe ? pitch : 0.),-1.,1.);
+    input.turn=m_bStrafe ? 0. : turn;
+    input.pitch=m_bStrafe ? 0. : pitch;
+    input.roll=m_fAxisRotReq;
+    m_mouse=CFVector2(0,0);
+}
+
+bool Vehicle::AdvancePhysicalInput(double now)
 {
     CVesselWheels *wheels = dynamic_cast<CVesselWheels *>(m_vessel);
-    if (!wheels || !std::isfinite(now)) return false;
+    if (!m_vessel || !std::isfinite(now)) return false;
     if (now > m_lastTime) {
-        wheels->AccumulateWalkingInput(now-m_lastTime);
+        if (wheels) {
+            if (m_vehicleAttrID==m_vehicleAttrDefaultID) wheels->AccumulateWalkingInput(now-m_lastTime);
+            else wheels->AccumulateDriverLook(now-m_lastTime);
+        }
         m_lastTime = now;
     }
     return true;
@@ -310,11 +326,44 @@ bool Vehicle::AdvanceWalkingInput(double now)
 
 bool Vehicle::ReadWalkingIntent(double now, CFVector3 &velocity, CFVector3 &jumpImpulse)
 {
-    if (!AdvanceWalkingInput(now)) return false;
+    if (m_vehicleAttrID!=m_vehicleAttrDefaultID || !AdvancePhysicalInput(now)) return false;
     auto &wheels = *static_cast<CVesselWheels *>(m_vessel);
     velocity = wheels.WalkingIntent();
     CFVector3 delta;
     jumpImpulse = wheels.ResolveJump(delta) ? delta*wheels.GetMass() : CFVector3(0,0,0);
+    return true;
+}
+
+bool Vehicle::ReadDriverInput(double now,double seconds,PhysicalDriverInput &input)
+{
+    if (!AdvancePhysicalInput(now) || seconds<=0) return false;
+    if (auto *wheels=dynamic_cast<CVesselWheels *>(m_vessel)) {
+        input.forward=wheels->ThrottleValue();
+        input.turn=wheels->DriverTurn();
+        return true;
+    }
+    if (auto *air=dynamic_cast<CVesselEmv *>(m_vessel)) {
+        air->ReadDriverInput(seconds,input);
+        return true;
+    }
+    return false;
+}
+
+void Vehicle::PublishDriverState(const CFMatrix3x4 &model,const CFVector3 &eye,
+                                const CFVector3 &velocity,bool supported)
+{
+    if (auto *wheels=dynamic_cast<CVesselWheels *>(m_vessel)) wheels->PublishDriverState(model,eye,velocity,supported);
+    else static_cast<CVesselEmv *>(m_vessel)->PublishDriverState(model,eye,velocity,supported);
+    ct_Subject::setPosition(Pos());
+}
+
+bool Vehicle::SwitchToWalking(double time)
+{
+    const auto previous=m_vehicleAttrID;
+    closePanel(time);
+    m_vehicleAttrID=m_vehicleAttrDefaultID;
+    if (!setVehicleAttr()) { m_vehicleAttrID=previous; openPanel(time); return false; }
+    openPanel(time);
     return true;
 }
 
@@ -923,7 +972,7 @@ void Vehicle::onChangeVehicle(double ts)
 				if(  ti != 0  )
 				{
 					dist = Abs( getPosition() - ti->taxiPos() );
-					if(  dist < 20  &&  dist < minDist )
+					if( dist < 20 && dist < minDist && (!context->movement || context->movement->CanBoard(*this,fd[i])) )
 					{
 						minDist   = dist;
 						nearest = fd[i];
@@ -1001,6 +1050,10 @@ void Vehicle::onChangeVehicle(double ts)
     case 1: 
 		{
 			
+            if (context->movement && context->movement->Owns(getObjectID())) {
+                context->movement->Dismount(*this,ts);
+                break;
+            }
 			double dropTime;
 			KR_ObjectID oID;				
 
@@ -1193,6 +1246,8 @@ bool Vehicle::tryTakeTaxi(const KR_ObjectID &nearest, double timeStamp,
 		__attrVehicleTable.searchAttribute(nextAttribute) == 0)
 		return false;
 
+    auto *movement=context->movement;
+    if (movement && !movement->CanBoard(*this,nearest)) return false;
 	const KR_ObjectID previousAttribute = m_vehicleAttrID;
 	if (updatePanel)
 		closePanel(timeStamp);
@@ -1209,7 +1264,13 @@ bool Vehicle::tryTakeTaxi(const KR_ObjectID &nearest, double timeStamp,
 		openPanel(timeStamp);
 
 	m_secBulletCnt = ti->taxiGetBulletCnt();
-	m_damage = unit->getDamage();
+    m_damage = unit->getDamage();
+    if (movement) {
+        movement->Board(*this,nearest);
+        context->removeObject(nearest);
+        m_isTakingTaxiNow=0;
+        return !context->isExist(nearest);
+    }
 	CFMatrix3x4 direction;
 	direction.LoadTransposed(ido->GetDir());
 	SetDir(direction);

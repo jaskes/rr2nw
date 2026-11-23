@@ -5,6 +5,7 @@
 
 class ct_Subject;
 class Skin;
+class Vehicle;
 
 namespace rr2nw::physics {
 
@@ -16,10 +17,14 @@ struct LegacyBodyBinding {
   Point3 modelCOM{},viewOffset{};
   std::int32_t slot=-1,attribute=-1;
   double subjectToModelY=0,headingOffset=0,turnRate=0;
+  double seatHeight=0;
   bool published=false;
+  std::int32_t parkedAttribute=-1; // Occupied chassis retains its original Taxi identity.
   Point3 publishedPosition{};
   Skin* drumSkin=nullptr;
 };
+Point3 DriverEye(const StaticPlacement& model,const LegacyBodyBinding& binding);
+Point3 PassengerCenterAtSeat(const Pose& car,const LegacyBodyBinding& binding,Point3 viewOffset);
 
 struct LegacySpawnFailure : std::runtime_error {
   LegacySpawnFailure(const LegacyUnitProfile& source,SpawnStatus reason);
@@ -44,7 +49,16 @@ public:
   void Publish(double time);
   const LegacyBodyBinding* Binding(std::int32_t liveOwner) const;
   bool ReadPlayerView(std::int32_t liveOwner,Point3& view) const;
+  bool CanBoard(const Vehicle& player,const KR_ObjectID& taxi) const;
+  void Board(Vehicle& player,const KR_ObjectID& taxi);
+  bool Dismount(Vehicle& player,double time);
+  void ApplyDriverInput(Vehicle& player,double time);
 private:
+  void PublishDriver(Vehicle& player,LegacyBodyBinding& binding,const BodyState& state);
+  BodyDefinition walkingBody_;
+  Point3 standingViewOffset_{};
+  std::optional<BodyDefinition> drivenBody_;
+  Quaternion flightTarget_{};
   ct_Subject& ResolveOwner(std::int32_t id,const LegacyBodyBinding& binding) const;
   void BindDrumSkin(std::int32_t id,LegacyBodyBinding& binding) const;
   void ReleaseSkin(std::int32_t id,const LegacyBodyBinding& binding) const;

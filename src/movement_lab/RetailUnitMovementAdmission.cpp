@@ -68,6 +68,16 @@ std::vector<std::uint8_t> Continuation() {
   return bytes;
 }
 
+void SaveFramePreview(const std::filesystem::path& file) {
+  std::vector<std::uint8_t> png;
+  SRecoveredFramePreviewSummary report;
+  std::string failure;
+  if (!RecoveredFramePreview_CapturePng(&png,&report,&failure)) throw std::runtime_error(failure);
+  std::ofstream stream(file,std::ios::binary);
+  stream.write(reinterpret_cast<const char*>(png.data()),png.size()); stream.close();
+  Require(bool(stream),"could not write game frame preview");
+}
+
 // Render one extra view after the final simulated frame, without moving the
 // player or changing the mission's route or clock. Only used with --preview.
 void CaptureGuideView(const LegacyUnitProfile& guide,const std::filesystem::path& file) {
@@ -87,13 +97,7 @@ void CaptureGuideView(const LegacyUnitProfile& guide,const std::filesystem::path
   SUA_BeginRender(ZAV_Scene(),dynamics);
   ZAV_RenderFrame(&camera,dynamics);
   ZAV_PrintFrameInfo(); SUA_EndRender(ZAV_Scene()); ZAV_EndRenderFrame();
-  std::vector<std::uint8_t> png;
-  SRecoveredFramePreviewSummary report;
-  std::string failure;
-  if (!RecoveredFramePreview_CapturePng(&png,&report,&failure)) throw std::runtime_error(failure);
-  std::ofstream stream(file,std::ios::binary);
-  stream.write(reinterpret_cast<const char*>(png.data()),png.size()); stream.close();
-  Require(bool(stream),"could not write guide preview");
+  SaveFramePreview(file);
 }
 void StageGuideMission(bool jeep) {
   RecruitCenterMissionProbeSummary mission{};
@@ -726,14 +730,16 @@ int main(int argc,char** argv) {
   const bool population=mode=="--population-s22" || mode=="--population-s25";
   const bool longPatrol=mode=="--runtime-patrol-s22" || mode=="--runtime-patrol-s25";
   const bool walk=mode=="--runtime-walk";
-  const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || walk;
+  const bool board=mode=="--runtime-board-jeep" || mode=="--runtime-board-tank" ||
+      mode=="--runtime-board-roller" || mode=="--runtime-board-hover";
+  const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || walk || board;
   const bool preview=argc==7 && runtime && !walk && std::string(argv[5])=="--preview";
   const bool withPack=(argc==5 || preview) && (mode=="--parked-ground" || population || runtime) && std::string(argv[3])=="--mod-dir";
   if (argc!=3 && !withPack) {
     std::cerr << "expected Level.03N directory followed by a CSV path or a mode:\n"
               << "  --raw-parking-refusal, --mission-spawn, --roller-drive, --roller-patrol, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --parked-ground, --population-s22, --population-s25, --runtime-walk, --runtime-s22, --runtime-s25,\n"
-              << "  --runtime-patrol-s22, --runtime-patrol-s25 [--mod-dir path]\n";
+              << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-board-{jeep,roller,tank,hover} [--mod-dir path] [--preview file.png]\n";
     return 1;
   }
   struct Lifetime {
@@ -766,6 +772,11 @@ int main(int argc,char** argv) {
     PIN_InitEverything(); SUA_InitEverything(); ZAV_BeginLoop();
     Require(RecoveredGameServices_IsReady() && g_super.m_context,
         std::string("services not ready: ")+RecoveredGameServices_LastFrameFailure());
+    if (board) {
+      CheckRetailBoarding(*g_super.m_context,mode);
+      if (preview) SaveFramePreview(previewFile);
+      return 0;
+    }
     if (walk) {
       auto& context=*g_super.m_context;
       const auto player=context.searchObject("Vehicle.Default");
@@ -869,7 +880,13 @@ int main(int argc,char** argv) {
         }
         if (guideId.isNUL()) continue;
         auto* actor=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(guideId,IUnknownIID)));
-        Require(actor && context.movement->Owns(guideId),"lost guide during patrol");
+        if (!actor || !context.movement->Owns(guideId)) {
+          std::ostringstream detail;
+          detail<<"lost guide on tick "<<tick<<" after node "<<lastNode;
+          if (actor) detail<<" damage="<<actor->m_damage<<" killed="<<actor->m_killed<<" hidden="<<actor->m_isNotCreate;
+          else detail<<" (removed from Arena)";
+          throw std::runtime_error(detail.str());
+        }
         if (actor->m_previousRouteNode!=lastNode) {
           lastNode=actor->m_previousRouteNode;
           if (lastNode==(jeep ? 33 : 14)) ++lastVisits;

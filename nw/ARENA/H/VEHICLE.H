@@ -167,6 +167,10 @@ typedef struct {
 
 } VehicleData;
 
+struct PhysicalDriverInput {
+    double forward=0,side=0,up=0,turn=0,pitch=0,roll=0;
+};
+
 class Vehicle : 
                 public ct_Subject,
                 public IDynamicObject,
@@ -287,7 +291,12 @@ public:
     CFVector3	 Speed() { return m_vessel->Speed(); }
     bool         ApplyExplosionImpulse(const CFVector3 &impulse,
                                        double factor);
-    bool         AdvanceWalkingInput(double now);
+    bool         AdvancePhysicalInput(double now);
+    bool         ReadDriverInput(double now,double seconds,PhysicalDriverInput &input);
+    void         PublishDriverState(const CFMatrix3x4 &model,const CFVector3 &position,
+                                    const CFVector3 &speed,bool supported);
+    bool         SwitchToWalking(double time);
+    AttributeVehicle &CurrentAttribute() const { return *m_attr; }
     bool         ReadWalkingIntent(double now, CFVector3 &velocity, CFVector3 &jumpImpulse);
     bool         ReadWheelSphere(CFVector3 &center, double &radius) const;
     void         PublishWalkingState(const CFVector3 &center, const CFVector3 &velocity,

@@ -2,6 +2,7 @@
 
 class People;
 class Taxi;
+class Vehicle;
 class KR_ObjectID;
 
 // Optional movement owner for one open Arena. The script still owns actor
@@ -10,6 +11,9 @@ class ArenaMovement {
 public:
     virtual ~ArenaMovement() = default;
     virtual bool Owns(const KR_ObjectID &object) const = 0;
+    virtual bool CanBoard(const Vehicle &player,const KR_ObjectID &taxi) const = 0;
+    virtual void Board(Vehicle &player,const KR_ObjectID &taxi) = 0;
+    virtual bool Dismount(Vehicle &player,double time) = 0;
     virtual void Show(People &actor) = 0;
     virtual void Place(Taxi &actor) = 0;
     virtual void Remove(const KR_ObjectID &object) = 0;

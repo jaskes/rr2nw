@@ -216,9 +216,74 @@ void CharacterEntry(MotionKind kind) {
   }
   Require(nearest<edge+.2,"character did not reach the wheel guard");
 }
+
+void PassengerAtSurface() {
+  auto scene=Scene();
+  auto ceiling=scene->scene.placements.front();
+  ceiling.transform[1][3]=3;
+  scene->scene.placements.push_back(ceiling);
+  PhysicsWorld world(scene);
+  const auto vehicle=world.Spawn(Chassis(MotionKind::Wheeled)).body;
+  Require(vehicle.unit!=0,"missing vehicle in boarding clearance test");
+  SpawnRequest person;
+  person.body.unit=100; person.body.motion=MotionKind::Character; person.body.shape=ShapeKind::Capsule;
+  person.body.dimensions={1,0,1}; person.mode=SpawnMode::Airborne;
+  // The original walking player is a sphere, exactly tangent to an authored triangle.
+  for (double y:{1.,2.}) {
+    person.pose.position={8,y,0};
+    const auto body=world.Spawn(person);
+    Require(body.status==SpawnStatus::Created,"could not stage a touching passenger");
+    Require(world.CanReachCabin(body.body,vehicle,{4,1.5,0},20),"surface rejected departing passenger");
+    Require(!world.CanReachCabin(body.body,vehicle,{4,.8,0},20),"passenger crossed floor");
+    Require(!world.CanReachCabin(body.body,vehicle,{4,2.2,0},20),"passenger crossed ceiling");
+    Require(world.Remove(body.body),"could not remove touching passenger");
+  }
+  SpawnRequest exit;
+  Require(world.FindPassengerExit(vehicle,person.body,{0,4.1,0},{1,0,0},exit)==SpawnStatus::Occupied,
+      "exit projected a passenger through a solid deck");
+}
+
+void PassengerExit() {
+  PhysicsWorld world(Scene());
+  const auto vehicle=world.Spawn(Chassis(MotionKind::Wheeled)).body;
+  BodyDefinition person;
+  person.unit=100; person.shape=ShapeKind::Capsule; person.motion=MotionKind::Character;
+  person.dimensions={.35,.7,.35};
+  SpawnRequest exit;
+  const auto before=world.Capture();
+  Require(world.FindPassengerExit(vehicle,person,{0,1.3,0},{1,0,0},exit)==SpawnStatus::Created &&
+      exit.pose.position.x>1 && world.SamePhysicalState(before),"open door exit failed");
+  auto approach=exit;
+  approach.pose.position.x+=5;
+  const auto pedestrian=world.Spawn(approach);
+  Require(pedestrian.status==SpawnStatus::Created && world.CanReachCabin(pedestrian.body,vehicle,{0,1.3,0},20),
+      "open approach to the cabin rejected");
+  auto barrier=Block({3,0,0});
+  barrier.body.dimensions={.05,2,2};
+  const auto obstruction=world.Spawn(barrier);
+  Require(obstruction.status==SpawnStatus::Created && !world.CanReachCabin(pedestrian.body,vehicle,{0,1.3,0},20),
+      "passenger boarded through a wall");
+  Require(world.Remove(obstruction.body) && world.Remove(pedestrian.body),"boarding fixture cleanup failed");
+  for (unsigned side=0;side<4;++side) {
+    auto wall=Block(exit.pose.position);
+    wall.body.unit=10+side; wall.body.dimensions={.25,1,.25};
+    Require(world.Spawn(wall).status==SpawnStatus::Created,"door blocker failed");
+    const auto checkpoint=world.Capture();
+    const auto status=world.FindPassengerExit(vehicle,person,{0,1.3,0},{1,0,0},exit);
+    Require(status==(side==3 ? SpawnStatus::Occupied : SpawnStatus::Created) && world.SamePhysicalState(checkpoint),
+        "blocked exit selected an occupied door or mutated the vehicle");
+  }
+  auto high=Chassis(MotionKind::Tracked); high.body.unit=30;
+  high.mode=SpawnMode::Airborne; high.pose.position={12,12,0};
+  const auto airborne=world.Spawn(high);
+  Require(airborne.status==SpawnStatus::Created && world.FindPassengerExit(airborne.body,person,{12,13,0},{1,0,0},exit)==SpawnStatus::NoSupport,
+      "airborne chassis offered a ground exit onto a distant floor");
+}
 }
 void CheckChassisUnitContacts() {
   DistantFall();
+  PassengerAtSurface();
+  PassengerExit();
   for (const auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) {
     SideEntry(kind);
     for (bool first:{false,true}) {

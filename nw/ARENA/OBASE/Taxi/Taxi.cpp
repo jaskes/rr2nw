@@ -351,6 +351,14 @@ void Taxi::onEnterAudibleZone(double ts)
 
 
 
+bool Taxi::RestorePassengerVehicle(const KR_ObjectID &attribute,double damage,int ammunition)
+{
+    m_taxiAttrID=attribute;
+    m_damage=damage;
+    m_bulletCnt=ammunition;
+    return setTaxiAttr();
+}
+
 bool Taxi::setTaxiAttr()
 {
         ct_Attribute *attr = __attrTaxiTable.searchAttribute(m_taxiAttrID);

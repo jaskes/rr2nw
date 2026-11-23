@@ -2,6 +2,7 @@
 #include "LegacyMovementProfiles.h"
 namespace rr2nw::physics { class LegacyPhysicsSession; }
 class People;
+void CheckRetailBoarding(SimulationContext& context,const std::string& mode);
 void CheckRetailRollerAnimation(rr2nw::physics::LegacyPhysicsSession& session,People& actor,double start);
 
 void CheckRetailHeavyWalker(rr2nw::physics::LegacyPhysicsSession& session,

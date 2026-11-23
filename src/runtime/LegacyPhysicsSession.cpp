@@ -77,8 +77,10 @@ void LegacyPhysicsSession::Activate(const LegacyUnitProfile& source) {
   SpawnRequest request;
   if (binding.family==LegacyUnitFamily::Vehicle) {
     request=PlayerSpawn(source,binding.unit);
+    walkingBody_=request.body;
     const auto eye=source.vesselOrigin,center=source.wheelSphere->center;
     binding.viewOffset={eye.x-center.x,eye.y-center.y,eye.z-center.z};
+    standingViewOffset_=binding.viewOffset;
   } else {
     const auto it=templates_.find(source.attribute);
     if (it==templates_.end() || it->second.family!=binding.family || it->second.model!=source.model ||
@@ -89,6 +91,7 @@ void LegacyPhysicsSession::Activate(const LegacyUnitProfile& source) {
       BindDrumSkin(source.liveOwner,binding);
     binding.modelCOM=profile.modelCOM;
     binding.subjectToModelY=source.modelOrigin.y-source.subjectOrigin.y;
+    if (binding.family==LegacyUnitFamily::Taxi) binding.seatHeight=LegacySourceValue(source,"m_bornY");
     if (binding.family==LegacyUnitFamily::People) {
       binding.headingOffset=LegacySourceValue(source,"m_addRoll");
       binding.turnRate=LegacySourceValue(source,"m_rollSpeed");

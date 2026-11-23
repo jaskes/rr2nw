@@ -183,6 +183,11 @@ class PhysicsWorld {
   // Read-only geometry/support check. Created means feasible, without creating
   // a body or reserving capacity. An existing request.body.unit is ignored.
   PlacementResult CheckPlacement(const SpawnRequest& request) const;
+  // Find a grounded door-side exit. The returned request can be passed to
+  // Spawn immediately. Both the passenger's path out and final volume must
+  // be clear. The occupied vehicle remains present throughout the query.
+  SpawnStatus FindPassengerExit(BodyHandle vehicle,const BodyDefinition& passenger,
+      Point3 passengerCenterAtSeat,Point3 preferredLocalDirection,SpawnRequest& exit) const;
   bool Remove(BodyHandle handle);
   BodyHandle Find(UnitId unit) const;
   bool Read(BodyHandle handle, BodyState& state) const;
@@ -191,6 +196,8 @@ class PhysicsWorld {
   // an allowed world surface; another Unit is not a support. Before the first
   // controller update this may be ungrounded even after a Grounded spawn.
   bool ReadCharacterSupport(BodyHandle handle,CharacterSupport& support) const;
+  bool ReadVehicleGrounded(BodyHandle vehicle,bool& grounded) const;
+  bool CanReachCabin(BodyHandle passenger,BodyHandle vehicle,Point3 passengerCenterAtSeat,double activationDistance) const;
   bool ApplyImpulse(BodyHandle handle, Point3 impulse);
   // World-space velocity intent; the character controller owns acceleration,
   // gravity and accepted position. Unsupported motion kinds reject the command.

@@ -10,6 +10,11 @@ class CGRPanel;
 #include "kernel/h/context.h"
 
 namespace rr2nw::physics {
+Point3 DriverEye(const StaticPlacement& model,const LegacyBodyBinding& binding) {
+  auto eye=TransformPoint(model,{0,binding.seatHeight,0});
+  eye.y-=binding.subjectToModelY;
+  return eye;
+}
 namespace {
 CFVector3 Vector(Point3 p) { return {p.x,p.y,p.z}; }
 struct Publication {
@@ -24,6 +29,33 @@ struct Publication {
   double yaw=0,pitch=0,roll=0;
   std::array<double,2> drumAngles{};
 };
+
+void PrepareDriver(const PhysicsWorld& world,Publication& frame) {
+  const auto& b=*frame.binding;
+  const auto model=LegacyModelPlacement(frame.state.pose,b.modelCOM);
+  for (unsigned r=0;r<3;++r) {
+    for (unsigned c=0;c<3;++c) frame.orientation.m[r][c]=model.transform[r][c];
+    frame.orientation.m[r][3]=0;
+  }
+  // Taxi subject -> model includes a world-Y drawing offset. The retail
+  // seat height is measured along the vehicle's physical up direction.
+  frame.position=Vector(DriverEye(model,b));
+  if (!ct_Arena::containsSubjectPosition(frame.position) ||
+      !world.ReadVehicleGrounded(world.Find(b.unit),frame.support.grounded))
+    throw std::runtime_error("invalid occupied vehicle pose");
+}
+void CommitDriver(Vehicle& player,Publication& frame) {
+  player.PublishDriverState(frame.orientation,frame.position,Vector(frame.state.linearVelocity),frame.support.grounded);
+  const auto offset=frame.position-Vector(frame.state.pose.position);
+  frame.binding->viewOffset={offset.x,offset.y,offset.z};
+}
+}
+
+void LegacyPhysicsSession::PublishDriver(Vehicle& player,LegacyBodyBinding& binding,const BodyState& state) {
+  Publication frame;
+  frame.binding=&binding; frame.state=state;
+  PrepareDriver(world_,frame);
+  CommitDriver(player,frame);
 }
 
 void LegacyPhysicsSession::BindDrumSkin(std::int32_t id,LegacyBodyBinding& binding) const {
@@ -86,7 +118,8 @@ void LegacyPhysicsSession::Publish(double time) {
     const auto handle=world_.Find(binding.unit);
     if (!world_.Read(handle,frame.state)) throw std::runtime_error("missing physical body at publication");
     frame.subject=&ResolveOwner(entry.first,binding);
-    if (binding.family==LegacyUnitFamily::Vehicle) {
+    if (binding.parkedAttribute!=-1) PrepareDriver(world_,frame);
+    else if (binding.family==LegacyUnitFamily::Vehicle) {
       auto* actor=static_cast<Vehicle*>(frame.subject);
       CFVector3 center;
       double radius=0;
@@ -118,7 +151,8 @@ void LegacyPhysicsSession::Publish(double time) {
   // any setter updates the spatial index. The commit sends no Arena events.
   for (auto& frame:ready) {
     auto& binding=*frame.binding;
-    if (binding.family==LegacyUnitFamily::Vehicle) {
+    if (binding.parkedAttribute!=-1) CommitDriver(*static_cast<Vehicle*>(frame.subject),frame);
+    else if (binding.family==LegacyUnitFamily::Vehicle) {
       auto* actor=static_cast<Vehicle*>(frame.subject);
       actor->PublishWalkingState(Vector(frame.state.pose.position),Vector(frame.state.linearVelocity),
           frame.support.grounded,frame.support.grounded ? Vector(frame.support.normal) : CFVector3(0,1,0),frame.swimming);

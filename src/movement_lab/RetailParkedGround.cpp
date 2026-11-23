@@ -13,6 +13,7 @@ struct Parked {
   UnitId id;
   Point3 start,forward;
   unsigned wheels;
+  int owner;
 };
 
 double SkidClearance(const PhysicsWorld& world,const Pose& pose,Point3 com) {
@@ -285,7 +286,7 @@ void CheckRetailParkedGround(const std::shared_ptr<const WorldDefinition>& defin
       maxSkidGap=std::max(maxSkidGap,SkidClearance(world,state.pose,binding->modelCOM));
       if (!aircraft) { aircraft=id; aircraftCOM=binding->modelCOM; }
     }
-    parked.push_back({id,state.pose.position,source.forward,static_cast<unsigned>(body.chassis.axles.size()*2)});
+    parked.push_back({id,state.pose.position,source.forward,static_cast<unsigned>(body.chassis.axles.size()*2),source.liveOwner});
   }
   if (counts!=std::map<std::string,unsigned>{{"taxi.attr.war_t00",33},{"taxi.attr.war_t01",10},
       {"taxi.attr.war_t07",16},{"taxi.attr.vhl_roll",2},{"taxi.attr.war_t06",32}})
@@ -320,6 +321,27 @@ void CheckRetailParkedGround(const std::shared_ptr<const WorldDefinition>& defin
   };
   idle();
   const auto end=world.Capture();
+  BodyDefinition passenger;
+  if (!world.ReadDefinition(world.Find(session.Binding(player->liveOwner)->unit),passenger))
+    throw std::runtime_error("missing player profile for passenger placement");
+  passenger.unit=100000;
+  unsigned exits=0;
+  for (const auto& p:parked) {
+    SpawnRequest exit;
+    const auto handle=world.Find(p.id);
+    BodyState car;
+    if (!world.Read(handle,car)) throw std::runtime_error("lost parked vehicle before exit query");
+    const auto seat=PassengerCenterAtSeat(car.pose,*session.Binding(p.owner),session.Binding(player->liveOwner)->viewOffset);
+    const auto status=world.FindPassengerExit(handle,passenger,seat,{1,0,0},exit);
+    if (status!=SpawnStatus::Created)
+      throw std::runtime_error("no clear parking exit for unit "+std::to_string(p.id)+" status="+std::to_string(int(status)));
+    const auto spawned=world.Spawn(exit);
+    if (spawned.status!=SpawnStatus::Created || !world.Remove(spawned.body))
+      throw std::runtime_error("parked exit did not accept a real passenger at unit "+
+          std::to_string(p.id)+" status="+std::to_string(int(spawned.status)));
+    ++exits;
+  }
+  std::cout<<"retail parking exits="<<exits<<'\n';
   if (!world.Restore(start)) throw std::runtime_error("parked roster restore failed");
   idle();
   if (!world.SamePhysicalState(end)) throw std::runtime_error("parked roster replay diverged");

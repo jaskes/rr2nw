@@ -211,7 +211,7 @@ int Vehicle::receiveEvent(KR_Event &event){
                         ctrlEvent = -1;
                         if(timeStamp < m_lastTime) timeStamp = m_lastTime;
                         if (context->movement && context->movement->Owns(getObjectID())) {
-                            if (!AdvanceWalkingInput(timeStamp)) return 0;
+                            if (!AdvancePhysicalInput(timeStamp)) return 0;
                         } else m_vessel->AccumPreStep(timeStamp-m_lastTime);
                         m_lastTime = timeStamp;
 

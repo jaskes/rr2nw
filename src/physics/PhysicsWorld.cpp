@@ -387,7 +387,6 @@ struct PhysicsWorld::Impl {
   float incomingSurfaceDistance=0;
   std::map<UnitId,UnitRecord> units;
   DrumContacts drumContacts{units,statics};
-  float baseContactDistance=0;
   std::vector<UnitId> slots;
   std::vector<std::uint8_t> sequences;
   std::uint64_t tick=0;
@@ -419,7 +418,6 @@ struct PhysicsWorld::Impl {
     // Kinematic bodies do not stop for CCD. Generate speculative constraints
     // before a moving surface can cross a stationary dynamic body in one step.
     tuning.mSpeculativeContactDistance=(std::max)(tuning.mSpeculativeContactDistance,incomingSurfaceDistance+float(kSkin));
-    baseContactDistance=tuning.mSpeculativeContactDistance;
     tuning.mPenetrationSlop=0.001f;
     // The backend default waits until one body moves 75% of its inner radius.
     // Two approaching units can already overlap visibly below that threshold.
@@ -455,18 +453,11 @@ struct PhysicsWorld::Impl {
     slots.resize(limits.bodies-statics.size(),0);
     sequences.resize(slots.size(),0);
   }
-  // Recompute only at topology changes. The next terrain face must be within
-  // speculative reach when a driven drum arrives during a native substep.
   void ConfigureDrumContacts() {
-    float reach=0;
-    for (const auto& entry:units) if (entry.second.definition.motion==MotionKind::Drum) {
-      const auto& p=entry.second.definition.drum;
-      reach=std::max(reach,float(std::max(p.speed,p.reverseSpeed))*kSubstep+float(kSkin));
-    }
-    auto tuning=physics.GetPhysicsSettings();
-    tuning.mSpeculativeContactDistance=std::max(baseContactDistance,reach);
-    physics.SetPhysicsSettings(tuning);
-    physics.SetContactListener(reach>0 ? &drumContacts : nullptr);
+    const bool hasDrums=std::any_of(units.begin(),units.end(),[](const auto& entry) {
+      return entry.second.definition.motion==MotionKind::Drum;
+    });
+    physics.SetContactListener(hasDrums ? &drumContacts : nullptr);
   }
   static float TravelBound(const JPH::Body& body) {
     const auto bounds=body.GetShape()->GetLocalBounds();
@@ -505,13 +496,13 @@ struct PhysicsWorld::Impl {
     }
     return distance;
   }
-  JPH::EPhysicsUpdateError StepNative() {
+  JPH::EPhysicsUpdateError StepNative(float drumReach) {
     // For a CCD pair Jolt casts only the lower body ID. Its own sweep need
     // not reach the incoming body. Include the pair's relative motion in
     // speculative contacts for this substep; external placement queries
     // always observe the world's ordinary settings at a tick boundary.
     const auto original=physics.GetPhysicsSettings();
-    const float distance=UnitPairContactDistance(original.mSpeculativeContactDistance);
+    const float distance=UnitPairContactDistance(std::max(original.mSpeculativeContactDistance,drumReach));
     if (distance==original.mSpeculativeContactDistance) return physics.Update(kSubstep,1,&allocator,&jobs);
     auto expanded=original;
     expanded.mSpeculativeContactDistance=distance;
@@ -857,6 +848,34 @@ struct PhysicsWorld::Impl {
     if (!RotationClear(id,target,radius,turn,delta)) return RefuseSurface(failure,Reason::Occupied,surface);
     return true;
   }
+  bool PassengerSweep(const JPH::Shape* shape,JPH::RVec3Arg start,JPH::RVec3Arg end,
+      const JPH::BodyFilter& ignore) const {
+    const auto delta=JPH::Vec3(end-start);
+    if (delta.IsNearZero()) return true;
+    const JPH::RShapeCast cast(shape,JPH::Vec3::sOne(),RigidTransform(JPH::Quat::sIdentity(),start),delta);
+    JPH::ShapeCastSettings settings;
+    settings.mReturnDeepestPoint=true;
+    settings.mBackFaceModeTriangles=JPH::EBackFaceMode::CollideWithBackFaces;
+    struct Obstruction final:JPH::CastShapeCollector {
+      JPH::Vec3 delta;
+      bool blocked=false;
+      explicit Obstruction(JPH::Vec3 d):delta(d) {}
+      void AddHit(const JPH::ShapeCastResult& hit) override {
+        auto normal=-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+        // At initial tangency Jolt can orient a two-sided triangle against
+        // the cast even when the passenger is leaving it. The swept shape
+        // is convex and centered at the query origin, so its contact point
+        // identifies which side actually contains the passenger.
+        if (hit.mFraction==0 && hit.mPenetrationDepth<=1.e-5f && normal.Dot(hit.mContactPointOn1)>0)
+          normal=-normal;
+        if (normal.Dot(delta)<-1.e-6f) {
+          blocked=true; ForceEarlyOut();
+        }
+      }
+    } hits(delta);
+    physics.GetNarrowPhaseQuery().CastShape(cast,settings,start,hits,{}, {},ignore);
+    return !hits.blocked;
+  }
   bool WheelsOccupied(const JPH::Shape& shape,const Pose& pose,UnitId ignore=0) const {
     const auto transform=RigidTransform(Q(pose.rotation),R(pose.position));
     for (const auto& entry:chassis) if (entry.first!=ignore &&
@@ -1045,6 +1064,63 @@ PlacementResult PhysicsWorld::CheckPlacement(const SpawnRequest& request) const 
   return result;
 }
 
+SpawnStatus PhysicsWorld::FindPassengerExit(BodyHandle vehicle,const BodyDefinition& passenger,
+    Point3 passengerCenterAtSeat,Point3 preferred,SpawnRequest& exit) const {
+  const auto* carrier=impl_->Resolve(vehicle);
+  if (!carrier || !Valid(passenger) || passenger.motion!=MotionKind::Character ||
+      passenger.shape!=ShapeKind::Capsule || !Finite(passengerCenterAtSeat) || !Finite(preferred) || impl_->units.count(passenger.unit))
+    return SpawnStatus::Invalid;
+  const auto kind=carrier->definition.motion;
+  if (!IsChassis(kind) && !IsFlight(kind) && kind!=MotionKind::Drum) return SpawnStatus::Invalid;
+  const auto& system=impl_->physics;
+  const auto& bodies=system.GetBodyInterface();
+  const auto center=bodies.GetPosition(carrier->body);
+  const auto rotation=bodies.GetRotation(carrier->body);
+  const auto bounds=IsChassis(kind) ? ChassisEnvelope(carrier->definition) :
+      bodies.GetShape(carrier->body)->GetLocalBounds();
+  const auto forward=rotation*JPH::Vec3::sAxisZ();
+  const double yaw=std::atan2(forward.GetX(),forward.GetZ());
+  const double radius=passenger.dimensions.x,height=radius+passenger.dimensions.y;
+  const auto shape=Shape(passenger);
+  if (!impl_->Fits(*shape,{passengerCenterAtSeat,{}})) return SpawnStatus::OutOfBounds;
+  const auto bottom=center+rotation*JPH::Vec3(0,bounds.mMin.GetY(),0);
+  SpawnRequest request;
+  request.body=passenger;
+  request.pose={P(center),{0,std::sin(yaw*.5),0,std::cos(yaw*.5)}};
+  request.supportMinimumY=bottom.GetY()-height-passenger.character.stepDown;
+  request.supportMaximumY=bottom.GetY()+height+passenger.character.stepUp;
+  request.maximumSlopeRadians=passenger.character.slopeRadians;
+  const auto start=R(passengerCenterAtSeat);
+  auto status=SpawnStatus::NoSupport;
+  // Use profile side preference, then the opposite side and both ends.
+  const bool longitudinal=std::abs(preferred.z)>std::abs(preferred.x);
+  const float sign=(longitudinal ? preferred.z : preferred.x)<0 ? -1.f : 1.f;
+  const auto primary=longitudinal ? JPH::Vec3::sAxisZ()*sign : JPH::Vec3::sAxisX()*sign;
+  const auto secondary=longitudinal ? JPH::Vec3::sAxisX() : JPH::Vec3::sAxisZ();
+  for (const auto axis:{primary,-primary,secondary,-secondary}) {
+    const float edge=JPH::Vec3::sMax(bounds.mMin*axis,bounds.mMax*axis).ReduceMax();
+    const auto side=rotation*axis;
+    const auto horizontal=JPH::Vec3(side.GetX(),0,side.GetZ()).NormalizedOr(JPH::Vec3::sZero());
+    if (horizontal.IsNearZero()) continue;
+    const auto door=center+horizontal*(edge+float(radius)+.04f);
+    request.pose.position=P(door);
+    const auto placed=CheckPlacement(request);
+    if (placed.status!=SpawnStatus::Created) {
+      if (placed.status==SpawnStatus::Occupied) status=SpawnStatus::Occupied;
+      continue;
+    }
+    if (!impl_->PassengerSweep(shape,start,R(placed.pose.position),JPH::IgnoreSingleBodyFilter(carrier->body))) {
+      status=SpawnStatus::Occupied; continue;
+    }
+    auto supported=request;
+    supported.requiredSurface=placed.surface;
+    if (CheckPlacement(supported).status!=SpawnStatus::Created) continue;
+    exit=supported;
+    return SpawnStatus::Created;
+  }
+  return status;
+}
+
 SpawnResult PhysicsWorld::Spawn(const SpawnRequest& request) {
   auto& world=*impl_;
   Check(!world.failed,"physics world stopped after solver failure");
@@ -1144,6 +1220,49 @@ bool PhysicsWorld::ReadCharacterSupport(BodyHandle handle,CharacterSupport& supp
     support.normal=P(JPH::RVec3(character.GetGroundNormal()));
     support.velocity=P(JPH::RVec3(character.GetGroundVelocity()));
   }
+  return true;
+}
+bool PhysicsWorld::CanReachCabin(BodyHandle passenger,BodyHandle vehicle,Point3 passengerCenterAtSeat,double activationDistance) const {
+  const auto* person=impl_->Resolve(passenger);
+  const auto* car=impl_->Resolve(vehicle);
+  if (!person || !car || person->definition.motion!=MotionKind::Character ||
+      !Finite(passengerCenterAtSeat) || !Finite(activationDistance) || activationDistance<=0) return false;
+  const auto& character=*impl_->characters.at(passenger.unit).character;
+  const auto start=character.GetPosition();
+  const auto seat=R(passengerCenterAtSeat);
+  const auto delta=JPH::Vec3(seat-start);
+  if (delta.Length()>activationDistance || !impl_->Fits(*character.GetShape(),{passengerCenterAtSeat,{}})) return false;
+  JPH::IgnoreMultipleBodiesFilter ignore;
+  ignore.IgnoreBody(person->body); ignore.IgnoreBody(car->body);
+  return impl_->PassengerSweep(character.GetShape(),start,seat,ignore);
+}
+bool PhysicsWorld::ReadVehicleGrounded(BodyHandle handle,bool& grounded) const {
+  const auto* car=impl_->Resolve(handle);
+  if (!car) return false;
+  const auto kind=car->definition.motion;
+  if (IsChassis(kind)) {
+    std::vector<WheelState> wheels;
+    if (!ReadWheels(handle,wheels)) return false;
+    grounded=std::any_of(wheels.begin(),wheels.end(),[](const WheelState& w){ return w.contact && w.surface; });
+    return true;
+  }
+  if (kind==MotionKind::Drum) {
+    grounded=car->drumSupports[0].lowestId || car->drumSupports[1].lowestId;
+    return true;
+  }
+  if (!IsFlight(kind)) return false;
+  const auto& system=impl_->physics;
+  const auto& bodies=system.GetBodyInterface();
+  const auto transform=bodies.GetCenterOfMassTransform(car->body);
+  const JPH::RShapeCast down(bodies.GetShape(car->body),JPH::Vec3::sOne(),transform,JPH::Vec3(0,-.02f,0));
+  struct Floor final:JPH::CastShapeCollector {
+    bool found=false;
+    void AddHit(const JPH::ShapeCastResult& hit) override {
+      if (-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetY()>.6f) {found=true; ForceEarlyOut();}
+    }
+  } floor;
+  system.GetNarrowPhaseQuery().CastShape(down,{},transform.GetTranslation(),floor,{},StaticOnly{});
+  grounded=floor.found;
   return true;
 }
 bool PhysicsWorld::ApplyImpulse(BodyHandle handle,Point3 impulse) {
@@ -1425,10 +1544,16 @@ void PhysicsWorld::Tick() {
   impl_->RefreshSwimming();
   for (unsigned substep=0; substep<2; ++substep) {
     impl_->StepSurfaces(substep);
+    float drumReach=0;
     for (auto& unit : impl_->units) {
       if (unit.second.definition.motion==MotionKind::Drum) {
         unit.second.drumSupports={};
         impl_->YieldDrumsToUnits(unit.second);
+        // A parked roller's rated speed must not change contacts elsewhere
+        // on the map. Cover only the travel of this motor and its coasting body.
+        const auto& native=*impl_->physics.GetBodyLockInterfaceNoLock().TryGetBody(unit.second.body);
+        const float advance=std::max(float(std::abs(unit.second.permittedSpeed))*kSubstep,Impl::TravelBound(native));
+        drumReach=std::max(drumReach,advance+float(kSkin));
       }
       if (unit.second.definition.swim.enabled && IsChassis(unit.second.definition.motion)) {
         if (unit.second.swimming)
@@ -1453,7 +1578,7 @@ void PhysicsWorld::Tick() {
     }
     for (auto& unit : impl_->chassis) unit.second->PrepareStep(!impl_->units.at(unit.first).swimming);
     impl_->StepCharacters();
-    const auto error=impl_->StepNative();
+    const auto error=impl_->StepNative(drumReach);
     if (error!=JPH::EPhysicsUpdateError::None) {
       impl_->failed=true;
       throw std::runtime_error("physics solver capacity exceeded; session stopped");

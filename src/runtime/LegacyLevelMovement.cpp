@@ -62,6 +62,12 @@ bool LegacyLevelMovement::Owns(const KR_ObjectID& object) const {
   const auto* owner=impl_->session.Binding(object.id);
   return owner && owner->slot==object.getCachePos();
 }
+bool LegacyLevelMovement::ReadBody(const KR_ObjectID& object,BodyHandle& handle,BodyState& state) const {
+  if (!Owns(object)) return false;
+  auto& world=impl_->session.World();
+  handle=world.Find(impl_->session.Binding(object.id)->unit);
+  return world.Read(handle,state);
+}
 void LegacyLevelMovement::Show(People& actor) {
   const auto id=actor.getObjectID();
   if (!Owns(id)) impl_->session.Activate(ReadLiveUnitProfile(impl_->context,id,LegacyUnitFamily::People));
@@ -76,6 +82,9 @@ void LegacyLevelMovement::Remove(const KR_ObjectID& object) {
   if (Owns(object) && !impl_->session.Remove(object.id)) throw std::logic_error("lost physical owner at removal");
 }
 void LegacyLevelMovement::StartRoute(People& actor) { impl_->people.Start(actor); }
+bool LegacyLevelMovement::CanBoard(const Vehicle& player,const KR_ObjectID& taxi) const { return impl_->session.CanBoard(player,taxi); }
+void LegacyLevelMovement::Board(Vehicle& player,const KR_ObjectID& taxi) { impl_->session.Board(player,taxi); }
+bool LegacyLevelMovement::Dismount(Vehicle& player,double time) { return impl_->session.Dismount(player,time); }
 void LegacyLevelMovement::StopRoute(People& actor) { impl_->people.Stop(actor.getObjectID().id); }
 void LegacyLevelMovement::Tick(double time) {
   if (!std::isfinite(time) || std::abs(time-impl_->lastTime-PhysicsWorld::TickSeconds)>1e-7)
@@ -88,12 +97,15 @@ void LegacyLevelMovement::Tick(double time) {
     auto* vehicle=dynamic_cast<Vehicle*>(object);
     if (!binding || binding->slot!=impl_->player.getCachePos() || !vehicle)
       throw std::runtime_error("lost physical player before control");
-    const auto handle=world.Find(binding->unit);
-    CFVector3 velocity,jumpImpulse;
-    if (!vehicle->ReadWalkingIntent(time,velocity,jumpImpulse) ||
-        (Abs(jumpImpulse)>0 && !world.ApplyImpulse(handle,{jumpImpulse.x,jumpImpulse.y,jumpImpulse.z})) ||
-        !world.MoveCharacter(handle,{velocity.x,velocity.y,velocity.z}))
-      throw std::runtime_error("walking player command refused");
+    if (binding->parkedAttribute!=-1) impl_->session.ApplyDriverInput(*vehicle,time);
+    else {
+      const auto handle=world.Find(binding->unit);
+      CFVector3 velocity,jumpImpulse;
+      if (!vehicle->ReadWalkingIntent(time,velocity,jumpImpulse) ||
+          (Abs(jumpImpulse)>0 && !world.ApplyImpulse(handle,{jumpImpulse.x,jumpImpulse.y,jumpImpulse.z})) ||
+          !world.MoveCharacter(handle,{velocity.x,velocity.y,velocity.z}))
+        throw std::runtime_error("walking player command refused");
+    }
     impl_->people.Update();
     impl_->session.World().Tick();
     impl_->session.Publish(time);

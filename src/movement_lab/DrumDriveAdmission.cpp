@@ -176,6 +176,26 @@ void UnitIsNotRoad() {
   Require(s.pose.position.y>2.1 && std::hypot(s.pose.position.x,s.pose.position.z)<.1 &&
       std::abs(s.angularVelocity.y)<.02,"a Unit acted as a powered surface or lost solid contact");
 }
+void ParkedMotorIsolation() {
+  const auto traverse=[](double parkedSpeed) {
+    PhysicsWorld world(Course(Road::Lip));
+    auto request=Vehicle();
+    const auto moving=world.Spawn(request);
+    request.body.unit=2;
+    request.pose.position.x=10;
+    request.body.drum.speed=parkedSpeed;
+    Require(moving.status==SpawnStatus::Created && world.Spawn(request).status==SpawnStatus::Created &&
+        world.Drive(moving.body,6,0),"remote parking fixture failed");
+    std::vector<Point3> trace;
+    for (unsigned i=0;i<240;++i) { world.Tick(); trace.push_back(Read(world).pose.position); }
+    return trace;
+  };
+  const auto slow=traverse(4),fast=traverse(30);
+  for (std::size_t i=0;i<slow.size();++i)
+    Require(std::hypot(slow[i].x-fast[i].x,slow[i].y-fast[i].y,slow[i].z-fast[i].z)<1.e-7,
+        "an idle vehicle's rated speed changed another roller's path");
+}
+
 void YieldAndBackAway() {
   PhysicsWorld world(Course(Road::Flat));
   auto spawn=world.Spawn(Vehicle());
@@ -199,7 +219,7 @@ void YieldAndBackAway() {
 int main() {
   try {
     for (Road r:{Road::Flat,Road::Lip,Road::Ramp}) Traverse(r);
-    UnsupportedAndTurn(); MovingRoad(); UnitIsNotRoad(); YieldAndBackAway();
+    UnsupportedAndTurn(); MovingRoad(); UnitIsNotRoad(); YieldAndBackAway(); ParkedMotorIsolation();
     std::cout<<"drum-drive PASS\n"; return 0;
   }
   catch (const std::exception& e) { std::cerr<<"drum-drive FAIL "<<e.what()<<'\n'; return 1; }

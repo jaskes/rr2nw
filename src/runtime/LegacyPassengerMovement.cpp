@@ -1,0 +1,143 @@
+#include "LegacyPhysicsSession.h"
+#define LAST_H__SCENE
+#include "game.h"
+#include "obase/taxi/Taxi.h"
+class CGRPanel;
+#include "h/vehicle.h"
+#include "kernel/h/context.h"
+#include <cmath>
+
+namespace rr2nw::physics {
+namespace {
+Quaternion Multiply(Quaternion a,Quaternion b) {
+  return {a.w*b.x+a.x*b.w+a.y*b.z-a.z*b.y,a.w*b.y-a.x*b.z+a.y*b.w+a.z*b.x,
+          a.w*b.z+a.x*b.y-a.y*b.x+a.z*b.w,a.w*b.w-a.x*b.x-a.y*b.y-a.z*b.z};
+}
+}
+
+Point3 PassengerCenterAtSeat(const Pose& car,const LegacyBodyBinding& binding,Point3 viewOffset) {
+  const auto eye=DriverEye(LegacyModelPlacement(car,binding.modelCOM),binding);
+  return {eye.x-viewOffset.x,eye.y-viewOffset.y,eye.z-viewOffset.z};
+}
+
+bool LegacyPhysicsSession::CanBoard(const Vehicle& player,const KR_ObjectID& taxi) const {
+  const auto id=player.getObjectID();
+  const auto* foot=Binding(id.id);
+  const auto* parked=Binding(taxi.id);
+  if (!foot || !parked || drivenBody_ || foot->slot!=id.getCachePos() || parked->slot!=taxi.getCachePos() ||
+      foot->family!=LegacyUnitFamily::Vehicle || parked->family!=LegacyUnitFamily::Taxi) return false;
+  const auto car=world_.Find(parked->unit);
+  BodyState state;
+  if (!world_.Read(car,state)) return false;
+  return world_.CanReachCabin(world_.Find(foot->unit),car,PassengerCenterAtSeat(state.pose,*parked,foot->viewOffset),20);
+}
+
+void LegacyPhysicsSession::Board(Vehicle& player,const KR_ObjectID& taxi) {
+  auto& occupant=bindings_.at(player.getObjectID().id);
+  auto parked=bindings_.at(taxi.id);
+  BodyDefinition body;
+  BodyState state;
+  if (!world_.ReadDefinition(world_.Find(parked.unit),body) || !world_.Read(world_.Find(parked.unit),state))
+    throw std::logic_error("lost parked chassis during boarding");
+  parked.parkedAttribute=parked.attribute;
+  parked.attribute=player.m_vehicleAttrID.id;
+  parked.family=LegacyUnitFamily::Vehicle;
+  parked.slot=occupant.slot;
+  PublishDriver(player,parked,state);
+  if (!world_.Remove(world_.Find(occupant.unit))) throw std::logic_error("lost pedestrian during boarding");
+  occupant=parked;
+  bindings_.erase(taxi.id); // Arena removes its Taxi next. The chassis stays alive.
+  drivenBody_=std::move(body);
+  flightTarget_=state.pose.rotation;
+}
+
+bool LegacyPhysicsSession::Dismount(Vehicle& player,double time) {
+  auto& seat=bindings_.at(player.getObjectID().id);
+  if (!drivenBody_ || seat.parkedAttribute!=player.CurrentAttribute().m_taxiID.id || !nextUnit_) return false;
+  auto passenger=walkingBody_;
+  passenger.unit=nextUnit_;
+  const auto car=world_.Find(seat.unit);
+  BodyState state;
+  if (!world_.Read(car,state)) return false;
+  SpawnRequest exit;
+  const auto& attr=player.CurrentAttribute();
+  // Authored X/Z offsets use the model basis (-X,-Z relative to the body).
+  const auto start=PassengerCenterAtSeat(state.pose,seat,standingViewOffset_);
+  if (world_.FindPassengerExit(car,passenger,start,{-attr.m_outOfsX,0,-attr.m_outOfsZ},exit)!=SpawnStatus::Created) return false;
+  const auto foot=world_.Spawn(exit);
+  if (foot.status!=SpawnStatus::Created) return false;
+  KR_ObjectID parked=KR_ObjectID::NUL();
+  bool bound=false;
+  const auto rollback=[&]{
+    if (bound) bindings_.erase(parked.id);
+    if (!parked.isNUL()) context_.removeObject(parked);
+    world_.Remove(foot.body);
+  };
+  const auto model=LegacyModelPlacement(state.pose,seat.modelCOM);
+  CFMatrix3x4 direction;
+  for (unsigned r=0;r<3;++r) {
+    for (unsigned c=0;c<3;++c) direction.m[r][c]=model.transform[r][c];
+    direction.m[r][3]=0;
+  }
+  try {
+    parked=g_arena.newObject("Taxi","Taxi.Object");
+    if (parked.isNUL()) { rollback(); return false; }
+    auto* taxi=dynamic_cast<Taxi*>(static_cast<KR_Object*>(context_.queryInterface(parked,IUnknownIID)));
+    if (!taxi || !taxi->RestorePassengerVehicle(attr.m_taxiID,player.m_damage,player.m_secBulletCnt)) {
+      rollback(); return false;
+    }
+    auto binding=seat;
+    binding.family=LegacyUnitFamily::Taxi;
+    binding.attribute=seat.parkedAttribute; binding.parkedAttribute=-1; binding.slot=parked.getCachePos();
+    bound=bindings_.emplace(parked.id,binding).second;
+    if (!bound) throw std::logic_error("duplicate dismount owner");
+    taxi->ct_Subject::setPosition({model.transform[0][3],model.transform[1][3]-seat.subjectToModelY,model.transform[2][3]});
+    taxi->m_taxiDir=direction;
+    taxi->SetDir(direction);
+    if (!player.SwitchToWalking(time)) { rollback(); return false; }
+  } catch (...) { rollback(); throw; }
+  const auto kind=drivenBody_->motion;
+  if (kind==MotionKind::Hover || kind==MotionKind::Plane) world_.Fly(car,{{},state.pose.rotation,false});
+  else world_.Drive(car,0,0);
+  drivenBody_.reset();
+  seat={nextUnit_++,LegacyUnitFamily::Vehicle};
+  seat.slot=player.getObjectID().getCachePos();
+  seat.attribute=player.m_vehicleAttrID.id;
+  BodyState walker;
+  CharacterSupport support;
+  bool swimming=false;
+  if (!world_.Read(foot.body,walker) || !world_.ReadCharacterSupport(foot.body,support) || !world_.ReadSwimming(foot.body,swimming))
+    throw std::logic_error("lost passenger at dismount");
+  CFMatrix3x4 view;
+  view.LoadTransposed(direction);
+  player.SetDir(view);
+  player.PublishWalkingState({walker.pose.position.x,walker.pose.position.y,walker.pose.position.z},
+      {0,0,0},support.grounded,support.grounded ? CFVector3(support.normal.x,support.normal.y,support.normal.z) : CFVector3(0,1,0),swimming);
+  const auto eye=player.Pos();
+  seat.viewOffset={eye.x-walker.pose.position.x,eye.y-walker.pose.position.y,eye.z-walker.pose.position.z};
+  return true;
+}
+
+void LegacyPhysicsSession::ApplyDriverInput(Vehicle& player,double time) {
+  const auto& body=*drivenBody_;
+  const auto handle=world_.Find(body.unit);
+  PhysicalDriverInput input;
+  if (!player.ReadDriverInput(time,PhysicsWorld::TickSeconds,input)) throw std::runtime_error("driver input refused");
+  if (body.motion==MotionKind::Hover || body.motion==MotionKind::Plane) {
+    const auto& f=body.flight;
+    const double step=f.turnRate*PhysicsWorld::TickSeconds*.5;
+    const auto pitch=input.pitch*step,yaw=-input.turn*step,roll=input.roll*step;
+    flightTarget_=Multiply({0,std::sin(yaw),0,std::cos(yaw)},Multiply(flightTarget_,
+        Multiply({std::sin(pitch),0,0,std::cos(pitch)},{0,0,std::sin(roll),std::cos(roll)})));
+    FlightIntent intent;
+    intent.attitude=flightTarget_;
+    intent.velocity={-input.side*f.strafeSpeed,input.up*f.climbSpeed,input.forward*(input.forward<0 ? f.reverseSpeed : f.speed)};
+    if (!world_.Fly(handle,intent)) throw std::runtime_error("aircraft input refused");
+  } else {
+    const bool drum=body.motion==MotionKind::Drum;
+    const auto speed=input.forward<0 ? (drum ? body.drum.reverseSpeed : body.chassis.reverseSpeed) :
+        (drum ? body.drum.speed : body.chassis.speed);
+    if (!world_.Drive(handle,input.forward*speed,-input.turn)) throw std::runtime_error("chassis input refused");
+  }
+}
+}

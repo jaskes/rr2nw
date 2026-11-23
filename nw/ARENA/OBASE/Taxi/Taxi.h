@@ -171,6 +171,7 @@ class Taxi :
     virtual void        taxiSetBulletCnt(int cnt);
     virtual int         taxiGetBulletCnt();
 
+    bool RestorePassengerVehicle(const KR_ObjectID &attribute,double damage,int ammunition);
     bool runtimeReady() const;
     KR_ObjectID taxiAttributeID() const { return m_taxiAttrID; }
     bool inspectDebugSpawnPlacement(STaxiDebugSpawnPlacement *placement) const;

@@ -4,6 +4,7 @@
 
 class CViewScene;
 class SimulationContext;
+namespace rr2nw::physics { struct BodyHandle; struct BodyState; }
 
 // Created after seance/Vehicle initialization, before the first simulation
 // tick. Destroy before clearing the Arena or releasing the drawable scene.
@@ -13,6 +14,10 @@ public:
     ~LegacyLevelMovement() override;
     void Tick(double time);
     bool Owns(const KR_ObjectID &object) const override;
+    bool CanBoard(const Vehicle &player,const KR_ObjectID &taxi) const override;
+    void Board(Vehicle &player,const KR_ObjectID &taxi) override;
+    bool Dismount(Vehicle &player,double time) override;
+    bool ReadBody(const KR_ObjectID &actor,rr2nw::physics::BodyHandle &handle,rr2nw::physics::BodyState &state) const;
     void Show(People &actor) override;
     void Place(Taxi &actor) override;
     void Remove(const KR_ObjectID &object) override;
