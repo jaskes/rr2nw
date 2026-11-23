@@ -201,6 +201,7 @@ void ChassisMotion::ReadWheels(std::vector<WheelState>& output,bool beforeFirstT
     float length=wheel->GetSuspensionLength();
     bool contact=wheel->HasContact();
     auto support=wheel->GetContactBodyID();
+    double contactY=contact ? wheel->GetContactPosition().GetY() : 0.;
     if (beforeFirstTick) {
       // The native constraint fills contacts at the first solver step. The
       // first render uses the same collision tester without advancing time.
@@ -212,11 +213,12 @@ void ChassisMotion::ReadWheels(std::vector<WheelState>& output,bool beforeFirstT
           transform*settings->mPosition,transform.Multiply3x3(settings->mSuspensionDirection),
           body->GetID(),ground,subshape,position,normal,length);
       support=contact && ground ? ground->GetID() : JPH::BodyID();
+      contactY=contact ? position.GetY() : 0.;
     }
     const auto arm=transform.Multiply3x3(settings->mSuspensionForcePoint);
     const bool loaded=contact && (beforeFirstTick ? length<settings->mSuspensionMaxLength : wheel->GetSuspensionLambda()>0);
     output.push_back({wheel->GetRotationAngle(),wheel->GetAngularVelocity(),wheel->GetSteerAngle(),length,
-        contact,RegisteredSurface(surfaces,support),loaded,{arm.GetX(),arm.GetY(),arm.GetZ()}});
+        contact,RegisteredSurface(surfaces,support),loaded,{arm.GetX(),arm.GetY(),arm.GetZ()},contactY});
   }
 }
 

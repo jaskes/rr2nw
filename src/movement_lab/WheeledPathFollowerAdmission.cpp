@@ -7,17 +7,75 @@ namespace {
 using namespace rr2nw::physics;
 using namespace rr2nw::navigation;
 void Require(bool ok,const char* why) { if (!ok) throw std::runtime_error(why); }
+SpawnRequest CarAt(Point3 position,double low,double high) {
+  SpawnRequest r;
+  r.body.unit=1; r.body.motion=MotionKind::Wheeled; r.body.mass=1450;
+  r.body.dimensions={.8,.45,1.5};
+  r.body.chassis.axles={{{.9,-.25,-1},.45,.2},{{.9,-.25,1},.45,.2}};
+  r.pose.position=position; r.supportMinimumY=low; r.supportMaximumY=high;
+  return r;
+}
+void BridgeJoint() {
+  auto def=std::make_shared<WorldDefinition>();
+  def->identity="bridge-joint";
+  def->bounds={{-40,-10,-40},{40,30,40}};
+  def->boxSurfaces={{{{0,0,-5},{}},{3,.1,5},1},{{{0,0,5},{}},{3,.1,5},1},
+      {{{0,-.7,0},{}},{8,.1,18},1}};
+  PhysicsWorld world(def);
+  const auto car=world.Spawn(CarAt({0,2,.3},0,.2));
+  Require(car.status==SpawnStatus::Created,"bridge joint spawn");
+  for (int i=0;i<30;++i) world.Tick();
+  BodyState state;
+  std::vector<WheelState> wheels;
+  Require(world.Read(car.body,state) && world.ReadWheels(car.body,wheels),"bridge joint contacts");
+  const auto north=world.SurfaceForBox(1),south=world.SurfaceForBox(0);
+  Require(wheels[0].bearing && wheels[0].surface==south && wheels[2].bearing && wheels[2].surface==north,
+      "missing load on both sides of joint");
+  for (const auto floor:{world.SurfaceForBox(2),south,north}) {
+    WheeledPathFollower pilot(world,car.body,{{state.pose.position,.3,.8,floor}},3);
+    auto result=pilot.Update();
+    for (unsigned tick=0; tick<200 && result==WheelFollowStatus::Driving; ++tick) {
+      world.Tick();
+      result=pilot.Update();
+    }
+    Require(result==(floor==north ? WheelFollowStatus::Arrived : WheelFollowStatus::Stalled),
+        "joint arrival selected the wrong driving surface");
+  }
+}
+void ReversePastPost() {
+  auto def=std::make_shared<WorldDefinition>();
+  def->identity="reverse-past-post";
+  def->bounds={{-25,-5,-25},{25,15,25}};
+  def->boxSurfaces={{{{0,-.5,0},{}},{20,.5,20},1},{{{-.65,1,-2.05},{}},{.26,1,.26},1}};
+  PhysicsWorld world(def);
+  const auto r=CarAt({0,2,0},-1,.2);
+  const auto car=world.Spawn(r);
+  Require(car.status==SpawnStatus::Created,"post fixture spawn");
+  BodyState state;
+  Require(world.Read(car.body,state),"post fixture body missing");
+  double gap=0; SurfaceId hit=0;
+  Require(world.ChassisHullClearance(car.body,-2,.6,gap,nullptr,&hit) && hit==world.SurfaceForBox(1) && gap<.35,
+      "post did not obstruct initial reverse");
+  GroundObstacle post;
+  Require(world.ReadSurfaceObstacle(hit,post),"missing post footprint");
+  const auto clear=FindVehicleRetreat(world,car.body,r.body,state,{0,hit,true});
+  Require(clear && clear->use==VehiclePathUse::PullForward && clear->center.z>2,"rear obstacle needs forward room");
+  WheeledPathFollower pilot(world,car.body,{*clear},4.);
+  auto result=pilot.Update();
+  for (unsigned tick=0;tick<1500 && result==WheelFollowStatus::Driving;++tick) {
+    world.Tick();
+    result=pilot.Update();
+  }
+  Require(result==WheelFollowStatus::Arrived && world.ChassisHullClearance(car.body,-2,.6,gap) && gap==2,
+      "car failed to pull clear of the post");
+}
 void Run() {
   auto def=std::make_shared<WorldDefinition>();
   def->bounds={{-40,-5,-40},{40,30,40}};
   def->identity="wheeled-path";
   def->boxSurfaces={{{{0,-.5,0},{}},{25,.5,25},1},{{{0,2,7},{}},{8,2,.4},1}};
   PhysicsWorld world(def);
-  SpawnRequest r;
-  r.body.unit=1; r.body.motion=MotionKind::Wheeled; r.body.mass=1450;
-  r.body.dimensions={.8,.45,1.5};
-  r.body.chassis.axles={{{.9,-.25,-1},.45,.2},{{.9,-.25,1},.45,.2}};
-  r.pose.position={0,7,0}; r.supportMinimumY=-1; r.supportMaximumY=1;
+  auto r=CarAt({0,7,0},-1,1);
   const auto spawn=world.Spawn(r);
   Require(spawn.status==SpawnStatus::Created,"fixture spawn");
   const auto floor=world.SurfaceForBox(0),wall=world.SurfaceForBox(1);
@@ -93,6 +151,6 @@ void Run() {
 }
 }
 int main() {
-  try { Run(); std::cout<<"wheeled-path PASS\n"; return 0; }
+  try { Run(); BridgeJoint(); ReversePastPost(); std::cout<<"wheeled-path PASS\n"; return 0; }
   catch (const std::exception& e) { std::cerr<<"wheeled-path FAIL "<<e.what()<<'\n'; return 1; }
 }

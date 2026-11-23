@@ -182,6 +182,7 @@ struct WheelState {
   SurfaceId surface=0; // Zero without a registered world support.
   bool bearing=false;
   Point3 forceArm{}; // World-space lever arm of the native suspension force.
+  double contactY=0; // World height at the wheel contact, valid when contact is true.
 };
 // Registered traction contacts in the last native substep. Both IDs are
 // zero if this drum has no drive contact. The chassis can still be resting
@@ -294,6 +295,7 @@ class PhysicsWorld {
   SurfaceId SurfaceForBox(std::size_t box) const;
   bool ReadSurface(SurfaceId surface,BodyState& state) const;
   bool ReadSurfaceBox(SurfaceId surface,Point3& halfExtents) const;
+  bool ReadSurfaceObstacle(SurfaceId surface,GroundObstacle& obstacle) const;
   // Live solid mechanism envelopes intersecting a sector, in surface ID order.
   std::vector<Bounds> MovingSurfaceBounds(const Bounds& region) const;
   // Atomic guarded geometry change between ticks, at most once per surface

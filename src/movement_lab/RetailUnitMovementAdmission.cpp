@@ -774,9 +774,13 @@ struct PatrolCourse {
   decltype(&PrepareLegacyWalkerPlacement) groundProfile;
   unsigned occurrence=0;
 };
-constexpr std::array<PatrolCourse,7> patrolCourses{{
+constexpr std::array<PatrolCourse,8> patrolCourses{{
     {"--runtime-island-walk","islander","Peop.Auto","People.ON_OBJ",12,10000,false,nullptr,56},
     {"--runtime-submarine-patrol","submarine","Peop.Auto","People.ON_WATER",204,145000,false,PrepareLegacyShipPlacement,61},
+    {"--runtime-lorry-patrol","lorry","Peop.Auto","People.ON_OBJ",37,19000,false,
+        [](SimulationContext& context,const LegacyUnitProfile& source,UnitId unit) {
+          return SelectLegacyRoadVehicle(context,source,unit).value();
+        },19},
     {"--runtime-knight-patrol","knight","MP.42","People.ON_OBJ",7,6000,false,nullptr},
     {"--runtime-air-patrol","air","E.Unit.05G.fly4","People.NO_LAND",19,7200,true,nullptr},
     {"--runtime-walker-patrol","walker","E.Unit.01G.robt0","People.ON_OBJ",4,2000,false,PrepareLegacyWalkerPlacement},
@@ -916,7 +920,7 @@ int main(int argc,char** argv) {
   if (argc!=3 && !(argc==5 && withPack) && !preview) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-placement, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
-              << "  --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-{air,walker,crawler,ship,submarine,knight}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
+              << "  --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-{air,walker,crawler,ship,submarine,lorry,knight}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,hover,boat},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;

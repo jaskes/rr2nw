@@ -27,6 +27,7 @@ private:
     navigation::HoverFollower hover;
     navigation::WaterFollower ship;
     BodyHandle blocker;
+    navigation::VehicleObstruction bumper;
     std::optional<GroundObstacle> waitingFor;
     Bounds waitingRegion{};
     std::vector<Bounds> waitingMechanisms;

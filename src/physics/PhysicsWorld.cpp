@@ -1730,6 +1730,17 @@ bool PhysicsWorld::ReadSurfaceBox(SurfaceId surface,Point3& halfExtents) const {
   halfExtents=found->second.halfExtents;
   return true;
 }
+bool PhysicsWorld::ReadSurfaceObstacle(SurfaceId surface,GroundObstacle& obstacle) const {
+  const auto id=impl_->SurfaceBody(surface);
+  if (id.IsInvalid() || IsTerrainSurface(surface)) return false;
+  const auto box=impl_->physics.GetBodyLockInterfaceNoLock().TryGetBody(id)->GetWorldSpaceBounds();
+  const auto lo=box.mMin,hi=box.mMax;
+  if (lo.GetX()>=hi.GetX() || lo.GetZ()>=hi.GetZ() || lo.GetY()>=hi.GetY()) return false;
+  obstacle.base={Point3{lo.GetX(),lo.GetY(),lo.GetZ()},{hi.GetX(),lo.GetY(),lo.GetZ()},
+      {hi.GetX(),lo.GetY(),hi.GetZ()},{lo.GetX(),lo.GetY(),hi.GetZ()}};
+  obstacle.top=hi.GetY();
+  return true;
+}
 std::vector<Bounds> PhysicsWorld::MovingSurfaceBounds(const Bounds& region) const {
   std::vector<Bounds> result;
   const auto& bodies=impl_->physics.GetBodyLockInterfaceNoLock();

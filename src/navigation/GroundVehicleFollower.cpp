@@ -62,19 +62,20 @@ Point3 VehiclePathPoint::CenterAt(Quaternion orientation) const {
   return {marker->position.x+offset.x,center.y,marker->position.z+offset.z};
 }
 std::optional<VehiclePathPoint> FindVehicleRetreat(const PhysicsWorld& world,BodyHandle handle,const BodyDefinition& body,
-    const BodyState& state,UnitId blocker) {
+    const BodyState& state,VehicleObstruction blocker) {
   const auto bounds=GroundVehicleBounds(body);
-  if (!bounds || !blocker) return {};
+  if (!bounds || (!blocker.unit && !blocker.surface)) return {};
   const bool drum=body.motion==MotionKind::Drum;
-  if ((drum ? body.drum.reverseSpeed : body.chassis.reverseSpeed)<=0) return {};
+  if (!blocker.behind && (drum ? body.drum.reverseSpeed : body.chassis.reverseSpeed)<=0) return {};
   const double slope=drum ? body.drum.slopeRadians : body.chassis.slopeRadians;
   double room=std::max(-bounds->minimum.z,bounds->maximum.z);
   if (body.motion==MotionKind::Wheeled)
     room=std::max(room,(body.chassis.axles.back().attachment.z-body.chassis.axles.front().attachment.z)/std::tan(body.chassis.steeringRadians));
   room=std::min(room,12.);
-  UnitId ahead=0; double gap=0,back=0;
-  if (!world.ChassisHullClearance(handle,room,slope,gap,&ahead) || ahead!=blocker ||
-      !world.ChassisHullClearance(handle,-room,slope,back)) return {};
+  const double sign=blocker.behind ? -1. : 1.;
+  UnitId ahead=0; SurfaceId surface=0; double gap=0,back=0;
+  if (!world.ChassisHullClearance(handle,sign*room,slope,gap,&ahead,&surface) ||
+      ahead!=blocker.unit || surface!=blocker.surface || !world.ChassisHullClearance(handle,-sign*room,slope,back)) return {};
   const auto p=state.pose.position;
   const auto q=state.pose.rotation;
   const double yaw=std::atan2(2*(q.x*q.z+q.w*q.y),1-2*(q.x*q.x+q.y*q.y));
@@ -88,7 +89,7 @@ std::optional<VehiclePathPoint> FindVehicleRetreat(const PhysicsWorld& world,Bod
   // A clear rear bumper alone gives no evidence of support beyond a drop.
   constexpr double step=.5;
   for (double d=step;d<=back-.35;d+=step) {
-    const double x=p.x-d*fx,z=p.z-d*fz;
+    const double x=p.x-sign*d*fx,z=p.z-sign*d*fz;
     const double band=step*std::tan(slope)+.12;
     const double low=floor-band,high=floor+band+(d==step && !drum ? body.chassis.suspensionMaximum : 0.);
     if (!world.SampleDriveSurface(x,z,low,high,floor,&request.requiredSurface)) break;
@@ -98,7 +99,8 @@ std::optional<VehiclePathPoint> FindVehicleRetreat(const PhysicsWorld& world,Bod
     const auto placement=world.CheckPlacement(request);
     if (placement.status!=SpawnStatus::Created) break;
     const bool terrain=world.IsTerrainSurface(placement.surface);
-    if (d>=1) result=VehiclePathPoint{placement.pose.position,.35,.6,terrain ? 0 : placement.surface,terrain,VehiclePathUse::Retreat};
+    if (d>=1) result=VehiclePathPoint{placement.pose.position,.35,.6,terrain ? 0 : placement.surface,terrain,
+        blocker.behind ? VehiclePathUse::PullForward : VehiclePathUse::Retreat};
   }
   return result;
 }
@@ -156,8 +158,11 @@ VehicleFollowStatus GroundVehicleFollower::Drive(double target,double steering,d
   const double requested=std::hypot(target,sideTarget);
   const auto sweep=sideTarget==0 ? Point3{0,0,std::copysign(horizon,target)} :
       Point3{horizon*sideTarget/requested,0,horizon*target/requested};
-  if (!world_.ChassisHullClearance(vehicle_,sweep,slopeRadians_,clearance))
+  VehicleObstruction obstacle;
+  if (!world_.ChassisHullClearance(vehicle_,sweep,slopeRadians_,clearance,&obstacle.unit,&obstacle.surface))
     return Stop(VehicleFollowStatus::Invalid);
+  obstacle.behind=target<0;
+  cursor_.obstacle=requested && clearance<=reserve+.05 ? obstacle : VehicleObstruction{};
   if (clearance<horizon) {
     const double permitted=std::sqrt(2*deceleration*std::max(0.,clearance-reserve));
     if (sideTarget==0) target=std::copysign(std::min(std::abs(target),permitted),target);
@@ -196,12 +201,27 @@ bool GroundVehicleFollower::Supported(const VehiclePathPoint& point,const BodySt
   if (!world_.ReadWheels(vehicle_,wheels_)) return false;
   std::vector<Point3> supports;
   std::array<bool,2> bearingSide{};
+  double lowest=std::numeric_limits<double>::infinity(),highest=-lowest;
+  bool onLayer=false,otherLayer=false;
   for (std::size_t i=0;i<wheels_.size();++i) {
     const auto& wheel=wheels_[i];
     if (!wheel.bearing) continue;
-    if (!allowed(wheel.surface)) return false;
+    if (!wheel.surface) return false;
+    if (allowed(wheel.surface)) onLayer=true;
+    else otherLayer=true;
+    lowest=std::min(lowest,wheel.contactY);
+    highest=std::max(highest,wheel.contactY);
     bearingSide[i%2]=true;
     supports.push_back(wheel.forceArm);
+  }
+  if (!onLayer) return false;
+  if (otherLayer) {
+    // At a road joint, axles can carry weight on different native bodies.
+    // Confirm the course layer under the mass centre at the loaded deck.
+    double height=0;
+    SurfaceId center=0;
+    const auto p=state.pose.position;
+    if (!world_.SampleDriveSurface(p.x,p.z,lowest-.02,highest+.02,height,&center) || !allowed(center)) return false;
   }
   if (chassis_.stanceLeanRadians) {
     // The native balance constraint can brace a walker on two feet across
@@ -243,7 +263,7 @@ VehicleFollowStatus GroundVehicleFollower::Update() {
   }
   if (distance<=point.radius || passedTurn) {
     if (Supported(point,state) && std::abs(goal.y-p.y)<=point.verticalTolerance) {
-      if ((point.use==VehiclePathUse::Retreat || (last && !traversal_.repeatFrom)) && speed>.15) {
+      if ((point.use==VehiclePathUse::Retreat || point.use==VehiclePathUse::PullForward || (last && !traversal_.repeatFrom)) && speed>.15) {
         world_.Drive(vehicle_,0,0);
         return cursor_.status;
       }
@@ -269,9 +289,9 @@ VehicleFollowStatus GroundVehicleFollower::Update() {
   if (horizontal<.1) return Stop(VehicleFollowStatus::Stalled);
   const double gx=goal.x-p.x,gz=goal.z-p.z;
   const double side=(gx*fz-gz*fx)/horizontal,ahead=(gx*fx+gz*fz)/horizontal;
-  if (point.use==VehiclePathUse::Retreat) {
+  if (point.use==VehiclePathUse::Retreat || point.use==VehiclePathUse::PullForward) {
     const double limit=std::min(2.,std::sqrt(2*approachDeceleration*(distance-.5*point.radius)));
-    return Drive(-limit,0,speed);
+    return Drive(point.use==VehiclePathUse::Retreat ? -limit : limit,0,speed);
   }
   if (turnRate_) {
     if (chassis_.articulatedPads && point.marker) {

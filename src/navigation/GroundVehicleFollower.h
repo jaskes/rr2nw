@@ -2,7 +2,7 @@
 #include "PhysicsWorld.h"
 
 namespace rr2nw::navigation {
-enum class VehiclePathUse { Destination, Transit, Retreat };
+enum class VehiclePathUse { Destination, Transit, Retreat, PullForward };
 struct VehicleRouteMarker {
   physics::Point3 position,localOffsetToCenter;
 };
@@ -15,8 +15,13 @@ struct VehiclePathPoint {
   std::optional<VehicleRouteMarker> marker; // Horizontal destination of the model origin.
   physics::Point3 CenterAt(physics::Quaternion orientation) const;
 };
+struct VehicleObstruction {
+  physics::UnitId unit=0;
+  physics::SurfaceId surface=0;
+  bool behind=false;
+};
 std::optional<VehiclePathPoint> FindVehicleRetreat(const physics::PhysicsWorld& world,physics::BodyHandle handle,
-    const physics::BodyDefinition& body,const physics::BodyState& state,physics::UnitId blocker);
+    const physics::BodyDefinition& body,const physics::BodyState& state,VehicleObstruction blocker);
 struct VehiclePathTraversal {
   std::size_t firstTarget=0;
   // After the last point, repeat this suffix. A period needs at least two
@@ -40,6 +45,7 @@ class GroundVehicleFollower {
     std::uint64_t shuntTick=0;
     bool alternateShunt=false;
     bool reverse=false,chooseGear=true,shunting=false,repeating=false;
+    VehicleObstruction obstacle;
     VehicleFollowStatus status=VehicleFollowStatus::Invalid;
   };
  public:
@@ -56,6 +62,7 @@ class GroundVehicleFollower {
   VehicleFollowStatus Update();
   std::size_t Next() const { return cursor_.next; }
   bool Shunting() const { return cursor_.shunting; }
+  VehicleObstruction Obstruction() const { return cursor_.obstacle; }
   Checkpoint Capture() const;
   // Restore the paired world snapshot first. Rebind this course to its UnitId.
   bool Restore(const Checkpoint& checkpoint);

@@ -129,10 +129,20 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
     if (world.Read(handle,state) && world.ReadDefinition(handle,body) && world.ChassisHullClearance(handle,8,
         body.motion==MotionKind::Drum ? body.drum.slopeRadians : body.chassis.slopeRadians,gap,&blocker,&surface)) {
       const auto p=state.pose.position,t=route.path[route.vehicle->Next()].center;
-      if (blocker) route.blocker=world.Find(blocker);
+      route.bumper=route.vehicle->Obstruction();
+      if (!route.bumper.unit && !route.bumper.surface) route.bumper={blocker,0,false};
+      // A kerb encountered during the detour does not remove the parked
+      // vehicle from the road. Keep its live footprint until the marker.
+      if (route.bumper.unit) route.blocker=world.Find(route.bumper.unit);
       echo("Movement route %s stalled at %.2f %.2f %.2f aiming %.2f %.2f %.2f forward_gap %.2f blocker %llu surface %u",
           route.source.name.c_str(),p.x,p.y,p.z,t.x,t.y,t.z,gap,static_cast<unsigned long long>(blocker),surface);
       if (route.trace && IsChassis(body.motion)) {
+        double back=0;
+        UnitId behind=0;
+        SurfaceId rearSurface=0;
+        if (world.ChassisHullClearance(handle,-8,body.chassis.slopeRadians,back,&behind,&rearSurface))
+          echo("Movement route trace %s rear_gap %.2f blocker %llu surface %u",route.source.name.c_str(),
+              back,static_cast<unsigned long long>(behind),rearSurface);
         std::vector<WheelState> wheels;
         if (world.ReadWheels(handle,wheels)) {
           std::ostringstream contact;
@@ -141,9 +151,9 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
           const auto q=state.pose.rotation;
           const auto& goal=route.path[route.vehicle->Next()];
           const auto center=goal.CenterAt(q);
-          echo("Movement route trace %s body_up_y %.3f goal_dxz %.3f goal_dy %.3f radius %.2f loaded supports [surface x z]%s",
+          echo("Movement route trace %s body_up_y %.3f goal_dxz %.3f goal_dy %.3f radius %.2f surface %u terrain %d loaded supports [surface x z]%s",
               route.source.name.c_str(),1-2*(q.x*q.x+q.z*q.z),std::hypot(center.x-p.x,center.z-p.z),
-              center.y-p.y,goal.radius,contact.str().c_str());
+              center.y-p.y,goal.radius,goal.requiredSurface,int(goal.terrainOnly),contact.str().c_str());
         }
       }
     }
@@ -225,9 +235,19 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     const std::size_t count=wholeCourse ? r.path.size() : 2;
     double margin=bake.tileSize;
     GroundObstacle blockerBounds;
+    const auto bounds=GroundVehicleBounds(body);
     const bool avoidUnit=r.blocker.unit && world.ReadObstacle(r.blocker,blockerBounds);
-    if (!wholeCourse || avoidUnit) {
-      const auto bounds=GroundVehicleBounds(body);
+    bool avoidSurface=false;
+    if (!avoidUnit && body.motion==MotionKind::Wheeled && bounds && r.bumper.surface &&
+        world.ReadSurfaceObstacle(r.bumper.surface,blockerBounds)) {
+      // A post can obstruct a bumper even when the navmesh admits the
+      // centreline. Keep extended decks and building complexes in the mesh.
+      const auto box=blockerBounds.Envelope();
+      const double length=bounds->maximum.z-bounds->minimum.z;
+      avoidSurface=box.maximum.x-box.minimum.x<=length && box.maximum.z-box.minimum.z<=length;
+    }
+    const bool avoid=avoidUnit || avoidSurface;
+    if (!wholeCourse || avoid) {
       double reach=body.dimensions.x;
       if (bounds) {
         reach=std::hypot((std::max)(-bounds->minimum.x,bounds->maximum.x),
@@ -237,8 +257,9 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       margin=(std::max)(8.,2*reach)*r.detourAttempts;
     }
     std::optional<GroundNavMesh> bypass;
-    const auto retreat=avoidUnit ? FindVehicleRetreat(world,handle,body,state,r.blocker.unit) : std::nullopt;
-    if (avoidUnit) {
+    const auto retreat=avoid ? FindVehicleRetreat(world,handle,body,state,
+        avoidUnit ? VehicleObstruction{r.blocker.unit,0,r.bumper.behind} : r.bumper) : std::nullopt;
+    if (avoid) {
       auto local=bake;
       local.obstacle=blockerBounds;
       bypass=BakeGroundNavigation(level_,body,RouteTiles(*level_,r.path,2,bake.tileSize,margin),local,{},&archive_,&world);
@@ -305,8 +326,8 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
         throw GroundNavigationError(GroundReason::Occupied,"obstruction disconnects the route");
       if (path->status!=GroundPathStatus::Full || path->corners.empty())
         throw GroundNavigationError(path->reason,"incomplete route");
-      if (i==1 && bypass) echo("Movement route %s planned past unit %llu to node %d with %u corners retreat_m %.2f",
-          r.source.name.c_str(),static_cast<unsigned long long>(r.blocker.unit),int(*nodes[target]),unsigned(path->corners.size()),
+      if (i==1 && bypass) echo("Movement route %s planned past unit %llu surface %u to node %d with %u corners retreat_m %.2f",
+          r.source.name.c_str(),static_cast<unsigned long long>(r.blocker.unit),r.bumper.surface,int(*nodes[target]),unsigned(path->corners.size()),
           retreat ? std::hypot(retreat->center.x-state.pose.position.x,retreat->center.z-state.pose.position.z) : 0.);
       for (std::size_t j=1;j+1<path->corners.size();++j) {
         const auto p=path->corners[j];
@@ -453,6 +474,7 @@ void LegacyPeopleMovement::Update() {
             r.source.name.c_str(),r.actor->m_previousRouteNode,static_cast<unsigned long long>(r.blocker.unit));
         r.detourAttempts=0;
         r.blocker={};
+        r.bumper={};
       }
       if (!r.finished && r.target<r.nodes.size()) {
         auto next=r.target;
