@@ -15,6 +15,9 @@ public:
 private:
   unsigned Plan(const physics::PhysicsWorld& world,physics::BodyHandle unit,physics::Point3 start,physics::Point3 goal,
       std::optional<double> stableHeading,bool fixedGuideway);
+  unsigned PlanGuideway(const physics::PhysicsWorld& world,physics::BodyHandle unit,physics::Point3 start,physics::Point3 goal,
+      double heading,const physics::FlightProfile& flight);
+  unsigned guidewayCandidate_=0;
   std::array<physics::Point3,3> path_{};
   std::array<std::optional<double>,3> headings_{};
   std::optional<physics::Point3> goal_;

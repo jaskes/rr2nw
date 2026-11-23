@@ -281,6 +281,8 @@ class PhysicsWorld {
   // With a fixed heading, sweep the actual hull. Otherwise reserve room for
   // all headings, so the pilot can turn in flight.
   bool ClearHoverLeg(BodyHandle handle,Point3 from,Point3 to,std::optional<double> heading={}) const;
+  // Shortest upright turn about the centre of mass, including intermediate poses.
+  bool ClearHoverTurn(BodyHandle handle,Point3 center,double fromHeading,double toHeading) const;
   // Sweep the actual hull at an upright heading between two chart positions.
   // The waterline, draft and additional immersion determine the height.
   bool ClearWaterLeg(BodyHandle handle,Point3 from,Point3 to,double heading,double immersion=0,

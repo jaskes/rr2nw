@@ -799,8 +799,9 @@ struct PhysicsWorld::Impl {
     Check(!recorder.IsFailed(),"failed to capture physics state");
     return recorder.GetData();
   }
-  bool Fits(const JPH::Shape& shape,const Pose& pose) const {
-    const auto box=shape.GetWorldSpaceBounds(RigidTransform(Q(pose.rotation),R(pose.position)),JPH::Vec3::sReplicate(1));
+  bool Fits(const JPH::Shape& shape,const Pose& pose,float margin=0) const {
+    auto box=shape.GetWorldSpaceBounds(RigidTransform(Q(pose.rotation),R(pose.position)),JPH::Vec3::sReplicate(1));
+    box.ExpandBy(JPH::Vec3::sReplicate(margin));
     return Contains(definition->bounds,P(JPH::RVec3(box.mMin))) && Contains(definition->bounds,P(JPH::RVec3(box.mMax)));
   }
   std::map<JPH::uint32,float> UnitDepths(const JPH::AABox& box) const {
@@ -904,9 +905,10 @@ struct PhysicsWorld::Impl {
     return false;
   }
   bool Occupied(const JPH::Shape& shape,const Pose& pose,UnitId ignore=0,
-                const JPH::ObjectLayerFilter& layerFilter={}) const {
+                const JPH::ObjectLayerFilter& layerFilter={},float margin=0) const {
     JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
     JPH::CollideShapeSettings settings;
+    settings.mMaxSeparationDistance=margin;
     settings.mBackFaceMode=JPH::EBackFaceMode::CollideWithBackFaces;
     const bool cylinder=shape.GetSubType()==JPH::EShapeSubType::Cylinder;
     if (cylinder) settings.mCollectFacesMode=JPH::ECollectFacesMode::CollectFaces;
@@ -915,9 +917,9 @@ struct PhysicsWorld::Impl {
     physics.GetNarrowPhaseQuery().CollideShape(&shape,JPH::Vec3::sReplicate(1),
         RigidTransform(Q(pose.rotation),R(pose.position)),settings,R(pose.position),hits,{},layerFilter,self);
     for (const auto& hit : hits.mHits) {
-      const float depth=cylinder ? ContactNormalPenetration(hit,physics.GetPhysicsSettings(),R(pose.position))
+      const float depth=cylinder && margin==0 ? ContactNormalPenetration(hit,physics.GetPhysicsSettings(),R(pose.position))
                                  : hit.mPenetrationDepth;
-      if (depth>0.0005f) return true;
+      if (margin>0 ? depth>=-margin : depth>0.0005f) return true;
     }
     return false;
   }
@@ -1623,6 +1625,30 @@ bool PhysicsWorld::ClearHoverLeg(BodyHandle handle,Point3 from,Point3 to,std::op
   if (!impl_->Fits(envelope,{from,{}}) || !impl_->Fits(envelope,{to,{}}) ||
       impl_->Occupied(envelope,{from,{}},handle.unit) || impl_->Occupied(envelope,{to,{}},handle.unit)) return false;
   return impl_->ClearUprightSweep(&envelope,R(from),R(to),ignore);
+}
+bool PhysicsWorld::ClearHoverTurn(BodyHandle handle,Point3 center,double fromHeading,double toHeading) const {
+  const auto* record=impl_->Resolve(handle);
+  if (!record || record->definition.motion!=MotionKind::Hover || !Finite(center) || !Finite(fromHeading) || !Finite(toHeading)) return false;
+  const auto hull=impl_->physics.GetBodyInterface().GetShape(record->body);
+  const auto bounds=hull->GetLocalBounds();
+  const auto extent=JPH::Vec3::sMax(bounds.mMin.Abs(),bounds.mMax.Abs());
+  const double radius=std::hypot(extent.GetX(),extent.GetZ());
+  const auto clear=[&](double heading,float margin) {
+    const Pose pose{center,{0,std::sin(.5*heading),0,std::cos(.5*heading)}};
+    return impl_->Fits(*hull,pose,margin) && !impl_->Occupied(*hull,pose,handle.unit,{},margin);
+  };
+  if (!clear(fromHeading,0) || !clear(toHeading,0)) return false;
+  // Every point on the rotating hull stays within this chord distance of
+  // its midpoint pose. Subdivide tight arcs and reject unresolved clearance.
+  const auto arc=[&](const auto& self,double start,double delta,unsigned depth)->bool {
+    const double mid=start+.5*delta;
+    const float reach=float(2*radius*std::sin(.25*std::abs(delta)))+.0001f;
+    if (clear(mid,reach)) return true;
+    if (depth==0 || reach<.001f || !clear(mid,0)) return false;
+    return self(self,start,.5*delta,depth-1) && self(self,mid,.5*delta,depth-1);
+  };
+  const double delta=std::remainder(toHeading-fromHeading,2*3.14159265358979323846);
+  return Finite(delta) && (delta==0 || arc(arc,fromHeading,delta,12));
 }
 bool PhysicsWorld::ClearWaterLeg(BodyHandle handle,Point3 from,Point3 to,double heading,double immersion,
     std::optional<double> arrivalImmersion) const {

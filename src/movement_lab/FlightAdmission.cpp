@@ -153,6 +153,8 @@ void NarrowStationExit() {
   const Point3 goal{0,20,-20};
   Require(!world.ClearHoverLeg(vehicle.body,start,goal) && world.ClearHoverLeg(vehicle.body,start,goal,0.) &&
       !world.ClearHoverLeg(vehicle.body,start,goal,pi/2),"slot must accept only the aligned hull");
+  Require(world.ClearHoverTurn(vehicle.body,start,2*pi-.02,.02) &&
+      !world.ClearHoverTurn(vehicle.body,start,0,pi/4),"slot turn must use the swept angle of the hull");
   HoverFollower pilot;
   for (unsigned tick=0;tick<400;++tick) {
     const auto status=pilot.Update(world,vehicle.body,goal,8,true);
@@ -173,6 +175,45 @@ void NarrowStationExit() {
     world.Tick();
   }
   throw std::runtime_error("station exit timed out");
+}
+void CornerPost() {
+  auto level=Scene();
+  level->boxSurfaces.push_back({{{2.6,20,2.6},{}},{.15,2,.15},1});
+  PhysicsWorld world(level);
+  auto request=Aircraft(1,MotionKind::Hover);
+  request.body.dimensions={.5,.6,4};
+  const auto vehicle=world.Spawn(request);
+  const auto p=request.pose.position;
+  Require(vehicle.status==SpawnStatus::Created &&
+      world.ClearHoverLeg(vehicle.body,p,p,pi/2) &&
+      !world.ClearHoverTurn(vehicle.body,p,0,pi/2) && world.ClearHoverTurn(vehicle.body,p,0,-pi/2),
+      "turn must detect a post between two clear headings and allow the opposite arc");
+}
+void OffsetStationMarker() {
+  using namespace rr2nw::navigation;
+  auto level=Scene();
+  for (double x:{-1.5,1.5})
+    level->boxSurfaces.push_back({{{x,20,0},{}},{.25,3,20},1});
+  PhysicsWorld world(level);
+  auto request=Aircraft(2,MotionKind::Hover);
+  request.body.dimensions={1,.8,4};
+  const auto vehicle=world.Spawn(request);
+  const Point3 marker{.55,20,-8};
+  Require(vehicle.status==SpawnStatus::Created && !world.ClearHoverLeg(vehicle.body,marker,marker,0.),
+      "fixture must place the centred wagon in the wall");
+  HoverFollower pilot;
+  for (unsigned tick=0;tick<600;++tick) {
+    const auto status=pilot.Update(world,vehicle.body,marker,8,true);
+    Require(status!=HoverStatus::Invalid,"lost station vehicle");
+    world.Tick();
+    const auto p=Read(world,vehicle.body).pose.position;
+    Require(std::abs(p.x)<.251,"station approach clipped the side wall");
+    if (status==HoverStatus::Arrived) {
+      Require(std::hypot(p.x-marker.x,p.y-marker.y,p.z-marker.z)<.55,"advanced outside mission radius");
+      return;
+    }
+  }
+  throw std::runtime_error("vehicle failed to reach the clear part of the marker");
 }
 void HoverRoute() {
   using namespace rr2nw::navigation;
@@ -310,6 +351,7 @@ void Contacts() {
 }
 }
 int main() {
-  try { SkidParking(); ThreeBearingFeet(); Hover(); HoverRoute(); NarrowStationExit(); Plane(); CollisionAndRestore(); Contacts(); return 0; }
+  try { SkidParking(); ThreeBearingFeet(); Hover(); HoverRoute(); NarrowStationExit(); CornerPost(); OffsetStationMarker();
+    Plane(); CollisionAndRestore(); Contacts(); return 0; }
   catch (const std::exception& e) { std::cerr << "flight FAIL " << e.what() << '\n'; return 1; }
 }
