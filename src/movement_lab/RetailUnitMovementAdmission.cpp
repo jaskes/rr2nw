@@ -738,16 +738,17 @@ int main(int argc,char** argv) {
   const bool detour=mode=="--runtime-detour-s25" || soldierDetour;
   const bool walk=mode=="--runtime-walk";
   const bool death=mode=="--runtime-death";
+  const bool levelStart=mode=="--runtime-level-start";
   const bool board=mode=="--runtime-board-jeep" || mode=="--runtime-board-tank" ||
       mode=="--runtime-board-roller" || mode=="--runtime-board-hover" || mode=="--runtime-eject-jeep" ||
       mode=="--runtime-eject-hover" || mode=="--runtime-bail-hover";
-  const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || death;
-  const bool preview=argc==7 && runtime && !walk && !death && std::string(argv[5])=="--preview";
+  const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || death || levelStart;
+  const bool preview=argc==7 && runtime && !walk && !death && !levelStart && std::string(argv[5])=="--preview";
   const bool withPack=(argc==5 || preview) && (mode=="--parked-ground" || population || runtime) && std::string(argv[3])=="--mod-dir";
   if (argc!=3 && !withPack) {
-    std::cerr << "expected Level.03N directory followed by a CSV path or a mode:\n"
+    std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --raw-parking-refusal, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
-              << "  --parked-ground, --population-s22, --population-s25, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
+              << "  --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,roller,tank,hover},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;
@@ -782,6 +783,21 @@ int main(int argc,char** argv) {
     PIN_InitEverything(); SUA_InitEverything(); ZAV_BeginLoop();
     Require(RecoveredGameServices_IsReady() && g_super.m_context,
         std::string("services not ready: ")+RecoveredGameServices_LastFrameFailure());
+    if (levelStart) {
+      auto& context=*g_super.m_context;
+      Require(context.movement && context.movement->Owns(context.searchObject("Vehicle.Default")),"player has no physical owner");
+      for (unsigned tick=0;tick<40;++tick)
+        if (!RecoveredGameServices_RunScheduledPresentation(kTick)) throw std::runtime_error(RecoveredGameServices_LastFrameFailure());
+      unsigned active=0,hidden=0;
+      for (const auto& unit:BuildLegacyUnitProfiles(context)) {
+        if (unit.dead || unit.notCreated) { ++hidden; continue; }
+        Require(context.movement->Owns(KR_ObjectID(unit.liveOwner,unit.liveSlot)),"unbound actor "+unit.key.name+" "+unit.attribute);
+        ++active;
+      }
+      Require(active>0,"empty physical level");
+      std::cout<<"game-level-start PASS level="<<directory.filename().string()<<" ticks=40 active="<<active<<" inactive="<<hidden<<'\n';
+      return 0;
+    }
     if (death) {
       auto& context=*g_super.m_context;
       const auto player=context.searchObject("Vehicle.Default");
