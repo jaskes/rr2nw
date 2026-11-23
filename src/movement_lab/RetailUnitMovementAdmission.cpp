@@ -1,4 +1,5 @@
 #include "LegacyMovementProfiles.h"
+#include "WaterFollower.h"
 #include "LegacyLevelMovement.h"
 #include "LegacyPhysicsSession.h"
 #include "RetailVehicleAdmission.h"
@@ -863,6 +864,7 @@ int main(int argc,char** argv) {
       [&](const PatrolCourse& patrol) { return mode==patrol.mode; });
   const bool nativePatrol=course!=patrolCourses.end();
   const bool infantryFooting=mode=="--infantry-footing";
+  const bool shipCourse=mode=="--ship-course";
   const bool parkedFooting=mode=="--taxi-footing";
   const bool guideway=mode=="--guideway-placement";
   const auto footing=std::find_if(std::begin(footingCourses),std::end(footingCourses),
@@ -873,7 +875,7 @@ int main(int argc,char** argv) {
       mode=="--runtime-board-roller" || mode=="--runtime-board-hover" || mode=="--runtime-eject-jeep" ||
       mode=="--runtime-eject-hover" || mode=="--runtime-bail-hover";
   const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || death || levelStart || sharedStart || nativePatrol;
-  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway) && std::string(argv[3])=="--mod-dir";
+  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse) && std::string(argv[3])=="--mod-dir";
   const int previewArg=withPack ? 5 : 3;
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && std::string(argv[previewArg])=="--preview";
   if (argc!=3 && !(argc==5 && withPack) && !preview) {
@@ -1208,6 +1210,44 @@ int main(int argc,char** argv) {
     definition->identity=directory.string()+"/real-unit-lab-frozen-authored-pose";
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
+    if (shipCourse) {
+      const LegacyUnitKey key{LegacyUnitFamily::People,"k.unit.mdef.sh00",0};
+      const auto source=ExtractLegacyUnitProfile(*g_super.m_context,key);
+      const auto route=ReadLegacyPeopleRoute(*g_super.m_context,key);
+      const auto profile=PrepareLegacyShipPlacement(*g_super.m_context,source,1);
+      PhysicsWorld world(definition);
+      SpawnRequest request;
+      request.mode=SpawnMode::Waterborne; request.body=profile.body;
+      request.pose=PhysicsPoseForLegacyModel(source,profile.modelCOM);
+      const auto boat=world.Spawn(request);
+      Require(boat.status==SpawnStatus::Created,"ship spawn failed");
+      for (unsigned i=0;i<120;++i) world.Tick();
+      BodyState state;
+      const auto local=LegacyModelToPhysicsLocal(profile.modelCOM);
+      for (std::size_t node=1;node<route.nodes.size();++node) {
+        const auto marker=route.nodes[node],from=route.nodes[node-1];
+        const double yaw=std::atan2(marker.x-from.x,marker.z-from.z);
+        const auto offset=RotateVector({0,std::sin(.5*yaw),0,std::cos(.5*yaw)},local);
+        rr2nw::navigation::VehiclePathPoint goal{Add(marker,offset),.65,.8};
+        goal.marker=rr2nw::navigation::VehicleRouteMarker{marker,local};
+        unsigned ticks=0;
+        for (;ticks<3000;++ticks) {
+          const auto status=rr2nw::navigation::SailTo(world,boat.body,goal,profile.body.boat.speed);
+          Require(status!=rr2nw::navigation::VehicleFollowStatus::Invalid,"ship drive failed");
+          if (status==rr2nw::navigation::VehicleFollowStatus::Arrived) break;
+          world.Tick();
+        }
+        Require(world.Read(boat.body,state),"lost ship");
+        const auto model=LegacyModelPlacement(state.pose,profile.modelCOM);
+        const auto forward=RotateVector(state.pose.rotation,{0,0,1});
+        const double miss=std::hypot(model.transform[0][3]-marker.x,model.transform[2][3]-marker.z);
+        std::cout<<"ship-course node="<<node<<" ticks="<<ticks<<" miss_m="<<miss<<" heading="<<std::atan2(forward.x,forward.z)
+                 <<" at="; PrintPoint(state.pose.position); std::cout<<std::endl;
+        Require(ticks<3000 && miss<.66,"ship did not arrive at its authored marker");
+      }
+      std::cout<<"ship-course PASS legs="<<route.nodes.size()-1<<std::endl;
+      return 0;
+    }
     if (infantryFooting) {
       PhysicsWorld world(definition);
       unsigned examined=0,accepted=0;

@@ -1,4 +1,5 @@
 #include "LegacyPeopleMovement.h"
+#include "WaterFollower.h"
 #include "LegacyUnitProfilesInternal.h"
 #include "obase/people/People.h"
 #include "kernel/h/context.h"
@@ -370,18 +371,9 @@ void LegacyPeopleMovement::Update() {
       if (status==HoverStatus::Invalid) throw std::runtime_error("invalid airborne route owner");
       if (status==HoverStatus::Arrived) advance();
     } else if (r.motion==MotionKind::Boat) {
-      BodyState state;
-      if (!world.Read(handle,state)) throw std::runtime_error("ship route lost its body");
-      const auto& goal=r.path[r.target];
-      const auto target=goal.CenterAt(state.pose.rotation);
-      const auto delta=Point3{target.x-state.pose.position.x,0,target.z-state.pose.position.z};
-      const double distance=std::hypot(delta.x,delta.z);
-      const auto forward=RotateVector(state.pose.rotation,{0,0,1});
-      const double error=std::atan2(forward.z*delta.x-forward.x*delta.z,forward.x*delta.x+forward.z*delta.z);
-      const bool reached=distance<=goal.radius;
-      const double speed=reached ? 0 : (std::min)(r.speed,distance)*(std::max)(0.,1-std::abs(error));
-      if (!world.Drive(handle,speed,reached ? 0 : std::clamp(error*2,-1.,1.))) throw std::runtime_error("ship drive refused");
-      if (reached) advance();
+      const auto status=SailTo(world,handle,r.path[r.target],r.speed);
+      if (status==VehicleFollowStatus::Invalid) throw std::runtime_error("ship drive refused");
+      if (status==VehicleFollowStatus::Arrived) advance();
     } else {
       BodyState state;
       if (!world.Read(handle,state)) throw std::runtime_error("walking route lost body");
