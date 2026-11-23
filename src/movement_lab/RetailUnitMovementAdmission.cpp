@@ -823,7 +823,8 @@ int main(int argc,char** argv) {
       [&](const PatrolCourse& patrol) { return mode==patrol.mode; });
   const bool nativePatrol=course!=patrolCourses.end();
   const bool parkedFooting=mode=="--taxi-footing";
-  const bool footing=mode=="--walker-footing" || mode=="--crawler-footing" || mode=="--jeep-footing" || parkedFooting;
+  const bool dozerFooting=mode=="--dozer-footing";
+  const bool footing=mode=="--walker-footing" || mode=="--crawler-footing" || mode=="--jeep-footing" || parkedFooting || dozerFooting;
   const bool board=mode=="--runtime-board-jeep" || mode=="--runtime-board-tower-jeep" || mode=="--runtime-board-tank" ||
       mode=="--runtime-board-roller" || mode=="--runtime-board-hover" || mode=="--runtime-eject-jeep" ||
       mode=="--runtime-eject-hover" || mode=="--runtime-bail-hover";
@@ -833,7 +834,7 @@ int main(int argc,char** argv) {
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && std::string(argv[previewArg])=="--preview";
   if (argc!=3 && !(argc==5 && withPack) && !preview) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
-              << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi}-footing, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
+              << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi,dozer}-footing, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-{air,walker,crawler}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,hover},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
@@ -1184,9 +1185,11 @@ int main(int argc,char** argv) {
       PhysicsWorld world(definition);
       unsigned placed=0,examined=0;
       for (const auto& source:sources) {
-        if (walker ? source.attribute!="Peop.Attr.vhl_robt" : compact ? source.attribute!="Peop.Attr.vhl_jeep" :
+        if (dozerFooting ? source.attribute!="Peop.Attr.Car.Buldoser" :
+            walker ? source.attribute!="Peop.Attr.vhl_robt" : compact ? source.attribute!="Peop.Attr.vhl_jeep" :
             (source.attribute!="Peop.Attr.msl_torp" && source.attribute!="Peop.Attr.vhl_cpil")) continue;
-        const auto profile=walker ? PrepareLegacyWalkerPlacement(*g_super.m_context,source,1) : compact ?
+        const auto profile=dozerFooting ? PrepareLegacyHighwayGroundPlacement(*g_super.m_context,source,1) :
+            walker ? PrepareLegacyWalkerPlacement(*g_super.m_context,source,1) : compact ?
             PrepareLegacyJeepPlacement(*g_super.m_context,source,1) :
             PrepareLegacyCrawlerPlacement(*g_super.m_context,source,1);
         const auto origin=source.modelOrigin;
@@ -1207,24 +1210,47 @@ int main(int argc,char** argv) {
         std::cout<<"ground marker="<<source.key.name<<" y="<<origin.y<<" floor="<<floor<<" has_floor="<<hasFloor
                  <<" layer="<<layer<<" slope_deg="<<std::atan(std::hypot(right-left,front-back))*57.29578
                  <<" status="<<int(placement.status)<<std::endl;
-        if (placement.status!=SpawnStatus::Created) continue;
+        if (placement.status!=SpawnStatus::Created) {
+          for (const auto& axle:profile.body.chassis.axles) {
+            std::cout<<"  axle_z "<<axle.attachment.z<<" floor_left_right";
+            for (const double side:{-1.,1.}) {
+              auto site=axle.attachment;
+              site.x*=side;
+              site=Add(p,RotateVector(request.pose.rotation,site));
+              double height=0;
+              if (SampleTerrainHeight(definition->terrain,site.x,site.z,height)) std::cout<<' '<<height;
+              else std::cout<<" missing";
+            }
+            std::cout<<'\n';
+          }
+          continue;
+        }
         BodyState start,end;
         Require(world.Read(placement.body,start),"missing body at placement");
-        for (unsigned tick=0;tick<60;++tick) world.Tick();
+        double drift=0;
+        for (unsigned tick=0;tick<60;++tick) {
+          world.Tick();
+          Require(world.Read(placement.body,end),"ground body lost during settling");
+          drift=(std::max)(drift,Length(Sub(end.pose.position,start.pose.position)));
+        }
         std::vector<WheelState> feet;
         Require(world.ReadWheels(placement.body,feet) && feet.size()==2*profile.body.chassis.axles.size(),"missing ground contact stations");
-        const bool bearing=!walker || ((feet[4].contact || feet[6].contact) && (feet[5].contact || feet[7].contact));
-        Require(world.Read(placement.body,end),"ground body lost during settling");
-        const double drift=Length(Sub(end.pose.position,start.pose.position));
+        bool sideBearing[2]={};
+        for (std::size_t i=0;i<feet.size();++i) if (feet[i].bearing && feet[i].surface)
+          sideBearing[i%2]=true;
+        const bool bearing=sideBearing[0] && sideBearing[1] &&
+            (!walker || ((feet[4].contact || feet[6].contact) && (feet[5].contact || feet[7].contact)));
+        const auto settled=end.pose.position;
         Require(world.Drive(placement.body,3,0),"ground drive refused");
         for (unsigned tick=0;tick<100;++tick) world.Tick();
         Require(world.Read(placement.body,end),"ground body lost while driving");
-        const double progress=Dot(Sub(end.pose.position,start.pose.position),source.forward);
+        const double progress=Dot(Sub(end.pose.position,settled),source.forward);
         Require(world.Remove(placement.body),"ground teardown failed");
         if (bearing && drift<.12 && progress>4) ++placed;
-        else std::cout<<"footing refused "<<source.key.name<<" bearing="<<bearing<<" drift_m="<<drift<<" drive_m="<<progress<<std::endl;
+        std::cout<<"footing "<<source.key.name<<" bearing="<<bearing<<" max_rest_drift_m="<<drift<<" drive_m="<<progress<<std::endl;
       }
-      Require(examined==(walker ? 5u : compact ? 7u : 48u) && placed==examined,"incomplete 06N ground placements");
+      const unsigned expected=dozerFooting || walker ? 5u : compact ? 7u : 48u;
+      Require(expected && examined==expected && placed==examined,"incomplete ground placements");
       std::cout<<mode<<" PASS markers="<<placed<<std::endl;
       return 0;
     }

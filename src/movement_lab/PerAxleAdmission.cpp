@@ -142,6 +142,34 @@ void OverhangPlacement(MotionKind kind) {
         "constant steering guard escaped bounds despite neutral tyre fitting");
   }
 }
+void RigidImplementPlacement() {
+  auto request=Mixed(MotionKind::Tracked);
+  request.body.shape=ShapeKind::VehicleHull;
+  std::vector<std::vector<Point3>> parts(2);
+  for (double x:{-.6,.6}) for (double z:{-1.,1.}) for (double y:{-.3,.3})
+    parts[0].push_back({x,y,z});
+  for (double x:{-1.2,1.2}) for (double z:{3.5,3.8}) for (double y:{-.98,-.3})
+    parts[1].push_back({x,y,z});
+  PhysicsWorld world(Scene());
+  request.body.vehicleHull=PrepareVehicleHull(parts);
+  Require(world.CheckPlacement(request).status==SpawnStatus::Occupied,"control blade should penetrate floor at wheel equilibrium");
+  request.body.vehicleHull=PrepareChassisHull(parts,1);
+  const auto before=world.Capture();
+  const auto fit=world.CheckPlacement(request);
+  Require(fit.status==SpawnStatus::Created && world.SamePhysicalState(before),"rigid blade equilibrium missing or impure");
+  Require(world.Spawn(request).status==SpawnStatus::Created,"rigid blade spawn failed");
+  const auto start=Read(world);
+  double lowest=100;
+  for (auto p:parts[1]) lowest=std::min(lowest,At(start,p).y);
+  Require(std::abs(lowest)<.0005,"blade failed to contact the ground");
+  for (unsigned i=0;i<80;++i) world.Tick();
+  const auto parked=Read(world);
+  Require(std::abs(parked.pose.position.y-start.pose.position.y)<.015 &&
+      std::abs(At(parked,{0,-.98,3.5}).y)<.015,"native body did not retain fitted blade support");
+  Require(world.Drive(world.Find(1),3,0),"rigid blade drive refused");
+  for (unsigned i=0;i<100;++i) world.Tick();
+  Require(Read(world).pose.position.z-parked.pose.position.z>4,"blade prevented traction on flat ground");
+}
 void SteeringVolume() {
   PhysicsWorld world(Scene()); const auto request=Mixed(MotionKind::Wheeled);
   Require(world.Spawn(request).status==SpawnStatus::Created,"steering footprint fixture failed");
@@ -253,6 +281,6 @@ void CheckPerAxleChassis() {
   for (const auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) {
     MixedMotion(kind); OverhangPlacement(kind); NeighbourWheels(kind);
   }
-  SteeringVolume(); UnloadedTrackTurn(); ArticulatedPadTraction(); ProfileRefusals();
+  SteeringVolume(); UnloadedTrackTurn(); ArticulatedPadTraction(); RigidImplementPlacement(); ProfileRefusals();
   std::cout << "PASS per-axle independent radius-height-width asymmetric-support bounds occupancy steering neighbours\n";
 }

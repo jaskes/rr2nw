@@ -1052,6 +1052,10 @@ std::shared_ptr<const VehicleHull> PrepareSkidHull(const std::vector<std::vector
   InitializeBackend();
   return BuildVehicleHull(hulls,std::nullopt,true);
 }
+std::shared_ptr<const VehicleHull> PrepareChassisHull(const std::vector<std::vector<Point3>>& hulls,std::size_t groundBearingPart) {
+  InitializeBackend();
+  return BuildVehicleHull(hulls,std::nullopt,false,groundBearingPart);
+}
 
 PhysicsWorld::PhysicsWorld(std::shared_ptr<const WorldDefinition> definition,WorldLimits limits) {
   InitializeBackend();
@@ -1401,6 +1405,12 @@ bool PhysicsWorld::Drive(BodyHandle handle,double speed,double steering,double s
   auto& control=*impl_->chassis.at(handle.unit);
   control.speed=std::clamp(speed,-record->definition.chassis.reverseSpeed,record->definition.chassis.speed);
   control.sideSpeed=std::clamp(sideSpeed,-record->definition.chassis.speed,record->definition.chassis.speed);
+  if (control.speed && control.sideSpeed) {
+    const auto& chassis=record->definition.chassis;
+    const double forwardLimit=control.speed>0 ? chassis.speed : chassis.reverseSpeed;
+    const double fraction=std::hypot(control.speed/forwardLimit,control.sideSpeed/chassis.speed);
+    if (fraction>1.) { control.speed/=fraction; control.sideSpeed/=fraction; }
+  }
   control.steering=std::clamp(steering,-1.0,1.0);
   if (record->definition.swim.enabled) {
     auto& swim=impl_->units.at(handle.unit).swim;

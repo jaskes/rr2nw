@@ -367,6 +367,12 @@ LegacyMovementProfile PrepareLegacyHighwayGroundPlacement(SimulationContext& con
     c.brakeAcceleration=c.speed/LegacySourceValue(source,"vessel.fStopTime");
     c.slopeRadians=LegacySourceValue(source,"vessel.fMaxClimbAngle")*3.14159265358979323846/180;
   }
+  if (dozer) {
+    // The leading edge of the track rises 1.13 m above the flat tread.
+    // Allow the bogies to articulate across the uneven quarry floor.
+    c.suspensionMaximum=1.28;
+    c.restCompression=.50;
+  }
   // Collect the actual right sole across all its component meshes. The
   // matching left side shares the same fore/aft span and bearing width.
   double minX=100,maxX=0,back=100,front=-100;
@@ -392,7 +398,7 @@ LegacyMovementProfile PrepareLegacyHighwayGroundPlacement(SimulationContext& con
     c.axles.push_back({{.5*(minX+maxX),radius-com.y+neutral,z},radius,maxX-minX});
   }
   if (robot) c.stanceLeanRadians=std::atan2(.5*(front-back-2*radius),com.y);
-  body.vehicleHull=PrepareVehicleHull(hulls);
+  body.vehicleHull=dozer ? PrepareChassisHull(hulls,15) : PrepareVehicleHull(hulls);
   return result;
 }
 

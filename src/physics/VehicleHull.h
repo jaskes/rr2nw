@@ -13,10 +13,11 @@ struct VehicleHull {
   JPH::RefConst<JPH::Shape> shape;
   std::optional<std::array<SupportDrum,2>> drums;
   std::optional<FixedFootprint> footprint;
+  std::vector<Point3> rigidSole;
 };
 std::optional<unsigned> DriveDrumIndex(const JPH::Shape& shape,const JPH::SubShapeID& subShape);
 std::shared_ptr<const VehicleHull> BuildVehicleHull(const std::vector<std::vector<Point3>>& hulls,
-    std::optional<std::array<SupportDrum,2>> drums,bool skids=false);
+    std::optional<std::array<SupportDrum,2>> drums,bool skids=false,std::optional<std::size_t> groundBearingPart={});
 SpawnStatus FitFixedFootprint(const JPH::PhysicsSystem& physics,const JPH::ObjectLayerFilter& layers,
     const JPH::BodyFilter& surfaces,const SpawnRequest& request,double skin,Pose& pose,JPH::BodyID& support);
 }

@@ -61,7 +61,7 @@ std::optional<unsigned> DriveDrumIndex(const JPH::Shape& shape,const JPH::SubSha
   return std::nullopt;
 }
 std::shared_ptr<const VehicleHull> BuildVehicleHull(const std::vector<std::vector<Point3>>& hulls,
-    std::optional<std::array<SupportDrum,2>> drums,bool skids) {
+    std::optional<std::array<SupportDrum,2>> drums,bool skids,std::optional<std::size_t> groundBearingPart) {
   Check(!hulls.empty() && hulls.size()<=64,"invalid vehicle hull count");
   JPH::StaticCompoundShapeSettings parts;
   if (drums) AddDrums(parts,*drums);
@@ -87,6 +87,12 @@ std::shared_ptr<const VehicleHull> BuildVehicleHull(const std::vector<std::vecto
     const auto& d=*drums;
     result->footprint=FixedFootprint{d[0].y-d[0].radius,{d[0].z,d[1].z},{d[0].halfWidth,d[1].halfWidth}};
   } else if (skids) result->footprint=SkidFootprint(hulls);
+  if (groundBearingPart) {
+    const auto& part=hulls.at(*groundBearingPart);
+    const auto low=std::min_element(part.begin(),part.end(),[](Point3 a,Point3 b){ return a.y<b.y; });
+    for (auto point:part) if (point.y-low->y<1e-6) result->rigidSole.push_back(point);
+    Check(low->y<0 && result->rigidSole.size()>=2 && result->rigidSole.size()<=4,"invalid ground-bearing edge or face");
+  }
   return result;
 }
 

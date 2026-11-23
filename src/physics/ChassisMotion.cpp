@@ -270,8 +270,10 @@ bool ChassisMotion::TravelClear() const {
   if (speed==0 && sideSpeed==0) return true;
   const auto& p=profile.chassis;
   const auto* body=vehicle->GetVehicleBody();
+  // Scale before the float conversion so even tiny commands have a valid direction.
+  const double largest=std::max(std::abs(speed),std::abs(sideSpeed));
   const auto local=sideSpeed==0 ? JPH::Vec3(0,0,speed<0 ? -1.f : 1.f) :
-      JPH::Vec3(float(sideSpeed),0,float(speed)).Normalized();
+      JPH::Vec3(float(sideSpeed/largest),0,float(speed/largest)).Normalized();
   const auto forward=body->GetRotation()*local;
   const float velocity=(std::max)(0.0f,body->GetLinearVelocity().Dot(forward));
   const float deceleration=(std::max)(0.5f,(std::min)(float(p.brakeAcceleration),7.0f)-std::abs(physics.GetGravity().Dot(forward)));
@@ -327,7 +329,8 @@ void ChassisMotion::DrivePads(float target,float yawRate,float seconds) {
   auto* body=vehicle->GetVehicleBody();
   const auto& feet=vehicle->GetWheels();
   float load=0;
-  for (const auto* foot:feet) if (foot->HasContact()) load+=foot->GetSuspensionLambda();
+  for (const auto* foot:feet) if (foot->HasContact() && foot->GetContactNormal().GetY()>0)
+    load+=foot->GetSuspensionLambda();
   if (load<=0) return;
   const auto transform=body->GetWorldTransform();
   for (const auto* foot:feet) {
@@ -335,8 +338,10 @@ void ChassisMotion::DrivePads(float target,float yawRate,float seconds) {
     const auto* ground=physics.GetBodyLockInterfaceNoLock().TryGetBody(foot->GetContactBodyID());
     if (!ground) continue;
     const auto normal=foot->GetContactNormal();
+    if (normal.GetY()<=0) continue;
     const auto tangent=[normal](JPH::Vec3Arg v) { return v-normal*v.Dot(normal); };
     const auto forward=tangent(transform.Multiply3x3(JPH::Vec3::sAxisZ())).NormalizedOr(JPH::Vec3::sZero());
+    if (forward.LengthSq()<.5f) continue;
     const auto site=transform*foot->GetSettings()->mSuspensionForcePoint;
     const JPH::Vec3 arm(site-body->GetCenterOfMassPosition());
     const auto sideways=normal.Cross(forward);
