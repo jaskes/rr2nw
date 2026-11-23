@@ -316,10 +316,7 @@ bool Vehicle::AdvancePhysicalInput(double now)
     CVesselWheels *wheels = dynamic_cast<CVesselWheels *>(m_vessel);
     if (!m_vessel || !std::isfinite(now)) return false;
     if (now > m_lastTime) {
-        if (wheels) {
-            if (m_vehicleAttrID==m_vehicleAttrDefaultID) wheels->AccumulateWalkingInput(now-m_lastTime);
-            else wheels->AccumulateDriverLook(now-m_lastTime);
-        }
+        if (wheels) wheels->AccumulatePhysicalInput(now-m_lastTime);
         m_lastTime = now;
     }
     return true;
@@ -338,9 +335,11 @@ bool Vehicle::ReadWalkingIntent(double now, CFVector3 &velocity, CFVector3 &jump
 bool Vehicle::ReadDriverInput(double now,double seconds,PhysicalDriverInput &input)
 {
     if (!AdvancePhysicalInput(now) || seconds<=0) return false;
+    input=PhysicalDriverInput{};
     if (auto *wheels=dynamic_cast<CVesselWheels *>(m_vessel)) {
         input.forward=wheels->ThrottleValue();
         input.turn=wheels->DriverTurn();
+        wheels->ResolveJump(input.jumpDeltaVelocity);
         return true;
     }
     if (auto *air=dynamic_cast<CVesselEmv *>(m_vessel)) {
@@ -351,9 +350,9 @@ bool Vehicle::ReadDriverInput(double now,double seconds,PhysicalDriverInput &inp
 }
 
 void Vehicle::PublishDriverState(const CFMatrix3x4 &model,const CFVector3 &eye,
-                                const CFVector3 &velocity,bool supported)
+                                const CFVector3 &velocity,bool supported,bool swimming)
 {
-    if (auto *wheels=dynamic_cast<CVesselWheels *>(m_vessel)) wheels->PublishDriverState(model,eye,velocity,supported);
+    if (auto *wheels=dynamic_cast<CVesselWheels *>(m_vessel)) wheels->PublishDriverState(model,eye,velocity,supported,swimming);
     else static_cast<CVesselEmv *>(m_vessel)->PublishDriverState(model,eye,velocity,supported);
     ct_Subject::setPosition(Pos());
 }

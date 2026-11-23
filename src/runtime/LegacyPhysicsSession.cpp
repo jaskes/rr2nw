@@ -15,6 +15,10 @@ std::optional<LegacyMovementProfile> PeopleTemplate(SimulationContext& context,c
     return PrepareLegacyWalkerPlacement(context,source,1);
   if (source.attribute=="Peop.Attr.msl_torp" || source.attribute=="Peop.Attr.vhl_cpil")
     return PrepareLegacyCrawlerPlacement(context,source,1);
+  if (source.attribute=="Peop.Attr.vhl_ml" || source.attribute=="Peop.Attr.vhl_wag")
+    return PrepareLegacyCartPlacement(context,source,1);
+  if (source.motionSource=="People.ON_WATER" && source.model=="sk.ship.vhl_shp")
+    return PrepareLegacyShipPlacement(context,source,1);
   if (source.attribute=="Peop.Attr.Car.Small" || source.attribute=="Peop.Attr.Car.SmallSpeed")
     return PrepareLegacyTrackedPlacement(context,source,1);
   if (source.motionSource=="People.NO_LAND")
@@ -44,7 +48,7 @@ LegacyPhysicsSession::LegacyPhysicsSession(std::shared_ptr<const WorldDefinition
   }
 }
 
-void LegacyPhysicsSession::Activate(const LegacyUnitProfile& source) {
+bool LegacyPhysicsSession::Activate(const LegacyUnitProfile& source,bool waitForActor) {
   if (source.liveOwner==-1 || source.liveSlot<0 || source.liveAttribute==-1 || source.dead || source.notCreated || !nextUnit_)
     throw std::runtime_error("invalid physical owner activation: "+source.key.name);
   LegacyBodyBinding binding{nextUnit_,source.key.family};
@@ -75,17 +79,16 @@ void LegacyPhysicsSession::Activate(const LegacyUnitProfile& source) {
       binding.headingOffset=LegacySourceValue(source,"m_addRoll");
       binding.turnRate=LegacySourceValue(source,"m_rollSpeed");
     }
-    if (profile.body.motion==MotionKind::Hover && source.motionSource=="People.NO_LAND") {
-      request.mode=SpawnMode::Airborne;
+    if (source.motionSource=="People.NO_LAND" || source.motionSource=="People.ON_WATER") {
+      request.mode=source.motionSource=="People.ON_WATER" ? SpawnMode::Waterborne : SpawnMode::Airborne;
       request.body=profile.body;
       request.pose=PhysicsPoseForLegacyModel(source,profile.modelCOM);
     } else {
       // Ground actors can have markers several metres above their support.
-      const double below=binding.family==LegacyUnitFamily::People ? 5 : 3;
-      request=GroundSpawnForLegacyModel(source,profile,source.modelOrigin.y-below,source.modelOrigin.y+2);
+      const auto ground=GroundSpawnAtLegacyMarker(world_,source,profile);
+      if (!ground) throw LegacySpawnFailure(source,SpawnStatus::NoSupport);
+      request=*ground;
       binding.terrainOnly=source.motionSource=="People.ON_LAND";
-      if (binding.family==LegacyUnitFamily::People && !world_.SelectGroundLayer(request,binding.terrainOnly))
-        throw LegacySpawnFailure(source,SpawnStatus::NoSupport);
     }
     request.body.unit=binding.unit;
   }
@@ -93,9 +96,14 @@ void LegacyPhysicsSession::Activate(const LegacyUnitProfile& source) {
   if (!inserted.second) throw std::runtime_error("duplicate physical owner activation: "+source.key.name);
   try {
     const auto result=world_.Spawn(request);
+    if (waitForActor && result.status==SpawnStatus::Occupied && world_.PlacementClearOfLevel(request)) {
+      bindings_.erase(inserted.first);
+      return false;
+    }
     if (result.status!=SpawnStatus::Created) throw LegacySpawnFailure(source,result.status);
   } catch (...) { bindings_.erase(inserted.first); throw; }
   ++nextUnit_;
+  return true;
 }
 
 bool LegacyPhysicsSession::Remove(std::int32_t liveOwner) {

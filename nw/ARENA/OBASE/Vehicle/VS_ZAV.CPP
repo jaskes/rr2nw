@@ -1289,7 +1289,7 @@ void CVesselWheels::AccumPreStep(double seconds)
     AccumulateControls(seconds, true);
 }
 
-void CVesselWheels::AccumulateWalkingInput(double seconds)
+void CVesselWheels::AccumulatePhysicalInput(double seconds)
 {
     AccumulateControls(seconds,false);
     AccumulateJump(seconds,m_bTouchGround && !m_physicalSwimming);

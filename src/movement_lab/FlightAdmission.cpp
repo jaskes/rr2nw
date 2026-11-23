@@ -74,6 +74,38 @@ void SkidParking() {
   Require(invalid,"incomplete skid footprint accepted from bounds only");
   std::cout<<"PASS skid-corners grounded-power-off support-layer\n";
 }
+void ThreeBearingFeet() {
+  auto site=Scene();
+  auto& ground=site->scene.models[0].mesh;
+  for (auto& p:ground.vertices) p.y=-2;
+  const Point3 feet[]={{-1,0,-1},{1,0,-1},{.3,.12,1},{-1.6,0,.8}};
+  std::vector<std::vector<Point3>> parts;
+  for (const auto& foot:feet) {
+    std::vector<Point3> pad;
+    for (double x:{-.12,.12}) for (double z:{-.12,.12}) for (double y:{-.5,-.2})
+      pad.push_back({foot.x+x,y,foot.z+z});
+    parts.push_back(std::move(pad));
+    if (foot.x < -1) continue; // The fourth foot projects over the drop.
+    const auto i=static_cast<std::uint32_t>(ground.vertices.size());
+    for (const auto xz:{Point3{-.35,0,-.35},{-.35,0,.35},{.35,0,.35},{.35,0,-.35}})
+      ground.vertices.push_back({foot.x+xz.x,foot.y,foot.z+xz.z});
+    ground.triangles.push_back({i,i+1,i+2}); ground.triangles.push_back({i,i+2,i+3});
+  }
+  auto request=Aircraft(31,MotionKind::Hover);
+  request.mode=SpawnMode::Grounded; request.body.shape=ShapeKind::VehicleHull;
+  request.body.vehicleHull=PrepareLandingHull(parts);
+  request.supportMinimumY=-.3; request.supportMaximumY=.3;
+  PhysicsWorld world(site);
+  const auto parked=world.Spawn(request);
+  Require(parked.status==SpawnStatus::Created,"uneven three-foot landing refused");
+  const auto initial=Read(world,parked.body).pose;
+  Ticks(world,80);
+  const auto settled=Read(world,parked.body);
+  Require(std::hypot(settled.pose.position.x-initial.position.x,settled.pose.position.y-initial.position.y,
+      settled.pose.position.z-initial.position.z)<.03,"uneven three-foot landing tipped or dropped");
+  request.pose.position.x+=1;
+  Require(world.CheckPlacement(request).status==SpawnStatus::NoSupport,"feet on one side held the centre of mass");
+}
 void Hover() {
   PhysicsWorld world(Scene());
   const auto aircraft=world.Spawn(Aircraft(1,MotionKind::Hover));
@@ -241,6 +273,6 @@ void Contacts() {
 }
 }
 int main() {
-  try { SkidParking(); Hover(); HoverRoute(); Plane(); CollisionAndRestore(); Contacts(); return 0; }
+  try { SkidParking(); ThreeBearingFeet(); Hover(); HoverRoute(); Plane(); CollisionAndRestore(); Contacts(); return 0; }
   catch (const std::exception& e) { std::cerr << "flight FAIL " << e.what() << '\n'; return 1; }
 }

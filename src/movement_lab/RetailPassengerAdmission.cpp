@@ -33,16 +33,19 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
     Check(VehicleRuntimeState_Inspect(&context,player,&state) && state.active,"inactive player");
     return state;
   };
-  const bool authored=mode=="--runtime-board-tower-jeep";
+  const bool dinosaur=mode=="--runtime-jump-dinosaur",chicken=mode=="--runtime-jump-chicken";
+  const bool mount=dinosaur || chicken;
+  const bool jump=mode=="--runtime-jump-tower-jeep" || mount;
+  const bool authored=mode=="--runtime-board-tower-jeep" || mode=="--runtime-jump-tower-jeep";
   if (authored) Frames(40);
   else { Frames(10); control(MOVE_FORWARD,1); Frames(30); control(MOVE_FORWARD,0); Frames(90); }
   const auto before=actor();
   const bool jeep=authored || mode=="--runtime-board-jeep" || mode=="--runtime-eject-jeep";
   const bool voluntaryBail=mode=="--runtime-bail-hover";
   const bool air=mode=="--runtime-board-hover" || mode=="--runtime-eject-hover" || voluntaryBail;
-  const char* variant=authored ? "Jeep" : jeep ? "war_t07" : mode=="--runtime-board-roller" ? "vhl_roll" :
+  const char* variant=dinosaur ? "anl_00" : chicken ? "anl_01" : authored ? "Jeep" : jeep ? "war_t07" : mode=="--runtime-board-roller" ? "vhl_roll" :
       air ? "war_t06" : "war_t00";
-  const std::string attribute=authored ? "Taxi.Attr.Jeep" : std::string("taxi.attr.")+variant;
+  const std::string attribute=std::string(authored || mount ? "Taxi.Attr." : "taxi.attr.")+variant;
   auto taxi=KR_ObjectID::NUL();
   if (authored) {
     for (const auto& unit:BuildLegacyUnitProfiles(context)) if (unit.key.family==LegacyUnitFamily::Taxi && unit.attribute==attribute) {
@@ -74,8 +77,37 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
       std::string("boarding failed to preserve chassis identity, player=")+VehicleRuntimeState_AttributeName(&context,player));
   Check(Distance(parked.pose.position,state.pose.position)<.03,"boarding displaced the chassis");
   const auto board=actor();
-  Check(std::string(VehicleRuntimeState_AttributeName(&context,player))==(authored ? "Vehicle.Attr.Jeep" : std::string("vehicle.attr.")+variant) &&
+  Check(std::string(VehicleRuntimeState_AttributeName(&context,player))==std::string(authored || mount ? "Vehicle.Attr." : "vehicle.attr.")+variant &&
       Abs(board.position-board.subjectPosition)<.001,"occupied camera or attribute disagrees");
+  if (jump) {
+    const auto start=state.pose.position;
+    unsigned takeoff=0,landing=0;
+    double peak=0,range=0,previousUp=0;
+    control(JUMP,1);
+    for (unsigned tick=1;tick<=230;++tick) {
+      Frames(1);
+      Check(movement->ReadBody(player,current,state) && current.unit==vehicleHandle.unit,"jump lost the occupied body");
+      if (!takeoff && !actor().touchingGround) { takeoff=tick; control(JUMP,0); }
+      if (takeoff && tick==takeoff+6) control(JUMP,1);
+      if (takeoff && tick==takeoff+10) control(JUMP,0);
+      if (takeoff && tick>takeoff+2 && !landing && !actor().touchingGround)
+        Check(state.linearVelocity.y<=previousUp+.02,"second upward impulse in midair");
+      previousUp=state.linearVelocity.y;
+      peak=(std::max)(peak,state.pose.position.y-start.y);
+      if (takeoff && !landing && actor().touchingGround) {
+        landing=tick;
+        range=std::hypot(state.pose.position.x-start.x,state.pose.position.z-start.z);
+      }
+    }
+    std::cout<<"mounted-jump takeoff="<<takeoff<<" landing="<<landing<<" apex_m="<<peak<<" range_m="<<range<<std::endl;
+    const double expectedHeight=mount ? 3.5 : 20;
+    const double expectedRange=mount ? 8 : 50;
+    Check(takeoff && landing>takeoff && actor().touchingGround && peak>.85*expectedHeight && peak<1.1*expectedHeight &&
+        range>.85*expectedRange && range<1.1*expectedRange,
+        "mounted jump missed its authored height or landing");
+    std::cout<<"game-mounted-jump PASS"<<std::endl;
+    return;
+  }
   if (air) {
     control(STRAFE_UP,1); Frames(30); control(STRAFE_UP,0);
     Check(actor().position.y>board.position.y+3,"aircraft did not climb");

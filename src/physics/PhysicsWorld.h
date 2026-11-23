@@ -53,6 +53,8 @@ std::shared_ptr<const VehicleHull> PrepareVehicleHull(const std::vector<std::vec
 // The lowest vertices must include all four corners of a symmetric landing
 // footprint. The full compound, including both skids, also collides in flight.
 std::shared_ptr<const VehicleHull> PrepareSkidHull(const std::vector<std::vector<Point3>>& hulls);
+// Irregular rigid landing gear bears on its actual sole vertices.
+std::shared_ptr<const VehicleHull> PrepareLandingHull(const std::vector<std::vector<Point3>>& hulls);
 // A rigid implement may share the vehicle weight with its sprung wheels.
 std::shared_ptr<const VehicleHull> PrepareChassisHull(const std::vector<std::vector<Point3>>& hulls,
     std::size_t groundBearingPart);
@@ -73,6 +75,7 @@ struct ChassisProfile {
   std::vector<ChassisAxle> axles;
   double suspensionMinimum=0.15, suspensionMaximum=0.45, restCompression=0.15;
   double speed=8, reverseSpeed=5, acceleration=8, brakeAcceleration=20;
+  double gravity=9.81;
   double steeringRadians=0.5235987755982988;
   double trackLateralFriction=0.5;
   bool articulatedPads=false; // End sections of a segmented drive can follow the turn sideways.
@@ -81,6 +84,7 @@ struct ChassisProfile {
   std::optional<double> stanceLeanRadians; // Additional body lean while powered feet bear on a slope.
 };
 bool IsChassis(MotionKind kind);
+bool IsFlight(MotionKind kind);
 bool SameChassis(const ChassisProfile& a,const ChassisProfile& b);
 struct FlightProfile {
   double speed=30, reverseSpeed=15, strafeSpeed=30, climbSpeed=30;
@@ -203,6 +207,9 @@ class PhysicsWorld {
   // Read-only geometry/support check. Created means feasible, without creating
   // a body or reserving capacity. An existing request.body.unit is ignored.
   PlacementResult CheckPlacement(const SpawnRequest& request) const;
+  // Read-only diagnostic after an occupied spawn. Includes all level geometry and
+  // mechanisms; the normal spawn path always includes other actors as well.
+  bool PlacementClearOfLevel(const SpawnRequest& request) const;
   // Find a grounded door-side exit. The returned request can be passed to
   // Spawn immediately. Both the passenger's path out and final volume must
   // be clear. The occupied vehicle remains present throughout the query.
@@ -299,7 +306,7 @@ class PhysicsWorld {
   bool SamePhysicalState(const WorldSnapshot& snapshot) const;
 
  private:
-  PlacementResult PlacementIgnoring(const SpawnRequest& request,UnitId ignore) const;
+  PlacementResult PlacementIgnoring(const SpawnRequest& request,UnitId ignore,bool levelOnly=false) const;
   SpawnResult SpawnIgnoring(const SpawnRequest& request,UnitId ignore);
   struct Impl;
   std::unique_ptr<Impl> impl_;

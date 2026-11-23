@@ -202,7 +202,7 @@ struct Fit {
     result={};
     result.pose={{request.pose.position.x,parameters[0],request.pose.position.z},Q(rotation)};
     const auto origin=R(result.pose.position);
-    const double weight=request.body.mass*9.81;
+    const double weight=request.body.mass*request.body.chassis.gravity;
     const double stiffness=weight/(count*p.restCompression);
     for (unsigned i=0; i<count; ++i) {
       auto& contact=result.wheels[i];
@@ -291,7 +291,7 @@ struct Fit {
     for (unsigned j=0;j<count;++j) if (state.wheels[j].load>0) {
       auto reaction=JPH::Vec3::sAxisY();
       for (unsigned i=0;i<soleCount;++i)
-        reaction+=float(state.soleLoads[i]*request.body.mass*9.81/wheelLoad)*counter[i][j];
+        reaction+=float(state.soleLoads[i]*request.body.mass*request.body.chassis.gravity/wheelLoad)*counter[i][j];
       if (reaction.Normalized().Dot(state.wheels[j].normal)<minimumNormalY) state.tractionAvailable=false;
     }
     return true;
@@ -356,12 +356,12 @@ bool Balance(const Fit& fit,const double seed[3],double lift,Evaluation& state,d
     }
     if (!improved) return false;
   }
-  if (state.Error()>1e-8 || !Stable(state,fit.count,fit.request.body.mass*9.81)) return false;
+  if (state.Error()>1e-8 || !Stable(state,fit.count,fit.request.body.mass*fit.request.body.chassis.gravity)) return false;
   std::copy(parameters,parameters+3,accepted);
   return true;
 }
 SpawnStatus Clear(const JPH::PhysicsSystem& physics,const JPH::Shape& shape,const Pose& pose,
-                  const Bounds& bounds,JPH::BodyID ignore) {
+                  const Bounds& bounds,JPH::BodyID ignore,const JPH::ObjectLayerFilter& occupancy) {
   const auto transform=RigidTransform(Q(pose.rotation),R(pose.position));
   const auto box=shape.GetWorldSpaceBounds(transform,JPH::Vec3::sReplicate(1));
   const auto low=P(JPH::RVec3(box.mMin)),high=P(JPH::RVec3(box.mMax));
@@ -373,7 +373,7 @@ SpawnStatus Clear(const JPH::PhysicsSystem& physics,const JPH::Shape& shape,cons
   if (cylinder) settings.mCollectFacesMode=JPH::ECollectFacesMode::CollectFaces;
   JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
   physics.GetNarrowPhaseQuery().CollideShape(&shape,JPH::Vec3::sReplicate(1),transform,
-      settings,R(pose.position),hits,{},{},JPH::IgnoreSingleBodyFilter(ignore));
+      settings,R(pose.position),hits,{},occupancy,JPH::IgnoreSingleBodyFilter(ignore));
   for (const auto& hit:hits.mHits) {
     const float depth=cylinder ? ContactNormalPenetration(hit,physics.GetPhysicsSettings(),R(pose.position))
                                : hit.mPenetrationDepth;
@@ -382,7 +382,7 @@ SpawnStatus Clear(const JPH::PhysicsSystem& physics,const JPH::Shape& shape,cons
   return SpawnStatus::Created;
 }
 
-ChassisGroundResult ValidatePose(const Fit& fit,const Evaluation& state,const Bounds& bounds,JPH::BodyID ignoredUnit) {
+ChassisGroundResult ValidatePose(const Fit& fit,const Evaluation& state,const Bounds& bounds,JPH::BodyID ignoredUnit,const JPH::ObjectLayerFilter& occupancy) {
   ChassisGroundResult result;
   const auto& request=fit.request;
   const auto& physics=fit.physics;
@@ -415,7 +415,7 @@ ChassisGroundResult ValidatePose(const Fit& fit,const Evaluation& state,const Bo
     }
     if (result.support.IsInvalid()) return result;
   }
-  result.status=Clear(physics,hull,state.pose,bounds,ignoredUnit);
+  result.status=Clear(physics,hull,state.pose,bounds,ignoredUnit,occupancy);
   if (result.status!=SpawnStatus::Created) return result;
   const auto rotation=Q(state.pose.rotation);
   for (unsigned i=0; i<fit.count; ++i) {
@@ -425,7 +425,7 @@ ChassisGroundResult ValidatePose(const Fit& fit,const Evaluation& state,const Bo
     wheel.position=P(R(state.pose.position)+rotation*(fit.attachments[i]-
         JPH::Vec3(0,float(state.wheels[i].length),0)));
     wheel.rotation=Q(rotation*JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),JPH::JPH_PI*0.5f));
-    result.status=Clear(physics,tire,wheel,bounds,ignoredUnit);
+    result.status=Clear(physics,tire,wheel,bounds,ignoredUnit,occupancy);
     if (result.status!=SpawnStatus::Created) return result;
   }
   result.pose=state.pose;
@@ -435,7 +435,7 @@ ChassisGroundResult ValidatePose(const Fit& fit,const Evaluation& state,const Bo
 
 ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
     const SpawnRequest& request,const JPH::Shape& hull,const Bounds& bounds,
-    const JPH::BodyFilter& supportFilter,JPH::BodyID ignoredUnit,std::optional<double> waterHeight) {
+    const JPH::BodyFilter& supportFilter,const JPH::ObjectLayerFilter& occupancy,JPH::BodyID ignoredUnit,std::optional<double> waterHeight) {
   ChassisGroundResult result;
   if (!IsChassis(request.body.motion) || !ValidChassis(request.body) ||
       (Q(request.pose.rotation).Normalized()*JPH::Vec3::sAxisY()).GetY()<0.99999f) {
@@ -452,7 +452,7 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
     if (!Balance(fit,wheelSeed,0,state,fitted) && !Balance(fit,seed,request.body.chassis.restCompression,state,fitted))
       return ChassisGroundResult{};
     if (fit.soleCount==0) std::copy(fitted,fitted+3,wheelSeed);
-    return ValidatePose(fit,state,bounds,ignoredUnit);
+    return ValidatePose(fit,state,bounds,ignoredUnit,occupancy);
   };
   result=solve();
   if (result.status==SpawnStatus::Created || !request.body.vehicleHull) return result;

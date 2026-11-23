@@ -41,11 +41,11 @@ void PrepareDriver(const PhysicsWorld& world,Publication& frame) {
   // seat height is measured along the vehicle's physical up direction.
   frame.position=Vector(DriverEye(model,b));
   if (!ct_Arena::containsSubjectPosition(frame.position) ||
-      !world.ReadVehicleGrounded(world.Find(b.unit),frame.support.grounded))
+      !world.ReadVehicleGrounded(world.Find(b.unit),frame.support.grounded) || !world.ReadSwimming(world.Find(b.unit),frame.swimming))
     throw std::runtime_error("invalid occupied vehicle pose");
 }
 void CommitDriver(Vehicle& player,Publication& frame) {
-  player.PublishDriverState(frame.orientation,frame.position,Vector(frame.state.linearVelocity),frame.support.grounded);
+  player.PublishDriverState(frame.orientation,frame.position,Vector(frame.state.linearVelocity),frame.support.grounded,frame.swimming);
   const auto offset=frame.position-Vector(frame.state.pose.position);
   frame.binding->viewOffset={offset.x,offset.y,offset.z};
 }

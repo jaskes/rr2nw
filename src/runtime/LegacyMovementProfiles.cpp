@@ -74,7 +74,11 @@ constexpr CharacterChoice kCharacters[]={
   {"walker_war_t05",12505544085284951636ULL,1002,
       {1.95,1.05,1.95},{0,3,-.45},2500,{8,12,.6108652381980153,.55,.35}},
   {"soldier_man6",18434320882852890352ULL,1003,
-      {.35,.7,.35},{0,1.028235794619879,0},85,{5,14,.6981317007977318,.3,.2}}
+      {.35,.7,.35},{0,1.028235794619879,0},85,{5,14,.6981317007977318,.3,.2}},
+  {"knight",484438428764347994ULL,1004,
+      {.34,.77,.34},{0,1.086059374081867,0},95,{4,14,.6981317007977318,.3,.2}},
+  {"peasant",12427651853118160929ULL,1005,
+      {.34,.77,.34},{0,1.086059374081867,0},75,{2,14,.6981317007977318,.3,.2}}
 };
 struct CharacterSource { const char* attribute; const char* model; const char* motion; unsigned choice; };
 constexpr CharacterSource kCharacterSources[]={
@@ -83,7 +87,10 @@ constexpr CharacterSource kCharacterSources[]={
   {"peop.attr.man_hw","sk.peop.man_hw","People.ON_OBJ",0},
   {"peop.attr.war_t05","sk.peop.war_t05","People.ON_OBJ",1},
   {"peop.attr.Robot.P1","sk.peop.war_t05","People.ON_LAND",1},
-  {"Peop.Attr.man6","sk.People.man6","People.ON_OBJ",2}
+  {"Peop.Attr.man6","sk.People.man6","People.ON_OBJ",2},
+  {"Peop.Attr.man_knht","sk.peop.man_knht","People.ON_OBJ",3},
+  {"Peop.Attr.man_mknt","sk.peop.man_mknt","People.ON_OBJ",3},
+  {"Peop.Attr.man_peas","sk.peop.man_peas","People.ON_OBJ",4}
 };
 void Column(StaticPlacement& placement,unsigned column,Point3 value) {
   placement.transform[0][column]=value.x;
@@ -102,7 +109,7 @@ std::optional<LegacyMovementProfile> SelectLegacyMovementProfile(const LegacyUni
         unit==0 || !source.bounds.available ||
         source.bounds.vertexFingerprint!=choice.vertexFingerprint || LegacySourceValue(source,"m_speed")!=choice.movement.speed)
       throw std::runtime_error(std::string("movement profile baseline mismatch: ")+choice.name);
-    LegacyMovementProfile result{choice.name,{},choice.modelCOM};
+    LegacyMovementProfile result{choice.name,{},choice.modelCOM,choice.modelCOM.y-choice.dimensions.x-choice.dimensions.y};
     result.body.unit=unit;
     result.body.profile=choice.profile;
     result.body.shape=ShapeKind::Capsule;
@@ -154,6 +161,24 @@ SpawnRequest GroundSpawnForLegacyModel(const LegacyUnitProfile& source,const Leg
   request.pose={{source.modelOrigin.x+offset.x,source.modelOrigin.y+offset.y,source.modelOrigin.z+offset.z},heading};
   request.supportMinimumY=minimumY;
   request.supportMaximumY=maximumY;
+  return request;
+}
+std::optional<SpawnRequest> GroundSpawnAtLegacyMarker(const PhysicsWorld& world,const LegacyUnitProfile& source,
+    const LegacyMovementProfile& profile) {
+  const bool taxi=source.key.family==LegacyUnitFamily::Taxi;
+  // Aircraft can have their entire landing gear above or behind the model
+  // origin. Search the authored layer at the gear beneath the mass centre.
+  double floor=source.modelOrigin.y;
+  if (taxi && IsFlight(profile.body.motion))
+    floor+=source.modelRight.y*profile.modelCOM.x+source.modelUp.y*profile.soleY+source.modelBack.y*profile.modelCOM.z;
+  auto request=GroundSpawnForLegacyModel(source,profile,floor-(taxi ? 3 : 5),floor+2);
+  if ((!taxi || IsFlight(profile.body.motion)) && !world.SelectGroundLayer(request,source.motionSource=="People.ON_LAND")) {
+    // A ground patrol node can lie beneath solid terrain. Keep any authored
+    // floor or tunnel found by the first query. Otherwise fit to the native
+    // terrain at the same X/Z, allowing level road meshes beside that floor.
+    if (source.motionSource!="People.ON_OBJ" || !world.SelectGroundLayer(request,true)) return std::nullopt;
+    request.terrainOnly=false;
+  }
   return request;
 }
 }

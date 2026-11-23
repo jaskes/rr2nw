@@ -166,6 +166,14 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     visited.emplace(to,r.path.size());
     if (body.motion==MotionKind::Hover) {
       r.path.push_back({{x,marker.y+binding.subjectToModelY+com.y,z},.55,.55});
+    } else if (body.motion==MotionKind::Boat) {
+      if (!level_->scene.waterHeight) throw GroundNavigationError(GroundReason::NoSupport,"no water on this level");
+      const auto water=*level_->scene.waterHeight;
+      double bed=0;
+      if (!SampleTerrainHeight(level_->terrain,x,z,bed) || water-bed<body.boat.minimumDepth)
+        throw GroundNavigationError(GroundReason::NoSupport,"ship route node has insufficient depth");
+      r.path.push_back({{x,water+binding.subjectToModelY+com.y,z},.65,.8});
+      r.path.back().marker=VehicleRouteMarker{marker,LegacyModelToPhysicsLocal(com)};
     } else {
       // The first support below an ON_OBJ marker retains bridges above terrain.
       double land=0,floor=0;
@@ -292,7 +300,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     const auto p=r.path[i].center;
     echo("Movement route trace %s point %u at %.2f %.2f %.2f reverse %d",r.source.name.c_str(),unsigned(i),p.x,p.y,p.z,int(r.path[i].use==VehiclePathUse::Retreat));
   }
-  if (body.motion!=MotionKind::Character && body.motion!=MotionKind::Hover)
+  if (body.motion!=MotionKind::Character && body.motion!=MotionKind::Hover && body.motion!=MotionKind::Boat)
     r.vehicle=std::make_unique<GroundVehicleFollower>(world,handle,r.path,r.speed,VehiclePathTraversal{1,r.repeat});
   r.bestDistance=std::numeric_limits<double>::infinity();
   r.progressTick=world.TickNumber();
@@ -361,6 +369,19 @@ void LegacyPeopleMovement::Update() {
       const auto status=r.hover.Update(world,handle,r.path[r.target].center,r.speed,binding->fixedGuideway);
       if (status==HoverStatus::Invalid) throw std::runtime_error("invalid airborne route owner");
       if (status==HoverStatus::Arrived) advance();
+    } else if (r.motion==MotionKind::Boat) {
+      BodyState state;
+      if (!world.Read(handle,state)) throw std::runtime_error("ship route lost its body");
+      const auto& goal=r.path[r.target];
+      const auto target=goal.CenterAt(state.pose.rotation);
+      const auto delta=Point3{target.x-state.pose.position.x,0,target.z-state.pose.position.z};
+      const double distance=std::hypot(delta.x,delta.z);
+      const auto forward=RotateVector(state.pose.rotation,{0,0,1});
+      const double error=std::atan2(forward.z*delta.x-forward.x*delta.z,forward.x*delta.x+forward.z*delta.z);
+      const bool reached=distance<=goal.radius;
+      const double speed=reached ? 0 : (std::min)(r.speed,distance)*(std::max)(0.,1-std::abs(error));
+      if (!world.Drive(handle,speed,reached ? 0 : std::clamp(error*2,-1.,1.))) throw std::runtime_error("ship drive refused");
+      if (reached) advance();
     } else {
       BodyState state;
       if (!world.Read(handle,state)) throw std::runtime_error("walking route lost body");

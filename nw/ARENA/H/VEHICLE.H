@@ -168,6 +168,7 @@ typedef struct {
 } VehicleData;
 
 struct PhysicalDriverInput {
+    CFVector3 jumpDeltaVelocity{0,0,0};
     double forward=0,side=0,up=0,turn=0,pitch=0,roll=0;
 };
 
@@ -295,7 +296,7 @@ public:
     bool         AdvancePhysicalInput(double now);
     bool         ReadDriverInput(double now,double seconds,PhysicalDriverInput &input);
     void         PublishDriverState(const CFMatrix3x4 &model,const CFVector3 &position,
-                                    const CFVector3 &speed,bool supported);
+                                    const CFVector3 &speed,bool supported,bool swimming);
     bool         SwitchToWalking(double time);
     KR_ObjectID  DropVehicle(double time,bool wreck);
     AttributeVehicle &CurrentAttribute() const { return *m_attr; }

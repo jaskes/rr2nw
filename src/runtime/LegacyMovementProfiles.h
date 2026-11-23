@@ -33,6 +33,10 @@ LegacyMovementProfile PrepareLegacyWalkerPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);
 LegacyMovementProfile PrepareLegacyCrawlerPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);
+LegacyMovementProfile PrepareLegacyCartPlacement(SimulationContext& context,
+    const LegacyUnitProfile& source,UnitId unit);
+LegacyMovementProfile PrepareLegacyShipPlacement(SimulationContext& context,
+    const LegacyUnitProfile& source,UnitId unit);
 LegacyMovementProfile PrepareLegacyHighwayGroundPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);
 std::optional<LegacyMovementProfile> SelectLegacyHoverPlacement(SimulationContext& context,
@@ -49,4 +53,6 @@ StaticPlacement LegacyModelPlacement(const Pose& bodyPose,Point3 modelCOM);
 // roll and final height, including for a source already inclined by legacy.
 SpawnRequest GroundSpawnForLegacyModel(const LegacyUnitProfile& source,const LegacyMovementProfile& profile,
     double minimumY,double maximumY);
+std::optional<SpawnRequest> GroundSpawnAtLegacyMarker(const PhysicsWorld& world,const LegacyUnitProfile& source,
+    const LegacyMovementProfile& profile);
 }

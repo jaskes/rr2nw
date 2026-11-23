@@ -45,7 +45,7 @@ public:
   PhysicsWorld& World() { return world_; }
   // Apply one accepted spawn/despawn at the event boundary. Later spawns
   // reuse the immutable rest geometry captured when the level opened.
-  void Activate(const LegacyUnitProfile& source);
+  bool Activate(const LegacyUnitProfile& source,bool waitForActor=false);
   bool Remove(std::int32_t liveOwner);
   // Publish all accepted poses at one fixed-tick boundary, after validating
   // every current Arena owner. A freshly spawned owner has no prior pose.

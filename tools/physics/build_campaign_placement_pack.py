@@ -9,7 +9,7 @@ from build_03n_placement_pack import placement_03n, write_pack
 
 def build(retail: Path, destination: Path) -> None:
     manifest, files = placement_03n(retail)
-    manifest.update(id="rr2nw.campaign-placement", version="1.2.0")
+    manifest.update(id="rr2nw.campaign-placement", version="1.3.0")
 
     def overlay(target: str, expected: str, moves: tuple, source: str) -> None:
         data = (retail / target).read_bytes()
@@ -52,6 +52,21 @@ def build(retail: Path, destination: Path) -> None:
         overlay(f"Level.{level}/SCINC/PEOPLE.SCI", people_hash,
                 ((b'"sk.train.wagon",30,2,-3,500', b'"sk.train.wagon",30,2,-2.173913,500'),),
                 f"scripts/{level}/PEOPLE.SCI")
+    for level in ("02D", "02N"):
+        # The dragon's wing overlaps a building. The helix's tail lifts
+        # its belly beyond the stable landing angle on the edge of a slope.
+        overlay(f"Level.{level}/SCINC/SET_TAXI.SCI",
+                "6ba1bbeedee9dfbd68a9c80aabb23507fa0fa050cef14bc8dec22627ecc4988c",
+                ((b"[2289.035,1545.725,80.001]", b"[2289.285,1545.725,80.001]"),
+                 (b"[4096.257,1916.923,144.477]", b"[4096.257,1916.423,144.477]")),
+                f"scripts/{level}/SET_TAXI.SCI")
+        for name, expected, before, after in (
+            ("tank20", "3ee096d7fcd089e3c0a27ae5a5b60c80cdbd5610bb1b90b6e03e5d7f13d97a7c",
+             b"[3027.170000,67.990000,-2450.440000]", b"[3027.170000,67.990000,-2453.190000]"),
+            ("tank34", "ccf337f1ad349a7a04eac0fd3b4956d1a435918ebe04d4fe4683d775815d11d3",
+             b"[1098.990000,83.390000,-3118.450000]", b"[1098.990000,83.390000,-3118.200000]"),
+        ):
+            overlay(f"Level.{level}/Route/{name}.rt", expected, ((before, after),), f"maps/{level}/{name}.rt")
     # Move the start along its original first leg. Preserve all later nodes,
     # event order, node count, actor attributes and the retail file encoding.
     for name, expected, before, after in (

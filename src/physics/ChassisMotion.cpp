@@ -66,7 +66,7 @@ bool ValidChassis(const BodyDefinition& body) {
       !within(p.suspensionMinimum,0.01,10) || !within(p.suspensionMaximum,p.suspensionMinimum+0.02,12) ||
       !within(p.restCompression,0.01,p.suspensionMaximum-p.suspensionMinimum-0.01) ||
       !within(p.speed,0.1,100) || !within(p.reverseSpeed,0,100) || !within(p.acceleration,0.1,100) ||
-      !within(p.brakeAcceleration,0.1,200) || !within(p.steeringRadians,0.01,1.2) ||
+      !within(p.gravity,0.1,100) || !within(p.brakeAcceleration,0.1,200) || !within(p.steeringRadians,0.01,1.2) ||
       !within(p.trackLateralFriction,0.01,4) || !within(p.pivotTurnRate,0.1,10) ||
       !within(p.slopeRadians,0,1.4)) return false;
   double previousBack=-1e9;
@@ -87,7 +87,7 @@ bool SameChassis(const ChassisProfile& a,const ChassisProfile& b) {
   if (a.suspensionMinimum!=b.suspensionMinimum ||
       a.suspensionMaximum!=b.suspensionMaximum || a.restCompression!=b.restCompression || a.speed!=b.speed ||
       a.reverseSpeed!=b.reverseSpeed || a.acceleration!=b.acceleration || a.brakeAcceleration!=b.brakeAcceleration ||
-      a.steeringRadians!=b.steeringRadians || a.trackLateralFriction!=b.trackLateralFriction ||
+      a.gravity!=b.gravity || a.steeringRadians!=b.steeringRadians || a.trackLateralFriction!=b.trackLateralFriction ||
       a.pivotTurnRate!=b.pivotTurnRate || a.slopeRadians!=b.slopeRadians ||
       a.stanceLeanRadians!=b.stanceLeanRadians || a.articulatedPads!=b.articulatedPads || a.axles.size()!=b.axles.size()) return false;
   for (std::size_t i=0; i<a.axles.size(); ++i) {
@@ -123,7 +123,7 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
   transmission.mMode=JPH::ETransmissionMode::Manual;
   transmission.mGearRatios={1}; transmission.mReverseGearRatios={-1};
   transmission.mClutchStrength=float(profile.mass);
-  const float stiffness=float(profile.mass*9.81/(count*p.restCompression));
+  const float stiffness=float(profile.mass*p.gravity/(count*p.restCompression));
   const float damping=2*std::sqrt(stiffness*float(profile.mass/count));
   for (unsigned axle=0; axle<p.axles.size(); ++axle)
     for (unsigned side=0; side<2; ++side) {
@@ -276,7 +276,7 @@ bool ChassisMotion::TravelClear() const {
       JPH::Vec3(float(sideSpeed/largest),0,float(speed/largest)).Normalized();
   const auto forward=body->GetRotation()*local;
   const float velocity=(std::max)(0.0f,body->GetLinearVelocity().Dot(forward));
-  const float deceleration=(std::max)(0.5f,(std::min)(float(p.brakeAcceleration),7.0f)-std::abs(physics.GetGravity().Dot(forward)));
+  const float deceleration=(std::max)(0.5f,(std::min)(float(p.brakeAcceleration),7.0f)-std::abs(float(p.gravity)*forward.GetY()));
   // Both neighbours may be approaching. Reserve two stopping distances.
   const float distance=velocity*velocity/deceleration+0.4f;
   const auto direction=forward*distance;
@@ -351,7 +351,7 @@ void ChassisMotion::DrivePads(float target,float yawRate,float seconds) {
     const float mass=float(profile.mass)*share;
     const auto error=4.f*(desired-slip);
     const auto correction=error/std::max(1.f,error.Length()/float(profile.chassis.acceleration));
-    const auto force=mass*(correction-tangent(physics.GetGravity()));
+    const auto force=mass*(correction-tangent(JPH::Vec3(0,-float(profile.chassis.gravity),0)));
     const auto* pad=static_cast<const JPH::WheelTV*>(foot)->GetSettings();
     const float loadForce=foot->GetSuspensionLambda()/seconds;
     const float longitudinal=loadForce*std::sqrt(pad->mLongitudinalFriction*ground->GetFriction());
@@ -440,7 +440,7 @@ void ChassisMotion::PrepareStep(bool groundDrive,float seconds) {
   const bool pivotLimit=pivot && yawRate*(steering<0 ? -1 : 1)>=std::abs(steering)*p.pivotTurnRate;
   // Overcome uphill load at low speed. On a descent the native brakes
   // engage on overspeed; holding them at rest would pin the feet to a grade.
-  const float uphill=std::max(0.f,-physics.GetGravity().Dot(forward)*sign);
+  const float uphill=std::max(0.f,float(p.gravity)*forward.GetY()*sign);
   const float acceleration=(float(target)-velocity)*4*sign+uphill;
   float throttle=pivot ? 1.0f : std::clamp(acceleration/float(p.acceleration),0.0f,1.0f);
   float brake=(!pivot && (target==0 || velocity*sign<-0.1f)) || pivotLimit ? 1.0f :

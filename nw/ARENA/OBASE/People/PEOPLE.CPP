@@ -1299,8 +1299,15 @@ int People::receiveEvent( KR_Event &event )
          break;
 
     case pe_EV_STARTSHOW:
+         if (context->movement && m_killed!=KILL_NONE) break;
          m_isNotCreate = 0;
-         if (context->movement) context->movement->Show(*this);
+         if (context->movement && !context->movement->Show(*this)) {
+             // Several patrols may share one origin. Keep this actor hidden
+             // until the other body physically leaves the spawn volume.
+             m_isNotCreate = 1;
+             event.timeStamp += 0.1;
+             issueEvent(event);
+         }
          break;
 
 case pe_EVCMD_START:
@@ -1314,8 +1321,12 @@ case pe_EVCMD_START_EX:
      double      startMoveTime = 0;
      const int   extendedStart = event.label == pe_EVCMD_START_EX;
 
-     if (context->movement && context->movement->Owns(getObjectID())) {
-         context->movement->Remove(getObjectID());
+     if (context->movement) {
+         // A new route replaces the previous departure, including a show
+         // that was waiting for another unit to leave its spawn point.
+         for (const int label : {pe_EV_STARTSHOW,pe_EV_STARTMOVE,pe_EVC_MOVE,pe_EVC_NEXTNODE,pe_EVC_GROUNDED_NEXTNODE})
+             while (context->removeEvent(label,getObjectID())==1) {}
+         if (context->movement->Owns(getObjectID())) context->movement->Remove(getObjectID());
          m_isNotCreate = 1;
      }
      m_lastMoveTimeStamp = event.timeStamp;
@@ -1442,6 +1453,12 @@ case pe_EVCMD_START_EX:
 
     case pe_EV_STARTMOVE:
      {
+         if (context->movement && m_killed!=KILL_NONE) break;
+         if (context->movement && m_isNotCreate) {
+             event.timeStamp += 0.1;
+             issueEvent(event);
+             break;
+         }
          IRouteObject *ri = (IRouteObject*)
               (context->queryInterface(m_routeID,IRouteObjectIID));
          if(  ri == 0 || m_attr == 0 || ri->GetNodeCnt() < 2  )
@@ -1481,7 +1498,10 @@ case pe_EVCMD_START_EX:
      break;
 
     case pe_EVCMD_STOP:
-            if (context->movement) context->movement->StopRoute(*this);
+            if (context->movement) {
+                context->movement->StopRoute(*this);
+                if (m_isNotCreate) context->removeEvent(pe_EV_STARTMOVE,getObjectID());
+            }
             context->removeEvent(pe_EVC_MOVE,getObjectID());
             break;
 

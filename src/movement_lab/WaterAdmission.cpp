@@ -56,10 +56,12 @@ void Placement() {
   const auto same=world.CheckPlacement(Boat(1));
   Require(same.status==SpawnStatus::Created && same.pose.position.y==5.5,"placement query does not ignore own body");
   Require(world.CheckPlacement(Boat(2)).status==SpawnStatus::Occupied,"placement query ignores another unit");
+  Require(world.PlacementClearOfLevel(Boat(2)),"occupied berth was reported as a level obstruction");
   Require(world.Spawn(Boat(2)).status==SpawnStatus::Occupied,"overlapping boat spawn accepted");
   Require(world.Spawn(Boat(3,190)).status==SpawnStatus::NoSupport,"boat spawned underneath dry terrain");
   auto shallow=Boat(4,136); shallow.body.boat.minimumDepth=1.5;
   Require(world.Spawn(shallow).status==SpawnStatus::NoSupport,"boat with insufficient depth accepted");
+  Require(!world.PlacementClearOfLevel(shallow),"shallow water incorrectly counted as a free berth");
   auto edge=Boat(5,1);
   Require(world.Spawn(edge).status==SpawnStatus::NoSupport,"boat footprint beyond water coverage accepted");
   auto invalid=Boat(6,30); invalid.body.boat.draft=3;
@@ -70,6 +72,24 @@ void Placement() {
   PhysicsWorld noWater(dry);
   Require(noWater.Spawn(Boat(8)).status==SpawnStatus::NoSupport,"waterborne spawn without water accepted");
   std::cout << "PASS waterborne-spawn draft shallow dry bridge occupied atomic-refusal\n";
+}
+void FlaredHull() {
+  PhysicsWorld world(Lake());
+  auto request=Boat(1);
+  request.body.shape=ShapeKind::VehicleHull;
+  std::vector<Point3> hull,mast;
+  for (double y:{-1.,.6}) for (double z:{-2.,2.}) for (double side:{-1.,1.})
+    hull.push_back({side*(y<0 ? .4 : 1.4),y,z});
+  for (double x:{-.15,.15}) for (double z:{-.15,.15}) for (double y:{.6,4.}) mast.push_back({x,y,z});
+  request.body.vehicleHull=PrepareVehicleHull({hull,mast});
+  request.body.boat.draft=.75; request.body.boat.minimumDepth=1;
+  const auto boat=world.Spawn(request);
+  Require(boat.status==SpawnStatus::Created,"compound boat refused");
+  for (unsigned i=0;i<300;++i) world.Tick();
+  const auto pose=Read(world,boat.body).pose;
+  Require(std::abs(pose.position.y-5.25)<.015 && RotateVector(pose.rotation,{0,1,0}).y>.999,
+      "compound buoyancy did not balance at its actual draft");
+  std::cout<<"PASS compound-ship waterline from displaced volume\n";
 }
 void MotionAndRestore() {
   PhysicsWorld world(Lake());
@@ -252,6 +272,6 @@ void ShoreTransitions() {
 }
 }
 int main() {
-  try { TerrainSampling(); Placement(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShallowSubmergedPlacement(); ShoreTransitions(); return 0; }
+  try { TerrainSampling(); Placement(); FlaredHull(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShallowSubmergedPlacement(); ShoreTransitions(); return 0; }
   catch (const std::exception& e) { std::cerr << "water FAIL " << e.what() << '\n'; return 1; }
 }

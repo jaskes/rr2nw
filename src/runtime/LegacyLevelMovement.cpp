@@ -71,9 +71,9 @@ bool LegacyLevelMovement::ReadBody(const KR_ObjectID& object,BodyHandle& handle,
 unsigned LegacyLevelMovement::RouteDetours(const KR_ObjectID& actor) const {
   return Owns(actor) ? impl_->people.Detours(actor.id) : 0;
 }
-void LegacyLevelMovement::Show(People& actor) {
+bool LegacyLevelMovement::Show(People& actor) {
   const auto id=actor.getObjectID();
-  if (!Owns(id)) impl_->session.Activate(ReadLiveUnitProfile(impl_->context,id,LegacyUnitFamily::People));
+  return Owns(id) || impl_->session.Activate(ReadLiveUnitProfile(impl_->context,id,LegacyUnitFamily::People),true);
 }
 void LegacyLevelMovement::Place(Taxi& actor) {
   const auto id=actor.getObjectID();

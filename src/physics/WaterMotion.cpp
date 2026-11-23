@@ -1,4 +1,5 @@
 #include "WaterMotion.h"
+#include "VehicleHull.h"
 #include "PhysicsTransform.h"
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Body/MotionProperties.h>
@@ -61,7 +62,9 @@ void StepAmphibianBuoyancy(JPH::PhysicsSystem& world,JPH::BodyID id,
 bool ValidBoat(const BodyDefinition& definition) {
   const auto& p=definition.boat;
   const auto within=[](double x,double low,double high) { return std::isfinite(x) && x>=low && x<=high; };
-  return definition.shape==ShapeKind::Box && within(p.draft,0.05,2*definition.dimensions.y-0.01) &&
+  if (definition.shape!=ShapeKind::Box && !definition.vehicleHull) return false;
+  const double height=definition.vehicleHull ? definition.vehicleHull->shape->GetLocalBounds().GetSize().GetY() : 2*definition.dimensions.y;
+  return within(p.draft,0.05,height-0.01) &&
       within(p.minimumDepth,p.draft,200) && within(p.speed,0.1,100) && within(p.reverseSpeed,0,100) &&
       within(p.acceleration,0.1,100) && within(p.response,0.1,20) && within(p.turnRate,0.1,4) &&
       within(p.angularAcceleration,0.1,20) && within(p.linearDrag,0,5) && within(p.angularDrag,0,5);
@@ -72,12 +75,11 @@ bool SameBoat(const BoatProfile& a,const BoatProfile& b) {
       a.angularAcceleration==b.angularAcceleration && a.linearDrag==b.linearDrag && a.angularDrag==b.angularDrag;
 }
 void StepBoat(JPH::PhysicsSystem& world,JPH::BodyID id,const BodyDefinition& definition,
-    const BoatIntent& intent,double waterHeight,float dt) {
+    const BoatIntent& intent,double waterHeight,float buoyancy,float dt) {
   JPH::BodyLockWrite lock(world.GetBodyLockInterface(),id);
   if (!lock.Succeeded()) throw std::runtime_error("boat body unavailable");
   auto& body=lock.GetBody();
   const auto& p=definition.boat;
-  const float buoyancy=float(2*definition.dimensions.y/p.draft);
   if (!body.ApplyBuoyancyImpulse(JPH::RVec3(0,waterHeight,0),JPH::Vec3::sAxisY(),buoyancy,
       float(p.linearDrag),float(p.angularDrag),JPH::Vec3::sZero(),world.GetGravity(),dt)) return;
   auto forward=body.GetRotation()*JPH::Vec3::sAxisZ();

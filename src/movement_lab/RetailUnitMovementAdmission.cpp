@@ -57,6 +57,22 @@ double PenetrationEpsilon(const LegacyMovementProfile& profile) {
   return std::clamp(.005*height,.001,.02);
 }
 void PrintPoint(Point3 p) { std::cout << p.x << ',' << p.y << ',' << p.z; }
+// Diagnostic only. A shifted candidate repeats the same layer selection as
+// a scripted placement at those coordinates. Nothing is moved in the game.
+void ReportClearNeighbor(PhysicsWorld& world,const LegacyUnitProfile& source,const LegacyMovementProfile& profile) {
+  static constexpr std::array<Point3,8> directions{{{-1,0,0},{1,0,0},{0,0,-1},{0,0,1},
+      {-.70710678,0,-.70710678},{-.70710678,0,.70710678},{.70710678,0,-.70710678},{.70710678,0,.70710678}}};
+  for (unsigned ring=1;ring<=48;++ring) for (const auto dir:directions) {
+    auto shifted=source;
+    const auto delta=Scale(dir,ring*.25);
+    shifted.modelOrigin=Add(source.modelOrigin,delta);
+    const auto candidate=GroundSpawnAtLegacyMarker(world,shifted,profile);
+    if (candidate && world.CheckPlacement(*candidate).status==SpawnStatus::Created) {
+      std::cout<<" clear_dx "<<delta.x<<" clear_dz "<<delta.z<<" floor "<<candidate->centerSupportY.value_or(shifted.modelOrigin.y);
+      return;
+    }
+  }
+}
 Quaternion Heading(Point3 forward) {
   const double yaw=std::atan2(forward.x,forward.z);
   return {0,std::sin(yaw*.5),0,std::cos(yaw*.5)};
@@ -750,17 +766,18 @@ struct PatrolCourse {
   bool air;
   decltype(&PrepareLegacyWalkerPlacement) groundProfile;
 };
-constexpr std::array<PatrolCourse,3> patrolCourses{{
+constexpr std::array<PatrolCourse,4> patrolCourses{{
     {"--runtime-air-patrol","air","E.Unit.05G.fly4","People.NO_LAND",19,7200,true,nullptr},
     {"--runtime-walker-patrol","walker","E.Unit.01G.robt0","People.ON_OBJ",4,2000,false,PrepareLegacyWalkerPlacement},
-    {"--runtime-crawler-patrol","crawler","E.Unit.1G.msl0","People.ON_LAND",5,4800,false,PrepareLegacyCrawlerPlacement}
+    {"--runtime-crawler-patrol","crawler","E.Unit.1G.msl0","People.ON_LAND",5,4800,false,PrepareLegacyCrawlerPlacement},
+    {"--runtime-ship-patrol","ship","k.unit.mdef.sh00","People.ON_WATER",50,40000,false,PrepareLegacyShipPlacement}
 }};
 void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std::filesystem::path& directory,
     const std::filesystem::path& previewFile) {
   const LegacyUnitKey key{LegacyUnitFamily::People,course.actor,0};
   const auto source=ExtractLegacyUnitProfile(context,key);
   const auto route=ReadLegacyPeopleRoute(context,key);
-  Require(source.motionSource==course.motionSource && route.nodes.size()==course.nodes && route.previous==0,"expected the original 06N patrol");
+  Require(source.motionSource==course.motionSource && route.nodes.size()==course.nodes && route.previous==0,"expected the original patrol");
   const KR_ObjectID id(source.liveOwner,source.liveSlot);
   const auto& movement=dynamic_cast<const LegacyLevelMovement&>(*context.movement);
   Point3 previous=source.subjectOrigin;
@@ -786,6 +803,9 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
     const auto model=LegacyModelPlacement(state.pose,com);
     const Point3 published{model.transform[0][3],model.transform[1][3]-subjectOffset,model.transform[2][3]};
     Require(Length(Sub(published,p))<.001,"patrol publication diverged from its body");
+    if (profile.body.motion==MotionKind::Boat)
+      Require(std::abs(p.y-ZAV_Scene()->GetTerrain()->Waterline())<.25 && RotateVector(state.pose.rotation,{0,1,0}).y>.98,
+          "ship lost its waterline or stable attitude");
     observed=true;
     previous=p;
     if (actor->m_previousRouteNode==last) continue;
@@ -814,6 +834,7 @@ struct FootingCourse {
   const char* secondAttribute;
   decltype(&PrepareLegacyWalkerPlacement) profile;
   unsigned count,nightCount;
+  LegacyUnitFamily family=LegacyUnitFamily::People;
 };
 constexpr FootingCourse footingCourses[]={
     {"--walker-footing","Peop.Attr.vhl_robt","",PrepareLegacyWalkerPlacement,5,5},
@@ -822,7 +843,9 @@ constexpr FootingCourse footingCourses[]={
     {"--dozer-footing","Peop.Attr.Car.Buldoser","",PrepareLegacyHighwayGroundPlacement,5,5},
     {"--city-walker-footing","Peop.Attr.Robot.Huge.Land","",PrepareLegacyWalkerPlacement,7,6},
     {"--city-traffic-footing","Peop.Attr.Car.Small","Peop.Attr.Car.SmallSpeed",PrepareLegacyTrackedPlacement,12,12},
-    {"--city-tank-footing","Peop.Attr.Tank.Havy","Peop.Attr.Tank.Medium",PrepareLegacyHighwayGroundPlacement,14,11}};
+    {"--city-tank-footing","Peop.Attr.Tank.Havy","Peop.Attr.Tank.Medium",PrepareLegacyHighwayGroundPlacement,14,11},
+    {"--cart-footing","Peop.Attr.vhl_ml","Peop.Attr.vhl_wag",PrepareLegacyCartPlacement,44,44},
+    {"--mount-footing","Taxi.Attr.anl_00","Taxi.Attr.anl_01",PrepareLegacyParkedProfile,15,15,LegacyUnitFamily::Taxi}};
 } // namespace
 
 int main(int argc,char** argv) {
@@ -835,27 +858,30 @@ int main(int argc,char** argv) {
   const bool walk=mode=="--runtime-walk";
   const bool death=mode=="--runtime-death";
   const bool levelStart=mode=="--runtime-level-start";
+  const bool sharedStart=mode=="--runtime-shared-start";
   const auto course=std::find_if(patrolCourses.begin(),patrolCourses.end(),
       [&](const PatrolCourse& patrol) { return mode==patrol.mode; });
   const bool nativePatrol=course!=patrolCourses.end();
+  const bool infantryFooting=mode=="--infantry-footing";
   const bool parkedFooting=mode=="--taxi-footing";
   const bool guideway=mode=="--guideway-placement";
   const auto footing=std::find_if(std::begin(footingCourses),std::end(footingCourses),
       [&](const FootingCourse& c){return mode==c.mode;});
   const bool groundCourse=footing!=std::end(footingCourses);
-  const bool board=mode=="--runtime-board-jeep" || mode=="--runtime-board-tower-jeep" || mode=="--runtime-board-tank" ||
+  const bool mountedJump=mode=="--runtime-jump-tower-jeep" || mode=="--runtime-jump-dinosaur" || mode=="--runtime-jump-chicken";
+  const bool board=mode=="--runtime-board-jeep" || mode=="--runtime-board-tower-jeep" || mountedJump || mode=="--runtime-board-tank" ||
       mode=="--runtime-board-roller" || mode=="--runtime-board-hover" || mode=="--runtime-eject-jeep" ||
       mode=="--runtime-eject-hover" || mode=="--runtime-bail-hover";
-  const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || death || levelStart || nativePatrol;
-  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || population || runtime || parkedFooting || groundCourse || guideway) && std::string(argv[3])=="--mod-dir";
+  const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || death || levelStart || sharedStart || nativePatrol;
+  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway) && std::string(argv[3])=="--mod-dir";
   const int previewArg=withPack ? 5 : 3;
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && std::string(argv[previewArg])=="--preview";
   if (argc!=3 && !(argc==5 && withPack) && !preview) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
-              << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi,dozer,city-walker,city-traffic,city-tank}-footing, --guideway-placement, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
-              << "  --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-{air,walker,crawler}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
+              << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --guideway-placement, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
+              << "  --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-{air,walker,crawler,ship}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,hover},\n"
-              << "  --runtime-eject-{jeep,hover}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
+              << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;
   }
   struct Lifetime {
@@ -906,6 +932,35 @@ int main(int argc,char** argv) {
       Require(active>0,"empty physical level");
       std::cout<<"game-level-start PASS level="<<directory.filename().string()<<" ticks=40 active="<<active<<" inactive="<<hidden<<'\n';
       return 0;
+    }
+    if (sharedStart) {
+      auto& context=*g_super.m_context;
+      const auto& movement=dynamic_cast<const LegacyLevelMovement&>(*context.movement);
+      const auto cartID=context.searchObject("WP.30"),knightID=context.searchObject("KP.139");
+      auto* cart=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(cartID,IUnknownIID)));
+      auto* knight=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(knightID,IUnknownIID)));
+      Require(cart && knight && Abs(cart->getPosition()-knight->getPosition())<.01,"missing overlapping retail starts");
+      const auto origin=knight->getPosition();
+      unsigned wait=0,both=0;
+      for (unsigned tick=1;tick<=1200;++tick) {
+        if (!RecoveredGameServices_RunScheduledPresentation(kTick)) throw std::runtime_error(RecoveredGameServices_LastFrameFailure());
+        const bool a=movement.Owns(cartID),b=movement.Owns(knightID);
+        Require(a==!cart->m_isNotCreate && b==!knight->m_isNotCreate,"visible actor without its native body");
+        if (a!=b) {
+          const auto& waiting=*(a ? knight : cart);
+          Require(Abs(waiting.getPosition()-origin)<.01,"hidden actor moved off the shared marker");
+          ++wait;
+        }
+        if (a && b) {
+          if (!both) both=tick;
+          if (Abs(cart->getPosition()-origin)>6 && Abs(knight->getPosition()-origin)>6) {
+            Require(wait>2,"both actors bypassed the occupied marker");
+            std::cout<<"game-shared-start PASS waiting_ticks="<<wait<<" both_visible_tick="<<both<<" departed_tick="<<tick<<'\n';
+            return 0;
+          }
+        }
+      }
+      throw std::runtime_error("shared start failed to clear, waiting ticks="+std::to_string(wait)+" both="+std::to_string(both));
     }
     if (death) {
       auto& context=*g_super.m_context;
@@ -1153,6 +1208,35 @@ int main(int argc,char** argv) {
     definition->identity=directory.string()+"/real-unit-lab-frozen-authored-pose";
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
+    if (infantryFooting) {
+      PhysicsWorld world(definition);
+      unsigned examined=0,accepted=0;
+      for (const auto& source:sources) {
+        const auto profile=SelectLegacyMovementProfile(source,1);
+        if (!profile) continue;
+        ++examined;
+        const auto request=GroundSpawnAtLegacyMarker(world,source,*profile);
+        const auto placed=request ? world.Spawn(*request) : SpawnResult{SpawnStatus::NoSupport};
+        CharacterSupport contact;
+        if (placed.status==SpawnStatus::Created) {
+          for (unsigned tick=0;tick<40;++tick) world.Tick();
+          Require(world.ReadCharacterSupport(placed.body,contact),"lost character support");
+          Require(world.Remove(placed.body),"character teardown failed");
+          if (contact.grounded) { ++accepted; continue; }
+        }
+        std::cout<<"infantry "<<source.key.name<<" marker "; PrintPoint(source.modelOrigin);
+        std::cout<<" status "<<int(placed.status)<<" floor "<<(request ? request->centerSupportY.value_or(0) : 0);
+        double terrain=0,top=0;
+        if (SampleTerrainHeight(definition->terrain,source.modelOrigin.x,source.modelOrigin.z,terrain))
+          std::cout<<" terrain "<<terrain;
+        if (world.SampleDriveSurface(source.modelOrigin.x,source.modelOrigin.z,
+            definition->bounds.minimum.y,definition->bounds.maximum.y,top)) std::cout<<" top "<<top;
+        ReportClearNeighbor(world,source,*profile); std::cout<<std::endl;
+      }
+      std::cout<<"infantry grounded "<<accepted<<" of "<<examined<<std::endl;
+      Require(examined && accepted==examined,"incomplete infantry placement");
+      return 0;
+    }
     if (parkedFooting) {
       PhysicsWorld world(definition);
       unsigned examined=0,parked=0;
@@ -1161,8 +1245,8 @@ int main(int argc,char** argv) {
         ++examined;
         const auto profile=PrepareLegacyParkedProfile(*g_super.m_context,source,1);
         const auto origin=source.modelOrigin;
-        const auto request=GroundSpawnForLegacyModel(source,profile,origin.y-3,origin.y+2);
-        const auto placed=world.Spawn(request);
+        const auto request=GroundSpawnAtLegacyMarker(world,source,profile);
+        const auto placed=request ? world.Spawn(*request) : SpawnResult{SpawnStatus::NoSupport};
         std::cout<<"taxi "<<source.key.occurrence<<' '<<source.attribute<<" marker "; PrintPoint(origin);
         std::cout<<" status "<<int(placed.status);
         if (placed.status==SpawnStatus::Created) {
@@ -1175,21 +1259,8 @@ int main(int argc,char** argv) {
           if (bearing && drift<.1) ++parked;
           std::cout<<" grounded "<<bearing<<" drift_m "<<drift;
           Require(world.Remove(placed.body),"parked vehicle removal failed");
-        } else if (placed.status==SpawnStatus::Occupied) {
-          // Report a nearby clear marker for inspecting authored data. The
-          // game keeps the requested coordinates and strict occupancy check.
-          static constexpr std::array<Point3,8> directions{{{-1,0,0},{1,0,0},{0,0,-1},{0,0,1},
-              {-.70710678,0,-.70710678},{-.70710678,0,.70710678},{.70710678,0,-.70710678},{.70710678,0,.70710678}}};
-          bool found=false;
-          for (unsigned ring=1;ring<=48 && !found;++ring) for (auto dir:directions) {
-            auto candidate=request;
-            const auto delta=Scale(dir,ring*.25);
-            candidate.pose.position=Add(candidate.pose.position,delta);
-            if (world.CheckPlacement(candidate).status==SpawnStatus::Created) {
-              std::cout<<" clear_dx "<<delta.x<<" clear_dz "<<delta.z;
-              found=true; break;
-            }
-          }
+        } else if (placed.status==SpawnStatus::Occupied || placed.status==SpawnStatus::NoSupport) {
+          ReportClearNeighbor(world,source,profile);
         }
         std::cout<<std::endl;
       }
@@ -1234,17 +1305,23 @@ int main(int argc,char** argv) {
       PhysicsWorld world(definition);
       unsigned placed=0,examined=0;
       for (const auto& source:sources) {
-        if (source.key.family!=LegacyUnitFamily::People || (source.attribute!=footing->firstAttribute &&
+        if (source.key.family!=footing->family || (source.attribute!=footing->firstAttribute &&
             (!*footing->secondAttribute || source.attribute!=footing->secondAttribute))) continue;
         const auto profile=footing->profile(*g_super.m_context,source,1);
         const auto origin=source.modelOrigin;
-        auto request=GroundSpawnForLegacyModel(source,profile,origin.y-5,origin.y+2);
+        const bool parked=source.key.family==LegacyUnitFamily::Taxi;
+        const auto grounded=GroundSpawnAtLegacyMarker(world,source,profile);
+        ++examined;
+        if (!grounded) {
+          std::cout<<"ground marker="<<source.key.name<<"/"<<source.key.occurrence<<" has no support layer at ";
+          PrintPoint(origin); ReportClearNeighbor(world,source,profile); std::cout<<std::endl;
+          continue;
+        }
+        const auto& request=*grounded;
         double floor=0;
         SurfaceId layer=0;
         const bool hasFloor=world.SampleDriveSurface(request.pose.position.x,request.pose.position.z,
             definition->bounds.minimum.y,request.supportMaximumY,floor,&layer);
-        Require(world.SelectGroundLayer(request,source.motionSource=="People.ON_LAND"),"missing authored ground layer");
-        ++examined;
         const auto placement=world.Spawn(request);
         double left=0,right=0,front=0,back=0;
         const auto p=request.pose.position;
@@ -1252,10 +1329,14 @@ int main(int argc,char** argv) {
         SampleTerrainHeight(definition->terrain,p.x+.5,p.z,right);
         SampleTerrainHeight(definition->terrain,p.x,p.z+.5,front);
         SampleTerrainHeight(definition->terrain,p.x,p.z-.5,back);
-        std::cout<<"ground marker="<<source.key.name<<" y="<<origin.y<<" floor="<<floor<<" has_floor="<<hasFloor
+        std::cout<<"ground marker="<<source.key.name<<"/"<<source.key.occurrence<<" y="<<origin.y<<" floor="<<floor<<" has_floor="<<hasFloor
                  <<" layer="<<layer<<" slope_deg="<<std::atan(std::hypot(right-left,front-back))*57.29578
                  <<" status="<<int(placement.status)<<std::endl;
         if (placement.status!=SpawnStatus::Created) {
+          double markerFloor=0,highest=0;
+          if (world.SampleDriveSurface(origin.x,origin.z,definition->bounds.minimum.y,origin.y+2,markerFloor) &&
+              world.SampleDriveSurface(origin.x,origin.z,definition->bounds.minimum.y,definition->bounds.maximum.y,highest))
+            std::cout<<"  authored floor "<<markerFloor<<" highest "<<highest<<'\n';
           for (const auto& axle:profile.body.chassis.axles) {
             std::cout<<"  axle_z "<<axle.attachment.z<<" floor_left_right";
             for (const double side:{-1.,1.}) {
@@ -1268,6 +1349,8 @@ int main(int argc,char** argv) {
             }
             std::cout<<'\n';
           }
+          ReportClearNeighbor(world,source,profile); std::cout<<std::endl;
+          if (parked) continue;
           const auto authoredRoute=ReadLegacyPeopleRoute(*g_super.m_context,source.key);
           const auto leg=Sub(authoredRoute.nodes.at(authoredRoute.next),authoredRoute.nodes.at(authoredRoute.previous));
           const double length=Horizontal(leg);

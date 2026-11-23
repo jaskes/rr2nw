@@ -4,7 +4,7 @@
 #include <Jolt/Physics/Body/BodyID.h>
 #include <optional>
 
-namespace JPH { class PhysicsSystem; class Shape; class BodyFilter; }
+namespace JPH { class PhysicsSystem; class Shape; class BodyFilter; class ObjectLayerFilter; }
 
 namespace rr2nw::physics {
 // Internal, read-only placement query. The support filter applies to the seed
@@ -18,6 +18,6 @@ struct ChassisGroundResult {
 };
 ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
     const SpawnRequest& request,const JPH::Shape& hull,const Bounds& bounds,
-    const JPH::BodyFilter& supportFilter,JPH::BodyID ignoredUnit={},
+    const JPH::BodyFilter& supportFilter,const JPH::ObjectLayerFilter& occupancy,JPH::BodyID ignoredUnit={},
     std::optional<double> waterHeight=std::nullopt);
 }

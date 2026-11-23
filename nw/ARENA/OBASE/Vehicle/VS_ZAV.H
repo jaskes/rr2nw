@@ -823,10 +823,11 @@ public:
 	TCCFVector3 GroundNormal() const { return m_groundNormal; }
 	const CFVector3 &CollisionCenter() const { return m_position; }
 	double CollisionRadius() const { return m_fBumpRadius; }
-    void AccumulateWalkingInput(double seconds);
-    void AccumulateDriverLook(double seconds) { AccumulateControls(seconds,false); }
+    void AccumulatePhysicalInput(double seconds);
     double DriverTurn() const { return m_driverTurn; }
-    void PublishDriverState(const CFMatrix3x4 &model,const CFVector3 &eye,const CFVector3 &speed,bool supported) {
+    void PublishDriverState(const CFMatrix3x4 &model,const CFVector3 &eye,const CFVector3 &speed,bool supported,bool swimming) {
+        if (supported) m_fLastFallV = m_bTouchGround ? 0. : Max(0.,-m_speed.y);
+        m_physicalSwimming=swimming;
         m_base.LoadTransposed(model);
         (m_dir=m_base).RotateOyL(m_fTower).RotateOxL(MinMax(m_fRaise+m_fMouseRaise,-m_attr->_fMaxRaise,m_attr->_fMaxRaise));
         m_speed=speed;

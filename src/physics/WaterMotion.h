@@ -12,7 +12,7 @@ bool SameBoat(const BoatProfile& a,const BoatProfile& b);
 bool ValidSwim(const BodyDefinition& definition);
 bool SameSwim(const SwimProfile& a,const SwimProfile& b);
 void StepBoat(JPH::PhysicsSystem& world,JPH::BodyID body,const BodyDefinition& definition,
-    const BoatIntent& intent,double waterHeight,float dt);
+    const BoatIntent& intent,double waterHeight,float buoyancy,float dt);
 void StepSwimmer(JPH::PhysicsSystem& world,JPH::BodyID body,const BodyDefinition& definition,const SwimIntent& intent);
 // Native immersed volume; neutral density at full immersion. The chassis
 // applies buoyancy at its COM for arcade handling, without an extra pitch torque.

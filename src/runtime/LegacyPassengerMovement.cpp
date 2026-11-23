@@ -181,6 +181,9 @@ void LegacyPhysicsSession::ApplyDriverInput(Vehicle& player,double time) {
     intent.velocity={-input.side*f.strafeSpeed,input.up*f.climbSpeed,input.forward*(input.forward<0 ? f.reverseSpeed : f.speed)};
     if (!world_.Fly(handle,intent)) throw std::runtime_error("aircraft input refused");
   } else {
+    const auto& delta=input.jumpDeltaVelocity;
+    if ((delta.x!=0 || delta.y!=0 || delta.z!=0) && !world_.ApplyImpulse(handle,{delta.x*body.mass,delta.y*body.mass,delta.z*body.mass}))
+      throw std::runtime_error("vehicle jump refused");
     const bool drum=body.motion==MotionKind::Drum;
     const auto speed=input.forward<0 ? (drum ? body.drum.reverseSpeed : body.chassis.reverseSpeed) :
         (drum ? body.drum.speed : body.chassis.speed);
