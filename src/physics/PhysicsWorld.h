@@ -124,6 +124,10 @@ struct BoatTrim {
   double immersion=0,target=0,maximum=0,beam=0;
   double reverseSpeed=0;
 };
+struct BodyContacts {
+  std::vector<SurfaceId> surfaces;
+  std::vector<UnitId> units;
+};
 struct SwimProfile {
   bool enabled=false;
   double speed=10, strafeSpeed=10, verticalSpeed=10, acceleration=20, response=4;
@@ -279,6 +283,8 @@ class PhysicsWorld {
   bool ClearWaterLeg(BodyHandle handle,Point3 from,Point3 to,double heading,double immersion=0,
       std::optional<double> arrivalImmersion={}) const;
   bool ReadBoatTrim(BodyHandle handle,BoatTrim& trim) const;
+  // Last completed native contact step. Intended for inspection on a failure.
+  bool ReadContacts(BodyHandle handle,BodyContacts& contacts) const;
   bool SetBoatImmersion(BodyHandle handle,double depth);
   // Neutral underwater motion for amphibious chassis. Character swimmers use
   // MoveCharacter in world coordinates. Commands never move the body directly.
@@ -300,6 +306,8 @@ class PhysicsWorld {
   bool ReadSurfaceObstacle(SurfaceId surface,GroundObstacle& obstacle) const;
   // Live solid mechanism envelopes intersecting a sector, in surface ID order.
   std::vector<Bounds> MovingSurfaceBounds(const Bounds& region) const;
+  // A waiting ship also watches other bodies in its channel for departure.
+  std::vector<Bounds> PassageObstacleBounds(const Bounds& region,UnitId ship) const;
   // Atomic guarded geometry change between ticks, at most once per surface
   // per tick. Fixed orientation; growth/motion requires a clear swept box.
   // Resizing never pushes a passenger/crushes an occupant. Occupancy holds the

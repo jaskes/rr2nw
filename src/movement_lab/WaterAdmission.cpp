@@ -159,6 +159,38 @@ void FlaredHull() {
   cross(channel,channel.Find(1),true);
   std::cout<<"PASS sailing around bridge and submarine diving under bridge\n";
 }
+void OccupiedPassage() {
+  using namespace rr2nw::navigation;
+  PhysicsWorld lake(Lake());
+  const auto boat=lake.Spawn(Boat(1,50,-85));
+  const auto moored=lake.Spawn(Boat(2,50,-65));
+  Require(boat.status==SpawnStatus::Created && moored.status==SpawnStatus::Created,"occupied passage setup failed");
+  const auto start=Read(lake,boat.body).pose.position;
+  const auto occupied=Read(lake,moored.body).pose.position;
+  const Point3 beyond{50,start.y,-45};
+  const Bounds channel{{40,0,-95},{60,15,-35}};
+  Require(lake.MovingSurfaceBounds(channel).empty() && lake.PassageObstacleBounds(channel,boat.body.unit).size()==1,
+      "channel watch did not isolate the occupied berth");
+  Require(lake.ClearWaterLeg(boat.body,start,start,0) && lake.ClearWaterLeg(boat.body,beyond,beyond,0),
+      "pilot rejected its own hull or the free berth");
+  Require(!lake.ClearWaterLeg(boat.body,occupied,occupied,0) && !lake.ClearWaterLeg(boat.body,start,beyond,0),
+      "pilot admitted a course through a moored hull");
+  WaterFollower pilot;
+  for (unsigned tick=0;tick<2400;++tick) {
+    const auto status=pilot.Update(lake,boat.body,{beyond,.3,.5},4);
+    if (status==VehicleFollowStatus::Arrived) {
+      Require(lake.Remove(moored.body) && lake.PassageObstacleBounds(channel,boat.body.unit).empty() &&
+          lake.ClearWaterLeg(boat.body,start,beyond,0),"channel stayed occupied after the moored hull departed");
+      std::cout<<"PASS pilot sailed around occupied waterway\n";
+      return;
+    }
+    Require(status==VehicleFollowStatus::Driving,"pilot stalled beside moored hull");
+    lake.Tick();
+    BodyContacts contact;
+    Require(lake.ReadContacts(boat.body,contact) && contact.units.empty(),"helm struck the moored hull");
+  }
+  throw std::runtime_error("pilot never reached free berth beyond traffic");
+}
 void MotionAndRestore() {
   PhysicsWorld world(Lake());
   const auto boat=world.Spawn(Boat(10));
@@ -340,6 +372,6 @@ void ShoreTransitions() {
 }
 }
 int main() {
-  try { TerrainSampling(); Placement(); FlaredHull(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShallowSubmergedPlacement(); ShoreTransitions(); return 0; }
+  try { TerrainSampling(); Placement(); FlaredHull(); OccupiedPassage(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShallowSubmergedPlacement(); ShoreTransitions(); return 0; }
   catch (const std::exception& e) { std::cerr << "water FAIL " << e.what() << '\n'; return 1; }
 }

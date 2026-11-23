@@ -1634,10 +1634,10 @@ bool PhysicsWorld::ClearWaterLeg(BodyHandle handle,Point3 from,Point3 to,double 
   SpawnRequest request;
   request.body=unit->definition;
   const Quaternion yaw{0,std::sin(.5*heading),0,std::cos(.5*heading)};
-  const StaticOnly level;
+  const JPH::IgnoreSingleBodyFilter self(unit->body);
   Pose start{from,yaw},end{to,yaw};
   const auto clear=[&](Pose& pose,double depth) {
-    return impl_->Water(request,*hull,pose,level,depth)==SpawnStatus::Created && impl_->Fits(*hull,pose);
+    return impl_->Water(request,*hull,pose,{},depth)==SpawnStatus::Created && impl_->Fits(*hull,pose);
   };
   if (!clear(start,immersion)) return false;
   if (from.x==to.x && from.z==to.z && immersion==atEnd) return true;
@@ -1650,7 +1650,7 @@ bool PhysicsWorld::ClearWaterLeg(BodyHandle handle,Point3 from,Point3 to,double 
   const auto sweep=[&](JPH::RVec3 origin) {
     const JPH::RShapeCast cast(hull,JPH::Vec3::sOne(),RigidTransform(Q(yaw),origin),direction);
     JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> hit;
-    query.CastShape(cast,settings,origin,hit,{},level);
+    query.CastShape(cast,settings,origin,hit,{}, {},self);
     return !hit.HadHit();
   };
   const auto origin=R(start.position);
@@ -1672,6 +1672,16 @@ bool PhysicsWorld::SetBoatImmersion(BodyHandle handle,double depth) {
   BoatTrim trim;
   if (impl_->failed || !Finite(depth) || depth<0 || !ReadBoatTrim(handle,trim) || depth>trim.maximum) return false;
   impl_->units.at(handle.unit).boat.immersion=depth;
+  return true;
+}
+bool PhysicsWorld::ReadContacts(BodyHandle handle,BodyContacts& contacts) const {
+  contacts={};
+  const auto* record=impl_->Resolve(handle);
+  if (!record || record->body.IsInvalid()) return false;
+  for (std::size_t i=0;i<impl_->statics.size();++i)
+    if (impl_->physics.WereBodiesInContact(record->body,impl_->statics[i])) contacts.surfaces.push_back(SurfaceId(i+1));
+  for (const auto& [id,other]:impl_->units)
+    if (id!=handle.unit && !other.body.IsInvalid() && impl_->physics.WereBodiesInContact(record->body,other.body)) contacts.units.push_back(id);
   return true;
 }
 bool PhysicsWorld::Swim(BodyHandle handle,Point3 localVelocity,double steering) {
@@ -1759,19 +1769,32 @@ bool PhysicsWorld::ReadSurfaceObstacle(SurfaceId surface,GroundObstacle& obstacl
   return true;
 }
 std::vector<Bounds> PhysicsWorld::MovingSurfaceBounds(const Bounds& region) const {
+  return PassageObstacleBounds(region,0);
+}
+std::vector<Bounds> PhysicsWorld::PassageObstacleBounds(const Bounds& region,UnitId ship) const {
   std::vector<Bounds> result;
   const auto& bodies=impl_->physics.GetBodyLockInterfaceNoLock();
+  const auto add=[&](JPH::BodyID id) {
+    if (id.IsInvalid()) return;
+    const auto* body=bodies.TryGetBody(id);
+    if (!body) return;
+    const auto& native=body->GetWorldSpaceBounds();
+    const Bounds b{P(JPH::RVec3(native.mMin)),P(JPH::RVec3(native.mMax))};
+    if (b.maximum.x>=region.minimum.x && b.minimum.x<=region.maximum.x &&
+        b.maximum.y>=region.minimum.y && b.minimum.y<=region.maximum.y &&
+        b.maximum.z>=region.minimum.z && b.minimum.z<=region.maximum.z) result.push_back(b);
+  };
   for (const auto& entry:impl_->surfaceTargets) {
     const auto box=impl_->boxSurfaces.find(entry.first);
     if (box!=impl_->boxSurfaces.end()) {
       const auto h=box->second.halfExtents;
       if (h.x==0 || h.y==0 || h.z==0) continue;
     }
-    const auto& native=bodies.TryGetBody(impl_->SurfaceBody(entry.first))->GetWorldSpaceBounds();
-    const Bounds b{P(JPH::RVec3(native.mMin)),P(JPH::RVec3(native.mMax))};
-    if (b.maximum.x>=region.minimum.x && b.minimum.x<=region.maximum.x &&
-        b.maximum.y>=region.minimum.y && b.minimum.y<=region.maximum.y &&
-        b.maximum.z>=region.minimum.z && b.minimum.z<=region.maximum.z) result.push_back(b);
+    add(impl_->SurfaceBody(entry.first));
+  }
+  if (ship) {
+    for (const auto& [id,unit]:impl_->units)
+      if (id!=ship) add(unit.body);
   }
   return result;
 }

@@ -116,7 +116,7 @@ void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
       2*body.dimensions.x;
   r.waitingRegion={{(std::min)(a.x,b.x)-margin,world.WorldBounds().minimum.y,(std::min)(a.z,b.z)-margin},
       {(std::max)(a.x,b.x)+margin,world.WorldBounds().maximum.y,(std::max)(a.z,b.z)+margin}};
-  r.waitingMechanisms=world.MovingSurfaceBounds(r.waitingRegion);
+  r.waitingObstacles=world.PassageObstacleBounds(r.waitingRegion,r.motion==MotionKind::Boat ? handle.unit : 0);
   r.retryTick=world.TickNumber()+40;
 }
 
@@ -363,15 +363,15 @@ void LegacyPeopleMovement::Update() {
     const auto* binding=session_.Binding(entry.first);
     if (!binding || r.finished || world.TickNumber()<r.retryTick) continue;
     if (r.blocked) {
-      if (!r.waitingFor && r.waitingMechanisms.empty()) continue;
+      if (!r.waitingFor && r.waitingObstacles.empty()) continue;
       GroundObstacle current;
       const auto nearby=[](Point3 a,Point3 b){ return std::hypot(a.x-b.x,a.y-b.y,a.z-b.z)<.5; };
       const bool carMoved=r.waitingFor && (!world.ReadObstacle(r.blocker,current) ||
           !std::equal(current.base.begin(),current.base.end(),r.waitingFor->base.begin(),nearby));
-      const bool gateMoved=!r.waitingMechanisms.empty() &&
-          r.waitingMechanisms!=world.MovingSurfaceBounds(r.waitingRegion);
-      if (!carMoved && !gateMoved) { r.retryTick=world.TickNumber()+40; continue; }
-      r.waitingFor.reset(); r.waitingMechanisms.clear();
+      const bool obstacleMoved=!r.waitingObstacles.empty() &&
+          r.waitingObstacles!=world.PassageObstacleBounds(r.waitingRegion,r.motion==MotionKind::Boat ? binding->unit : 0);
+      if (!carMoved && !obstacleMoved) { r.retryTick=world.TickNumber()+40; continue; }
+      r.waitingFor.reset(); r.waitingObstacles.clear();
       r.blocked=false; r.prepared=false; r.detourAttempts=r.motion==MotionKind::Boat ? 0 : 1;
       r.source.previous=r.actor->m_previousRouteNode;
       r.source.next=r.actor->m_curNode;

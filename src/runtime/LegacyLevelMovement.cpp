@@ -80,6 +80,11 @@ bool LegacyLevelMovement::Show(People& actor) {
   const auto id=actor.getObjectID();
   return Owns(id) || impl_->session.Activate(ReadLiveUnitProfile(impl_->context,id,LegacyUnitFamily::People),true);
 }
+bool LegacyLevelMovement::ReadContacts(const KR_ObjectID& actor,BodyContacts& contacts) const {
+  if (!Owns(actor)) return false;
+  const auto& world=impl_->session.World();
+  return world.ReadContacts(world.Find(impl_->session.Binding(actor.id)->unit),contacts);
+}
 void LegacyLevelMovement::Place(Taxi& actor) {
   const auto id=actor.getObjectID();
   if (Owns(id)) Remove(id);

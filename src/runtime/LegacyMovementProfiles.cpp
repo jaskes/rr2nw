@@ -100,6 +100,16 @@ constexpr CharacterSource kCharacterSources[]={
   {"Peop.Attr.man_a01","sk.Peop.man_a01","People.ON_OBJ",4,3.5},
   {"Peop.Attr.man_wmn","sk.Peop.man_wmn","People.ON_OBJ",6},
   {"peop.attr.man_c0","sk.peop.man_c0","People.ON_OBJ",0},
+  {"peop.attr.man_r0","sk.peop.man_r0","People.ON_OBJ",0},
+  {"peop.attr.man_c1","sk.peop.man_c0","People.ON_LAND",0},
+  {"peop.attr.man_mc","sk.peop.man_mc","People.ON_OBJ",0},
+  {"peop.attr.man_mw","sk.peop.man_mw","People.ON_OBJ",0},
+  {"Peop.Attr.man_00","sk.Peop.man_00","People.ON_OBJ",0},
+  {"Peop.Attr.Flyer.Man","sk.htk.flyer.man","People.ON_OBJ",0,5},
+  {"Peop.Attr.Robot.Man","sk.htk.robot.man","People.ON_OBJ",0,5},
+  {"Peop.Attr.Tank.Man","sk.htk.tank.man","People.ON_OBJ",0,5},
+  {"Peop.Attr.Man.Zek","sk.htk.zek","People.ON_OBJ",4,5},
+  {"peop.attr.Robot.01","sk.peop.war_t05","People.ON_LAND",1},
   {"peop.attr.man_r1","sk.peop.man_r0","People.ON_LAND",0}
 };
 void Column(StaticPlacement& placement,unsigned column,Point3 value) {

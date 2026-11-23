@@ -93,8 +93,8 @@ constexpr FlightModel autogyro{"sk.Peop.cln_f00",5167991021584270703ULL,39,{0,1.
 constexpr FlightModel biplane{"sk.Peop.cln_f01",1239124450967352722ULL,26,{0,1.3,-1},"sk.Taxi.cln_f01"};
 constexpr FlightModel rotorcraft{"sk.Peop.cln_f04",7175435645327029345ULL,28,{0,2,0}};
 constexpr FlightModel balloon{"sk.Peop.shiz_f0a",4093581688486022703ULL,29,{0,7,-1}};
-constexpr FlightModel dragonfly{"sk.taxi.srg_dfly",8090440729987087515ULL,34,{0,1,3}};
-constexpr FlightModel duck{"sk.taxi.srg_duck",8213214807416798530ULL,15,{0,.35,0}};
+constexpr FlightModel dragonfly{"sk.peop.srg_dfly",8090440729987087515ULL,34,{0,1,3},"sk.taxi.srg_dfly"};
+constexpr FlightModel duck{"sk.peop.srg_duck",8213214807416798530ULL,15,{0,.35,0},"sk.taxi.srg_duck"};
 constexpr FlightModel patrolFly{"sk.People.vhl_fly",6355770935035998496ULL,14,{0,1.8,1}};
 constexpr FlightModel parkedWarship{"sk.taxi.war_t06",17783703978041520336ULL,21,{0,1.6,-5.5}};
 
@@ -787,6 +787,8 @@ std::optional<LegacyMovementProfile> SelectLegacyHoverPlacement(SimulationContex
       {"Peop.Attr.cln_f01",biplane,"patrol_biplane",2041,1000},
       {"Peop.Attr.cln_f04",rotorcraft,"patrol_helicopter",2042,1000},
       {"Peop.Attr.shiz_f0a",balloon,"patrol_balloon",2043,2000},
+      {"peop.attr.srg_dfly",dragonfly,"patrol_dragonfly",2075,1000},
+      {"peop.attr.srg_duck",duck,"patrol_duck",2076,1000},
       {"Peop.Attr.vhl_hel",helix,"hover_helix",2027,1000},
       {"Peop.Attr.anl_02",flyingDragon,"flying_dragon",2028,1000},
       {"Peop.Attr.vhl_fly",patrolFly,"hover_vhl_fly",2012,2500},
@@ -795,7 +797,10 @@ std::optional<LegacyMovementProfile> SelectLegacyHoverPlacement(SimulationContex
       {"Peop.Attr.Car.StarCraft",cityShip,"city_ship",2022,15000},
       {"Peop.Attr.Car.StarCraft.Imm",cityShip,"city_ship",2022,15000},
       {"Peop.Attr.Train.Wagon",cityWagon,"city_train",2023,6000}};
-  const auto* chosen=std::find_if(std::begin(patrols),std::end(patrols),[&](const Patrol& p){ return p.attribute==source.attribute; });
+  const auto sameSkin=[&](const Patrol& p){ return source.model==p.model.name; };
+  auto* chosen=std::find_if(std::begin(patrols),std::end(patrols),[&](const Patrol& p){ return p.attribute==source.attribute; });
+  if (chosen==std::end(patrols) && source.key.family==LegacyUnitFamily::People && source.motionSource=="People.NO_LAND")
+    chosen=std::find_if(std::begin(patrols),std::end(patrols),sameSkin);
   if (chosen==std::end(patrols)) return std::nullopt;
   if (source.key.family!=LegacyUnitFamily::People || source.motionSource!="People.NO_LAND" || !unit)
     throw std::runtime_error("unsupported airborne patrol: "+source.attribute);

@@ -139,12 +139,15 @@ void CaptureGuideView(const LegacyUnitProfile& guide,const std::filesystem::path
   CViewObject::SetViewPoint(oldView,scale);
   SaveFramePreview(file);
 }
-void StageGuideMission(bool jeep) {
+void StageMission(const char* center,const char* project) {
   RecruitCenterMissionProbeSummary mission{};
   bool staged=false;
   Require(RecruitCenterSubjectState_StageMissionExecutionProbeForCenter(g_super.m_context,
-      Session::m_viewTime,jeep ? "Marauders.Recruit.0" : "Inhabitants.Recruit.0",&staged,&mission) && staged &&
-      std::string(mission.projectName)==(jeep ? "ProjectS25" : "ProjectS22"),"guide mission activation failed");
+      Session::m_viewTime,center,&staged,&mission) && staged && std::string(mission.projectName)==project,
+      "mission activation failed");
+}
+void StageGuideMission(bool jeep) {
+  StageMission(jeep ? "Marauders.Recruit.0" : "Inhabitants.Recruit.0",jeep ? "ProjectS25" : "ProjectS22");
 }
 
 void CheckPopulation(const std::shared_ptr<const WorldDefinition>& definition,bool jeep,const std::vector<LegacyUnitProfile>& initialSources) {
@@ -773,8 +776,14 @@ struct PatrolCourse {
   bool air;
   decltype(&PrepareLegacyWalkerPlacement) groundProfile;
   unsigned occurrence=0;
+  const char* center=nullptr;
+  const char* project=nullptr;
+  bool shallowSegment=false;
 };
-constexpr std::array<PatrolCourse,9> patrolCourses{{
+constexpr std::array<PatrolCourse,12> patrolCourses{{
+    {"--runtime-submarine-shoal","submarine-shoal","Peop.Auto","People.ON_WATER",7,18000,false,PrepareLegacyShipPlacement,61,nullptr,nullptr,true},
+    {"--runtime-dragonfly-patrol","dragonfly","r.unit.ma30.df01","People.NO_LAND",9,9000,true,nullptr,0,"Civilians.Recruit.0","ProjectA30"},
+    {"--runtime-turtle-patrol","turtle","r.unit.ma30.tr02","People.ON_WATER",9,14000,false,PrepareLegacyShipPlacement,0,"Civilians.Recruit.0","ProjectA30"},
     {"--runtime-wagon-patrol","wagon","Train.00","People.NO_LAND",157,90000,true,nullptr},
     {"--runtime-island-walk","islander","Peop.Auto","People.ON_OBJ",12,10000,false,nullptr,56},
     {"--runtime-submarine-patrol","submarine","Peop.Auto","People.ON_WATER",204,145000,false,PrepareLegacyShipPlacement,61},
@@ -790,6 +799,7 @@ constexpr std::array<PatrolCourse,9> patrolCourses{{
 }};
 void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std::filesystem::path& directory,
     const std::filesystem::path& previewFile) {
+  if (course.center) StageMission(course.center,course.project);
   const LegacyUnitKey key{LegacyUnitFamily::People,course.actor,course.occurrence};
   const auto source=ExtractLegacyUnitProfile(context,key);
   const auto route=ReadLegacyPeopleRoute(context,key);
@@ -836,6 +846,13 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
       deepest=(std::max)(deepest,depth);
       const double up=RotateVector(state.pose.rotation,{0,1,0}).y;
       if (depth<(std::min)(transitionStart,lastTrim)-.25 || depth>(std::max)(transitionStart,lastTrim)+.25 || up<=.98) {
+        BodyContacts contacts;
+        Require(movement.ReadContacts(id,contacts),"could not inspect the physical contacts");
+        std::cerr<<"contact surfaces";
+        for (const auto surface:contacts.surfaces) std::cerr<<' '<<surface;
+        std::cerr<<" units";
+        for (const auto unit:contacts.units) std::cerr<<' '<<unit;
+        std::cerr<<'\n';
         std::cerr<<"ship next_node="<<actor->m_curNode<<" tick="<<tick<<" depth_m="<<depth<<" commanded_m="<<lastTrim
                  <<" up_y="<<up<<" published="<<p.x<<','<<p.y<<','<<p.z<<'\n';
         throw std::runtime_error("ship lost its waterline or stable attitude");
@@ -852,7 +869,7 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
     Require(miss<(course.air ? .8 : 1.5),"patrol advanced away from authored node");
     if (course.air && last==3) preview();
     if (last+1==int(route.nodes.size())) {
-      if (profile.body.boat.submersible) {
+      if (profile.body.boat.submersible && !course.shallowSegment) {
         Require(deepest>1 && lastTrim==0 && std::abs(p.y-ZAV_Scene()->GetTerrain()->Waterline())<.25,
             "submarine did not dive and return to the surface");
         std::cout<<"submarine deepest_m="<<deepest<<'\n';
@@ -921,13 +938,14 @@ int main(int argc,char** argv) {
       mode=="--runtime-board-roller" || mode=="--runtime-board-hover" || mode=="--runtime-eject-jeep" ||
       mode=="--runtime-eject-hover" || mode=="--runtime-bail-hover";
   const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || death || levelStart || sharedStart || nativePatrol;
-  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) && std::string(argv[3])=="--mod-dir";
+  const bool templates=mode=="--people-templates";
+  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || templates || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) && std::string(argv[3])=="--mod-dir";
   const int previewArg=withPack ? 5 : 3;
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && std::string(argv[previewArg])=="--preview";
   if (argc!=3 && !(argc==5 && withPack) && !preview) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-placement, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
-              << "  --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-{air,walker,crawler,ship,submarine,lorry,wagon,knight}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
+              << "  --people-templates, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-submarine-shoal, --runtime-{air,walker,crawler,ship,submarine,lorry,wagon,knight,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,hover,boat},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;
@@ -962,6 +980,19 @@ int main(int argc,char** argv) {
     PIN_InitEverything(); SUA_InitEverything(); ZAV_BeginLoop();
     Require(RecoveredGameServices_IsReady() && g_super.m_context,
         std::string("services not ready: ")+RecoveredGameServices_LastFrameFailure());
+    if (templates) {
+      auto& context=*g_super.m_context;
+      const auto roster=BuildLegacyPeopleArchetypes(context);
+      unsigned missing=0;
+      for (const auto& source:roster) {
+        if (PrepareLegacyPeopleTemplate(context,source)) continue;
+        std::cout<<"missing-template "<<source.attribute<<" "<<source.model<<" "<<source.motionSource
+            <<" vertices_hash="<<source.bounds.vertexFingerprint<<" speed="<<LegacySourceValue(source,"m_speed")<<'\n';
+        ++missing;
+      }
+      std::cout<<"people-templates total="<<roster.size()<<" missing="<<missing<<std::endl;
+      return missing ? 1 : 0;
+    }
     if (nativePatrol) {
       CheckPatrol(*g_super.m_context,*course,directory,previewFile);
       return 0;
@@ -1290,8 +1321,9 @@ int main(int argc,char** argv) {
         rr2nw::navigation::VehiclePathPoint goal{Add(marker,offset),.65,.8};
         goal.marker=rr2nw::navigation::VehicleRouteMarker{marker,local};
         unsigned ticks=0;
+        bool arrived=false;
         double maxHeight=0,minUp=1,maxTrim=0,astern=0;
-        for (;ticks<3000;++ticks) {
+        while (!arrived && ticks<3000) {
           const auto status=pilot.Update(world,boat.body,goal,profile.body.boat.speed);
           if (status==rr2nw::navigation::VehicleFollowStatus::Stalled) {
             Require(world.Read(boat.body,state),"lost stalled ship");
@@ -1303,8 +1335,8 @@ int main(int argc,char** argv) {
             throw std::runtime_error("no physical water passage to node "+std::to_string(node));
           }
           Require(status!=rr2nw::navigation::VehicleFollowStatus::Invalid,"ship drive failed");
-          if (status==rr2nw::navigation::VehicleFollowStatus::Arrived) break;
           world.Tick();
+          ++ticks;
           Require(world.Read(boat.body,state),"lost ship");
           BoatTrim trim;
           Require(world.ReadBoatTrim(boat.body,trim),"lost boat trim");
@@ -1319,6 +1351,9 @@ int main(int argc,char** argv) {
           const double heightError=placement.transform[1][3]-(source.modelOrigin.y-source.subjectOrigin.y)-*definition->scene.waterHeight;
           if (std::abs(heightError)>std::abs(maxHeight)) maxHeight=heightError;
           minUp=(std::min)(minUp,RotateVector(state.pose.rotation,{0,1,0}).y);
+          // Arena publishes the arrival after the same physical tick as
+          // the braking command, including its residual linear momentum.
+          arrived=status==rr2nw::navigation::VehicleFollowStatus::Arrived;
         }
         Require(world.Read(boat.body,state),"lost ship");
         const auto model=LegacyModelPlacement(state.pose,profile.modelCOM);
@@ -1327,7 +1362,7 @@ int main(int argc,char** argv) {
         std::cout<<"ship-course node="<<node<<" ticks="<<ticks<<" miss_m="<<miss<<" heading="<<std::atan2(forward.x,forward.z)
                  <<" waterline_offset_m="<<maxHeight<<" commanded_immersion_m="<<maxTrim<<" min_up_y="<<minUp
                  <<" astern_mps="<<astern<<" at="; PrintPoint(state.pose.position); std::cout<<std::endl;
-        Require(ticks<3000 && miss<.66,"ship did not arrive at its authored marker");
+        Require(arrived && miss<.66,"ship did not arrive at its authored marker");
       }
       std::cout<<"ship-course PASS legs="<<route.nodes.size()-1<<std::endl;
       return 0;

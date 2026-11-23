@@ -9,6 +9,9 @@ class Vehicle;
 
 namespace rr2nw::physics {
 
+// Compile a People attribute before animation changes its shared geometry.
+std::optional<LegacyMovementProfile> PrepareLegacyPeopleTemplate(SimulationContext& context,const LegacyUnitProfile& source);
+
 struct LegacyBodyBinding {
   UnitId unit;
   LegacyUnitFamily family;

@@ -30,7 +30,7 @@ private:
     navigation::VehicleObstruction bumper;
     std::optional<GroundObstacle> waitingFor;
     Bounds waitingRegion{};
-    std::vector<Bounds> waitingMechanisms;
+    std::vector<Bounds> waitingObstacles;
     MotionKind motion=MotionKind::Rigid;
     double speed=0;
     std::size_t target=1;

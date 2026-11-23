@@ -4,8 +4,7 @@
 #include <stdexcept>
 
 namespace rr2nw::physics {
-namespace {
-std::optional<LegacyMovementProfile> PeopleTemplate(SimulationContext& context,const LegacyUnitProfile& source) {
+std::optional<LegacyMovementProfile> PrepareLegacyPeopleTemplate(SimulationContext& context,const LegacyUnitProfile& source) {
   if (source.attribute=="peop.attr.vhl_roll") return PrepareLegacyRollerPlacement(context,source,1);
   if (source.attribute=="peop.attr.war_t07" || source.attribute=="peop.attr.Jeep.P1" ||
       source.attribute=="Peop.Attr.vhl_jeep")
@@ -30,7 +29,6 @@ std::optional<LegacyMovementProfile> PeopleTemplate(SimulationContext& context,c
   if (auto road=SelectLegacyRoadVehicle(context,source,1)) return road;
   return SelectLegacyMovementProfile(source,1);
 }
-}
 
 LegacySpawnFailure::LegacySpawnFailure(const LegacyUnitProfile& source,SpawnStatus reason)
     :std::runtime_error("physics spawn refused "+source.key.name+"/"+std::to_string(source.key.occurrence)+
@@ -39,7 +37,7 @@ LegacySpawnFailure::LegacySpawnFailure(const LegacyUnitProfile& source,SpawnStat
 LegacyPhysicsSession::LegacyPhysicsSession(std::shared_ptr<const WorldDefinition> definition,SimulationContext& context)
     :world_(std::move(definition)),context_(context) {
   for (const auto& source:BuildLegacyPeopleArchetypes(context)) {
-    if (auto profile=PeopleTemplate(context,source))
+    if (auto profile=PrepareLegacyPeopleTemplate(context,source))
       templates_.emplace(source.attribute,ModelTemplate{source.key.family,source.model,source.motionSource,std::move(*profile)});
   }
   for (const auto& source:BuildLegacyUnitProfiles(context)) {

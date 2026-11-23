@@ -7,7 +7,7 @@ from pathlib import Path
 from build_03n_placement_pack import placement_03n, write_pack
 
 
-def build(retail: Path, destination: Path) -> None:
+def build(retail: Path, destination: Path, submarine_shoal: bool = False) -> None:
     manifest, files = placement_03n(retail)
     manifest.update(id="rr2nw.campaign-placement", version="1.4.2")
 
@@ -110,6 +110,14 @@ def build(retail: Path, destination: Path) -> None:
          b"[1120.757,58.041,-3270.792]", b"[1119.214,62.991,-3263.964]"),
     ):
         overlay(f"Level.06N/Route/CIVIL/{name}.rt", expected, ((before, after),), f"maps/{name}.rt")
+    if submarine_shoal:
+        route = "maps/04D/sub1.rt"
+        name, count, *points = files[route].splitlines()
+        if name != b"Route.sub1" or int(count) != len(points) or len(points) != 204:
+            raise ValueError("unexpected submarine route")
+        segment = points[174:181]
+        files[route] = b"\r\n".join([name, str(len(segment)).encode("ascii"), *segment, b""])
+        manifest["id"] = "rr2nw.test-submarine-shoal"
     write_pack(destination, manifest, files)
 
 
@@ -117,5 +125,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("retail", type=Path)
     parser.add_argument("destination", type=Path)
+    parser.add_argument("--submarine-shoal", action="store_true", help="use 04D route nodes 174 through 180 for the regression")
     arguments = parser.parse_args()
-    build(arguments.retail, arguments.destination)
+    build(arguments.retail, arguments.destination, arguments.submarine_shoal)
