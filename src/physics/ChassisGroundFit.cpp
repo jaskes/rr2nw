@@ -99,8 +99,18 @@ struct Fit {
     double geometryOffset=0;
     for (unsigned i=0; i<count; ++i) {
       const auto site=R(request.pose.position)+heading*attachments[i];
-      const JPH::RRayCast ray({site.GetX(),request.supportMaximumY,site.GetZ()},
-          JPH::Vec3(0,float(request.supportMinimumY-request.supportMaximumY),0));
+      // The outer tyre can be far uphill while an inner one is still on
+      // the deck. Limit each seed ray by its own distance from the chosen
+      // layer, so an overhead beam cannot pull the fitted plane off the road.
+      double top=request.supportMaximumY;
+      if (request.centerSupportY) {
+        const double span=std::hypot(attachments[i].GetX(),attachments[i].GetZ());
+        const auto& suspension=request.body.chassis;
+        top=std::min(top,*request.centerSupportY+span*std::tan(request.maximumSlopeRadians)
+            +suspension.suspensionMaximum-suspension.suspensionMinimum);
+      }
+      const JPH::RRayCast ray({site.GetX(),top,site.GetZ()},
+          JPH::Vec3(0,float(request.supportMinimumY-top),0));
       JPH::RayCastResult hit;
       if (!physics.GetNarrowPhaseQuery().CastRay(ray,hit,{},StaticOnly{},filter)) continue;
       const double row[3]={1,attachments[i].GetX(),attachments[i].GetZ()};

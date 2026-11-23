@@ -143,6 +143,7 @@ struct SpawnRequest {
   double maximumSupportGap=0.02;
   SurfaceId requiredSurface=0;
   bool terrainOnly=false;
+  std::optional<double> centerSupportY; // Selected road level at the centre of the footprint.
 };
 struct SpawnResult { SpawnStatus status=SpawnStatus::Invalid; BodyHandle body; SurfaceId surface=0; };
 struct PlacementResult { SpawnStatus status=SpawnStatus::Invalid; Pose pose; SurfaceId surface=0; };

@@ -201,7 +201,9 @@ bool ValidRequest(const SpawnRequest& request) {
       (request.mode!=SpawnMode::Grounded && request.mode!=SpawnMode::Airborne && request.mode!=SpawnMode::Waterborne)) return false;
   if (request.body.motion==MotionKind::Character && (Q(request.pose.rotation)*JPH::Vec3::sAxisY()).GetY()<0.99999f) return false;
   return request.mode!=SpawnMode::Grounded || (Finite(request.supportMinimumY) && Finite(request.supportMaximumY) &&
-      request.supportMinimumY<request.supportMaximumY && std::isfinite(request.maximumSlopeRadians) &&
+      request.supportMinimumY<request.supportMaximumY &&
+      (!request.centerSupportY || (*request.centerSupportY>=request.supportMinimumY && *request.centerSupportY<=request.supportMaximumY)) &&
+      std::isfinite(request.maximumSlopeRadians) &&
       request.maximumSlopeRadians>=0 && request.maximumSlopeRadians<=1.4 && std::isfinite(request.maximumSupportGap) &&
       request.maximumSupportGap>=kSkin && request.maximumSupportGap<=0.1);
 }
@@ -1602,6 +1604,7 @@ bool PhysicsWorld::SelectGroundLayer(SpawnRequest& request,bool terrainOnly) con
   // Object-following actors may bear on both at the same physical level.
   request.terrainOnly=terrainOnly;
   request.requiredSurface=0;
+  request.centerSupportY=floor;
   request.supportMinimumY=floor-band; request.supportMaximumY=floor+band;
   request.maximumSlopeRadians=slope;
   return true;

@@ -161,6 +161,16 @@ void UnsupportedMiddlePairZeroSlope(MotionKind kind) {
         "ground-fit 4-of-6 native suspension does not match the independent load calculation");
   }
 }
+void RoadUnderCrossbeam(MotionKind kind) {
+  auto scene=Scene();
+  Quad(*scene,Local(-3,2.6,-.3),Local(-3,2.6,.3),Local(3,2.6,.3),Local(3,2.6,-.3));
+  PhysicsWorld world(scene);
+  auto request=Chassis(kind,0,true);
+  request.body.chassis.slopeRadians=1.0471975511965976;
+  request.supportMaximumY=1;
+  Require(world.SelectGroundLayer(request,false) && request.supportMaximumY>2.6,"road beam fixture missed the competing layer");
+  IdleAndReplay(world,request,6,false,"road under crossbeam");
+}
 void Refusals(MotionKind kind) {
   {
     auto scene=Scene();
@@ -305,6 +315,7 @@ void CheckChassisGroundFit() {
     Uneven(kind,0,false,true);
     UnsupportedMiddle(kind);
     TerrainBelowBridge(kind);
+    RoadUnderCrossbeam(kind);
     UnsupportedMiddlePairZeroSlope(kind);
     Refusals(kind);
     DriveRise(kind);
