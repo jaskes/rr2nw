@@ -142,13 +142,26 @@ python tools/physics/build_03n_placement_pack.py $data "$out/03n-parked-test" --
 
 ```powershell
 $data = 'E:/Games/The Next Worlds'
-$pack = 'build/physics-admission/rr2nw.campaign-placement-1.0'
+$pack = 'build/physics-admission/rr2nw.campaign-placement-1.1'
 $lab = './build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
 python tools/physics/build_campaign_placement_pack.py $data $pack
 & $lab "$data/Level.06N" --runtime-level-start --mod-dir $pack
 & $lab "$data/Level.06N" --crawler-footing --mod-dir $pack
+& $lab "$data/Level.06N" --runtime-walker-patrol --mod-dir $pack
+& $lab "$data/Level.06N" --runtime-crawler-patrol --mod-dir $pack
 & $lab "$data/Level.06N" --runtime-air-patrol --mod-dir $pack
+& $lab "$data/Level.01D" --taxi-footing --mod-dir $pack
+& $lab "$data/Level.01N" --taxi-footing --mod-dir $pack
 ```
+
+На каждом тике стенд сверяет опубликованную позицию участника с позой
+физического тела, преобразованной к началу координат модели. Допуск
+расхождения составляет 1 мм. Стенд отслеживает последовательность исходных
+узлов, расстояние от модели до маркера и максимальное перемещение за тик.
+Робот прошёл последнюю точку за 918 тиков, «Торпедо» за 1557, летающая
+машина за 3413. Протоколы находятся в `build/physics-admission` под именами
+`city-dozer-06N-walker-patrol.log`, `city-dozer-06N-crawler-patrol.log` и
+`city-traffic-air-patrol.log`.
 
 ### Ходящие животные и переходы между средами
 
@@ -574,6 +587,17 @@ Windows хранит построенные тайлы в `%LOCALAPPDATA%\RR2NW\
 `Taxi.Attr.cln_f00`, на 05D к `taxi.attr.wtr_t01`, на 07N к
 `Taxi.Attr.Jeep`. Для 01D, 01N и 06N сохраняются причины из таблицы.
 Результаты сохранены в `marker-fit-Level.*.log` и `marker-roster-Level.*.log`.
+
+В пакете размещения 1.1 дополнительно исправлены исходные позиции средних
+роботов в двух вариантах города. На каждой карте пять машин смещены по X
+на 0,25–0,75 м для освобождения корпуса от стены. На 01N изменены ещё два
+места у крыш, по Z на 11 и 11,25 м. Инструмент проверяет контрольные суммы
+исходных файлов. При индивидуальной проверке 35 машин на 01D и 28 машин на
+01N удержали опору 60 тиков со смещением менее 10 см. Полный запуск обеих
+карт дошёл до подвижных бульдозеров. Первая ошибка опоры возникла у
+`Buldoser.03` днём и у `Buldoser.04` ночью. Протоколы —
+`city-01D-taxi-footing.log`, `city-01N-taxi-footing.log` и
+`city-dozer-01{D,N}-level-start.log`.
 
 Следом подключён джип 07N. Наборы вершин каждого из его 20 элементов
 совпали с джипом 03N с точностью до 0,000001 м при другой нумерации вершин.

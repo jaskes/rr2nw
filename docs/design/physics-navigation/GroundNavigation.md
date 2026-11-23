@@ -1,7 +1,25 @@
 # Ground navigation — IN PROGRESS
 
-The movement lab builds paths for upright character capsules and two-drum vehicles.
-Campaign integration, animated obstacles and save/Portal support are pending.
+The experimental campaign runtime follows ground routes with physical characters
+and vehicles. The 03N guides and two original 06N ground patrols have completed
+their scripted routes. Routing across animated obstacles and persistence through
+campaign saves and Portals are pending.
+
+## Route markers and ground contact
+
+A mission marker refers to the model origin. To steer the physical body to it,
+the follower rotates the local offset to the centre of mass by the current body
+orientation. Arrival is measured at the model origin on the requested layer.
+During a pivot, a sustained reduction in heading error counts as progress.
+
+Sprung feet on a biped brace the body according to the measured support normal
+and the distance from its centre of mass to the edge of its stance. For the
+segmented 06N crawler, five pairs of independently loaded contact stations
+provide thrust along each contact plane. The controller distributes a bounded
+acceleration and yaw demand in proportion to the normal impulses, accounting
+for support velocity and friction in both tangent directions. An unloaded
+station contributes zero force. The body pose comes from the native simulation.
+Wheeled machines and conventional tracks keep their respective drivetrains.
 
 ## Contract
 

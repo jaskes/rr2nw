@@ -15,7 +15,12 @@ std::optional<LegacyMovementProfile> PeopleTemplate(SimulationContext& context,c
     return PrepareLegacyWalkerPlacement(context,source,1);
   if (source.attribute=="Peop.Attr.msl_torp" || source.attribute=="Peop.Attr.vhl_cpil")
     return PrepareLegacyCrawlerPlacement(context,source,1);
-  if (source.attribute=="Peop.Attr.vhl_fly") return PrepareLegacyHoverPlacement(context,source,1);
+  if (source.attribute=="Peop.Attr.vhl_fly" || source.attribute=="Peop.Attr.Flyer.Fly" || source.attribute=="Peop.Attr.Flyer.Falcon")
+    return PrepareLegacyHoverPlacement(context,source,1);
+  if (source.attribute=="Peop.Attr.Car.Small" || source.attribute=="Peop.Attr.Car.SmallSpeed")
+    return PrepareLegacyTrackedPlacement(context,source,1);
+  if (source.attribute=="Peop.Attr.Robot.Medium" || source.attribute=="Peop.Attr.Tank.Havy" || source.attribute=="Peop.Attr.Car.Buldoser")
+    return PrepareLegacyHighwayGroundPlacement(context,source,1);
   return SelectLegacyMovementProfile(source,1);
 }
 }

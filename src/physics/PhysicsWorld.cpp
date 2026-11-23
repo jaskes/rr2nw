@@ -299,7 +299,7 @@ struct CharacterRecord {
   Point3 tickStart{0,0,0}; // Scratch; overwritten before every tick, not saved.
 };
 struct SavedCharacter { UnitId unit; Point3 desired,measuredVelocity; std::string state; };
-struct SavedChassis { UnitId unit; double speed,steering; };
+struct SavedChassis { UnitId unit; double speed,steering,sideSpeed; };
 
 // Reuse the inner bodies already indexed by Jolt instead of maintaining a
 // second spatial tree or doing N*N character scans. Exact collision remains
@@ -349,6 +349,11 @@ class IndexedCharacters final : public JPH::CharacterVsCharacterCollision {
 };
 }
 
+Point3 RotateVector(Quaternion q,Point3 v) {
+  const Point3 t{2*(q.y*v.z-q.z*v.y),2*(q.z*v.x-q.x*v.z),2*(q.x*v.y-q.y*v.x)};
+  return {v.x+q.w*t.x+q.y*t.z-q.z*t.y,v.y+q.w*t.y+q.z*t.x-q.x*t.z,
+      v.z+q.w*t.z+q.x*t.y-q.y*t.x};
+}
 Pose PoseForPlacement(const StaticPlacement& placement) {
   ValidatePlacement(placement);
   return {TransformPoint(placement,{0,0,0}),Rotation(placement)};
@@ -597,7 +602,7 @@ struct PhysicsWorld::Impl {
     for (const auto& constraint : physics.GetConstraints()) {
       const auto unit=constraint->GetUserData();
       const auto& motion=*chassis.at(unit);
-      states.push_back({unit,motion.speed,motion.steering});
+      states.push_back({unit,motion.speed,motion.steering,motion.sideSpeed});
     }
     return states;
   }
@@ -1376,9 +1381,10 @@ bool PhysicsWorld::MoveCharacter(BodyHandle handle,Point3 desiredVelocity) {
   impl_->characters.at(handle.unit).desired=P(JPH::RVec3(desired));
   return true;
 }
-bool PhysicsWorld::Drive(BodyHandle handle,double speed,double steering) {
+bool PhysicsWorld::Drive(BodyHandle handle,double speed,double steering,double sideSpeed) {
   const auto* record=impl_->Resolve(handle);
-  if (!record || impl_->failed || !Finite(speed) || !Finite(steering)) return false;
+  if (!record || impl_->failed || !Finite(speed) || !Finite(steering) || !Finite(sideSpeed) ||
+      (sideSpeed!=0 && (record->definition.motion!=MotionKind::Tracked || !record->definition.chassis.articulatedPads))) return false;
   if (record->definition.motion==MotionKind::Drum) {
     auto& unit=impl_->units.at(handle.unit);
     unit.drumSpeed=std::clamp(speed,-unit.definition.drum.reverseSpeed,unit.definition.drum.speed);
@@ -1394,6 +1400,7 @@ bool PhysicsWorld::Drive(BodyHandle handle,double speed,double steering) {
   if (!IsChassis(record->definition.motion)) return false;
   auto& control=*impl_->chassis.at(handle.unit);
   control.speed=std::clamp(speed,-record->definition.chassis.reverseSpeed,record->definition.chassis.speed);
+  control.sideSpeed=std::clamp(sideSpeed,-record->definition.chassis.speed,record->definition.chassis.speed);
   control.steering=std::clamp(steering,-1.0,1.0);
   if (record->definition.swim.enabled) {
     auto& swim=impl_->units.at(handle.unit).swim;
@@ -1422,25 +1429,41 @@ bool PhysicsWorld::ReadDrumRotation(BodyHandle handle,std::array<double,2>& resu
 }
 bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,double travel,double slope,double& distance,
     UnitId* blockingUnit,SurfaceId* blockingSurface) const {
+  return ChassisHullClearance(handle,Point3{0,0,travel},slope,distance,blockingUnit,blockingSurface);
+}
+bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,double slope,double& distance,
+    UnitId* blockingUnit,SurfaceId* blockingSurface) const {
   if (blockingUnit) *blockingUnit=0;
   if (blockingSurface) *blockingSurface=0;
   const auto* record=impl_->Resolve(handle);
-  if (!record || (!IsChassis(record->definition.motion) && record->definition.motion!=MotionKind::Drum) || !std::isfinite(travel) ||
-      std::abs(travel)>100 || !std::isfinite(slope) || slope<0 || slope>1.4) return false;
-  distance=std::abs(travel);
-  if (!travel) return true;
+  const double reach=std::hypot(localTravel.x,localTravel.z);
+  if (!record || (!IsChassis(record->definition.motion) && record->definition.motion!=MotionKind::Drum) || localTravel.y!=0 ||
+      !std::isfinite(reach) || reach>100 || !std::isfinite(slope) || slope<0 || slope>1.4) return false;
+  distance=reach;
+  if (!reach) return true;
   const auto& system=impl_->physics;
   const auto transform=system.GetBodyInterface().GetCenterOfMassTransform(record->body);
-  const auto direction=transform.Multiply3x3(JPH::Vec3(0,0,float(travel)));
+  const auto direction=transform.Multiply3x3(V(localTravel));
   const auto shape=record->definition.motion==MotionKind::Drum ? record->definition.vehicleHull->shape.GetPtr() :
       impl_->chassis.at(handle.unit)->Hull();
   const JPH::RShapeCast cast(shape,JPH::Vec3::sOne(),transform,direction);
   JPH::ShapeCastSettings settings;
   settings.mReturnDeepestPoint=true;
+  const auto up=transform.Multiply3x3(JPH::Vec3::sAxisY());
+  const double walkable=std::cos(slope);
+  double loadedWheelTop=-std::numeric_limits<double>::infinity();
+  if (IsChassis(record->definition.motion) && up.GetY()>=walkable)
+    for (const auto* wheel:impl_->chassis.at(handle.unit)->Constraint().GetWheels()) {
+      if (!wheel->HasContact() || wheel->GetSuspensionLambda()<=0) continue;
+      const auto* axle=wheel->GetSettings();
+      loadedWheelTop=std::max(loadedWheelTop,double(axle->mPosition.GetY()-axle->mSuspensionMinLength+axle->mRadius));
+    }
   struct Blocker final:JPH::CastShapeCollector {
     const std::vector<JPH::BodyID>& surfaces;
     const JPH::PhysicsSystem& system;
     const VehicleHull* drums;
+    double wheelTop;
+    SurfaceId firstTerrain;
     const std::array<DrumSupport,2>& supports;
     JPH::RVec3 origin;
     JPH::Vec3 up;
@@ -1449,15 +1472,21 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,double travel,double s
     float fraction=1;
     JPH::BodyID hitBody;
     Blocker(const std::vector<JPH::BodyID>& ids,const JPH::PhysicsSystem& native,const UnitRecord& vehicle,
-        JPH::RVec3Arg base,JPH::Vec3Arg localUp,JPH::Vec3Arg delta,double y)
+        JPH::RVec3Arg base,JPH::Vec3Arg localUp,JPH::Vec3Arg delta,double y,double wheelHeight,SurfaceId terrain)
         :surfaces(ids),system(native),drums(vehicle.definition.motion==MotionKind::Drum ? vehicle.definition.vehicleHull.get() : nullptr),
-        supports(vehicle.drumSupports),origin(base),up(localUp),direction(delta),walkable(y) {}
+        wheelTop(wheelHeight),firstTerrain(terrain),supports(vehicle.drumSupports),origin(base),up(localUp),direction(delta),walkable(y) {}
     void AddHit(const JPH::ShapeCastResult& hit) override {
       if (hit.mFraction>=fraction) return;
       const auto n=-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
       if (n.Dot(direction)>=-1e-6f) return;
       if (const auto surface=RegisteredSurface(surfaces,hit.mBodyID2)) {
         if (n.GetY()>=walkable) return;
+        // A terrain seam below the loaded suspension can report a sideways
+        // separation axis. The triangle itself must still be drivable.
+        if (firstTerrain && surface>=firstTerrain && up.Dot(hit.mContactPointOn2-hit.mFraction*direction)<wheelTop) {
+          const auto* ground=system.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
+          if (ground->GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,origin+hit.mContactPointOn2).GetY()>=walkable) return;
+        }
         // An edge can give a sideways separating axis on a drivable face.
         // For the belly use the road normal only below both axles and only
         // on a surface that a drum currently bears on. A vertical side of
@@ -1480,7 +1509,7 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,double travel,double s
       if (fraction==0) ForceEarlyOut(); else UpdateEarlyOutFraction(fraction);
     }
   } hits(impl_->statics,system,*record,
-      transform.GetTranslation(),transform.Multiply3x3(JPH::Vec3::sAxisY()),direction,std::cos(slope));
+      transform.GetTranslation(),up,direction,walkable,loadedWheelTop,impl_->firstTerrainSurface);
   system.GetNarrowPhaseQuery().CastShape(cast,settings,transform.GetTranslation(),hits,{}, {},
       JPH::IgnoreSingleBodyFilter(record->body));
   distance*=hits.fraction;
@@ -1722,7 +1751,7 @@ void PhysicsWorld::Tick() {
           StepBoat(impl_->physics,unit.second.body,unit.second.definition,unit.second.boat,*impl_->definition->scene.waterHeight,kSubstep);
       }
     }
-    for (auto& unit : impl_->chassis) unit.second->PrepareStep(!impl_->units.at(unit.first).swimming);
+    for (auto& unit : impl_->chassis) unit.second->PrepareStep(!impl_->units.at(unit.first).swimming,kSubstep);
     impl_->StepCharacters();
     const auto error=impl_->StepNative(drumReach);
     if (error!=JPH::EPhysicsUpdateError::None) {
@@ -1791,7 +1820,7 @@ bool PhysicsWorld::Restore(const WorldSnapshot& snapshot) {
   for (const auto& state : data.chassis) {
     replacement->CreateChassis(replacement->units.at(state.unit));
     auto& motion=*replacement->chassis.at(state.unit);
-    motion.speed=state.speed; motion.steering=state.steering;
+    motion.speed=state.speed; motion.steering=state.steering; motion.sideSpeed=state.sideSpeed;
   }
   JPH::StateRecorderImpl stream;
   stream.WriteBytes(data.backend.data(),data.backend.size()); stream.Rewind();
@@ -1874,7 +1903,7 @@ bool PhysicsWorld::SamePhysicalState(const WorldSnapshot& snapshot) const {
   if (chassis.size()!=snapshot.data_->chassis.size()) return false;
   for (std::size_t i=0; i<chassis.size(); ++i) {
     const auto& a=chassis[i]; const auto& b=snapshot.data_->chassis[i];
-    if (a.unit!=b.unit || a.speed!=b.speed || a.steering!=b.steering) return false;
+    if (a.unit!=b.unit || a.speed!=b.speed || a.steering!=b.steering || a.sideSpeed!=b.sideSpeed) return false;
   }
   return impl_->sequences==snapshot.data_->sequences && impl_->State()==snapshot.data_->backend;
 }

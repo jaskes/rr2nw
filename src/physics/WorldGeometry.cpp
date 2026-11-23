@@ -1,8 +1,33 @@
 #include "WorldGeometry.h"
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
 namespace rr2nw::physics {
+bool SupportsProjectedCenter(std::vector<Point3> points) {
+  if (points.size()<3) return false;
+  std::sort(points.begin(),points.end(),[](Point3 a,Point3 b) { return a.x!=b.x ? a.x<b.x : a.z<b.z; });
+  const auto turn=[](Point3 a,Point3 b,Point3 c) { return (b.x-a.x)*(c.z-a.z)-(b.z-a.z)*(c.x-a.x); };
+  std::vector<Point3> polygon;
+  for (const auto point:points) {
+    while (polygon.size()>1 && turn(polygon[polygon.size()-2],polygon.back(),point)<=0) polygon.pop_back();
+    polygon.push_back(point);
+  }
+  const auto lower=polygon.size();
+  for (std::size_t i=points.size()-1;i>0;--i) {
+    const auto point=points[i-1];
+    while (polygon.size()>lower && turn(polygon[polygon.size()-2],polygon.back(),point)<=0) polygon.pop_back();
+    polygon.push_back(point);
+  }
+  polygon.pop_back();
+  if (polygon.size()<3) return false;
+  for (std::size_t i=0;i<polygon.size();++i) {
+    const auto a=polygon[i],b=polygon[(i+1)%polygon.size()];
+    if (turn(a,b,{})<=.0005*std::hypot(b.x-a.x,b.z-a.z)) return false;
+  }
+  return true;
+}
+
 Point3 TransformPoint(const StaticPlacement& placement, Point3 point) {
   const auto& m = placement.transform;
   return {m[0][0]*point.x + m[0][1]*point.y + m[0][2]*point.z + m[0][3],

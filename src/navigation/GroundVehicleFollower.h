@@ -3,12 +3,17 @@
 
 namespace rr2nw::navigation {
 enum class VehiclePathUse { Destination, Transit, Retreat };
+struct VehicleRouteMarker {
+  physics::Point3 position,localOffsetToCenter;
+};
 struct VehiclePathPoint {
   physics::Point3 center;
   double radius,verticalTolerance;
   physics::SurfaceId requiredSurface=0;
   bool terrainOnly=false; // A terrain layer can span multiple native tile bodies.
   VehiclePathUse use=VehiclePathUse::Destination;
+  std::optional<VehicleRouteMarker> marker; // Horizontal destination of the model origin.
+  physics::Point3 CenterAt(physics::Quaternion orientation) const;
 };
 std::optional<VehiclePathPoint> FindVehicleRetreat(const physics::PhysicsWorld& world,physics::BodyHandle handle,
     const physics::BodyDefinition& body,const physics::BodyState& state,physics::UnitId blocker);
@@ -29,6 +34,7 @@ class GroundVehicleFollower {
     std::uint64_t progressTick=0;
     std::optional<std::uint64_t> updated;
     double bestDistance=0,shuntSteer=0;
+    double bestPivotError=3.141592653589793;
     double bestShuntAngle=0;
     physics::Point3 shuntPosition{};
     std::uint64_t shuntTick=0;
@@ -68,7 +74,7 @@ class GroundVehicleFollower {
   double halfWidth_=0;
   Cursor cursor_;
   VehicleFollowStatus Stop(VehicleFollowStatus status);
-  VehicleFollowStatus Drive(double target,double steering,double speed);
-  bool Supported(const VehiclePathPoint& point);
+  VehicleFollowStatus Drive(double target,double steering,double speed,double sideTarget=0);
+  bool Supported(const VehiclePathPoint& point,const physics::BodyState& state);
 };
 }

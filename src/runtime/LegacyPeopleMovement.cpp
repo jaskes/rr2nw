@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <sstream>
 
 namespace rr2nw::physics {
 using namespace navigation;
@@ -112,6 +113,20 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
       if (blocker) route.blocker=world.Find(blocker);
       echo("Movement route %s stalled at %.2f %.2f %.2f aiming %.2f %.2f %.2f forward_gap %.2f blocker %llu surface %u",
           route.source.name.c_str(),p.x,p.y,p.z,t.x,t.y,t.z,gap,static_cast<unsigned long long>(blocker),surface);
+      if (route.trace && IsChassis(body.motion)) {
+        std::vector<WheelState> wheels;
+        if (world.ReadWheels(handle,wheels)) {
+          std::ostringstream contact;
+          for (const auto& wheel:wheels) if (wheel.bearing)
+            contact<<" ["<<wheel.surface<<' '<<wheel.forceArm.x<<' '<<wheel.forceArm.z<<']';
+          const auto q=state.pose.rotation;
+          const auto& goal=route.path[route.vehicle->Next()];
+          const auto center=goal.CenterAt(q);
+          echo("Movement route trace %s body_up_y %.3f goal_dxz %.3f goal_dy %.3f radius %.2f loaded supports [surface x z]%s",
+              route.source.name.c_str(),1-2*(q.x*q.x+q.z*q.z),std::hypot(center.x-p.x,center.z-p.z),
+              center.y-p.y,goal.radius,contact.str().c_str());
+        }
+      }
     }
   }
   route.vehicle.reset();
@@ -163,6 +178,8 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       const bool terrain=binding.terrainOnly || world.IsTerrainSurface(support);
       r.path.push_back({{x,floor+rideHeight,z},body.motion==MotionKind::Character ? .35 : 1.,.8,
           terrain ? 0 : support,terrain});
+      if (body.motion!=MotionKind::Character)
+        r.path.back().marker=VehicleRouteMarker{marker,LegacyModelToPhysicsLocal(com)};
     }
     r.nodes.push_back(to);
     from=to;

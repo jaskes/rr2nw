@@ -16,20 +16,24 @@ class ChassisMotion {
   ~ChassisMotion();
   ChassisMotion(const ChassisMotion&)=delete;
   ChassisMotion& operator=(const ChassisMotion&)=delete;
-  void PrepareStep(bool groundDrive);
+  void PrepareStep(bool groundDrive,float seconds);
   void ReadWheels(std::vector<WheelState>& output,bool beforeFirstTick,
       const std::vector<JPH::BodyID>& surfaces={}) const;
   // Query a shape at its world COM transform against the actual wheel volumes.
   // Before the first step, resolve suspension just as the initial wheel read
   // does; native wheel lengths still contain the unloaded constructor values.
   bool OverlapsWheels(const JPH::Shape& shape,const JPH::RMat44& transform,bool beforeFirstTick) const;
-  double speed=0,steering=0;
+  double speed=0,steering=0,sideSpeed=0;
   const JPH::VehicleConstraint& Constraint() const { return *vehicle; }
   const JPH::Shape* Hull() const { return hull_; }
  private:
   JPH::RefConst<JPH::Shape> hull_;
-  double ClearSpeed(double requested) const;
+  bool padTraction_=false;
+  bool TravelClear() const;
   bool PivotClear() const;
+  void UpdateFootBalance();
+  void DrivePads(float target,float yawRate,float seconds);
+  void ApplyTrackInput(double target,float velocity,float sign,bool pivot,float seconds,float throttle,float brake);
   struct SupportFilter final : JPH::ObjectLayerFilter {
     bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer==0; }
   } support;

@@ -179,6 +179,62 @@ void NeighbourWheels(MotionKind kind) {
   for (unsigned i=0;i<80;++i) world.Tick();
   Require(Read(world,1).pose.position.z<before.pose.position.z-2,"wheel guard blocks backing away");
 }
+void UnloadedTrackTurn() {
+  PhysicsWorld world(Scene());
+  auto request=Mixed(MotionKind::Tracked);
+  request.mode=SpawnMode::Airborne;
+  request.pose.position.y=20;
+  const auto spawn=world.Spawn(request);
+  Require(spawn.status==SpawnStatus::Created && world.Drive(spawn.body,0,1),"unloaded turn setup");
+  const auto& p=request.body.chassis;
+  const double target=p.pivotTurnRate*p.axles.back().attachment.x;
+  double maximum=0;
+  for (unsigned tick=0;tick<45;++tick) {
+    world.Tick();
+    const auto wheels=Wheels(world);
+    for (std::size_t i=0;i<wheels.size();++i) {
+      Require(!wheels[i].contact,"unloaded track fixture reached the floor");
+      const double speed=std::abs(wheels[i].angularVelocity)*p.axles[i/2].radius;
+      maximum=std::max(maximum,speed);
+    }
+  }
+  Require(maximum>.9*target && maximum<target+.01,"pivot accumulated excess kinetic energy in unloaded tracks");
+}
+void ArticulatedPadTraction() {
+  PhysicsWorld world(Scene());
+  auto r=Mixed(MotionKind::Tracked);
+  r.body.chassis.articulatedPads=true;
+  r.mode=SpawnMode::Airborne; r.pose.position.y=12;
+  Require(world.Spawn(r).status==SpawnStatus::Created && world.Drive(world.Find(1),3,1,2),"airborne pad setup");
+  for (unsigned i=0;i<30;++i) world.Tick();
+  const auto falling=Read(world);
+  Require(std::hypot(falling.linearVelocity.x,falling.linearVelocity.z)<.001 &&
+      std::abs(falling.angularVelocity.y)<.001,"pads drove without support");
+  Require(world.Remove(world.Find(1)),"pad remove");
+  r.mode=SpawnMode::Grounded;
+  Require(world.Spawn(r).status==SpawnStatus::Created,"ground pad setup");
+  for (unsigned i=0;i<20;++i) world.Tick();
+  const auto start=Read(world);
+  Require(world.Drive(world.Find(1),0,1),"pad pivot refused");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  const auto turning=Read(world);
+  Require(turning.angularVelocity.y>.3 && std::hypot(turning.pose.position.x-start.pose.position.x,
+      turning.pose.position.z-start.pose.position.z)<.4,"pad pivot translated or failed to turn");
+  const auto saved=world.Capture();
+  const auto run=[&] {
+    Require(world.Drive(world.Find(1),0,0,3),"pad sideways drive refused");
+    for (unsigned i=0;i<80;++i) world.Tick();
+    const auto moving=Read(world);
+    const auto side=RotateVector(turning.pose.rotation,{1,0,0});
+    Require((moving.pose.position.x-turning.pose.position.x)*side.x+(moving.pose.position.z-turning.pose.position.z)*side.z>3,
+        "ground pads failed to advance");
+  };
+  run();
+  const auto expected=world.Capture();
+  Require(world.Remove(world.Find(1)) && world.Restore(saved),"pad restore failed");
+  run();
+  Require(world.SamePhysicalState(expected),"pad traction diverged after topology restore");
+}
 void ProfileRefusals() {
   PhysicsWorld world(Scene()); const auto before=world.Capture();
   auto r=Mixed(MotionKind::Wheeled); r.body.chassis.axles[1].width=std::numeric_limits<double>::quiet_NaN();
@@ -197,6 +253,6 @@ void CheckPerAxleChassis() {
   for (const auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) {
     MixedMotion(kind); OverhangPlacement(kind); NeighbourWheels(kind);
   }
-  SteeringVolume(); ProfileRefusals();
+  SteeringVolume(); UnloadedTrackTurn(); ArticulatedPadTraction(); ProfileRefusals();
   std::cout << "PASS per-axle independent radius-height-width asymmetric-support bounds occupancy steering neighbours\n";
 }

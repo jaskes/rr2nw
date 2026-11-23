@@ -212,35 +212,14 @@ struct Fit {
 bool Stable(const Evaluation& state,unsigned count,double weight) {
   // A submerged neutral hull does not require a load-bearing support polygon.
   if (state.immersion>=1-1e-6) return true;
-  struct Point { double x,z; };
-  std::vector<Point> points;
+  std::vector<Point3> points;
   for (unsigned i=0; i<count; ++i) if (state.wheels[i].load>weight*1e-6) {
     // The controller deliberately applies forces at each neutral wheel center,
     // so stability uses those force sites, not a non-unique cylinder contact.
     const auto p=state.wheels[i].forcePoint-R(state.pose.position);
-    points.push_back({p.GetX(),p.GetZ()});
+    points.push_back({p.GetX(),p.GetY(),p.GetZ()});
   }
-  if (points.size()<3) return false;
-  std::sort(points.begin(),points.end(),[](Point a,Point b) { return a.x!=b.x ? a.x<b.x : a.z<b.z; });
-  const auto turn=[](Point a,Point b,Point c) { return (b.x-a.x)*(c.z-a.z)-(b.z-a.z)*(c.x-a.x); };
-  std::vector<Point> polygon;
-  for (const auto point:points) {
-    while (polygon.size()>1 && turn(polygon[polygon.size()-2],polygon.back(),point)<=0) polygon.pop_back();
-    polygon.push_back(point);
-  }
-  const auto lower=polygon.size();
-  for (std::size_t i=points.size()-1; i>0; --i) {
-    const auto point=points[i-1];
-    while (polygon.size()>lower && turn(polygon[polygon.size()-2],polygon.back(),point)<=0) polygon.pop_back();
-    polygon.push_back(point);
-  }
-  polygon.pop_back();
-  if (polygon.size()<3) return false;
-  for (std::size_t i=0; i<polygon.size(); ++i) {
-    const auto a=polygon[i],b=polygon[(i+1)%polygon.size()];
-    if (turn(a,b,{0,0})<=0.0005*std::hypot(b.x-a.x,b.z-a.z)) return false;
-  }
-  return true;
+  return SupportsProjectedCenter(std::move(points));
 }
 bool Balance(const Fit& fit,const double seed[3],double lift,Evaluation& state) {
   double parameters[3]={seed[0]+lift,seed[1],seed[2]};

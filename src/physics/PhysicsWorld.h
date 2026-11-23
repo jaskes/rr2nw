@@ -9,6 +9,7 @@ namespace rr2nw::physics {
 using UnitId = std::uint64_t;
 using SurfaceId = std::uint32_t;
 struct Quaternion { double x=0, y=0, z=0, w=1; };
+Point3 RotateVector(Quaternion rotation,Point3 local);
 struct Pose { Point3 position{0,0,0}; Quaternion rotation; };
 struct BodyHandle { UnitId unit=0; std::uint64_t generation=0; };
 struct Bounds { Point3 minimum, maximum; };
@@ -71,8 +72,10 @@ struct ChassisProfile {
   double speed=8, reverseSpeed=5, acceleration=8, brakeAcceleration=20;
   double steeringRadians=0.5235987755982988;
   double trackLateralFriction=0.5;
+  bool articulatedPads=false; // End sections of a segmented drive can follow the turn sideways.
   double pivotTurnRate=1;
   double slopeRadians=.6108652381980153;
+  std::optional<double> stanceLeanRadians; // Additional body lean while powered feet bear on a slope.
 };
 bool IsChassis(MotionKind kind);
 bool SameChassis(const ChassisProfile& a,const ChassisProfile& b);
@@ -154,6 +157,8 @@ struct WheelState {
   double rotation, angularVelocity, steering, suspensionLength;
   bool contact;
   SurfaceId surface=0; // Zero without a registered world support.
+  bool bearing=false;
+  Point3 forceArm{}; // World-space lever arm of the native suspension force.
 };
 // Registered traction contacts in the last native substep. Both IDs are
 // zero if this drum has no drive contact. The chassis can still be resting
@@ -223,11 +228,13 @@ class PhysicsWorld {
   bool SetCharacterHeading(BodyHandle handle,double yaw);
   // Signed local forward speed; steering [-1,1], positive yaw turns +Z to +X.
   // Zero speed brakes. Tracks and drive drums can pivot with nonzero steering.
-  bool Drive(BodyHandle handle, double speed, double steering);
+  bool Drive(BodyHandle handle, double speed, double steering,double sideSpeed=0);
   // Linear cast of the oriented chassis hull at its current pitch and yaw.
   // Returns the distance to an opposing wall/unit, or abs(travel) if clear.
   // Tyres, turn curvature and continuation of the support layer are separate.
   bool ChassisHullClearance(BodyHandle handle,double travel,double maximumSlopeRadians,double& distance,
+      UnitId* blockingUnit=nullptr,SurfaceId* blockingSurface=nullptr) const;
+  bool ChassisHullClearance(BodyHandle handle,Point3 localTravel,double maximumSlopeRadians,double& distance,
       UnitId* blockingUnit=nullptr,SurfaceId* blockingSurface=nullptr) const;
   bool ReadWheels(BodyHandle handle,std::vector<WheelState>& wheels) const;
   bool ReadDrumSupports(BodyHandle handle,std::array<DrumSupport,2>& rearAndFront) const;

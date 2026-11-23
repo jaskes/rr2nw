@@ -85,11 +85,6 @@ constexpr CharacterSource kCharacterSources[]={
   {"peop.attr.Robot.P1","sk.peop.war_t05","People.ON_LAND",1},
   {"Peop.Attr.man6","sk.People.man6","People.ON_OBJ",2}
 };
-Point3 Rotate(Quaternion q,Point3 v) {
-  const Point3 t{2*(q.y*v.z-q.z*v.y),2*(q.z*v.x-q.x*v.z),2*(q.x*v.y-q.y*v.x)};
-  return {v.x+q.w*t.x+q.y*t.z-q.z*t.y,v.y+q.w*t.y+q.z*t.x-q.x*t.z,
-      v.z+q.w*t.z+q.x*t.y-q.y*t.x};
-}
 void Column(StaticPlacement& placement,unsigned column,Point3 value) {
   placement.transform[0][column]=value.x;
   placement.transform[1][column]=value.y;
@@ -140,7 +135,7 @@ StaticPlacement LegacyModelPlacement(const Pose& bodyPose,Point3 modelCOM) {
   if (!std::isfinite(norm) || std::abs(norm-1)>1e-6)
     throw std::runtime_error("model publication requires a unit body quaternion");
   StaticPlacement model{};
-  Column(model,0,Rotate(q,{-1,0,0})); Column(model,1,Rotate(q,{0,1,0})); Column(model,2,Rotate(q,{0,0,-1}));
+  Column(model,0,RotateVector(q,{-1,0,0})); Column(model,1,RotateVector(q,{0,1,0})); Column(model,2,RotateVector(q,{0,0,-1}));
   const auto offset=TransformPoint(model,modelCOM);
   Column(model,3,{bodyPose.position.x-offset.x,bodyPose.position.y-offset.y,bodyPose.position.z-offset.z});
   ValidatePlacement(model);
@@ -153,7 +148,7 @@ SpawnRequest GroundSpawnForLegacyModel(const LegacyUnitProfile& source,const Leg
     throw std::runtime_error("grounded spawn requires a model origin and horizontal heading");
   const double yaw=std::atan2(source.forward.x,source.forward.z);
   const Quaternion heading{0,std::sin(.5*yaw),0,std::cos(.5*yaw)};
-  const auto offset=Rotate(heading,LegacyModelToPhysicsLocal(profile.modelCOM));
+  const auto offset=RotateVector(heading,LegacyModelToPhysicsLocal(profile.modelCOM));
   SpawnRequest request;
   request.body=profile.body;
   request.pose={{source.modelOrigin.x+offset.x,source.modelOrigin.y+offset.y,source.modelOrigin.z+offset.z},heading};

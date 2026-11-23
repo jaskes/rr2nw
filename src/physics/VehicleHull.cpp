@@ -22,18 +22,21 @@ FixedFootprint SkidFootprint(const std::vector<std::vector<Point3>>& hulls) {
   std::vector<Point3> feet;
   for (const auto& part:hulls) for (auto p:part) if (p.y-bottom<=epsilon) feet.push_back(p);
   Check(bottom<0 && !feet.empty(),"invalid skid base");
-  double rear=feet.front().z,front=rear,width=0;
+  double rear=feet.front().z,front=rear;
   for (auto p:feet) {
-    rear=std::min(rear,p.z); front=std::max(front,p.z); width=std::max(width,std::abs(p.x));
+    rear=std::min(rear,p.z); front=std::max(front,p.z);
   }
-  Check(rear<-.02 && front>.02 && width>.02,"skid base does not straddle the center of mass");
-  for (double z:{rear,front}) for (double x:{-width,width}) {
-    const auto corner=std::find_if(feet.begin(),feet.end(),[&](Point3 p) {
-      return std::abs(p.x-x)<=epsilon && std::abs(p.z-z)<=epsilon;
-    });
-    Check(corner!=feet.end(),"skid base lacks a physical corner");
+  Check(rear<-.02 && front>.02,"skid base does not straddle the center of mass");
+  FixedFootprint result{bottom,{rear,front},{}};
+  for (unsigned i=0;i<2;++i) {
+    double left=0,right=0;
+    for (const auto p:feet) if (std::abs(p.z-result.z[i])<=epsilon) {
+      left=std::min(left,p.x); right=std::max(right,p.x);
+    }
+    Check(right>.02 && std::abs(left+right)<=epsilon,"skid base lacks a symmetric physical corner");
+    result.halfWidth[i]=right;
   }
-  return {bottom,{rear,front},{width,width}};
+  return result;
 }
 void AddDrums(JPH::StaticCompoundShapeSettings& parts,const std::array<SupportDrum,2>& drums) {
   const double bottom=drums[0].y-drums[0].radius;
@@ -59,7 +62,7 @@ std::optional<unsigned> DriveDrumIndex(const JPH::Shape& shape,const JPH::SubSha
 }
 std::shared_ptr<const VehicleHull> BuildVehicleHull(const std::vector<std::vector<Point3>>& hulls,
     std::optional<std::array<SupportDrum,2>> drums,bool skids) {
-  Check(!hulls.empty() && hulls.size()<=32,"invalid vehicle hull count");
+  Check(!hulls.empty() && hulls.size()<=64,"invalid vehicle hull count");
   JPH::StaticCompoundShapeSettings parts;
   if (drums) AddDrums(parts,*drums);
   for (const auto& hull:hulls) {

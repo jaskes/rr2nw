@@ -56,6 +56,11 @@ void PlanSpeeds(const std::vector<VehiclePathPoint>& path,Point3 start,VehiclePa
   }
 }
 }
+Point3 VehiclePathPoint::CenterAt(Quaternion orientation) const {
+  if (!marker) return center;
+  const auto offset=RotateVector(orientation,marker->localOffsetToCenter);
+  return {marker->position.x+offset.x,center.y,marker->position.z+offset.z};
+}
 std::optional<VehiclePathPoint> FindVehicleRetreat(const PhysicsWorld& world,BodyHandle handle,const BodyDefinition& body,
     const BodyState& state,UnitId blocker) {
   const auto bounds=GroundVehicleBounds(body);
@@ -109,9 +114,10 @@ GroundVehicleFollower::GroundVehicleFollower(PhysicsWorld& world,BodyHandle vehi
   if (traversal.firstTarget>=path_->size() ||
       (traversal.repeatFrom && *traversal.repeatFrom>=path_->size()-1) || !std::isfinite(cruise_) || cruise_<=0 ||
       std::any_of(path_->begin(),path_->end(),[](const VehiclePathPoint& point) {
-        const auto p=point.center;
+        const auto finite=[](Point3 p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); };
         return !std::isfinite(point.radius) || point.radius<=0 || !std::isfinite(point.verticalTolerance) ||
-            point.verticalTolerance<0 || !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z);
+            point.verticalTolerance<0 || !finite(point.center) ||
+            (point.marker && (!finite(point.marker->position) || !finite(point.marker->localOffsetToCenter)));
       })) { world_.Drive(vehicle_,0,0); return; }
   chassis_=profile.chassis;
   if (const auto bounds=GroundVehicleBounds(profile)) halfWidth_=std::max(-bounds->minimum.x,bounds->maximum.x);
@@ -140,20 +146,27 @@ VehicleFollowStatus GroundVehicleFollower::Stop(VehicleFollowStatus status) {
   world_.Drive(vehicle_,0,0);
   return cursor_.status=status;
 }
-VehicleFollowStatus GroundVehicleFollower::Drive(double target,double steering,double speed) {
+VehicleFollowStatus GroundVehicleFollower::Drive(double target,double steering,double speed,double sideTarget) {
   // Probe at least a reaction interval plus braking distance at the current
   // speed. Keep a small hull-to-wall gap even when starting from rest.
   const double deceleration=std::min(3.,brakeAcceleration_);
   const double reserve=.35+PhysicsWorld::TickSeconds*speed;
   const double horizon=std::min(100.,reserve+.5+speed*speed/(2*deceleration));
   double clearance=0;
-  if (!world_.ChassisHullClearance(vehicle_,std::copysign(horizon,target),slopeRadians_,clearance))
+  const double requested=std::hypot(target,sideTarget);
+  const auto sweep=sideTarget==0 ? Point3{0,0,std::copysign(horizon,target)} :
+      Point3{horizon*sideTarget/requested,0,horizon*target/requested};
+  if (!world_.ChassisHullClearance(vehicle_,sweep,slopeRadians_,clearance))
     return Stop(VehicleFollowStatus::Invalid);
   if (clearance<horizon) {
     const double permitted=std::sqrt(2*deceleration*std::max(0.,clearance-reserve));
-    target=std::copysign(std::min(std::abs(target),permitted),target);
+    if (sideTarget==0) target=std::copysign(std::min(std::abs(target),permitted),target);
+    else if (requested>permitted) {
+      const double scale=permitted/requested;
+      target*=scale; sideTarget*=scale;
+    }
   }
-  return world_.Drive(vehicle_,target,steering) ? cursor_.status : Stop(VehicleFollowStatus::Invalid);
+  return world_.Drive(vehicle_,target,steering,sideTarget) ? cursor_.status : Stop(VehicleFollowStatus::Invalid);
 }
 GroundVehicleFollower::Checkpoint GroundVehicleFollower::Capture() const {
   Checkpoint saved;
@@ -168,7 +181,7 @@ bool GroundVehicleFollower::Restore(const Checkpoint& saved) {
   cursor_=saved.cursor_;
   return true;
 }
-bool GroundVehicleFollower::Supported(const VehiclePathPoint& point) {
+bool GroundVehicleFollower::Supported(const VehiclePathPoint& point,const BodyState& state) {
   const auto allowed=[&](SurfaceId id) {
     return id && (!point.requiredSurface || id==point.requiredSurface) &&
         (!point.terrainOnly || world_.IsTerrainSurface(id));
@@ -181,12 +194,24 @@ bool GroundVehicleFollower::Supported(const VehiclePathPoint& point) {
     });
   }
   if (!world_.ReadWheels(vehicle_,wheels_)) return false;
-  for (std::size_t i=0;i<wheels_.size();i+=2) {
-    const auto& left=wheels_[i]; const auto& right=wheels_[i+1];
-    if ((!left.surface && !right.surface) || (left.contact && !allowed(left.surface)) ||
-        (right.contact && !allowed(right.surface))) return false;
+  std::vector<Point3> supports;
+  std::array<bool,2> bearingSide{};
+  for (std::size_t i=0;i<wheels_.size();++i) {
+    const auto& wheel=wheels_[i];
+    if (!wheel.bearing) continue;
+    if (!allowed(wheel.surface)) return false;
+    bearingSide[i%2]=true;
+    supports.push_back(wheel.forceArm);
   }
-  return true;
+  if (chassis_.stanceLeanRadians) {
+    // The native balance constraint can brace a walker on two feet across
+    // a crest. Static placement still requires a support polygon.
+    const auto q=state.pose.rotation;
+    const double upY=1-2*(q.x*q.x+q.z*q.z);
+    return bearingSide[0] && bearingSide[1] && upY>0 &&
+        upY>=std::cos(slopeRadians_+*chassis_.stanceLeanRadians);
+  }
+  return SupportsProjectedCenter(std::move(supports));
 }
 VehicleFollowStatus GroundVehicleFollower::Update() {
   if (cursor_.status!=VehicleFollowStatus::Driving) return cursor_.status;
@@ -194,12 +219,15 @@ VehicleFollowStatus GroundVehicleFollower::Update() {
   if (!world_.Read(vehicle_,state)) return Stop(VehicleFollowStatus::Invalid);
   const auto p=state.pose.position;
   const auto& point=(*path_)[cursor_.next];
-  const auto goal=point.center;
+  const auto goal=point.CenterAt(state.pose.rotation);
   const double distance=std::hypot(goal.x-p.x,goal.z-p.z);
   const auto now=world_.TickNumber();
   if (cursor_.updated==now) return cursor_.status;
   cursor_.updated=now;
-  if (distance+std::min(.05,cruise_)<cursor_.bestDistance) { cursor_.bestDistance=distance; cursor_.progressTick=now; }
+  if (distance+std::min(.05,cruise_)<cursor_.bestDistance) {
+    cursor_.bestDistance=distance; cursor_.progressTick=now;
+    cursor_.bestPivotError=3.141592653589793;
+  }
   // A differential drive may have to turn completely around before it
   // gains any distance. Its authored angular speed bounds that manoeuvre.
   const double progressSeconds=turnRate_ ? std::max(4.,1.+3.141592653589793/turnRate_) : 4.;
@@ -214,7 +242,7 @@ VehicleFollowStatus GroundVehicleFollower::Update() {
     passedTurn=(p.x-goal.x)*(next.x-goal.x)+(p.z-goal.z)*(next.z-goal.z)>0;
   }
   if (distance<=point.radius || passedTurn) {
-    if (Supported(point) && std::abs(goal.y-p.y)<=point.verticalTolerance) {
+    if (Supported(point,state) && std::abs(goal.y-p.y)<=point.verticalTolerance) {
       if ((point.use==VehiclePathUse::Retreat || (last && !traversal_.repeatFrom)) && speed>.15) {
         world_.Drive(vehicle_,0,0);
         return cursor_.status;
@@ -246,10 +274,23 @@ VehicleFollowStatus GroundVehicleFollower::Update() {
     return Drive(-limit,0,speed);
   }
   if (turnRate_) {
+    if (chassis_.articulatedPads && point.marker) {
+      // Close to the marker a turn can swing the origin farther than the
+      // remaining distance. Centre it with the same grounded pad forces.
+      const auto offset=point.marker->localOffsetToCenter;
+      if (distance<=point.radius+std::hypot(offset.x,offset.y,offset.z)) {
+        const double gain=std::min(1.,cruise_/distance);
+        return Drive(gain*ahead,0,speed,gain*side);
+      }
+    }
     const double angle=std::atan2(side,ahead);
     const double steer=std::clamp(2*angle/turnRate_,-1.,1.);
     const double limit=std::sqrt(2*std::min(approachDeceleration,brakeAcceleration_)*(distance-.5*point.radius));
     double target=std::abs(angle)>.45 ? 0. : std::min(cruise_,limit)*std::cos(angle);
+    if (!target && std::abs(angle)+.04<cursor_.bestPivotError) {
+      cursor_.bestPivotError=std::abs(angle);
+      cursor_.progressTick=now;
+    }
     if (motion_==MotionKind::Drum && target>0) {
       std::array<DrumSupport,2> contacts;
       if (!world_.ReadDrumSupports(vehicle_,contacts)) return Stop(VehicleFollowStatus::Invalid);

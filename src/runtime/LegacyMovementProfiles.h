@@ -32,6 +32,8 @@ LegacyMovementProfile PrepareLegacyWalkerPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);
 LegacyMovementProfile PrepareLegacyCrawlerPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);
+LegacyMovementProfile PrepareLegacyHighwayGroundPlacement(SimulationContext& context,
+    const LegacyUnitProfile& source,UnitId unit);
 LegacyMovementProfile PrepareLegacyHoverPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);
 LegacyMovementProfile PrepareLegacyParkedProfile(SimulationContext& context,

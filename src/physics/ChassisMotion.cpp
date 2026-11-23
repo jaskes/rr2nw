@@ -60,12 +60,14 @@ JPH::AABox ChassisEnvelope(const BodyDefinition& body) {
 bool ValidChassis(const BodyDefinition& body) {
   const auto& p=body.chassis;
   const auto within=[](double x,double low,double high) { return std::isfinite(x) && x>=low && x<=high; };
+  if (p.stanceLeanRadians && (body.motion!=MotionKind::Tracked || !within(*p.stanceLeanRadians,0,1.4))) return false;
+  if (p.articulatedPads && body.motion!=MotionKind::Tracked) return false;
   if ((body.shape!=ShapeKind::Box && body.shape!=ShapeKind::VehicleHull) || p.axles.size()<2 || p.axles.size()>6 ||
       !within(p.suspensionMinimum,0.01,10) || !within(p.suspensionMaximum,p.suspensionMinimum+0.02,12) ||
       !within(p.restCompression,0.01,p.suspensionMaximum-p.suspensionMinimum-0.01) ||
       !within(p.speed,0.1,100) || !within(p.reverseSpeed,0,100) || !within(p.acceleration,0.1,100) ||
-      !within(p.brakeAcceleration,0.1,100) || !within(p.steeringRadians,0.01,1.2) ||
-      !within(p.trackLateralFriction,0.01,4) || !within(p.pivotTurnRate,0.1,4) ||
+      !within(p.brakeAcceleration,0.1,200) || !within(p.steeringRadians,0.01,1.2) ||
+      !within(p.trackLateralFriction,0.01,4) || !within(p.pivotTurnRate,0.1,10) ||
       !within(p.slopeRadians,0,1.4)) return false;
   double previousBack=-1e9;
   for (std::size_t i=0;i<p.axles.size();++i) {
@@ -86,7 +88,8 @@ bool SameChassis(const ChassisProfile& a,const ChassisProfile& b) {
       a.suspensionMaximum!=b.suspensionMaximum || a.restCompression!=b.restCompression || a.speed!=b.speed ||
       a.reverseSpeed!=b.reverseSpeed || a.acceleration!=b.acceleration || a.brakeAcceleration!=b.brakeAcceleration ||
       a.steeringRadians!=b.steeringRadians || a.trackLateralFriction!=b.trackLateralFriction ||
-      a.pivotTurnRate!=b.pivotTurnRate || a.slopeRadians!=b.slopeRadians || a.axles.size()!=b.axles.size()) return false;
+      a.pivotTurnRate!=b.pivotTurnRate || a.slopeRadians!=b.slopeRadians ||
+      a.stanceLeanRadians!=b.stanceLeanRadians || a.articulatedPads!=b.articulatedPads || a.axles.size()!=b.axles.size()) return false;
   for (std::size_t i=0; i<a.axles.size(); ++i) {
     const auto& aa=a.axles[i]; const auto& ba=b.axles[i];
     if (aa.attachment.x!=ba.attachment.x || aa.attachment.y!=ba.attachment.y ||
@@ -165,6 +168,15 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
     if (!lock.Succeeded()) throw std::runtime_error("chassis body unavailable");
     vehicle=new JPH::VehicleConstraint(lock.GetBody(),settings);
   }
+  if (p.articulatedPads) {
+    // These contact stations supply suspension. DrivePads owns their
+    // tangential traction, including motion across the long body in a turn.
+    const auto combine=vehicle->GetCombineFriction();
+    vehicle->SetCombineFriction([this,combine](unsigned index,float& longitudinal,float& lateral,const JPH::Body& ground,const JPH::SubShapeID& face) {
+      if (padTraction_) longitudinal=lateral=0;
+      else combine(index,longitudinal,lateral,ground,face);
+    });
+  }
   // One wheel volume for runtime suspension, initial fitting and occupancy.
   // A sphere probe misses the lowered tire edge when the chassis has camber.
   auto* tester=new WheelCylinderTester;
@@ -183,13 +195,13 @@ void ChassisMotion::ReadWheels(std::vector<WheelState>& output,bool beforeFirstT
   const auto transform=body->GetWorldTransform();
   for (unsigned index=0; index<vehicle->GetWheels().size(); ++index) {
     const auto* wheel=vehicle->GetWheel(index);
+    const auto* settings=wheel->GetSettings();
     float length=wheel->GetSuspensionLength();
     bool contact=wheel->HasContact();
     auto support=wheel->GetContactBodyID();
     if (beforeFirstTick) {
       // The native constraint fills contacts at the first solver step. The
       // first render uses the same collision tester without advancing time.
-      const auto* settings=wheel->GetSettings();
       JPH::Body* ground=nullptr;
       JPH::SubShapeID subshape;
       JPH::RVec3 position;
@@ -199,8 +211,10 @@ void ChassisMotion::ReadWheels(std::vector<WheelState>& output,bool beforeFirstT
           body->GetID(),ground,subshape,position,normal,length);
       support=contact && ground ? ground->GetID() : JPH::BodyID();
     }
+    const auto arm=transform.Multiply3x3(settings->mSuspensionForcePoint);
+    const bool loaded=contact && (beforeFirstTick ? length<settings->mSuspensionMaxLength : wheel->GetSuspensionLambda()>0);
     output.push_back({wheel->GetRotationAngle(),wheel->GetAngularVelocity(),wheel->GetSteerAngle(),length,
-        contact,RegisteredSurface(surfaces,support)});
+        contact,RegisteredSurface(surfaces,support),loaded,{arm.GetX(),arm.GetY(),arm.GetZ()}});
   }
 }
 
@@ -252,17 +266,18 @@ bool ChassisMotion::OverlapsWheels(const JPH::Shape& shape,const JPH::RMat44& tr
   return false;
 }
 
-double ChassisMotion::ClearSpeed(double requested) const {
-  if (requested==0) return 0;
+bool ChassisMotion::TravelClear() const {
+  if (speed==0 && sideSpeed==0) return true;
   const auto& p=profile.chassis;
   const auto* body=vehicle->GetVehicleBody();
-  const auto forward=body->GetRotation()*JPH::Vec3::sAxisZ();
-  const float sign=requested<0 ? -1.0f : 1.0f;
-  const float velocity=(std::max)(0.0f,body->GetLinearVelocity().Dot(forward)*sign);
+  const auto local=sideSpeed==0 ? JPH::Vec3(0,0,speed<0 ? -1.f : 1.f) :
+      JPH::Vec3(float(sideSpeed),0,float(speed)).Normalized();
+  const auto forward=body->GetRotation()*local;
+  const float velocity=(std::max)(0.0f,body->GetLinearVelocity().Dot(forward));
   const float deceleration=(std::max)(0.5f,(std::min)(float(p.brakeAcceleration),7.0f)-std::abs(physics.GetGravity().Dot(forward)));
   // Both neighbours may be approaching. Reserve two stopping distances.
   const float distance=velocity*velocity/deceleration+0.4f;
-  const auto direction=forward*(sign*distance);
+  const auto direction=forward*distance;
   const auto bounds=ChassisEnvelope(profile);
   JPH::BoxShape envelope(bounds.GetExtent(),0.001f);
   auto transform=body->GetWorldTransform();
@@ -277,9 +292,9 @@ double ChassisMotion::ClearSpeed(double requested) const {
   for (const auto& hit : hits.mHits) {
     // A contact behind us must not prevent backing away.
     if (hit.mFraction==0 && hit.mPenetrationAxis.Dot(direction)<=0) continue;
-    return 0;
+    return false;
   }
-  return requested;
+  return true;
 }
 
 bool ChassisMotion::PivotClear() const {
@@ -297,11 +312,102 @@ bool ChassisMotion::PivotClear() const {
   return !hits.HadHit();
 }
 
-void ChassisMotion::PrepareStep(bool groundDrive) {
+void ChassisMotion::UpdateFootBalance() {
+  JPH::Vec3 normal=JPH::Vec3::sZero();
+  for (const auto* foot:vehicle->GetWheels()) if (foot->HasContact() && foot->GetContactNormal().GetY()>0)
+    normal+=foot->GetSuspensionLambda()*foot->GetContactNormal();
+  // A legged body can brace against the loaded feet. With no support its
+  // angular momentum is free. This changes only the native angular limit.
+  const auto bearing=normal.NormalizedOr(JPH::Vec3::sZero());
+  const float angle=bearing.GetY()>0 ? std::acos(std::clamp(bearing.GetY(),0.f,1.f))+float(*profile.chassis.stanceLeanRadians) : JPH::JPH_PI;
+  vehicle->SetMaxPitchRollAngle(angle);
+}
+
+void ChassisMotion::DrivePads(float target,float yawRate,float seconds) {
+  auto* body=vehicle->GetVehicleBody();
+  const auto& feet=vehicle->GetWheels();
+  float load=0;
+  for (const auto* foot:feet) if (foot->HasContact()) load+=foot->GetSuspensionLambda();
+  if (load<=0) return;
+  const auto transform=body->GetWorldTransform();
+  for (const auto* foot:feet) {
+    if (!foot->HasContact() || foot->GetSuspensionLambda()<=0) continue;
+    const auto* ground=physics.GetBodyLockInterfaceNoLock().TryGetBody(foot->GetContactBodyID());
+    if (!ground) continue;
+    const auto normal=foot->GetContactNormal();
+    const auto tangent=[normal](JPH::Vec3Arg v) { return v-normal*v.Dot(normal); };
+    const auto forward=tangent(transform.Multiply3x3(JPH::Vec3::sAxisZ())).NormalizedOr(JPH::Vec3::sZero());
+    const auto site=transform*foot->GetSettings()->mSuspensionForcePoint;
+    const JPH::Vec3 arm(site-body->GetCenterOfMassPosition());
+    const auto sideways=normal.Cross(forward);
+    const auto desired=target*forward+float(sideSpeed)*sideways+yawRate*normal.Cross(arm);
+    const auto slip=tangent(body->GetPointVelocity(site)-ground->GetPointVelocity(site));
+    const float share=foot->GetSuspensionLambda()/load;
+    const float mass=float(profile.mass)*share;
+    const auto error=4.f*(desired-slip);
+    const auto correction=error/std::max(1.f,error.Length()/float(profile.chassis.acceleration));
+    const auto force=mass*(correction-tangent(physics.GetGravity()));
+    const auto* pad=static_cast<const JPH::WheelTV*>(foot)->GetSettings();
+    const float loadForce=foot->GetSuspensionLambda()/seconds;
+    const float longitudinal=loadForce*std::sqrt(pad->mLongitudinalFriction*ground->GetFriction());
+    const float lateral=loadForce*std::sqrt(pad->mLateralFriction*ground->GetFriction());
+    if (longitudinal>0 && lateral>0) {
+      const float demand=std::hypot(force.Dot(forward)/longitudinal,force.Dot(sideways)/lateral);
+      body->AddForce(force/std::max(1.f,demand),site);
+    }
+  }
+}
+
+void ChassisMotion::ApplyTrackInput(double target,float velocity,float sign,bool pivot,float seconds,float throttle,float brake) {
+  const auto& p=profile.chassis;
+  auto* controller=static_cast<JPH::TrackedVehicleController*>(vehicle->GetController());
+  controller->GetTransmission().Set(speed<0 ? -1 : 1,1);
+  const float divisor=1+float(std::abs(steering))*0.8f;
+  float left=(1-float(steering)*0.8f)/divisor,right=(1+float(steering)*0.8f)/divisor;
+  if (pivot) { left=steering>0 ? -1.0f : 1.0f; right=-left; }
+  // Body speed alone cannot regulate an unloaded or slipping track. Its
+  // native inertia and sprocket radius determine the largest admissible
+  // torque impulse before the next contact solve. Brakes also absorb a
+  // previous turn's stored track energy when the order changes.
+  const auto& sprocket=p.axles.back();
+  const double turnSpeed=std::abs(steering)*p.pivotTurnRate*sprocket.attachment.x;
+  // Leave traction available on a grade while the body is still below
+  // the ordered speed. The slip allowance vanishes as it catches up.
+  const double slip=std::max(0.,std::abs(target)-std::max(0.,double(velocity*sign)));
+  const double beltSpeed=std::abs(target)+turnSpeed+slip;
+  for (unsigned side=0;side<2;++side) {
+    const auto& track=controller->GetTracks()[side];
+    const float ratio=side ? right : left;
+    const double angularLimit=beltSpeed*std::abs(ratio)/sprocket.radius;
+    double gripImpulse=0;
+    for (const auto index:track.mWheels) {
+      const auto* wheel=static_cast<const JPH::WheelTV*>(vehicle->GetWheel(index));
+      if (!wheel->HasContact()) continue;
+      const auto* ground=physics.GetBodyLockInterfaceNoLock().TryGetBody(wheel->GetContactBodyID());
+      if (!ground) continue;
+      // The native combined coefficient is transient across restore. The
+      // wheel settings and contacted body's friction reproduce it exactly.
+      const float friction=std::sqrt(wheel->GetSettings()->mLongitudinalFriction*ground->GetFriction());
+      gripImpulse+=sprocket.radius*friction*wheel->GetSuspensionLambda();
+    }
+    // A loaded belt transfers angular impulse to the terrain in this same
+    // solve. Reserve its measured friction capacity for traction at rest.
+    const double remainingImpulse=(angularLimit-std::abs(track.mAngularVelocity))*track.mInertia+gripImpulse;
+    const double motorImpulse=controller->GetEngine().mMaxTorque*std::abs(ratio)*seconds;
+    throttle=std::min(throttle,float(std::clamp(remainingImpulse/motorImpulse,0.,1.)));
+    brake=std::max(brake,float(std::clamp(-remainingImpulse/(track.mMaxBrakeTorque*seconds),0.,1.)));
+  }
+  controller->SetDriverInput(brake>0 ? 0.f : throttle*sign,left,right,brake);
+}
+
+void ChassisMotion::PrepareStep(bool groundDrive,float seconds) {
   const auto& p=profile.chassis;
   const auto* body=vehicle->GetVehicleBody();
-  const float velocity=body->GetLinearVelocity().Dot(body->GetRotation()*JPH::Vec3::sAxisZ());
+  if (p.stanceLeanRadians) UpdateFootBalance();
+  const auto forward=body->GetRotation()*JPH::Vec3::sAxisZ();
+  const float velocity=body->GetLinearVelocity().Dot(forward);
   const bool tracked=profile.motion==MotionKind::Tracked;
+  padTraction_=false;
   if (!groundDrive) {
     if (tracked) {
       auto* controller=static_cast<JPH::TrackedVehicleController*>(vehicle->GetController());
@@ -315,22 +421,28 @@ void ChassisMotion::PrepareStep(bool groundDrive) {
     return;
   }
   const bool pivot=tracked && speed==0 && std::abs(steering)>0.001 && PivotClear();
-  const auto target=ClearSpeed(speed);
+  const bool clear=TravelClear();
+  const auto target=clear ? speed : 0.;
+  if (p.articulatedPads) {
+    padTraction_=clear && (target!=0 || sideSpeed!=0 || pivot);
+    auto* controller=static_cast<JPH::TrackedVehicleController*>(vehicle->GetController());
+    controller->SetDriverInput(0,1,1,padTraction_ ? 0.f : 1.f);
+    if (padTraction_) DrivePads(float(target),float(steering*p.pivotTurnRate),seconds);
+    return;
+  }
   const float sign=speed<0 ? -1.0f : 1.0f;
   const float yawRate=body->GetAngularVelocity().Dot(body->GetRotation()*JPH::Vec3::sAxisY());
   const bool pivotLimit=pivot && yawRate*(steering<0 ? -1 : 1)>=std::abs(steering)*p.pivotTurnRate;
-  float throttle=pivot ? 1.0f : std::clamp((float(target)-velocity)*sign/float(p.acceleration)*4,0.0f,1.0f);
-  const float excess=velocity*sign-float(std::abs(target));
-  const float brake=(!pivot && target==0) || velocity*sign<-0.1f || pivotLimit ? 1.0f :
-      pivot ? 0.0f : std::clamp(excess*4/float(p.brakeAcceleration),0.0f,1.0f);
+  // Overcome uphill load at low speed. On a descent the native brakes
+  // engage on overspeed; holding them at rest would pin the feet to a grade.
+  const float uphill=std::max(0.f,-physics.GetGravity().Dot(forward)*sign);
+  const float acceleration=(float(target)-velocity)*4*sign+uphill;
+  float throttle=pivot ? 1.0f : std::clamp(acceleration/float(p.acceleration),0.0f,1.0f);
+  float brake=(!pivot && (target==0 || velocity*sign<-0.1f)) || pivotLimit ? 1.0f :
+      pivot ? 0.0f : std::clamp(-acceleration/float(p.brakeAcceleration),0.0f,1.0f);
   if (brake>0) throttle=0;
   if (tracked) {
-    auto* controller=static_cast<JPH::TrackedVehicleController*>(vehicle->GetController());
-    controller->GetTransmission().Set(speed<0 ? -1 : 1,1);
-    const float divisor=1+float(std::abs(steering))*0.8f;
-    float left=(1-float(steering)*0.8f)/divisor,right=(1+float(steering)*0.8f)/divisor;
-    if (pivot) { left=steering>0 ? -1.0f : 1.0f; right=-left; }
-    controller->SetDriverInput(throttle*sign,left,right,brake);
+    ApplyTrackInput(target,velocity,sign,pivot,seconds,throttle,brake);
   } else {
     auto* controller=static_cast<JPH::WheeledVehicleController*>(vehicle->GetController());
     controller->GetTransmission().Set(speed<0 ? -1 : 1,1);
