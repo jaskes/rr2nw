@@ -17,6 +17,8 @@ BEARING_PARTS = {
     'sk.taxi.anl_01': ('6861117359811191554', (2, 17)),
     'sk.taxi.srg_ghop': ('15757807155503050852', (9, 12, 15, 21, 24, 27)),
     'sk.taxi.wtr_t06': ('17018068936141242371', (4, 5, 6, 7)),
+    'sk.Tank.cln_f09': ('2825221652020484133', (6, 8, 16, 19, 28)),
+    'sk.car.car_tral': ('15109698294197855846', (0, 1, 2, 3, 4, 5, 14, 15, 16, 17, 18, 19)),
 }
 
 COVER = (
@@ -26,31 +28,44 @@ COVER = (
 )
 
 
-def make_cover(folder, sheets):
+MISSION_MODELS = (
+    ('sk.Tank.cln_f09', 'Паровой толкач'), ('sk.car.car_tral', 'Транспортёр'),
+    ('sk.htk.robot.small', 'Малый робот'), ('sk.peop.war_t02', 'Тяжёлый шагатель'),
+    ('sk.rat', 'Летучая мышь'), ('sk.peop.kozly', 'Гоночное ограждение'),
+)
+
+
+def make_cover(folder, sheets, models, filename, views=None):
     image = Image.new('RGB', (1200, 650), '#f5f6f7')
     draw = ImageDraw.Draw(image)
-    for index, (model, label) in enumerate(COVER):
+    for index, (model, label) in enumerate(models):
         x, y = (index % 3) * 400, (index // 3) * 325
-        # The centre panel has the same side projection in every source sheet.
+        panel = (views or {}).get(model, 1)
+        left = 13 + 420 * panel
         with Image.open(folder / sheets[model]) as sheet:
-            side = sheet.crop((433, 105, 837, 453))
-            side.thumbnail((332, 245), Image.Resampling.LANCZOS)
-            image.paste(side, (x + (400 - side.width) // 2, y + 5))
+            projection = sheet.crop((left, 105, left + 404, 453))
+            projection.thumbnail((332, 245), Image.Resampling.LANCZOS)
+            image.paste(projection, (x + (400 - projection.width) // 2, y + 5))
         draw.line((x + 26, y + 252, x + 374, y + 252), fill='#bec8cd')
         draw.text((x + 26, y + 258), label, fill='#23303b', font=font(24))
         draw.text((x + 26, y + 290), model, fill='#52616d', font=font(15))
-    image.save(folder / 'overview.png', optimize=True)
+    image.save(folder / filename, optimize=True)
 
 
-def render(root, folder):
+def render(root, folder, archetypes=None):
     records = defaultdict(list)
-    for path in sorted(root.rglob('manifest.json')):
+    paths = list(root.rglob('manifest.json'))
+    if archetypes is not None:
+        additional = list(archetypes.rglob('manifest.json'))
+        require(additional, f'no completed archetype exports under {archetypes}')
+        paths.extend(additional)
+    for path in sorted(paths):
         manifest = json.loads(path.read_text(encoding='utf-8'))
         require(manifest['schema'] == 1 and manifest['continuation_unchanged'] and
                 manifest['profiles_unchanged'], f'unverified export {path}')
         level = Path(manifest['level']).name
         for entry in manifest['models']:
-            records[entry['model']].append((manifest['frames'], level, path.parent, entry))
+            records[entry['model']].append(('attribute_records' in manifest, manifest['frames'], level, path.parent, entry))
     require(records and all(model in records for model, _ in COVER), 'incomplete gallery sources')
     (folder / 'plates').mkdir(parents=True, exist_ok=True)
     sheets = {}
@@ -58,7 +73,7 @@ def render(root, folder):
     for model, observations in sorted(records.items(), key=lambda item: item[0].lower()):
         require(model.isascii() and all(c.isalnum() or c in '._-' for c in model), 'invalid plate name')
         sheet = Path('plates') / (model + '.png')
-        frames, level, run, entry = min(observations, key=lambda item: (item[0], item[1]))
+        declared, frames, level, run, entry = min(observations, key=lambda item: item[:3])
         require(Path(entry['json']).name == entry['json'], 'nonlocal export filename')
         data, faces = load_model(run / entry['json'], entry)
         require(Path(data['level']).name == level and data['frames'] == frames, 'pose source mismatch')
@@ -70,10 +85,11 @@ def render(root, folder):
         require(highlight <= {part for _, _, part in faces}, f'missing bearing geometry on {model}')
         draw_sheet(data, faces, folder / sheet, highlighted=highlight)
         sheets[model] = sheet.as_posix()
-        levels = ', '.join(sorted({item[1].removeprefix('Level.') for item in observations}))
-        sections[level].append(f'| [{model}]({sheet.as_posix()}) | {levels} | {frames} |')
-    make_cover(folder, sheets)
-    n = sum(len(group) for group in records.values())
+        levels = ', '.join(sorted({item[2].removeprefix('Level.') for item in observations}))
+        pose = 'Исходная модель' if declared else f'Экземпляр, тик {frames}'
+        sections[level].append(f'| [{model}]({sheet.as_posix()}) | {levels} | {pose} |')
+    make_cover(folder, sheets, COVER, 'overview.png')
+    samples = [item for group in records.values() for item in group]
     lines = ['# Атлас геометрии «Русской рулетки II»', '',
              '![Каток, кузнечик, черепаха, динозавр, цыплёнок и парусник](overview.png)', '',
              'Оригинальные модели создала студия Logos. Мы сняли три ортографические проекции '
@@ -88,21 +104,34 @@ def render(root, folder):
              f'у [черепахи]({sheets["sk.taxi.wtr_t06"]}) — четыре широкие лапы. '
              'Цвет показывает исходные детали модели. Кольцо на видах сбоку и сверху отмечает '
              'середину самых низких вершин каждой детали в пределах одного миллиметра. Фактические контакты с грунтом '
-             'зависят от позы, нагрузки и рельефа.', '',
-             '## Каталог', '',
-             f'Число уникальных имён моделей — {len(records)}. Всего собрано {n} наблюдений на {len(set(item[1] for obs in records.values() for item in obs))} уровнях. '
-             'Каждая ссылка открывает полноразмерный лист. Для каждого имени выбран самый ранний '
-             'доступный тик, при совпадении — первый уровень по порядку. Варианты People и Taxi '
-             'сохраняют исходные имена.', '']
+             'зависят от позы, нагрузки и рельефа.', '']
+    if all(model in records for model, _ in MISSION_MODELS):
+        make_cover(folder, sheets, MISSION_MODELS, 'mission-models.png', {'sk.rat': 2, 'sk.peop.kozly': 0})
+        lines.extend(['## Модели заданий', '',
+                      '![Толкач, транспортёр, шагающие роботы, летучая мышь и ограждение](mission-models.png)', '',
+                      f'У [парового толкача]({sheets["sk.Tank.cln_f09"]}) видны две задние опоры, '
+                      'пара колёс посередине и одно переднее колесо, смещённое вбок. '
+                      f'На листе [транспортёра]({sheets["sk.car.car_tral"]}) видны все двенадцать колёс.', ''])
+    lines.extend(['## Каталог', '',
+                  f'В атласе {len(records)} имён моделей с {len({item[2] for item in samples})} уровней. '
+                  f'Число наблюдений в игровых сеансах — {sum(not item[0] for item in samples)}. '
+                  f'Число записей моделей из таблиц типов — {sum(item[0] for item in samples)}. '
+                  'Для листа выбран экземпляр на самом раннем доступном тике. Если экземпляр ещё не встречался, '
+                  'показана исходная поза из таблицы типов уровня. Имена People и Taxi сохранены.', ''])
     for level, rows in sorted(sections.items()):
-        lines.extend([f'### {level}', '', '| Лист | Уровни с этой моделью | Тик листа |',
-                      '| --- | --- | ---: |', *rows, ''])
+        lines.extend([f'### {level}', '', '| Лист | Уровни с этой моделью | Источник позы |',
+                      '| --- | --- | --- |', *rows, ''])
     lines.extend(['## Воспроизведение', '',
                   'Получите локальные экспорты по [инструкции физического атласа]'
                   '(../design/physics-navigation/LegacyIntegration.md#просмотр-настоящих-моделей). '
-                  'Из корня репозитория выполните команду с Python и Pillow.', '',
-                  '```text', 'python tools/render_geometry_gallery.py '
-                  'build/physics-admission/unit-models docs/geometry-atlas', '```', '',
+                  'Для моделей, которые впервые появляются по сценарию, дополнительно выгрузите таблицы типов. '
+                  'Команды выполняются из корня репозитория после сборки Win32 RelWithDebInfo. Для отрисовки нужен Python с Pillow.', '',
+                  '```powershell', "$data = 'E:/Games/The Next Worlds'", "$out = 'build/physics-admission'",
+                  "$export = './build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_unit_model_export.exe'",
+                  "foreach ($level in '01D','01N','02D','02N','03N','04D','05D','06N','07N') {",
+                  '  & $export "$data/Level.$level" "$out/unit-archetypes/$level" --archetypes',
+                  '  if ($LASTEXITCODE) { throw "Level.$level" }', '}',
+                  'python tools/render_geometry_gallery.py "$out/unit-models" docs/geometry-atlas --archetypes "$out/unit-archetypes"', '```', '',
                   '[Происхождение исходных материалов](../DataProvenance.md)', ''])
     (folder / 'README.md').write_text('\n'.join(lines), encoding='utf-8')
 
@@ -111,5 +140,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('export_root', type=Path)
     parser.add_argument('gallery', type=Path)
+    parser.add_argument('--archetypes', type=Path, help='include rest models from attribute table exports')
     args = parser.parse_args()
-    render(args.export_root, args.gallery)
+    render(args.export_root, args.gallery, args.archetypes)

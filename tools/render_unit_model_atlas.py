@@ -116,7 +116,9 @@ def draw_sheet(data, polygons, path, highlighted=()):
     low, high = data['bounds']['min'], data['bounds']['max']
     spans = [high[i]-low[i] for i in range(3)]
     text(20, 12, data['model'], title_font)
-    text(20, 41, f"{Path(data['level']).name} | tick {data['frames']} | "
+    pose = 'attribute rest pose' if data.get('references') and all(
+        ref.get('source') == 'attribute' for ref in data['references']) else f"tick {data['frames']}"
+    text(20, 41, f"{Path(data['level']).name} | {pose} | "
          f"X {spans[0]:.5g}  Y {spans[1]:.5g}  Z {spans[2]:.5g} | source coordinates", small_font)
     # Direct coordinate projections, explicitly labelled; no orientation guessed.
     views = [('Front: X / Y (depth Z)', 0, 1, 1, 1, 2, True),
@@ -163,7 +165,7 @@ def draw_sheet(data, polygons, path, highlighted=()):
         if left*scale <= ox <= (left+410)*scale and 102*scale <= oy <= 456*scale:
             draw.line((ox-5*scale, oy, ox+5*scale, oy), fill='#aa4141', width=scale)
             draw.line((ox, oy-5*scale, ox, oy+5*scale), fill='#aa4141', width=scale)
-    legend = ' | ochre = drums or feet | ring = lowest mesh points' if highlighted else ''
+    legend = ' | ochre = bearing parts | ring = lowest mesh points' if highlighted else ''
     text(20, 473, f"{data['counts']['vertices']} vertices | {data['counts']['view_faces']} view polygons | "
          'red cross = model origin | single pose' + legend, small_font)
     image.resize((width, height), Image.Resampling.LANCZOS).save(path)
