@@ -263,7 +263,7 @@ LegacyMovementProfile PrepareLegacyCrawlerPlacement(SimulationContext& context,
   if (source.key.family!=LegacyUnitFamily::People || source.motionSource!="People.ON_LAND" ||
       !(segmented || rings) || !unit) throw std::runtime_error("unsupported ground crawler: "+source.attribute);
   const int parts=segmented ? 5 : 23;
-  const Point3 com=segmented ? Point3{0,-.72,-1.5} : Point3{0,2,.96};
+  const Point3 com=segmented ? Point3{0,source.bounds.minimum.y+.8,source.bounds.center.z} : Point3{0,2,.96};
   const ModelParts points{Baseline(context,source,segmented ? 13176283200697137423ULL : 16477314771134844114ULL,parts),com};
   LegacyMovementProfile result{segmented ? "crawler_torpeda" : "crawler_polzun",{},com,source.bounds.minimum.y};
   auto& body=result.body;
@@ -273,8 +273,11 @@ LegacyMovementProfile PrepareLegacyCrawlerPlacement(SimulationContext& context,
   auto& c=body.chassis;
   c.speed=LegacySourceValue(source,"m_speed"); c.reverseSpeed=.5*c.speed;
   c.pivotTurnRate=LegacySourceValue(source,"m_rollSpeed");
-  c.suspensionMinimum=.04; c.suspensionMaximum=segmented ? .86 : .34; c.restCompression=segmented ? .32 : .13;
-  if (segmented) c.slopeRadians=1.0471975511965976;
+  c.suspensionMinimum=.04; c.suspensionMaximum=segmented ? 1.16 : .43; c.restCompression=segmented ? .32 : .13;
+  if (segmented) {
+    c.slopeRadians=1.0471975511965976;
+    c.trackLateralFriction=2;
+  }
   const double bottom=result.soleY-com.y;
   const double neutral=c.suspensionMaximum-c.restCompression;
   std::vector<std::vector<Point3>> hulls;
@@ -296,6 +299,27 @@ LegacyMovementProfile PrepareLegacyCrawlerPlacement(SimulationContext& context,
     return a.attachment.z<b.attachment.z;
   });
   body.vehicleHull=PrepareVehicleHull(hulls);
+  return result;
+}
+
+LegacyMovementProfile PrepareLegacyHoverPlacement(SimulationContext& context,
+    const LegacyUnitProfile& source,UnitId unit) {
+  if (source.key.family!=LegacyUnitFamily::People || source.attribute!="Peop.Attr.vhl_fly" ||
+      source.model!="sk.People.vhl_fly" || source.motionSource!="People.NO_LAND" || !unit)
+    throw std::runtime_error("unsupported airborne patrol: "+source.attribute);
+  const Point3 com{0,1.8,1};
+  const ModelParts points{Baseline(context,source,6355770935035998496ULL,14),com};
+  std::vector<std::vector<Point3>> hulls;
+  for (int part=0;part<14;++part) hulls.push_back(points({part}));
+  LegacyMovementProfile result{"hover_vhl_fly",{},com};
+  auto& body=result.body;
+  body.unit=unit; body.profile=2012; body.shape=ShapeKind::VehicleHull;
+  body.motion=MotionKind::Hover; body.mass=2500;
+  body.vehicleHull=PrepareVehicleHull(hulls);
+  auto& f=body.flight;
+  f.speed=LegacySourceValue(source,"m_speed");
+  f.reverseSpeed=f.strafeSpeed=f.climbSpeed=f.speed;
+  f.turnRate=LegacySourceValue(source,"m_rollSpeed");
   return result;
 }
 

@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-def build(retail: Path, destination: Path, test_detour: str = "") -> None:
+def placement_03n(retail: Path, test_detour: str = "") -> tuple[dict, dict]:
     relative = Path("Level.03N/Scinc/SET_TAXI.SCI")
     source = (retail / relative).read_bytes()
     if hashlib.sha256(source).hexdigest() != "46684c9a1203340c7524f7416d755590f62c13c9412db6a1a0b72dd6e0435297":
@@ -50,7 +50,11 @@ def build(retail: Path, destination: Path, test_detour: str = "") -> None:
         goal_z = -2416 if test_detour == "soldier" else -2350
         files[f"maps/{route_name}.rt"] = (f"ms25.{route_name}\n3\n[{start_x},63.25,-2324.904762]\n"
                                           f"[{goal_x},63.25,{goal_z}]\n[693,63.25,{goal_z}]\n").encode("ascii")
-    files["mod.json"] = (json.dumps(manifest, indent=2) + "\n").encode()
+    return manifest, files
+
+
+def write_pack(destination: Path, manifest: dict, files: dict) -> None:
+    files = {**files, "mod.json": (json.dumps(manifest, indent=2) + "\n").encode()}
     if destination.exists():
         if all((destination / name).is_file() and (destination / name).read_bytes() == data
                for name, data in files.items()):
@@ -63,6 +67,10 @@ def build(retail: Path, destination: Path, test_detour: str = "") -> None:
             (stage / name).parent.mkdir(parents=True, exist_ok=True)
             (stage / name).write_bytes(data)
         stage.rename(destination)
+
+
+def build(retail: Path, destination: Path, test_detour: str = "") -> None:
+    write_pack(destination, *placement_03n(retail, test_detour))
 
 
 if __name__ == "__main__":

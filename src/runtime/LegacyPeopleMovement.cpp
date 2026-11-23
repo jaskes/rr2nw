@@ -63,6 +63,10 @@ void LegacyPeopleMovement::Stop(std::int32_t owner) {
   if (const auto* binding=session_.Binding(owner)) {
     const auto handle=session_.World().Find(binding->unit);
     if (found->second.motion==MotionKind::Character) session_.World().MoveCharacter(handle,{});
+    else if (found->second.motion==MotionKind::Hover) {
+      BodyState state;
+      if (session_.World().Read(handle,state)) session_.World().Fly(handle,{{},state.pose.rotation,true});
+    }
     else session_.World().Drive(handle,0,0);
   }
   routes_.erase(found);
@@ -144,21 +148,22 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     const double dx=marker.x-prior.x,dz=marker.z-prior.z,len=std::hypot(dx,dz);
     const double fx=len>.001 ? dx/len : 0,fz=len>.001 ? dz/len : 1;
     const double x=marker.x-com.z*fx-com.x*fz,z=marker.z-com.z*fz+com.x*fx;
-    double floor=0;
-    SurfaceId support=0;
-    // Ground route markers may be many metres above a flat floor. Project
-    // through the authored layer down to this cell's terrain. The first
-    // support encountered retains bridges and roads above the terrain.
-    double land=0;
-    if (!SampleTerrainHeight(level_->terrain,x,z,land))
-      throw GroundNavigationError(GroundReason::NoSupport,"route node has no support");
-    if (binding.terrainOnly) floor=land;
-    else if (!world.SampleDriveSurface(x,z,land-.1,(std::max)(land+.1,marker.y+2),floor,&support))
-      throw GroundNavigationError(GroundReason::NoSupport,"route node has no support");
-    const bool terrain=binding.terrainOnly || world.IsTerrainSurface(support);
     visited.emplace(to,r.path.size());
-    r.path.push_back({{x,floor+rideHeight,z},body.motion==MotionKind::Character ? .35 : 1.,.8,
-        terrain ? 0 : support,terrain});
+    if (body.motion==MotionKind::Hover) {
+      r.path.push_back({{x,marker.y+com.y,z},.55,.55});
+    } else {
+      // The first support below an ON_OBJ marker retains bridges above terrain.
+      double land=0,floor=0;
+      SurfaceId support=0;
+      if (!SampleTerrainHeight(level_->terrain,x,z,land))
+        throw GroundNavigationError(GroundReason::NoSupport,"route node has no support");
+      if (binding.terrainOnly) floor=land;
+      else if (!world.SampleDriveSurface(x,z,land-.1,(std::max)(land+.1,marker.y+2),floor,&support))
+        throw GroundNavigationError(GroundReason::NoSupport,"route node has no support");
+      const bool terrain=binding.terrainOnly || world.IsTerrainSurface(support);
+      r.path.push_back({{x,floor+rideHeight,z},body.motion==MotionKind::Character ? .35 : 1.,.8,
+          terrain ? 0 : support,terrain});
+    }
     r.nodes.push_back(to);
     from=to;
     if (++to==r.source.nodes.size()) {
@@ -270,7 +275,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     const auto p=r.path[i].center;
     echo("Movement route trace %s point %u at %.2f %.2f %.2f reverse %d",r.source.name.c_str(),unsigned(i),p.x,p.y,p.z,int(r.path[i].use==VehiclePathUse::Retreat));
   }
-  if (body.motion!=MotionKind::Character)
+  if (body.motion!=MotionKind::Character && body.motion!=MotionKind::Hover)
     r.vehicle=std::make_unique<GroundVehicleFollower>(world,handle,r.path,r.speed,VehiclePathTraversal{1,r.repeat});
   r.bestDistance=std::numeric_limits<double>::infinity();
   r.progressTick=world.TickNumber();
@@ -310,6 +315,11 @@ void LegacyPeopleMovement::Update() {
       }
     }
     const auto before=r.target;
+    const auto advance=[&] {
+      if (r.target+1<r.path.size()) ++r.target;
+      else if (r.repeat) r.target=*r.repeat;
+      else r.finished=true;
+    };
     if (r.vehicle) {
       const auto status=r.vehicle->Update();
       if (r.trace && r.detourAttempts && world.TickNumber()%20==0 && r.vehicle->Next()<r.path.size()) {
@@ -330,6 +340,10 @@ void LegacyPeopleMovement::Update() {
       }
       r.finished=status==VehicleFollowStatus::Arrived;
       r.target=r.vehicle->Next();
+    } else if (r.motion==MotionKind::Hover) {
+      const auto status=r.hover.Update(world,handle,r.path[r.target].center,r.speed);
+      if (status==HoverStatus::Invalid) throw std::runtime_error("invalid airborne route owner");
+      if (status==HoverStatus::Arrived) advance();
     } else {
       BodyState state;
       if (!world.Read(handle,state)) throw std::runtime_error("walking route lost body");
@@ -341,9 +355,7 @@ void LegacyPeopleMovement::Update() {
       if (d<=point.radius && std::abs(goal.y-p.y)<=point.verticalTolerance && contact.grounded &&
           (!point.requiredSurface || point.requiredSurface==contact.surface) &&
           (!point.terrainOnly || world.IsTerrainSurface(contact.surface))) {
-        if (r.target+1<r.path.size()) ++r.target;
-        else if (r.repeat) r.target=*r.repeat;
-        else r.finished=true;
+        advance();
         r.bestDistance=std::numeric_limits<double>::infinity();
         r.progressTick=world.TickNumber();
       } else if (d+.05<r.bestDistance) {

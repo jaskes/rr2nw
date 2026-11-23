@@ -110,6 +110,14 @@ struct Fit {
     }
     double plane[3];
     if (contacts<3 || !Solve(matrix,rhs,plane)) return false;
+    // Centre rays can straddle a ridge steeper than the plane supported by
+    // the finite tyres. Start the search inside the admissible attitude cone.
+    const double gradient=std::hypot(plane[1],plane[2]);
+    const double limit=std::tan(request.maximumSlopeRadians);
+    if (gradient>limit) {
+      const double scale=limit*(1.-1e-6)/gradient;
+      plane[1]*=scale; plane[2]*=scale;
+    }
     const double normalLength=std::sqrt(1+plane[1]*plane[1]+plane[2]*plane[2]);
     parameters[1]=std::asin(plane[1]/normalLength); // roll
     parameters[2]=std::atan2(-plane[2],1.0);        // pitch
@@ -154,6 +162,13 @@ struct Fit {
         contact.point.GetY()>request.supportMaximumY+0.0001 ||
         found.mPenetrationAxis.LengthSq()<1e-12f) return false;
     contact.normal=-found.mPenetrationAxis.Normalized();
+    const auto direction=-(rotation*JPH::Vec3::sAxisY());
+    if (found.mFraction>0 && contact.normal.Dot(direction)>0) {
+      JPH::BodyLockRead lock(physics.GetBodyLockInterface(),found.mBodyID2);
+      if (!lock.Succeeded()) return false;
+      contact.normal=ChassisContactNormal(lock.GetBody(),found.mSubShapeID2,contact.point,direction,
+          float(distance)*found.mFraction,contact.normal);
+    }
     if (contact.normal.GetY()<std::cos(request.maximumSlopeRadians)) return false;
     contact.body=found.mBodyID2;
     contact.length=float(distance)*found.mFraction;
@@ -234,13 +249,19 @@ bool Balance(const Fit& fit,const double seed[3],double lift,Evaluation& state) 
     double derivative[3][3],rhs[3],step[3];
     for (unsigned variable=0; variable<3; ++variable) {
       double perturbed[3]={parameters[0],parameters[1],parameters[2]};
-      const double delta=variable==0 ? 0.002 : 0.001;
+      double delta=variable==0 ? 0.002 : 0.001;
       perturbed[variable]+=delta;
       Evaluation sample;
       // A derivative may be measured outside the admissible attitude set. It
       // is never an accepted pose: every line-search trial still enforces the
       // slope bound. Contact/layer/surface-normal filters remain unchanged.
-      if (!fit.Evaluate(perturbed,sample,false)) return false;
+      if (!fit.Evaluate(perturbed,sample,false)) {
+        // At a mesh edge one perturbation can encounter a back face. Take
+        // the derivative from the valid side of the same equilibrium pose.
+        delta=-delta;
+        perturbed[variable]=parameters[variable]+delta;
+        if (!fit.Evaluate(perturbed,sample,false)) return false;
+      }
       for (unsigned row=0; row<3; ++row)
         derivative[row][variable]=(sample.residual[row]-state.residual[row])/delta;
     }

@@ -21,6 +21,29 @@ namespace {
 struct UnitsOnly final : JPH::ObjectLayerFilter {
   bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer!=0; }
 };
+class WheelCylinderTester final : public JPH::VehicleCollisionTesterCastCylinder {
+public:
+  WheelCylinderTester():VehicleCollisionTesterCastCylinder(1,0) {}
+  bool Collide(JPH::PhysicsSystem& world,const JPH::VehicleConstraint& vehicle,JPH::uint wheel,
+      JPH::RVec3Arg origin,JPH::Vec3Arg direction,const JPH::BodyID& owner,JPH::Body*& surface,
+      JPH::SubShapeID& face,JPH::RVec3& point,JPH::Vec3& normal,float& distance) const override {
+    if (!VehicleCollisionTesterCastCylinder::Collide(world,vehicle,wheel,origin,direction,owner,surface,face,point,normal,distance))
+      return false;
+    normal=ChassisContactNormal(*surface,face,point,direction,distance,normal);
+    return true;
+  }
+};
+}
+JPH::Vec3 ChassisContactNormal(const JPH::Body& surface,const JPH::SubShapeID& face,JPH::RVec3Arg point,
+    JPH::Vec3Arg direction,float distance,JPH::Vec3Arg normal) {
+  // At a positive time of impact a first contact opposes the cast. On thin
+  // road triangles GJK occasionally returns the opposite separation axis.
+  // Use the struck face only when it independently confirms the entering side.
+  if (distance>0 && normal.Dot(direction)>0) {
+    const auto geometric=surface.GetWorldSpaceSurfaceNormal(face,point);
+    if (geometric.Dot(direction)<0 && geometric.Dot(normal)<0) return geometric;
+  }
+  return normal;
 }
 bool IsChassis(MotionKind kind) { return kind==MotionKind::Wheeled || kind==MotionKind::Tracked; }
 JPH::Vec3 ChassisForcePoint(const ChassisProfile& p,JPH::Vec3Arg attachment) {
@@ -144,7 +167,7 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
   }
   // One wheel volume for runtime suspension, initial fitting and occupancy.
   // A sphere probe misses the lowered tire edge when the chassis has camber.
-  auto* tester=new JPH::VehicleCollisionTesterCastCylinder(1,0);
+  auto* tester=new WheelCylinderTester;
   tester->SetObjectLayerFilter(&support);
   vehicle->SetVehicleCollisionTester(tester);
   physics.AddConstraint(vehicle);

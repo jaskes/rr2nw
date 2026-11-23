@@ -740,17 +740,19 @@ int main(int argc,char** argv) {
   const bool walk=mode=="--runtime-walk";
   const bool death=mode=="--runtime-death";
   const bool levelStart=mode=="--runtime-level-start";
+  const bool airPatrol=mode=="--runtime-air-patrol";
+  const bool footing=mode=="--walker-footing" || mode=="--crawler-footing" || mode=="--jeep-footing";
   const bool board=mode=="--runtime-board-jeep" || mode=="--runtime-board-tower-jeep" || mode=="--runtime-board-tank" ||
       mode=="--runtime-board-roller" || mode=="--runtime-board-hover" || mode=="--runtime-eject-jeep" ||
       mode=="--runtime-eject-hover" || mode=="--runtime-bail-hover";
-  const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || death || levelStart;
-  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || population || runtime) && std::string(argv[3])=="--mod-dir";
+  const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || death || levelStart || airPatrol;
+  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || population || runtime || footing) && std::string(argv[3])=="--mod-dir";
   const int previewArg=withPack ? 5 : 3;
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && std::string(argv[previewArg])=="--preview";
   if (argc!=3 && !(argc==5 && withPack) && !preview) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --raw-parking-refusal, --player-start, --walker-footing, --crawler-footing, --jeep-footing, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
-              << "  --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
+              << "  --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-air-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,hover},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;
@@ -785,6 +787,44 @@ int main(int argc,char** argv) {
     PIN_InitEverything(); SUA_InitEverything(); ZAV_BeginLoop();
     Require(RecoveredGameServices_IsReady() && g_super.m_context,
         std::string("services not ready: ")+RecoveredGameServices_LastFrameFailure());
+    if (airPatrol) {
+      auto& context=*g_super.m_context;
+      const LegacyUnitKey key{LegacyUnitFamily::People,"E.Unit.05G.fly4",0};
+      const auto source=ExtractLegacyUnitProfile(context,key);
+      const auto route=ReadLegacyPeopleRoute(context,key);
+      Require(source.motionSource=="People.NO_LAND" && route.nodes.size()==19 && route.previous==0,
+          "expected the original 06N airborne patrol");
+      const KR_ObjectID id(source.liveOwner,source.liveSlot);
+      const auto& movement=dynamic_cast<const LegacyLevelMovement&>(*context.movement);
+      Point3 previous=source.subjectOrigin;
+      int last=0;
+      bool observed=false;
+      for (unsigned tick=1;tick<=7200;++tick) {
+        if (!RecoveredGameServices_RunScheduledPresentation(kTick)) throw std::runtime_error(RecoveredGameServices_LastFrameFailure());
+        if (!movement.Owns(id)) { Require(!observed,"air patrol disappeared"); continue; }
+        auto* actor=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(id,IUnknownIID)));
+        BodyHandle body; BodyState state;
+        Require(actor && movement.ReadBody(id,body,state),"air patrol lost its native body");
+        const auto v=actor->getPosition();
+        const Point3 p{v.x,v.y,v.z};
+        Require(Length(Sub(p,previous))<1.1,"air patrol position jumped");
+        Require(Length(Sub(state.pose.position,p))<2.2,"air patrol publication diverged from its body");
+        observed=true;
+        previous=p;
+        if (actor->m_previousRouteNode==last) continue;
+        Require(actor->m_previousRouteNode==last+1,"air patrol skipped an authored node");
+        ++last;
+        const double miss=Length(Sub(route.nodes[last],p));
+        Require(miss<.8,"air patrol advanced away from authored node");
+        std::cout<<"air patrol node="<<last<<" tick="<<tick<<" miss_m="<<miss<<" altitude="<<p.y<<std::endl;
+        if (last==3 && preview) CaptureGuideView(ExtractLegacyUnitProfile(context,key),previewFile);
+        if (last+1==int(route.nodes.size())) {
+          std::cout<<"game-air-patrol PASS legs="<<last<<" ticks="<<tick<<'\n';
+          return 0;
+        }
+      }
+      throw std::runtime_error("air patrol stopped after node "+std::to_string(last));
+    }
     if (levelStart) {
       auto& context=*g_super.m_context;
       Require(context.movement && context.movement->Owns(context.searchObject("Vehicle.Default")),"player has no physical owner");
@@ -1046,7 +1086,7 @@ int main(int argc,char** argv) {
     definition->identity=directory.string()+"/real-unit-lab-frozen-authored-pose";
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
-    if (mode=="--walker-footing" || mode=="--crawler-footing" || mode=="--jeep-footing") {
+    if (footing) {
       const bool walker=mode=="--walker-footing";
       const bool compact=mode=="--jeep-footing";
       PhysicsWorld world(definition);

@@ -15,6 +15,7 @@ std::optional<LegacyMovementProfile> PeopleTemplate(SimulationContext& context,c
     return PrepareLegacyWalkerPlacement(context,source,1);
   if (source.attribute=="Peop.Attr.msl_torp" || source.attribute=="Peop.Attr.vhl_cpil")
     return PrepareLegacyCrawlerPlacement(context,source,1);
+  if (source.attribute=="Peop.Attr.vhl_fly") return PrepareLegacyHoverPlacement(context,source,1);
   return SelectLegacyMovementProfile(source,1);
 }
 }
@@ -66,13 +67,18 @@ void LegacyPhysicsSession::Activate(const LegacyUnitProfile& source) {
       binding.headingOffset=LegacySourceValue(source,"m_addRoll");
       binding.turnRate=LegacySourceValue(source,"m_rollSpeed");
     }
-    // People route nodes can be authored several metres above the walking
-    // surface (3.8 m for the S25 soldiers). Keep the downward search bounded.
-    const double below=binding.family==LegacyUnitFamily::People ? 5 : 3;
-    request=GroundSpawnForLegacyModel(source,profile,source.modelOrigin.y-below,source.modelOrigin.y+2);
-    binding.terrainOnly=source.motionSource=="People.ON_LAND";
-    if (binding.family==LegacyUnitFamily::People && !world_.SelectGroundLayer(request,binding.terrainOnly))
-      throw LegacySpawnFailure(source,SpawnStatus::NoSupport);
+    if (profile.body.motion==MotionKind::Hover && source.motionSource=="People.NO_LAND") {
+      request.mode=SpawnMode::Airborne;
+      request.body=profile.body;
+      request.pose=PhysicsPoseForLegacyModel(source,profile.modelCOM);
+    } else {
+      // Ground actors can have markers several metres above their support.
+      const double below=binding.family==LegacyUnitFamily::People ? 5 : 3;
+      request=GroundSpawnForLegacyModel(source,profile,source.modelOrigin.y-below,source.modelOrigin.y+2);
+      binding.terrainOnly=source.motionSource=="People.ON_LAND";
+      if (binding.family==LegacyUnitFamily::People && !world_.SelectGroundLayer(request,binding.terrainOnly))
+        throw LegacySpawnFailure(source,SpawnStatus::NoSupport);
+    }
     request.body.unit=binding.unit;
   }
   const auto inserted=bindings_.emplace(source.liveOwner,binding);

@@ -1,6 +1,7 @@
 #pragma once
 #include "LegacyPhysicsSession.h"
 #include "GroundVehicleFollower.h"
+#include "HoverFollower.h"
 #include "GroundNavigation.h"
 #include "GroundTileArchive.h"
 #include <list>
@@ -22,6 +23,7 @@ private:
     std::vector<std::optional<std::size_t>> nodes;
     std::optional<std::size_t> repeat;
     std::unique_ptr<navigation::GroundVehicleFollower> vehicle;
+    navigation::HoverFollower hover;
     BodyHandle blocker;
     std::optional<GroundObstacle> waitingFor;
     MotionKind motion=MotionKind::Rigid;

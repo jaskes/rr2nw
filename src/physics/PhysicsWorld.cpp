@@ -177,7 +177,7 @@ bool Valid(const BodyDefinition& body) {
       if (body.motion!=MotionKind::Rigid && body.motion!=MotionKind::Drum) return false;
     } else if (hull.footprint) {
       if (body.motion!=MotionKind::Rigid && !IsFlight(body.motion)) return false;
-    } else if (!IsChassis(body.motion)) return false;
+    } else if (!IsChassis(body.motion) && !IsFlight(body.motion)) return false;
   }
   if (body.motion!=MotionKind::Rigid && body.motion!=MotionKind::Character && !IsChassis(body.motion) && !IsFlight(body.motion) &&
       body.motion!=MotionKind::Boat && body.motion!=MotionKind::Drum) return false;
@@ -853,7 +853,7 @@ struct PhysicsWorld::Impl {
     if (!RotationClear(id,target,radius,turn,delta)) return RefuseSurface(failure,Reason::Occupied,surface);
     return true;
   }
-  bool PassengerSweep(const JPH::Shape* shape,JPH::RVec3Arg start,JPH::RVec3Arg end,
+  bool ClearUprightSweep(const JPH::Shape* shape,JPH::RVec3Arg start,JPH::RVec3Arg end,
       const JPH::BodyFilter& ignore) const {
     const auto delta=JPH::Vec3(end-start);
     if (delta.IsNearZero()) return true;
@@ -868,7 +868,7 @@ struct PhysicsWorld::Impl {
       void AddHit(const JPH::ShapeCastResult& hit) override {
         auto normal=-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
         // At initial tangency Jolt can orient a two-sided triangle against
-        // the cast even when the passenger is leaving it. The swept shape
+        // the cast even when the shape is leaving it. The swept shape
         // is convex and centered at the query origin, so its contact point
         // identifies which side actually contains the passenger.
         if (hit.mFraction==0 && hit.mPenetrationDepth<=1.e-5f && normal.Dot(hit.mContactPointOn1)>0)
@@ -957,6 +957,7 @@ struct PhysicsWorld::Impl {
       return result.status;
     }
     if (request.body.vehicleHull) {
+      if (!request.body.vehicleHull->footprint) return SpawnStatus::NoSupport;
       JPH::BodyID support;
       const auto status=FitFixedFootprint(physics,StaticOnly{},filter,request,kSkin,pose,support);
       if (status==SpawnStatus::Created) surface=Surface(support);
@@ -1146,7 +1147,7 @@ SpawnStatus PhysicsWorld::FindPassengerExit(BodyHandle vehicle,const BodyDefinit
       if (placed.status==SpawnStatus::Occupied) status=SpawnStatus::Occupied;
       continue;
     }
-    if (!impl_->PassengerSweep(shape,start,R(placed.pose.position),JPH::IgnoreSingleBodyFilter(carrier->body))) {
+    if (!impl_->ClearUprightSweep(shape,start,R(placed.pose.position),JPH::IgnoreSingleBodyFilter(carrier->body))) {
       status=SpawnStatus::Occupied; continue;
     }
     request.requiredSurface=placed.surface;
@@ -1315,7 +1316,7 @@ bool PhysicsWorld::CanReachCabin(BodyHandle passenger,BodyHandle vehicle,Point3 
   if (delta.Length()>activationDistance || !impl_->Fits(*character.GetShape(),{passengerCenterAtSeat,{}})) return false;
   JPH::IgnoreMultipleBodiesFilter ignore;
   ignore.IgnoreBody(person->body); ignore.IgnoreBody(car->body);
-  return impl_->PassengerSweep(character.GetShape(),start,seat,ignore);
+  return impl_->ClearUprightSweep(character.GetShape(),start,seat,ignore);
 }
 bool PhysicsWorld::ReadVehicleGrounded(BodyHandle handle,bool& grounded) const {
   const auto* car=impl_->Resolve(handle);
@@ -1501,6 +1502,26 @@ bool PhysicsWorld::Fly(BodyHandle handle,const FlightIntent& intent) {
   accepted.velocity.y=std::clamp(intent.velocity.y,-p.climbSpeed,p.climbSpeed);
   accepted.velocity.z=std::clamp(intent.velocity.z,record->definition.motion==MotionKind::Plane ? 0.0 : -p.reverseSpeed,p.speed);
   return true;
+}
+bool PhysicsWorld::SteerHover(BodyHandle handle,Point3 velocity,double heading) {
+  const auto* record=impl_->Resolve(handle);
+  if (!record || record->definition.motion!=MotionKind::Hover || !Finite(velocity) || !std::isfinite(heading)) return false;
+  const auto q=impl_->physics.GetBodyInterface().GetRotation(record->body);
+  const auto local=q.Conjugated()*V(velocity);
+  return Fly(handle,{{local.GetX(),local.GetY(),local.GetZ()},{0,std::sin(heading*.5),0,std::cos(heading*.5)},true});
+}
+bool PhysicsWorld::ClearHoverLeg(BodyHandle handle,Point3 from,Point3 to) const {
+  const auto* record=impl_->Resolve(handle);
+  if (!record || record->definition.motion!=MotionKind::Hover || !Finite(from) || !Finite(to)) return false;
+  // The pilot turns during transit. Enclose all upright headings, including
+  // wings and an offset nose, for the entire continuous translation.
+  const auto bounds=impl_->physics.GetBodyInterface().GetShape(record->body)->GetLocalBounds();
+  const auto extent=JPH::Vec3::sMax(bounds.mMin.Abs(),bounds.mMax.Abs());
+  const JPH::CylinderShape envelope(bounds.GetExtent().GetY()+.02f,std::hypot(extent.GetX(),extent.GetZ())+.02f,0);
+  from.y+=bounds.GetCenter().GetY(); to.y+=bounds.GetCenter().GetY();
+  if (!impl_->Fits(envelope,{from,{}}) || !impl_->Fits(envelope,{to,{}}) ||
+      impl_->Occupied(envelope,{from,{}},handle.unit) || impl_->Occupied(envelope,{to,{}},handle.unit)) return false;
+  return impl_->ClearUprightSweep(&envelope,R(from),R(to),JPH::IgnoreSingleBodyFilter(record->body));
 }
 bool PhysicsWorld::Swim(BodyHandle handle,Point3 localVelocity,double steering) {
   const auto* record=impl_->Resolve(handle);

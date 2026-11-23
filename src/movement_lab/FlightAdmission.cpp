@@ -1,4 +1,5 @@
 #include "PhysicsWorld.h"
+#include "HoverFollower.h"
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -104,6 +105,57 @@ void Hover() {
   Require(reversing.linearVelocity.x<-14 && reversing.linearVelocity.x>-15.1,"hover reverse limit or local frame is wrong");
   std::cout << "PASS hover hold-2000-ticks climb brake attitude reverse command-validation\n";
 }
+void HoverRoute() {
+  using namespace rr2nw::navigation;
+  auto level=Scene(true);
+  for (auto& vertex:level->scene.models[1].mesh.vertices) {
+    vertex.x*=.12;
+    vertex.y*=.025;
+  }
+  PhysicsWorld world(level);
+  const auto aircraft=world.Spawn(Aircraft(81,MotionKind::Hover));
+  Require(aircraft.status==SpawnStatus::Created,"route aircraft spawn");
+  const Point3 goal{0,24,50};
+  Require(!world.ClearHoverLeg(aircraft.body,Read(world,aircraft.body).pose.position,goal),"direct leg missed wall");
+  HoverFollower route;
+  BodyState previous=Read(world,aircraft.body);
+  bool crossed=false,arrived=false;
+  for (int tick=0;tick<1800 && !arrived;++tick) {
+    const auto status=route.Update(world,aircraft.body,goal,15);
+    Require(status!=HoverStatus::Invalid && status!=HoverStatus::Waiting,"route failed to plan around wall");
+    arrived=status==HoverStatus::Arrived;
+    world.Tick();
+    const auto state=Read(world,aircraft.body);
+    const auto a=previous.pose.position,b=state.pose.position;
+    Require(std::hypot(b.x-a.x,b.y-a.y,b.z-a.z)<.5,"route jumped through space");
+    if (a.z<=20 && b.z>20) {
+      Require(b.y>25.5 || std::abs(b.x)>13,"route crossed wall");
+      crossed=true;
+    }
+    previous=state;
+  }
+  const auto p=previous.pose.position;
+  Require(crossed && arrived && std::hypot(goal.x-p.x,goal.y-p.y,goal.z-p.z)<.55,"hover missed 3D goal");
+  auto obstacle=Aircraft(82,MotionKind::Hover);
+  const Point3 occupied{10,27,48};
+  obstacle.pose.position=occupied;
+  const auto other=world.Spawn(obstacle);
+  Require(other.status==SpawnStatus::Created,"obstacle spawn");
+  Require(route.Update(world,aircraft.body,occupied,10)==HoverStatus::Waiting,"route accepted occupied destination");
+  Require(route.Update(world,aircraft.body,{10,30,38},10)==HoverStatus::Moving,"new order ignored during retry delay");
+  Require(route.Update(world,aircraft.body,occupied,10)==HoverStatus::Waiting,"obsolete leg survived new order");
+  Require(world.Remove(other.body),"obstacle removal");
+  for (unsigned tick=0;tick<600;++tick) {
+    const auto status=route.Update(world,aircraft.body,occupied,10);
+    Require(status!=HoverStatus::Invalid,"retry invalid");
+    if (status==HoverStatus::Arrived) {
+      std::cout<<"PASS hover-route wall-clearance altitude occupied-goal retarget retry\n";
+      return;
+    }
+    world.Tick();
+  }
+  throw std::runtime_error("route failed to resume after clearance");
+}
 void Plane() {
   PhysicsWorld world(Scene());
   auto request=Aircraft(2,MotionKind::Plane);
@@ -181,6 +233,6 @@ void Contacts() {
 }
 }
 int main() {
-  try { SkidParking(); Hover(); Plane(); CollisionAndRestore(); Contacts(); return 0; }
+  try { SkidParking(); Hover(); HoverRoute(); Plane(); CollisionAndRestore(); Contacts(); return 0; }
   catch (const std::exception& e) { std::cerr << "flight FAIL " << e.what() << '\n'; return 1; }
 }

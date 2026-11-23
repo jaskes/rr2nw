@@ -236,6 +236,8 @@ class PhysicsWorld {
   // achieved angular speed. A new airborne drum starts at rest.
   bool ReadDrumRotation(BodyHandle handle,std::array<double,2>& rearAndFront) const;
   bool Fly(BodyHandle handle,const FlightIntent& intent);
+  bool SteerHover(BodyHandle handle,Point3 worldVelocity,double heading);
+  bool ClearHoverLeg(BodyHandle handle,Point3 from,Point3 to) const;
   // Neutral underwater motion for amphibious chassis. Character swimmers use
   // MoveCharacter in world coordinates. Commands never move the body directly.
   bool Swim(BodyHandle handle,Point3 localVelocity,double steering);
