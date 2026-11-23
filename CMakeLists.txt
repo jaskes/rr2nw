@@ -4490,6 +4490,7 @@ endif()
 
 add_library(rr2nw_game_startup STATIC
   src/platform/windows/GameStartup.cpp
+  src/platform/windows/MissionEncounterSmoke.cpp
   src/platform/windows/GameStartup.h
   src/platform/windows/WindowsCrashDiagnostics.cpp
   src/platform/windows/WindowsCrashDiagnostics.h

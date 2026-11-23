@@ -3378,6 +3378,9 @@ bool PublishVehicle(SimulationContext* context) {
     return false;
   }
 
+  // The original Level startup enrolled the player after creating the
+  // commanders. RecruitCenter diplomacy updates those existing side records.
+  g_vehicle->player().findCommander();
   std::vector<unsigned char> vehicleState;
   const unsigned long long vehicleFingerprint =
       VehicleActiveWorldState_Fingerprint(context);

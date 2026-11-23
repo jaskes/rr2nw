@@ -128,6 +128,8 @@ class People : public ct_Subject,
     bool     isShooter();
     double   movementSpeed() const;
     double   combatPower() const;
+    bool     physicalWeaponSight(const KR_ObjectID &target,const CFVector3 &aim,CFVector3 &muzzle,CFVector3 &facing);
+    bool     trackPhysicalTarget(CFVector3 &aim,bool &holdPosition);
 	
              People();
     virtual ~People();

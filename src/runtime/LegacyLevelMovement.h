@@ -14,6 +14,8 @@ public:
     ~LegacyLevelMovement() override;
     void Tick(double time);
     bool Owns(const KR_ObjectID &object) const override;
+    bool WeaponSight(const KR_ObjectID &shooter,const KR_ObjectID &target,const CFVector3 &cannonOffset,
+        const CFVector3 &aim,CFVector3 &muzzle,CFVector3 &forward) const override;
     bool CanBoard(const Vehicle &player,const KR_ObjectID &taxi) const override;
     void Board(Vehicle &player,const KR_ObjectID &taxi) override;
     bool Dismount(Vehicle &player,double time) override;

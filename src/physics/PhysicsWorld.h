@@ -261,6 +261,8 @@ class PhysicsWorld {
   bool ReadCharacterSupport(BodyHandle handle,CharacterSupport& support) const;
   bool ReadVehicleGrounded(BodyHandle vehicle,bool& grounded) const;
   bool CanReachCabin(BodyHandle passenger,BodyHandle vehicle,Point3 passengerCenterAtSeat,double activationDistance) const;
+  // Trace a finite muzzle-to-target segment. Other actors and level surfaces block it.
+  bool ClearFireLine(BodyHandle shooter,BodyHandle target,Point3 muzzle,Point3 aim) const;
   bool ApplyImpulse(BodyHandle handle, Point3 impulse);
   // World-space velocity intent; the character controller owns acceleration,
   // gravity and accepted position. Unsupported motion kinds reject the command.

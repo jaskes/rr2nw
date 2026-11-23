@@ -1,4 +1,5 @@
 #include "GameStartup.h"
+#include "MissionEncounterSmoke.h"
 #include "WindowsCrashDiagnostics.h"
 #include "WindowsAudioRuntime.h"
 #include "WindowsRetailDataSelection.h"
@@ -103,6 +104,7 @@ struct StartupOptions {
   bool missionBriefingSmoke = false;
   bool missionCombatSmoke = false;
   bool missionNaturalCombatSmoke = false;
+  std::wstring s22Encounter;
   bool missionGuideRouteSmoke = false;
   bool missionCheckpointSmoke = false;
   bool missionReachedScriptSmoke = false;
@@ -375,6 +377,14 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
       options->runtimeSmoke = true;
       options->missionSmoke = true;
       options->missionCombatSmoke = true;
+    } else if (argument == L"--s22-encounter-smoke") {
+      if (!ParseOptionValue(argc,argv,&index,L"--s22-encounter-smoke",&options->s22Encounter,failure)) return false;
+      if (options->s22Encounter!=L"open" && options->s22Encounter!=L"covered") {
+        *failure=L"--s22-encounter-smoke expects open or covered";
+        return false;
+      }
+      options->newMovement=true;
+      options->runtimeSmoke=true;
     } else if (argument == L"--mission-natural-combat-smoke") {
       options->runtimeSmoke = true;
       options->missionSmoke = true;
@@ -2214,6 +2224,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                 L"           --mission-reached-script-smoke |\n"
                 L"           --mission-combat-smoke |\n"
                 L"           --mission-natural-combat-smoke |\n"
+                 L"           --s22-encounter-smoke open|covered |\n"
                 L"           --mission-guide-route-smoke |\n"
                 L"           --mission-continuation-smoke |\n"
                  L"           --mission-result-smoke |\n"
@@ -4546,6 +4557,15 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
       log.Line(std::string("portal_transition_error=") +
                PortalActiveWorldState_LastFailure());
     loopFailed = !portalTransitionCompleted;
+  }
+  if (!loopFailed && !options.s22Encounter.empty()) {
+    try {
+      const auto result=RunS22EncounterSmoke(*g_super.m_context,options.s22Encounter==L"covered",runScheduledPresentation);
+      log.Line("s22_encounter="+result);
+    } catch (const std::exception& error) {
+      log.Line(std::string("s22_encounter_failure=")+error.what());
+      loopFailed=true;
+    }
   }
   if (!loopFailed && options.missionSmoke) {
     std::vector<std::uint8_t> objectiveBaseline;

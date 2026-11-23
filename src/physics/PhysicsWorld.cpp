@@ -1381,6 +1381,24 @@ bool PhysicsWorld::CanReachCabin(BodyHandle passenger,BodyHandle vehicle,Point3 
   ignore.IgnoreBody(person->body); ignore.IgnoreBody(car->body);
   return impl_->ClearUprightSweep(character.GetShape(),start,seat,ignore);
 }
+bool PhysicsWorld::ClearFireLine(BodyHandle shooter,BodyHandle target,Point3 muzzle,Point3 aim) const {
+  const auto* source=impl_->Resolve(shooter);
+  if (!source || !Finite(muzzle) || !Finite(aim) || shooter.unit==target.unit) return false;
+  JPH::IgnoreMultipleBodiesFilter ignore;
+  ignore.IgnoreBody(source->body);
+  if (target.unit) {
+    const auto* destination=impl_->Resolve(target);
+    if (!destination) return false;
+    ignore.IgnoreBody(destination->body);
+  }
+  const JPH::Vec3 delta(R(aim)-R(muzzle));
+  if (delta.LengthSq()<1e-10f) return false;
+  JPH::RayCastSettings settings;
+  settings.SetBackFaceMode(JPH::EBackFaceMode::CollideWithBackFaces);
+  JPH::AnyHitCollisionCollector<JPH::CastRayCollector> hits;
+  impl_->physics.GetNarrowPhaseQuery().CastRay({R(muzzle),delta},settings,hits,{},{},ignore);
+  return !hits.HadHit();
+}
 bool PhysicsWorld::ReadVehicleGrounded(BodyHandle handle,bool& grounded) const {
   const auto* car=impl_->Resolve(handle);
   if (!car) return false;

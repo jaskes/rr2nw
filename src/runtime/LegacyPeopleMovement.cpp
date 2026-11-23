@@ -12,6 +12,15 @@
 namespace rr2nw::physics {
 using namespace navigation;
 namespace {
+void FaceCharacter(PhysicsWorld& world,BodyHandle handle,const BodyState& state,double dx,double dz,double turnRate) {
+  if (std::hypot(dx,dz)<.001) return;
+  const auto forward=RotateVector(state.pose.rotation,{0,0,1});
+  const double yaw=std::atan2(forward.x,forward.z);
+  const double turn=std::remainder(std::atan2(dx,dz)-yaw,6.283185307179586);
+  const double limit=std::abs(turnRate)*PhysicsWorld::TickSeconds;
+  if (!world.SetCharacterHeading(handle,yaw+std::clamp(turn,-limit,limit)))
+    throw std::runtime_error("walking turn refused");
+}
 GroundTileRect RouteTiles(const WorldDefinition& level,const std::vector<VehiclePathPoint>& path,
     std::size_t count,double tile,double margin) {
   const auto& b=level.bounds;
@@ -355,7 +364,22 @@ void LegacyPeopleMovement::Update() {
   for (auto& entry:routes_) {
     auto& r=entry.second;
     const auto* binding=session_.Binding(entry.first);
-    if (!binding || r.finished || world.TickNumber()<r.retryTick) continue;
+    if (!binding) continue;
+    const auto handle=world.Find(binding->unit);
+    CFVector3 aim;
+    bool hold=false;
+    const bool tracking=r.motion==MotionKind::Character && r.actor->trackPhysicalTarget(aim,hold);
+    if (tracking) {
+      BodyState state;
+      if (!world.Read(handle,state)) throw std::runtime_error("walking shooter lost body");
+      FaceCharacter(world,handle,state,aim.x-state.pose.position.x,aim.z-state.pose.position.z,binding->turnRate);
+      if (hold) {
+        if (!world.MoveCharacter(handle,{})) throw std::runtime_error("walking shooter could not stop");
+        r.progressTick=world.TickNumber();
+        continue;
+      }
+    }
+    if (r.finished || world.TickNumber()<r.retryTick) continue;
     if (r.blocked) {
       if (!r.waitingFor && r.waitingObstacles.empty()) continue;
       GroundObstacle current;
@@ -371,7 +395,6 @@ void LegacyPeopleMovement::Update() {
       r.source.next=r.actor->m_curNode;
       r.path.clear(); r.nodes.clear(); r.repeat.reset(); r.target=1;
     }
-    const auto handle=world.Find(binding->unit);
     if (!r.prepared) {
       try {
         Prepare(r,*binding,handle);
@@ -455,12 +478,7 @@ void LegacyPeopleMovement::Update() {
       const double ax=target.x-p.x,az=target.z-p.z,length=std::hypot(ax,az);
       double speed=0;
       if (!r.finished && length>.001) {
-        const auto q=state.pose.rotation;
-        const double yaw=std::atan2(2*(q.x*q.z+q.w*q.y),1-2*(q.x*q.x+q.y*q.y));
-        const double turn=std::remainder(std::atan2(ax,az)-yaw,6.283185307179586);
-        const double limit=std::abs(binding->turnRate)*PhysicsWorld::TickSeconds;
-        if (!world.SetCharacterHeading(handle,yaw+std::clamp(turn,-limit,limit)))
-          throw std::runtime_error("walking route turn refused");
+        if (!tracking) FaceCharacter(world,handle,state,ax,az,binding->turnRate);
         speed=(std::min)(r.speed,length/PhysicsWorld::TickSeconds)/length;
       }
       if (!world.MoveCharacter(handle,{ax*speed,0,az*speed})) throw std::runtime_error("walking route command refused");

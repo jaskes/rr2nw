@@ -7,7 +7,8 @@ from pathlib import Path
 from build_03n_placement_pack import placement_03n, write_pack
 
 
-def build(retail: Path, destination: Path, submarine_shoal: bool = False, damaged_garage: bool = False) -> None:
+def build(retail: Path, destination: Path, submarine_shoal: bool = False, damaged_garage: bool = False,
+          encounter_s22: str | None = None) -> None:
     manifest, files = placement_03n(retail)
     manifest.update(id="rr2nw.campaign-placement", version="1.4.3")
 
@@ -143,6 +144,13 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
                 ((b"Init=4411.000 123.050 -3178.690", b"Init=551.271 111.250 -1928.815"),),
                 "maps/01N/LEVEL.CFG")
         manifest["id"] = "rr2nw.test-damaged-garage"
+    if encounter_s22:
+        starts = {"open": b"Init=2004.090 87.200 -2540.700", "covered": b"Init=2119.090 88.750 -2550.700"}
+        overlay("Level.03N/LEVEL.CFG",
+                "088348ed0487ecf4e22f6d6fd36078ce4176cb9fda430c7a04ee78506e6cb52d",
+                ((b"Init=2462.448 64.157 -2635.833", starts[encounter_s22]),),
+                "maps/03N/LEVEL.CFG")
+        manifest["id"] = f"rr2nw.test-encounter-s22-{encounter_s22}"
     write_pack(destination, manifest, files)
 
 
@@ -153,5 +161,6 @@ if __name__ == "__main__":
     fixture = parser.add_mutually_exclusive_group()
     fixture.add_argument("--submarine-shoal", action="store_true", help="use 04D route nodes 174 through 180 for the regression")
     fixture.add_argument("--damaged-garage", action="store_true", help="start the 01N player beside the damaged mission tank")
+    fixture.add_argument("--encounter-s22", choices=("open", "covered"), help="place the 03N player in sight of the first S22 robot or behind cover")
     arguments = parser.parse_args()
-    build(arguments.retail, arguments.destination, arguments.submarine_shoal, arguments.damaged_garage)
+    build(arguments.retail, arguments.destination, arguments.submarine_shoal, arguments.damaged_garage, arguments.encounter_s22)

@@ -71,6 +71,21 @@ bool LegacyLevelMovement::ReadBody(const KR_ObjectID& object,BodyHandle& handle,
 unsigned LegacyLevelMovement::RouteDetours(const KR_ObjectID& actor) const {
   return Owns(actor) ? impl_->people.Detours(actor.id) : 0;
 }
+bool LegacyLevelMovement::WeaponSight(const KR_ObjectID& shooter,const KR_ObjectID& target,const CFVector3& cannonOffset,
+    const CFVector3& aim,CFVector3& muzzle,CFVector3& forward) const {
+  BodyHandle source;
+  BodyState state;
+  if (target==KR_ObjectID::NUL() || !ReadBody(shooter,source,state)) return false;
+  const auto& world=impl_->session.World();
+  const auto* binding=impl_->session.Binding(shooter.id);
+  const auto model=LegacyModelPlacement(state.pose,binding->modelCOM);
+  const auto origin=TransformPoint(model,{cannonOffset.x,cannonOffset.y,cannonOffset.z});
+  const auto direction=RotateVector(state.pose.rotation,{0,0,1});
+  muzzle={origin.x,origin.y,origin.z};
+  forward={direction.x,direction.y,direction.z};
+  const auto destination=Owns(target) ? world.Find(impl_->session.Binding(target.id)->unit) : BodyHandle{};
+  return world.ClearFireLine(source,destination,origin,{aim.x,aim.y,aim.z});
+}
 bool LegacyLevelMovement::ReadBoatTrim(const KR_ObjectID& actor,BoatTrim& trim) const {
   if (!Owns(actor)) return false;
   const auto& world=impl_->session.World();

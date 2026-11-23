@@ -297,6 +297,27 @@ double People::movementSpeed() const
     return m_attr == 0 ? 0.0 : m_attr->m_speed;
 }
 
+bool People::physicalWeaponSight(const KR_ObjectID &target,const CFVector3 &aim,CFVector3 &muzzle,CFVector3 &facing)
+{
+    return m_attr && context->movement && Abs2(aim-getPosition())<=m_attr->m_viewDist*m_attr->m_viewDist &&
+        context->movement->WeaponSight(getObjectID(),target,m_attr->m_cannonOfs,aim,muzzle,facing);
+}
+
+// Keep the retail target stack and weapon cadence. Movement may face the
+// selected threat independently of the current direction of travel.
+bool People::trackPhysicalTarget(CFVector3 &aim,bool &holdPosition)
+{
+    if (getState()!=pe_STATE_ATTACK || !isShooter()) return false;
+    const auto enemy=getEnemyID();
+    auto* object=static_cast<IDynamicObject*>(context->queryInterface(enemy,IDynamicObjectIID));
+    auto* unit=static_cast<IUnit*>(context->queryInterface(enemy,IUnitIID));
+    if (!object || !unit || unit->getDamage()<=0 || unit->isFriend(m_commanderID)) return false;
+    aim=object->getPos();
+    holdPosition=m_attr->m_stopIfAttack!=0;
+    CFVector3 muzzle,forward;
+    return physicalWeaponSight(enemy,aim,muzzle,forward);
+}
+
 double People::combatPower() const
 {
     return m_attr == 0 ? 0.0 : m_attr->m_power;
@@ -1177,6 +1198,15 @@ int People::receiveEvent( KR_Event &event )
          // cadence. Route-segment progress remains owned by NEXTNODE until
          // the May movement helper below this frontier is recovered.
          event.timeStamp += 0.3;
+         if (context->movement && context->movement->Owns(getObjectID())) {
+             // The physical route keeps its waypoint during a fight. Release
+             // a lost target even when the renderer cannot see this actor.
+             CFVector3 aim;
+             bool hold=false;
+             if (getState()==pe_STATE_ATTACK && !trackPhysicalTarget(aim,hold)) popState();
+             issueEvent(event);
+             break;
+         }
          if(  m_stateSP > 0 && m_isVisible  )
          {
               KR_ObjectID enemyID = getEnemyID();
@@ -1204,8 +1234,11 @@ int People::receiveEvent( KR_Event &event )
 
     case pe_EVC_NEXTNODE:
      {
-         if (context->movement && context->movement->Owns(getObjectID()) && getState()==pe_STATE_DEFAULT)
+         if (context->movement && context->movement->Owns(getObjectID())) {
+             // Both patrol progress and combat turning are fixed-step commands.
+             m_stoped=m_attr && m_attr->m_stopIfAttack && getState()==pe_STATE_ATTACK;
              break;
+         }
          for(;;)
          {
          switch( getState() )
@@ -1241,8 +1274,14 @@ int People::receiveEvent( KR_Event &event )
      break;
     case pe_EVC_FIND_ENEMY:
          {
-             event.timeStamp += 2.0+(!m_isVisible)*5;
+             const bool physicalShooter = context->movement && context->movement->Owns(getObjectID()) && isShooter();
+             event.timeStamp += physicalShooter ? 2.0 : 2.0+(!m_isVisible)*5;
              issueEvent(event);
+             if (physicalShooter && getState()==pe_STATE_ATTACK) {
+                 CFVector3 aim;
+                 bool hold=false;
+                 if (!trackPhysicalTarget(aim,hold)) popState();
+             }
              
              if(  getState() == pe_STATE_DEFAULT  )
              {
@@ -1277,6 +1316,11 @@ int People::receiveEvent( KR_Event &event )
                             {
 
                                  CFVector3 pos(dobj->getPos());
+                                 if (physicalShooter) {
+                                     CFVector3 muzzle,forward;
+                                     if (u->getDamage()<=0 || !physicalWeaponSight(enemyID,pos,muzzle,forward))
+                                         continue;
+                                 }
                                  double curK = power/(1+Abs(CFVector2(m_position.x,m_position.z)-CFVector2(pos.x,pos.z)));
                                  if(  curK > K  )
                                  {
@@ -1750,7 +1794,7 @@ ct_Object *AttributeTablePeople::getObjectPTR( int index )
  //============================================================
 bool People::isShooter()
 {
-    return m_attr->m_bulletIndex!=-1;
+    return m_attr && m_attr->m_bulletIndex!=-1;
 }
 
 void AttributePeople::update(double ts)
@@ -1980,20 +2024,27 @@ void People::onShoot(double ts)
       IDynamicObject *dobj = (IDynamicObject*)(context->queryInterface(getEnemyID(),IDynamicObjectIID));
       if(  dobj  )
       {
-           CFMatrix3x4 m;
-           getMatrix(m);
-           m.TranslateR(m_attr->m_cannonOfs)
-            .TranslateL(getPosition());
-
            CFVector3 pos(dobj->getPos());
-           CFVector3 mpos(m.Offset());
+           CFVector3 mpos,facing;
+           if (context->movement && context->movement->Owns(getObjectID())) {
+               auto* enemy=static_cast<IUnit*>(context->queryInterface(getEnemyID(),IUnitIID));
+               if (!enemy || enemy->getDamage()<=0 || enemy->isFriend(m_commanderID) ||
+                   !physicalWeaponSight(getEnemyID(),pos,mpos,facing))
+                   return;
+           } else {
+               CFMatrix3x4 m;
+               getMatrix(m);
+               m.TranslateR(m_attr->m_cannonOfs).TranslateL(getPosition());
+               mpos=m.Offset();
+               facing=getMoveDir();
+           }
 
            switch( m_attr->m_onLand )
            {
            case NO_LAND:
              if(  Abs2(pos-mpos) < 200*200 )
              {
-                CFVector3 dir(getMoveDir());
+                CFVector3 dir(facing);
 
                 if(  dir*Normal(pos-mpos) > m_attr->m_shootSkill  )
                 {
@@ -2021,7 +2072,7 @@ void People::onShoot(double ts)
            case ON_OBJ: case ON_LAND: case ON_WATER:
              if(  Abs2(pos-mpos) < 200*200 )
              {
-                CFVector3 dir(getMoveDir());
+                CFVector3 dir(facing);
                 CFVector3 to(Normal(pos-mpos));
 
                 if(  Normal(CFVector3(dir.x,0,dir.z))

@@ -4,6 +4,7 @@ class People;
 class Taxi;
 class Vehicle;
 class KR_ObjectID;
+class CFVector3;
 
 // Optional movement owner for one open Arena. The script still owns actor
 // lifetimes, route orders and combat events. No renderer calls enter here.
@@ -11,6 +12,8 @@ class ArenaMovement {
 public:
     virtual ~ArenaMovement() = default;
     virtual bool Owns(const KR_ObjectID &object) const = 0;
+    virtual bool WeaponSight(const KR_ObjectID &shooter,const KR_ObjectID &target,
+        const CFVector3 &cannonOffset,const CFVector3 &aim,CFVector3 &muzzle,CFVector3 &forward) const = 0;
     virtual bool CanBoard(const Vehicle &player,const KR_ObjectID &taxi) const = 0;
     virtual void Board(Vehicle &player,const KR_ObjectID &taxi) = 0;
     virtual bool Dismount(Vehicle &player,double time) = 0;

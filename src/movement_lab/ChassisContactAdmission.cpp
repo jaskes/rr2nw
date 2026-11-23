@@ -259,11 +259,15 @@ void PassengerExit() {
   const auto pedestrian=world.Spawn(approach);
   Require(pedestrian.status==SpawnStatus::Created && world.CanReachCabin(pedestrian.body,vehicle,{0,1.3,0},20),
       "open approach to the cabin rejected");
+  const Point3 muzzle{approach.pose.position.x,1.3,0},aim{0,1.3,0};
+  Require(world.ClearFireLine(pedestrian.body,vehicle,muzzle,aim),"open firing line blocked by shooter or target");
   auto barrier=Block({3,0,0});
   barrier.body.dimensions={.05,2,2};
   const auto obstruction=world.Spawn(barrier);
   Require(obstruction.status==SpawnStatus::Created && !world.CanReachCabin(pedestrian.body,vehicle,{0,1.3,0},20),
       "passenger boarded through a wall");
+  Require(!world.ClearFireLine(pedestrian.body,vehicle,muzzle,aim) &&
+      !world.ClearFireLine(vehicle,pedestrian.body,aim,muzzle),"shot crossed intervening body");
   Require(world.Remove(obstruction.body) && world.Remove(pedestrian.body),"boarding fixture cleanup failed");
   for (unsigned side=0;side<4;++side) {
     auto wall=Block(exit.pose.position);
