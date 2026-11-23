@@ -1,6 +1,8 @@
 #pragma once
 #include "LegacyPhysicsSession.h"
 #include "GroundVehicleFollower.h"
+#include "GroundNavigation.h"
+#include <list>
 
 class People;
 namespace rr2nw::physics {
@@ -11,6 +13,7 @@ public:
   void Start(People& actor);
   void Stop(std::int32_t owner);
   void Update();
+  unsigned Detours(std::int32_t owner) const;
 private:
   struct Route {
     People* actor=nullptr;
@@ -22,12 +25,18 @@ private:
     MotionKind motion=MotionKind::Rigid;
     double speed=0;
     std::size_t target=1;
+    unsigned detourAttempts=0,detours=0;
     bool prepared=false,finished=false,blocked=false;
-    std::uint64_t retryTick=0;
+    std::uint64_t retryTick=0,progressTick=0;
+    double bestDistance=0;
   };
   void Prepare(Route& route,const LegacyBodyBinding& binding,BodyHandle handle);
+  void Retry(Route& route,BodyHandle handle);
+  const navigation::GroundNavMesh& RouteMesh(const BodyDefinition& body,navigation::GroundTileRect area,
+      const navigation::GroundBakeSettings& settings);
   std::shared_ptr<const WorldDefinition> level_;
   LegacyPhysicsSession& session_;
   std::map<std::int32_t,Route> routes_;
+  std::list<navigation::GroundNavMesh> meshes_;
 };
 }

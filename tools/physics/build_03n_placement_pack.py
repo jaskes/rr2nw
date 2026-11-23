@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-def build(retail: Path, destination: Path) -> None:
+def build(retail: Path, destination: Path, test_detour: str = "") -> None:
     relative = Path("Level.03N/Scinc/SET_TAXI.SCI")
     source = (retail / relative).read_bytes()
     if hashlib.sha256(source).hexdigest() != "46684c9a1203340c7524f7416d755590f62c13c9412db6a1a0b72dd6e0435297":
@@ -32,8 +32,17 @@ def build(retail: Path, destination: Path) -> None:
             {"source": "maps/rb30.rt", "target": route_path.as_posix()},
         ],
     }
-    files = {"scripts/SET_TAXI.SCI": source, "maps/rb30.rt": route,
-             "mod.json": (json.dumps(manifest, indent=2) + "\n").encode()}
+    files = {"scripts/SET_TAXI.SCI": source, "maps/rb30.rt": route}
+    if test_detour:
+        route_name = {"jeep": "jp00", "soldier": "emn00"}[test_detour]
+        manifest["id"] = f"rr2nw.test-{test_detour}-detour"
+        manifest["files"].append({"source": f"maps/{route_name}.rt", "target": f"Level.03N/Route/S25/{route_name}.rt"})
+        # The first leg crosses the imported vertical wall at z = -2334.90476.
+        start_x, goal_x = (718, 718) if test_detour == "soldier" else (714.666667, 702)
+        goal_z = -2416 if test_detour == "soldier" else -2350
+        files[f"maps/{route_name}.rt"] = (f"ms25.{route_name}\n3\n[{start_x},63.25,-2324.904762]\n"
+                                          f"[{goal_x},63.25,{goal_z}]\n[693,63.25,{goal_z}]\n").encode("ascii")
+    files["mod.json"] = (json.dumps(manifest, indent=2) + "\n").encode()
     if destination.exists():
         if all((destination / name).is_file() and (destination / name).read_bytes() == data
                for name, data in files.items()):
@@ -52,5 +61,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("retail", type=Path)
     parser.add_argument("destination", type=Path)
+    parser.add_argument("--test-detour", choices=("jeep", "soldier"), default="", help="stage a three-node 03N wall course")
     arguments = parser.parse_args()
-    build(arguments.retail, arguments.destination)
+    build(arguments.retail, arguments.destination, arguments.test_detour)

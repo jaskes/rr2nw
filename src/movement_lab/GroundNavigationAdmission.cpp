@@ -153,6 +153,8 @@ void ChassisWallDetour(MotionKind kind) {
   auto request=Request(body,start);
   auto changed=request;
   changed.body.chassis.axles.back().attachment.x+=.3;
+  Require(mesh.Covers(body,{1,1,2,3}) && !mesh.Covers(body,{5,5,2,2}) &&
+      !mesh.Covers(changed.body,{1,1,1,1}),"sector cache reused incompatible coverage");
   Require(ResolveGroundEndpoint(mesh,world,changed).reason==GroundReason::InvalidProfile,
       "mesh accepted a different steering footprint");
   changed=request;

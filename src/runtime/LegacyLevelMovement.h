@@ -19,6 +19,7 @@ public:
     bool Dismount(Vehicle &player,double time) override;
     bool Eject(Vehicle &player,double time) override;
     bool ReadBody(const KR_ObjectID &actor,rr2nw::physics::BodyHandle &handle,rr2nw::physics::BodyState &state) const;
+    unsigned RouteDetours(const KR_ObjectID &actor) const;
     void Show(People &actor) override;
     void Place(Taxi &actor) override;
     void Remove(const KR_ObjectID &object) override;

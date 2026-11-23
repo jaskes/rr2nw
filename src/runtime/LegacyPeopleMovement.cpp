@@ -1,28 +1,34 @@
 #include "LegacyPeopleMovement.h"
 #include "LegacyUnitProfilesInternal.h"
-#include "GroundNavigation.h"
 #include "obase/people/People.h"
 #include "kernel/h/context.h"
 #include "kernel/h/echo.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace rr2nw::physics {
 using namespace navigation;
 namespace {
-GroundTileRect RouteTiles(const WorldDefinition& level,const std::vector<VehiclePathPoint>& path,double tile) {
+GroundTileRect RouteTiles(const WorldDefinition& level,const std::vector<VehiclePathPoint>& path,
+    std::size_t count,double tile,double margin) {
   const auto& b=level.bounds;
   const int columns=int(std::ceil((b.maximum.x-b.minimum.x)/tile));
   const int rows=int(std::ceil((b.maximum.z-b.minimum.z)/tile));
   int x0=columns,z0=rows,x1=0,z1=0;
-  for (const auto& point:path) {
+  for (std::size_t i=0;i<count;++i) {
+    const auto& point=path[i];
     const int x=int(std::floor((point.center.x-b.minimum.x)/tile));
     const int z=int(std::floor((point.center.z-b.minimum.z)/tile));
     if (x<0 || x>=columns || z<0 || z>=rows) throw GroundNavigationError(GroundReason::OutOfBounds,"route node outside the level");
-    x0=(std::min)(x0,x); z0=(std::min)(z0,z); x1=(std::max)(x1,x); z1=(std::max)(z1,z);
+    const double localX=point.center.x-b.minimum.x,localZ=point.center.z-b.minimum.z;
+    x0=(std::min)(x0,int(std::floor((localX-margin)/tile)));
+    z0=(std::min)(z0,int(std::floor((localZ-margin)/tile)));
+    x1=(std::max)(x1,int(std::floor((localX+margin)/tile)));
+    z1=(std::max)(z1,int(std::floor((localZ+margin)/tile)));
   }
-  x0=(std::max)(0,x0-1); z0=(std::max)(0,z0-1);
-  x1=(std::min)(columns-1,x1+1); z1=(std::min)(rows-1,z1+1);
+  x0=(std::max)(0,x0); z0=(std::max)(0,z0);
+  x1=(std::min)(columns-1,x1); z1=(std::min)(rows-1,z1);
   return {unsigned(x0),unsigned(z0),unsigned(x1-x0+1),unsigned(z1-z0+1)};
 }
 }
@@ -46,6 +52,50 @@ void LegacyPeopleMovement::Stop(std::int32_t owner) {
     else session_.World().Drive(handle,0,0);
   }
   routes_.erase(found);
+}
+
+unsigned LegacyPeopleMovement::Detours(std::int32_t owner) const {
+  const auto found=routes_.find(owner);
+  return found==routes_.end() ? 0 : found->second.detours;
+}
+
+const GroundNavMesh& LegacyPeopleMovement::RouteMesh(const BodyDefinition& body,GroundTileRect area,
+    const GroundBakeSettings& settings) {
+  for (auto it=meshes_.begin();it!=meshes_.end();++it) {
+    if (it->Covers(body,area)) {
+      meshes_.splice(meshes_.begin(),meshes_,it);
+      return meshes_.front();
+    }
+  }
+  // Every entry uses this level's immutable geometry and the same resolution.
+  // Reserve at least half the resident pool for the next bake.
+  std::size_t retained=0;
+  for (const auto& mesh:meshes_) retained+=mesh.Report().residentBytes;
+  while (meshes_.size()>=8 || retained>settings.residentBytes/2) {
+    retained-=meshes_.back().Report().residentBytes;
+    meshes_.pop_back();
+  }
+  meshes_.push_front(BakeGroundNavigation(level_,body,area,settings));
+  const auto& report=meshes_.front().Report();
+  echo("Movement navigation baked profile %u tiles %u bytes %u time_ms %.1f",body.profile,
+      report.tiles,unsigned(report.residentBytes),report.milliseconds);
+  return meshes_.front();
+}
+
+void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
+  auto& world=session_.World();
+  route.vehicle.reset();
+  if (route.motion==MotionKind::Character) world.MoveCharacter(handle,{});
+  if (++route.detourAttempts>3) {
+    route.blocked=true;
+    echo("Movement route %s blocked at node %d after three detours",route.source.name.c_str(),route.actor->m_curNode);
+    return;
+  }
+  route.prepared=false;
+  route.source.previous=route.actor->m_previousRouteNode;
+  route.source.next=route.actor->m_curNode;
+  route.path.clear(); route.nodes.clear(); route.repeat.reset(); route.target=1;
+  route.retryTick=world.TickNumber()+40;
 }
 
 void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,BodyHandle handle) {
@@ -88,35 +138,70 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     if (visited.count(to)) r.repeat=visited.at(to);
   }
   if (r.repeat && *r.repeat==r.path.size()-1) r.repeat.reset();
-  if (body.motion==MotionKind::Drum) {
+  if (body.motion==MotionKind::Drum || r.detourAttempts) {
     GroundBakeSettings bake;
     bake.cellSize=.25; bake.cellHeight=.1;
-    const auto mesh=BakeGroundNavigation(level_,body,RouteTiles(*level_,r.path,bake.tileSize),bake);
+    if (body.motion==MotionKind::Character) {
+      bake.cellSize=body.dimensions.x<1 ? .125 : .25;
+      bake.cellHeight=.05; bake.tileSize=32;
+    }
+    // Keep the authored rolling course through terrain creases. A stopped
+    // suspension vehicle needs a bypass only to its next mission node.
+    const bool wholeCourse=body.motion==MotionKind::Drum;
+    const std::size_t count=wholeCourse ? r.path.size() : 2;
+    double margin=bake.tileSize;
+    if (!wholeCourse) {
+      // Begin with room for a turn on either side of the blocked leg.
+      // A larger sector is useful only when the first corridor fails.
+      const auto bounds=GroundVehicleBounds(body);
+      double reach=body.dimensions.x;
+      if (bounds) {
+        reach=std::hypot((std::max)(-bounds->minimum.x,bounds->maximum.x),
+            (std::max)(-bounds->minimum.z,bounds->maximum.z));
+        bake.cellSize=reach>=4 ? .5 : .25;
+        bake.tileSize=32;
+      }
+      margin=(std::max)(8.,2*reach)*r.detourAttempts;
+    }
+    const auto& mesh=RouteMesh(body,RouteTiles(*level_,r.path,count,bake.tileSize,margin),bake);
     const auto goals=std::move(r.path);
     const auto nodes=std::move(r.nodes);
     r.path={goals.front()}; r.nodes={nodes.front()};
     std::vector<GroundEndpoint> endpoints;
-    for (const auto& point:goals) {
+    for (std::size_t i=0;i<count;++i) {
+      const auto& point=goals[i];
       SpawnRequest request;
       request.body=body;
       request.pose.position=point.center;
       request.supportMinimumY=point.center.y-com.y-3.5;
       request.supportMaximumY=point.center.y-com.y+3.5;
       request.requiredSurface=point.requiredSurface;
-      const auto endpoint=ResolveGroundEndpoint(mesh,world,request,2,point.requiredSurface
+      if (i==0) {
+        double y=0;
+        SurfaceId under=0;
+        if (world.SampleDriveSurface(point.center.x,point.center.z,request.supportMinimumY,
+            request.supportMaximumY,y,&under) && !world.IsTerrainSurface(under))
+          request.requiredSurface=under;
+      }
+      if (body.motion==MotionKind::Character) request.maximumSlopeRadians=body.character.slopeRadians;
+      const auto endpoint=ResolveGroundEndpoint(mesh,world,request,2,body.motion==MotionKind::Character
           ? GroundEndpointUse::Placement : GroundEndpointUse::SurfaceTransit);
-      if (endpoint.reason!=GroundReason::None)
-        throw GroundNavigationError(endpoint.reason,"route endpoint rejected");
+      if (endpoint.reason!=GroundReason::None) {
+        const auto message=std::string(i ? "destination " : "current position ")+std::to_string(nodes[i].value())+
+            " at "+std::to_string(point.center.x)+","+std::to_string(point.center.y)+","+std::to_string(point.center.z)+
+            " surface "+std::to_string(request.requiredSurface);
+        throw GroundNavigationError(endpoint.reason,message.c_str());
+      }
       endpoints.push_back(endpoint);
     }
     const auto repeat=r.repeat;
-    for (std::size_t i=1;i<goals.size()+(repeat ? 1 : 0);++i) {
+    for (std::size_t i=1;i<count+(wholeCourse && repeat ? 1 : 0);++i) {
       const bool wrap=i==goals.size();
       const auto target=wrap ? *repeat : i;
       auto search=BeginGroundPath(mesh,endpoints[i-1],endpoints[target]);
       const GroundPathResult* path;
       do { path=&AdvanceGroundPath(search,256); } while (path->status==GroundPathStatus::Pending);
-      if (path->status!=GroundPathStatus::Full || path->corners.size()<2)
+      if (path->status!=GroundPathStatus::Full || path->corners.empty())
         throw GroundNavigationError(path->reason,"incomplete route");
       for (std::size_t j=1;j+1<path->corners.size();++j) {
         const auto p=path->corners[j];
@@ -128,9 +213,16 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
         r.path.push_back(goals[i]); r.nodes.push_back(nodes[i]);
       }
     }
+    for (std::size_t i=count;i<goals.size();++i) {
+      if (repeat && i==*repeat) r.repeat=r.path.size();
+      r.path.push_back(goals[i]); r.nodes.push_back(nodes[i]);
+    }
+    if (r.detourAttempts && r.path.size()>goals.size()) ++r.detours;
   }
   if (body.motion!=MotionKind::Character)
     r.vehicle=std::make_unique<GroundVehicleFollower>(world,handle,r.path,r.speed,VehiclePathTraversal{1,r.repeat});
+  r.bestDistance=std::numeric_limits<double>::infinity();
+  r.progressTick=world.TickNumber();
   r.prepared=true;
 }
 
@@ -145,8 +237,12 @@ void LegacyPeopleMovement::Update() {
       try {
         Prepare(r,*binding,handle);
       } catch (const GroundNavigationError& error) {
-        r.blocked=true;
-        echo("Movement route %s blocked: %s (%s)",r.source.name.c_str(),error.what(),GroundReasonName(error.Reason()));
+        if (error.Reason()==GroundReason::Occupied ||
+            (r.detourAttempts && error.Reason()==GroundReason::UnknownCoverage)) Retry(r,handle);
+        else {
+          r.blocked=true;
+          echo("Movement route %s blocked: %s (%s)",r.source.name.c_str(),error.what(),GroundReasonName(error.Reason()));
+        }
         continue;
       }
     }
@@ -155,14 +251,7 @@ void LegacyPeopleMovement::Update() {
       const auto status=r.vehicle->Update();
       if (status==VehicleFollowStatus::Invalid) throw std::runtime_error("invalid physical route owner");
       if (status==VehicleFollowStatus::Stalled) {
-        // Preserve the last reached mission node. A moving body can clear
-        // the corridor before the next attempt from the actual stopped pose.
-        r.vehicle.reset();
-        r.prepared=false;
-        r.source.previous=r.actor->m_previousRouteNode;
-        r.source.next=r.actor->m_curNode;
-        r.path.clear(); r.nodes.clear(); r.repeat.reset(); r.target=1;
-        r.retryTick=world.TickNumber()+40;
+        Retry(r,handle);
         continue;
       }
       r.finished=status==VehicleFollowStatus::Arrived;
@@ -181,6 +270,14 @@ void LegacyPeopleMovement::Update() {
         if (r.target+1<r.path.size()) ++r.target;
         else if (r.repeat) r.target=*r.repeat;
         else r.finished=true;
+        r.bestDistance=std::numeric_limits<double>::infinity();
+        r.progressTick=world.TickNumber();
+      } else if (d+.05<r.bestDistance) {
+        r.bestDistance=d;
+        r.progressTick=world.TickNumber();
+      } else if (world.TickNumber()-r.progressTick>=80) {
+        Retry(r,handle);
+        continue;
       }
       const auto target=r.path[r.target].center;
       const double ax=target.x-p.x,az=target.z-p.z,length=std::hypot(ax,az);
@@ -197,9 +294,16 @@ void LegacyPeopleMovement::Update() {
       if (!world.MoveCharacter(handle,{ax*speed,0,az*speed})) throw std::runtime_error("walking route command refused");
     }
     if (before!=r.target || r.finished) {
-      if (r.nodes[before]) r.actor->m_previousRouteNode=int(*r.nodes[before]);
-      if (r.target<r.nodes.size() && r.nodes[r.target]) {
-        r.actor->m_curNode=int(*r.nodes[r.target]);
+      if (r.nodes[before]) {
+        r.actor->m_previousRouteNode=int(*r.nodes[before]);
+        r.detourAttempts=0;
+      }
+      if (!r.finished && r.target<r.nodes.size()) {
+        auto next=r.target;
+        while (!r.nodes[next]) {
+          if (++next==r.nodes.size()) next=r.repeat.value();
+        }
+        r.actor->m_curNode=int(*r.nodes[next]);
         const auto p=r.source.nodes[r.actor->m_curNode];
         r.actor->m_stateNextNode[0]=r.actor->m_nextNode=CFVector3(p.x,p.y,p.z);
       }

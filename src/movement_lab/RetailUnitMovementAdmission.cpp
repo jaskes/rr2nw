@@ -1,4 +1,5 @@
 #include "LegacyMovementProfiles.h"
+#include "LegacyLevelMovement.h"
 #include "LegacyPhysicsSession.h"
 #include "RetailVehicleAdmission.h"
 #include "LegacyAnimatedWorld.h"
@@ -729,19 +730,21 @@ int main(int argc,char** argv) {
   const std::string mode=argc>=3 ? argv[2] : "";
   const bool population=mode=="--population-s22" || mode=="--population-s25";
   const bool longPatrol=mode=="--runtime-patrol-s22" || mode=="--runtime-patrol-s25";
+  const bool soldierDetour=mode=="--runtime-detour-soldier";
+  const bool detour=mode=="--runtime-detour-s25" || soldierDetour;
   const bool walk=mode=="--runtime-walk";
   const bool death=mode=="--runtime-death";
   const bool board=mode=="--runtime-board-jeep" || mode=="--runtime-board-tank" ||
       mode=="--runtime-board-roller" || mode=="--runtime-board-hover" || mode=="--runtime-eject-jeep" ||
       mode=="--runtime-eject-hover" || mode=="--runtime-bail-hover";
-  const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || walk || board || death;
+  const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || death;
   const bool preview=argc==7 && runtime && !walk && !death && std::string(argv[5])=="--preview";
   const bool withPack=(argc==5 || preview) && (mode=="--parked-ground" || population || runtime) && std::string(argv[3])=="--mod-dir";
   if (argc!=3 && !withPack) {
     std::cerr << "expected Level.03N directory followed by a CSV path or a mode:\n"
               << "  --raw-parking-refusal, --mission-spawn, --roller-drive, --roller-patrol, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --parked-ground, --population-s22, --population-s25, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
-              << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-board-{jeep,roller,tank,hover},\n"
+              << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,roller,tank,hover},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;
   }
@@ -871,17 +874,20 @@ int main(int argc,char** argv) {
       return 0;
     }
     if (runtime) {
-      const bool jeep=mode=="--runtime-s25" || mode=="--runtime-patrol-s25";
+      const bool jeep=mode=="--runtime-s25" || mode=="--runtime-patrol-s25" || detour;
       auto& context=*g_super.m_context;
       Require(context.movement!=nullptr,"normal game loop lacks its physical owner");
-      const LegacyUnitKey guide{LegacyUnitFamily::People,jeep ? "m.unit.ms25.jp00" : "i.unit.ms22.rl00",0};
+      const LegacyUnitKey guide{LegacyUnitFamily::People,soldierDetour ? "i.unit.ms25.mn00" :
+          jeep ? "m.unit.ms25.jp00" : "i.unit.ms22.rl00",0};
       StageGuideMission(jeep);
       const double origin=Session::m_viewTime;
       Point3 start{};
       double distance=0;
-      const unsigned ticks=longPatrol ? 18000 : jeep ? 1680 : 960;
+      const unsigned ticks=longPatrol ? 18000 : detour ? 6000 : jeep ? 1680 : 960;
       unsigned lastVisits=0,completed=0;
       int lastNode=-1;
+      bool crossedWall=false,visitedDetourGoal=false;
+      Point3 previous{};
       KR_ObjectID guideId=KR_ObjectID::NUL();
       for (unsigned tick=1;tick<=ticks;++tick) {
         if (!RecoveredGameServices_RunScheduledPresentation(kTick))
@@ -898,6 +904,14 @@ int main(int argc,char** argv) {
           Require(active==(jeep ? 172u : 166u),"incomplete active population");
           const auto profile=ExtractLegacyUnitProfile(context,guide);
           start=profile.subjectOrigin;
+          if (detour) {
+            const auto route=ReadLegacyPeopleRoute(context,guide);
+            const double startX=soldierDetour ? 718 : 714.666667;
+            Require(route.nodes.size()==3 && std::hypot(route.nodes[0].x-startX,route.nodes[0].z+2324.904762)<.001 &&
+                std::hypot(start.x-startX,start.z+2324.904762)<(soldierDetour ? 4 : 1),
+                "expected the staged 03N guide detour overlay");
+            previous=start;
+          }
           guideId=KR_ObjectID(profile.liveOwner,profile.liveSlot);
           std::cout<<"runtime mission roster="<<active<<" guide_at_start="; PrintPoint(start); std::cout<<std::endl;
         }
@@ -915,13 +929,39 @@ int main(int argc,char** argv) {
           if (lastNode==(jeep ? 33 : 14)) ++lastVisits;
           std::cout<<"runtime guide node="<<lastNode<<" tick="<<tick<<std::endl;
         }
+        if (detour) {
+          const auto position=actor->getPosition();
+          if (tick%400==0)
+            std::cout<<"detour tick="<<tick<<" target="<<actor->m_curNode<<" x="<<position.x<<" z="<<position.z<<std::endl;
+          constexpr double wallZ=-2334.904761904762;
+          if (previous.z>wallZ && position.z<=wallZ) {
+            const double t=(wallZ-previous.z)/(position.z-previous.z);
+            const double x=previous.x+t*(position.x-previous.x);
+            Require(x<708 || x>728,"guide passed through the imported wall");
+            crossedWall=true;
+            std::cout<<"detour wall cross x="<<x<<" tick="<<tick<<std::endl;
+            if (preview) CaptureGuideView(ExtractLegacyUnitProfile(context,guide),previewFile);
+          }
+          previous={position.x,position.y,position.z};
+          if (lastNode==1) {
+            Require(crossedWall,"guide advanced mission node before clearing the wall");
+            visitedDetourGoal=true;
+          }
+          if (lastNode==2 && visitedDetourGoal) break;
+        }
         if (longPatrol && lastVisits==3) break;
       }
       const auto end=ExtractLegacyUnitProfile(context,guide);
       distance=Horizontal(Sub(end.subjectOrigin,start));
       Require(!longPatrol || lastVisits==3,"guide did not complete the authored patrol");
+      Require(!detour || (crossedWall && visitedDetourGoal && lastNode==2),"guide did not complete the staged wall detour");
+      if (detour) {
+        const auto plans=dynamic_cast<LegacyLevelMovement&>(*context.movement).RouteDetours(guideId);
+        Require(plans>0,"staged course completed without requesting a new path");
+        std::cout<<"completed staged detour with "<<plans<<" planned bypasses"<<std::endl;
+      }
       Require(distance>5,"guide did not depart in the scheduled game loop");
-      if (preview) CaptureGuideView(end,previewFile);
+      if (preview && !detour) CaptureGuideView(end,previewFile);
       RecoveredGameServices_Release();
       Require(!g_super.m_context && !RecoveredGameServices_LoopReady(),"physical Arena did not close cleanly");
       std::cout<<"game-movement PASS mode="<<mode<<" ticks="<<completed<<" last_visits="<<lastVisits<<" guide_displacement_m="<<distance<<'\n';

@@ -68,6 +68,9 @@ bool LegacyLevelMovement::ReadBody(const KR_ObjectID& object,BodyHandle& handle,
   handle=world.Find(impl_->session.Binding(object.id)->unit);
   return world.Read(handle,state);
 }
+unsigned LegacyLevelMovement::RouteDetours(const KR_ObjectID& actor) const {
+  return Owns(actor) ? impl_->people.Detours(actor.id) : 0;
+}
 void LegacyLevelMovement::Show(People& actor) {
   const auto id=actor.getObjectID();
   if (!Owns(id)) impl_->session.Activate(ReadLiveUnitProfile(impl_->context,id,LegacyUnitFamily::People));

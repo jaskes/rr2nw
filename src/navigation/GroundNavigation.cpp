@@ -241,6 +241,13 @@ GroundNavMesh::~GroundNavMesh()=default;
 const GroundBakeReport& GroundNavMesh::Report() const {
   Require(bool(impl_),GroundReason::InvalidInput,"moved-from navigation mesh"); return impl_->report;
 }
+bool GroundNavMesh::Covers(const BodyDefinition& profile,GroundTileRect area) const {
+  if (!impl_ || !area.width || !area.height || !SameProfile(impl_->profile,profile)) return false;
+  const auto& tiles=impl_->tiles;
+  return area.x>=tiles.x && area.z>=tiles.z &&
+      std::uint64_t(area.x)+area.width<=std::uint64_t(tiles.x)+tiles.width &&
+      std::uint64_t(area.z)+area.height<=std::uint64_t(tiles.z)+tiles.height;
+}
 GroundPathSearch::GroundPathSearch(std::unique_ptr<Impl> impl):impl_(std::move(impl)){}
 GroundPathSearch::GroundPathSearch(GroundPathSearch&&) noexcept=default;
 GroundPathSearch& GroundPathSearch::operator=(GroundPathSearch&&) noexcept=default;
