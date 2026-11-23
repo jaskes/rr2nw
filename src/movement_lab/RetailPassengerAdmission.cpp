@@ -33,24 +33,32 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
     Check(VehicleRuntimeState_Inspect(&context,player,&state) && state.active,"inactive player");
     return state;
   };
-  Frames(10); control(MOVE_FORWARD,1); Frames(30); control(MOVE_FORWARD,0); Frames(90);
+  const bool authored=mode=="--runtime-board-tower-jeep";
+  if (authored) Frames(40);
+  else { Frames(10); control(MOVE_FORWARD,1); Frames(30); control(MOVE_FORWARD,0); Frames(90); }
   const auto before=actor();
-  const bool jeep=mode=="--runtime-board-jeep" || mode=="--runtime-eject-jeep";
+  const bool jeep=authored || mode=="--runtime-board-jeep" || mode=="--runtime-eject-jeep";
   const bool voluntaryBail=mode=="--runtime-bail-hover";
   const bool air=mode=="--runtime-board-hover" || mode=="--runtime-eject-hover" || voluntaryBail;
-  const char* variant=jeep ? "war_t07" : mode=="--runtime-board-roller" ? "vhl_roll" :
+  const char* variant=authored ? "Jeep" : jeep ? "war_t07" : mode=="--runtime-board-roller" ? "vhl_roll" :
       air ? "war_t06" : "war_t00";
-  const std::string attribute=std::string("taxi.attr.")+variant;
-  KR_ObjectID taxi;
-  STaxiDebugSpawnPlacement placed{};
-  std::string failure;
-  const auto forward=-before.direction.Row(2),right=before.direction.Row(0);
-  // Fixed parking markers beside the 03N start, chosen for each silhouette.
-  const auto offset=jeep ? -right*9. : mode=="--runtime-board-tank" ?
-      (right-forward)*5. : (forward-right)*5.;
-  const bool spawned=TaxiSubjectState_DebugSpawn(&context,attribute.c_str(),"Passenger.Admission",
-      before.position+offset,0,Session::m_viewTime,&taxi,&placed,&failure);
-  Check(spawned,"could not park "+attribute+": "+failure);
+  const std::string attribute=authored ? "Taxi.Attr.Jeep" : std::string("taxi.attr.")+variant;
+  auto taxi=KR_ObjectID::NUL();
+  if (authored) {
+    for (const auto& unit:BuildLegacyUnitProfiles(context)) if (unit.key.family==LegacyUnitFamily::Taxi && unit.attribute==attribute) {
+      Check(taxi.isNUL(),"ambiguous initial Jeep");
+      taxi=KR_ObjectID(unit.liveOwner,unit.liveSlot);
+    }
+    Check(!taxi.isNUL(),"original tower Jeep missing");
+  } else {
+    STaxiDebugSpawnPlacement placed{};
+    std::string failure;
+    const auto forward=-before.direction.Row(2),right=before.direction.Row(0);
+    const auto offset=jeep ? -right*9. : mode=="--runtime-board-tank" ? (right-forward)*5. : (forward-right)*5.;
+    const bool spawned=TaxiSubjectState_DebugSpawn(&context,attribute.c_str(),"Passenger.Admission",
+        before.position+offset,0,Session::m_viewTime,&taxi,&placed,&failure);
+    Check(spawned,"could not park "+attribute+": "+failure);
+  }
   Frames(10);
   BodyHandle vehicleHandle,walkingHandle,current;
   BodyState parked,walking,state;
@@ -66,7 +74,7 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
       std::string("boarding failed to preserve chassis identity, player=")+VehicleRuntimeState_AttributeName(&context,player));
   Check(Distance(parked.pose.position,state.pose.position)<.03,"boarding displaced the chassis");
   const auto board=actor();
-  Check(std::string(VehicleRuntimeState_AttributeName(&context,player))==std::string("vehicle.attr.")+variant &&
+  Check(std::string(VehicleRuntimeState_AttributeName(&context,player))==(authored ? "Vehicle.Attr.Jeep" : std::string("vehicle.attr.")+variant) &&
       Abs(board.position-board.subjectPosition)<.001,"occupied camera or attribute disagrees");
   if (air) {
     control(STRAFE_UP,1); Frames(30); control(STRAFE_UP,0);

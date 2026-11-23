@@ -85,14 +85,17 @@ LegacyMovementProfile PrepareLegacyJeepPlacement(SimulationContext& context,
   const bool npc=source.key.family==LegacyUnitFamily::People && source.model=="sk.peop.war_t07" &&
       ((source.attribute=="peop.attr.war_t07" && source.motionSource=="People.ON_OBJ") ||
        (source.attribute=="peop.attr.Jeep.P1" && source.motionSource=="People.ON_LAND"));
-  const bool taxi=source.key.family==LegacyUnitFamily::Taxi && source.attribute=="taxi.attr.war_t07" &&
-      source.model=="sk.taxi.war_t07" && source.motionSource=="Taxi.parked/Vehicle.CVesselWheels";
+  const bool towerJeep=source.attribute=="Taxi.Attr.Jeep" && source.model=="sk.Taxi.Jeep" &&
+      source.vesselProfile=="TankGenn1" && source.linkedVehicleAttribute=="Vehicle.Attr.Jeep";
+  const bool taxi=source.key.family==LegacyUnitFamily::Taxi && source.motionSource=="Taxi.parked/Vehicle.CVesselWheels" &&
+      ((source.attribute=="taxi.attr.war_t07" && source.model=="sk.taxi.war_t07") || towerJeep);
   if ((!npc && !taxi) || !unit) throw std::runtime_error("unsupported Jeep placement source");
   const Point3 com{0,1.6,.2996052991337898};
-  const ModelParts points{Baseline(context,source,14329754444642352471ULL,20),com};
+  // 07N stores the same twenty body point sets with different vertex indices.
+  const ModelParts points{Baseline(context,source,towerJeep ? 15786434894292327091ULL : 14329754444642352471ULL,20),com};
   LegacyMovementProfile result{"jeep_war_t07",{},com};
   result.body.unit=unit;
-  result.body.profile=2002;
+  result.body.profile=towerJeep ? 2007 : 2002;
   result.body.shape=ShapeKind::VehicleHull;
   result.body.motion=MotionKind::Wheeled;
   result.body.mass=2000;
@@ -102,6 +105,14 @@ LegacyMovementProfile PrepareLegacyJeepPlacement(SimulationContext& context,
   c.speed=npc ? LegacySourceValue(source,"m_speed") : 18;
   c.reverseSpeed=12; c.acceleration=12; c.brakeAcceleration=18;
   c.steeringRadians=28*3.14159265358979323846/180;
+  if (towerJeep) {
+    result.body.mass=LegacySourceValue(source,"vessel.fMass");
+    c.speed=LegacySourceValue(source,"vessel.fMaxSpeed");
+    c.reverseSpeed=LegacySourceValue(source,"vessel.fMaxBackSpeed");
+    c.acceleration=c.speed/LegacySourceValue(source,"vessel.fMaxSpeedTime");
+    c.brakeAcceleration=c.speed/LegacySourceValue(source,"vessel.fStopTime");
+    c.slopeRadians=LegacySourceValue(source,"vessel.fMaxClimbAngle")*3.14159265358979323846/180;
+  }
   const double neutral=c.suspensionMaximum-c.restCompression;
   for (int index:{5,2}) { // Rear, then front; the opposite-side tyre is index+6.
     const double axleZ=index==5 ? -1.32 : 1.32;
@@ -219,7 +230,7 @@ LegacyMovementProfile PrepareLegacyParkedProfile(SimulationContext& context,
   if (source.key.family!=LegacyUnitFamily::Taxi || !source.modelOriginKnown || !unit)
     throw std::runtime_error("parked vehicle requires a Taxi source and model origin");
   if (source.attribute=="taxi.attr.vhl_roll") return PrepareLegacyRollerPlacement(context,source,unit);
-  if (source.attribute=="taxi.attr.war_t07") return PrepareLegacyJeepPlacement(context,source,unit);
+  if (source.attribute=="taxi.attr.war_t07" || source.attribute=="Taxi.Attr.Jeep") return PrepareLegacyJeepPlacement(context,source,unit);
   if (source.attribute=="taxi.attr.war_t00" || source.attribute=="taxi.attr.war_t01")
     return PrepareLegacyTrackedPlacement(context,source,unit);
   if (source.attribute!="taxi.attr.war_t06" || source.model!="sk.taxi.war_t06" ||

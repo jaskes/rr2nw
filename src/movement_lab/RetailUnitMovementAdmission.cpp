@@ -739,17 +739,18 @@ int main(int argc,char** argv) {
   const bool walk=mode=="--runtime-walk";
   const bool death=mode=="--runtime-death";
   const bool levelStart=mode=="--runtime-level-start";
-  const bool board=mode=="--runtime-board-jeep" || mode=="--runtime-board-tank" ||
+  const bool board=mode=="--runtime-board-jeep" || mode=="--runtime-board-tower-jeep" || mode=="--runtime-board-tank" ||
       mode=="--runtime-board-roller" || mode=="--runtime-board-hover" || mode=="--runtime-eject-jeep" ||
       mode=="--runtime-eject-hover" || mode=="--runtime-bail-hover";
   const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || death || levelStart;
-  const bool preview=argc==7 && runtime && !walk && !death && !levelStart && std::string(argv[5])=="--preview";
-  const bool withPack=(argc==5 || preview) && (mode=="--parked-ground" || population || runtime) && std::string(argv[3])=="--mod-dir";
-  if (argc!=3 && !withPack) {
+  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || population || runtime) && std::string(argv[3])=="--mod-dir";
+  const int previewArg=withPack ? 5 : 3;
+  const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && std::string(argv[previewArg])=="--preview";
+  if (argc!=3 && !(argc==5 && withPack) && !preview) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --raw-parking-refusal, --player-start, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
-              << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,roller,tank,hover},\n"
+              << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,hover},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;
   }
@@ -764,7 +765,7 @@ int main(int argc,char** argv) {
     // Legacy level initialization changes the process working directory.
     // Resolve caller paths first so diagnostics never land in retail assets.
     const auto directory=std::filesystem::absolute(argv[1]);
-    const auto previewFile=preview ? std::filesystem::absolute(argv[6]) : std::filesystem::path{};
+    const auto previewFile=preview ? std::filesystem::absolute(argv[previewArg+1]) : std::filesystem::path{};
     if (withPack && !RecoveredModRuntime_Configure(directory.parent_path().string().c_str(),
         std::filesystem::absolute(argv[4]).string().c_str()))
       throw std::runtime_error(std::string("could not mount placement data pack: ")+RecoveredModRuntime_LastError());
