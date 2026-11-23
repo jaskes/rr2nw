@@ -12,15 +12,6 @@
 namespace rr2nw::physics {
 using namespace navigation;
 namespace {
-std::filesystem::path NavigationDirectory() {
-#ifdef _WIN32
-  if (const auto* directory=_wgetenv(L"RR2NW_NAV_CACHE")) return directory;
-  if (const auto* base=_wgetenv(L"LOCALAPPDATA")) return std::filesystem::path(base)/"RR2NW"/"navigation";
-#else
-  if (const auto* directory=std::getenv("RR2NW_NAV_CACHE")) return directory;
-#endif
-  return {};
-}
 GroundTileRect RouteTiles(const WorldDefinition& level,const std::vector<VehiclePathPoint>& path,
     std::size_t count,double tile,double margin) {
   const auto& b=level.bounds;
@@ -45,7 +36,7 @@ GroundTileRect RouteTiles(const WorldDefinition& level,const std::vector<Vehicle
 }
 
 LegacyPeopleMovement::LegacyPeopleMovement(std::shared_ptr<const WorldDefinition> level,LegacyPhysicsSession& session)
-    :level_(std::move(level)),archive_(level_,NavigationDirectory()),session_(session) {}
+    :level_(std::move(level)),archive_(level_,GroundTileArchive::UserDirectory()),session_(session) {}
 
 void LegacyPeopleMovement::Start(People& actor) {
   const auto id=actor.getObjectID();
@@ -178,6 +169,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
   if (!world.ReadDefinition(handle,body) || !world.Read(handle,state))
     throw std::runtime_error("route owner lost its physical body");
   r.motion=body.motion;
+  if (binding.fixedGuideway) r.hover.SetPassageDirectory(archive_.Directory());
   r.speed=r.actor->movementSpeed();
   const auto com=binding.modelCOM;
   const double rideHeight=com.y-binding.soleY;
@@ -422,8 +414,11 @@ void LegacyPeopleMovement::Update() {
       r.finished=status==VehicleFollowStatus::Arrived;
       r.target=r.vehicle->Next();
     } else if (r.motion==MotionKind::Hover) {
+      const auto loaded=r.hover.LoadedPassages();
       const auto status=r.hover.Update(world,handle,r.path[r.target].center,r.speed,binding->fixedGuideway,
           binding->fixedGuideway ? LegacyModelToPhysicsLocal(binding->modelCOM) : Point3{0,0,0});
+      if (r.hover.LoadedPassages()!=loaded)
+        echo("Movement route %s using cooked guideway to node %d",r.source.name.c_str(),r.actor->m_curNode);
       if (status==HoverStatus::Invalid) throw std::runtime_error("invalid airborne route owner");
       if (status==HoverStatus::Arrived) advance();
     } else if (r.motion==MotionKind::Boat) {

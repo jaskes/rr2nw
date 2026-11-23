@@ -1,5 +1,6 @@
 #pragma once
 #include "GuidewayPassage.h"
+#include "GuidewayRecording.h"
 #include "PhysicsWorld.h"
 #include <cstdint>
 #include <optional>
@@ -13,6 +14,9 @@ HoverStatus FollowHoverPose(physics::PhysicsWorld& world,physics::BodyHandle uni
 // Follows one spatial goal. Only the mission owner advances the original route.
 class HoverFollower {
 public:
+  void SetPassageDirectory(std::filesystem::path directory,bool bake=false);
+  unsigned LoadedPassages() const { return loadedPassages_; }
+  unsigned BakedPassages() const { return bakedPassages_; }
   // Guideway goals refer to the model origin. The body-space offset locates
   // its centre of mass as the vehicle rotates. Other goals refer to the COM.
   HoverStatus Update(physics::PhysicsWorld& world,physics::BodyHandle unit,physics::Point3 goal,double speed,
@@ -31,7 +35,13 @@ private:
   static Leg Aligned(physics::Point3 end,double heading);
   std::vector<Leg> path_;
   std::optional<physics::Pose> entrance_;
+  std::optional<physics::Pose> passageDestination_;
   std::optional<GuidewayPassage> passage_;
+  std::filesystem::path passageDirectory_;
+  std::optional<GuidewayRecording> recording_;
+  std::vector<physics::Pose> plannedStops_;
+  bool bake_=false,triedRecording_=false,recordUseful_=false;
+  unsigned loadedPassages_=0,bakedPassages_=0;
   physics::FlightProfile flight_{};
   physics::Point3 markerOffset_{0,0,0};
   unsigned guidewayCandidate_=0;

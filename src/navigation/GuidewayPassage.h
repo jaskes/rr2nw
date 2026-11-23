@@ -6,11 +6,11 @@ namespace rr2nw::navigation {
 
 physics::Quaternion GuidewayAttitude(double yaw,double pitch);
 
-// Search backwards from a clear pose at the route marker. Each node retains
-// a checked connection towards the marker. Only the search cursor spans ticks.
+// Expand one aperture along the vehicle's longitudinal axis. Retain the
+// frontier between ticks and check each link in its actual travel direction.
 class GuidewayPassage {
 public:
-  GuidewayPassage(physics::Pose end,physics::Point3 start,double vehicleDiagonal);
+  GuidewayPassage(physics::Pose anchor,physics::Point3 toward,double vehicleDiagonal,bool outbound=false);
   enum class Result { Searching, Connected, Exhausted };
   Result Advance(const physics::PhysicsWorld& world,physics::BodyHandle unit,physics::Pose start,
       std::vector<physics::Pose>& path);
@@ -21,5 +21,6 @@ private:
   std::vector<Node> nodes_;
   unsigned layer_=1,sample_=0,first_=0,last_=1;
   double spacing_,radius_;
+  bool outbound_;
 };
 }

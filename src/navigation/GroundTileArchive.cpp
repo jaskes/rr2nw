@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <fstream>
 
 namespace rr2nw::navigation {
@@ -114,6 +115,15 @@ bool Valid(const unsigned char* data,int size,GroundTileArchive::Tile tile,unsig
 }
 }
 
+std::filesystem::path GroundTileArchive::UserDirectory() {
+#ifdef _WIN32
+  if (const auto* directory=_wgetenv(L"RR2NW_NAV_CACHE")) return directory;
+  if (const auto* base=_wgetenv(L"LOCALAPPDATA")) return std::filesystem::path(base)/"RR2NW"/"navigation";
+#else
+  if (const auto* directory=std::getenv("RR2NW_NAV_CACHE")) return directory;
+#endif
+  return {};
+}
 GroundTileArchive::GroundTileArchive(std::shared_ptr<const WorldDefinition> definition,std::filesystem::path directory)
     :definition_(std::move(definition)) {
   if (!definition_ || directory.empty()) return;

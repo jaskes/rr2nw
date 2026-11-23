@@ -10,6 +10,8 @@ class GroundTileArchive {
  public:
   GroundTileArchive(std::shared_ptr<const physics::WorldDefinition> definition,std::filesystem::path directory);
   bool For(const std::shared_ptr<const physics::WorldDefinition>& definition) const;
+  const std::filesystem::path& Directory() const { return directory_; }
+  static std::filesystem::path UserDirectory();
   struct Tile { unsigned x,z,polygonLimit; std::uint64_t profile; };
   bool Read(Tile tile,unsigned char*& data,int& bytes,unsigned& polygons) const;
   void Write(Tile tile,const unsigned char* data,int bytes) const;

@@ -1,6 +1,8 @@
 #include "PhysicsWorld.h"
 #include "HoverFollower.h"
+#include <chrono>
 #include <cmath>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -231,6 +233,17 @@ void InclinedPassage() {
     Require(world.ClearHoverMotion(vehicle.body,from,pose),"passage contained an unchecked link");
     from=pose;
   }
+  GuidewayPassage departure({end,slope},request.pose.position,8.25,true);
+  search=GuidewayPassage::Result::Searching;
+  for (unsigned tick=0;tick<200 && search==GuidewayPassage::Result::Searching;++tick)
+    search=departure.Advance(world,vehicle.body,request.pose,path);
+  Require(search==GuidewayPassage::Result::Connected && !path.empty() && path.back().position.z==request.pose.position.z,
+      "outgoing search ended at its own starting gate");
+  from={end,slope};
+  for (const auto& pose:path) {
+    Require(world.ClearHoverMotion(vehicle.body,from,pose),"outgoing link was only clear in reverse");
+    from=pose;
+  }
   HoverFollower pilot;
   for (unsigned tick=0;tick<900;++tick) {
     const auto status=pilot.Update(world,vehicle.body,marker,10,true,com);
@@ -246,6 +259,37 @@ void InclinedPassage() {
     }
   }
   throw std::runtime_error("hover vehicle failed to enter the inclined passage");
+}
+void CookedGuideway() {
+  using namespace rr2nw::navigation;
+  const auto directory=std::filesystem::temp_directory_path()/("rr2nw-guideway-test-"+
+      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  Require(std::filesystem::create_directory(directory),"could not reserve guideway test directory");
+  struct Cleanup {
+    std::filesystem::path path;
+    ~Cleanup() { std::error_code ec; std::filesystem::remove_all(path,ec); }
+  } cleanup{directory};
+  const Pose start{{0,20,0},{}},finish{{0,20,20},{}};
+  const GuidewayRecording saved{start,{{{0,20,10},{}},finish}};
+  Require(WriteGuidewayRecording(directory,finish.position,saved),"could not cook guideway");
+  GuidewayRecording loaded;
+  Require(ReadGuidewayRecording(directory,finish.position,start,loaded) && loaded.stops.size()==2 &&
+      !ReadGuidewayRecording(directory,finish.position,{{3,20,0},{}},loaded),"guideway approach mismatch");
+  PhysicsWorld world(Scene());
+  const auto aircraft=world.Spawn(Aircraft(7,MotionKind::Hover));
+  HoverFollower pilot;
+  pilot.SetPassageDirectory(directory);
+  Require(pilot.Update(world,aircraft.body,finish.position,8,true)==HoverStatus::Moving && pilot.LoadedPassages()==1,
+      "follower did not use the cooked manoeuvre");
+  auto blocker=Aircraft(8,MotionKind::Hover);
+  blocker.pose.position={0,20,8};
+  Require(world.Spawn(blocker).status==SpawnStatus::Created &&
+      !world.ClearHoverMotion(aircraft.body,start,loaded.stops.front()),"moving obstruction absent from cooked path");
+  const auto status=pilot.Update(world,aircraft.body,finish.position,8,true);
+  Require(status!=HoverStatus::Arrived && pilot.LoadedPassages()==1,"obstructed recording replayed or advanced the route");
+  const auto file=std::filesystem::directory_iterator(directory)->path();
+  { std::ofstream damaged(file); damaged<<"2\n0 20 0 0 0 0 1\n0 20 10 0 0 0 1\n"; }
+  Require(!ReadGuidewayRecording(directory,finish.position,start,loaded),"truncated guideway accepted");
 }
 void OffsetStationMarker() {
   using namespace rr2nw::navigation;
@@ -409,7 +453,7 @@ void Contacts() {
 }
 }
 int main() {
-  try { SkidParking(); ThreeBearingFeet(); Hover(); HoverRoute(); NarrowStationExit(); CornerPost(); OffsetStationMarker(); InclinedPassage();
+  try { SkidParking(); ThreeBearingFeet(); Hover(); HoverRoute(); NarrowStationExit(); CornerPost(); OffsetStationMarker(); InclinedPassage(); CookedGuideway();
     Plane(); CollisionAndRestore(); Contacts(); return 0; }
   catch (const std::exception& e) { std::cerr << "flight FAIL " << e.what() << '\n'; return 1; }
 }

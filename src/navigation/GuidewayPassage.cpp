@@ -18,7 +18,7 @@ Quaternion GuidewayAttitude(double heading,double pitch) {
   const double x=std::sin(-.5*pitch),w=std::cos(.5*pitch);
   return {c*x,s*w,-s*x,c*w};
 }
-GuidewayPassage::GuidewayPassage(Pose end,Point3 start,double diagonal) {
+GuidewayPassage::GuidewayPassage(Pose end,Point3 start,double diagonal,bool outbound):outbound_(outbound) {
   const auto axis=RotateVector(end.rotation,{0,0,1});
   nodes_.push_back({end,0,Heading(axis),Pitch(axis)});
   const auto p=end.position;
@@ -31,7 +31,10 @@ bool GuidewayPassage::Connect(const PhysicsWorld& world,BodyHandle unit,Pose sta
   const Pose origin=start;
   const auto& entry=nodes_[node];
   std::vector<Pose> prefix;
-  if (world.ClearHoverMotion(unit,start,entry.pose,clearance)) prefix.push_back(entry.pose);
+  const auto clear=[&](Pose a,Pose b,double margin) {
+    return outbound_ ? world.ClearHoverMotion(unit,b,a,margin) : world.ClearHoverMotion(unit,a,b,margin);
+  };
+  if (clear(start,entry.pose,clearance)) prefix.push_back(entry.pose);
   else {
     // Change heading and grade progressively when withdrawing a long nose
     // from a throat. Each subsegment is checked with its full 3-D attitude.
@@ -44,7 +47,7 @@ bool GuidewayPassage::Connect(const PhysicsWorld& world,BodyHandle unit,Pose sta
     for (unsigned i=1;i<=unsigned(steps);++i) {
       const double f=i/steps;
       const Pose next{{a.x+f*(b.x-a.x),a.y+f*(b.y-a.y),a.z+f*(b.z-a.z)},GuidewayAttitude(yaw+f*dyaw,pitch+f*dpitch)};
-      if (!world.ClearHoverMotion(unit,start,next,clearance)) return false;
+      if (!clear(start,next,clearance)) return false;
       prefix.push_back(next); start=next;
     }
   }
@@ -58,10 +61,15 @@ bool GuidewayPassage::Connect(const PhysicsWorld& world,BodyHandle unit,Pose sta
   path.clear();
   for (std::size_t first=0;first<prefix.size();) {
     std::size_t next=prefix.size()-1;
-    while (next>first && !world.ClearHoverMotion(unit,start,prefix[next],2*clearance)) --next;
+    while (next>first && !clear(start,prefix[next],2*clearance)) --next;
     start=prefix[next];
     path.push_back(start);
     first=next+1;
+  }
+  if (outbound_) {
+    path.pop_back(); // The anchor is the initial physical pose.
+    std::reverse(path.begin(),path.end());
+    path.push_back(origin);
   }
   return true;
 }
@@ -101,7 +109,12 @@ GuidewayPassage::Result GuidewayPassage::Advance(const PhysicsWorld& world,BodyH
     }
     for (const auto& [cost,index]:nearest) {
       if (cost==1.e30) break;
-      if (!world.ClearHoverMotion(unit,candidate,nodes_[index].pose,clearance)) continue;
+      const auto& prior=nodes_[index].pose;
+      // A vehicle may already be closer than the tracking margin to its
+      // starting frame. Its outgoing sweep must still clear the real hull.
+      const double margin=outbound_ && index==0 ? 0 : clearance;
+      if (!(outbound_ ? world.ClearHoverMotion(unit,prior,candidate,margin) :
+          world.ClearHoverMotion(unit,candidate,prior,margin))) continue;
       const auto node=unsigned(nodes_.size());
       nodes_.push_back({candidate,index,yaw,pitch});
       if (std::abs(s)>=.5*radius_ && Connect(world,unit,start,node,path)) return Result::Connected;
