@@ -1,5 +1,7 @@
 # Атлас геометрии «Русской рулетки II»
 
+[Скачать атлас в PDF](RR2NW-Geometry-Atlas.pdf) · Оглавление и закладки по моделям.
+
 ![Каток, кузнечик, черепаха, динозавр, цыплёнок и парусник](overview.png)
 
 Оригинальные модели создала студия Logos. Мы сняли три ортографические проекции каждой модели в общем для неё масштабе. Крест отмечает начало координат. В заголовке листа указаны габариты по трём осям в метрах.
@@ -176,7 +178,9 @@ foreach ($level in '01D','01N','02D','02N','03N','04D','05D','06N','07N') {
   & $export "$data/Level.$level" "$out/unit-archetypes/$level" --archetypes
   if ($LASTEXITCODE) { throw "Level.$level" }
 }
-python tools/render_geometry_gallery.py "$out/unit-models" docs/geometry-atlas --archetypes "$out/unit-archetypes"
+python tools/render_geometry_gallery.py "$out/unit-models" docs/geometry-atlas --archetypes "$out/unit-archetypes" --pdf
 ```
+
+Для сборки PDF понадобится ReportLab и шрифт Segoe UI или DejaVu Sans. Чтобы собрать книгу из готовых листов, выполните `python tools/build_geometry_atlas_pdf.py docs/geometry-atlas`.
 
 [Происхождение исходных материалов](../DataProvenance.md)

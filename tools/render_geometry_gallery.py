@@ -52,7 +52,7 @@ def make_cover(folder, sheets, models, filename, views=None):
     image.save(folder / filename, optimize=True)
 
 
-def render(root, folder, archetypes=None):
+def render(root, folder, archetypes=None, book=False):
     records = defaultdict(list)
     paths = list(root.rglob('manifest.json'))
     if archetypes is not None:
@@ -67,6 +67,8 @@ def render(root, folder, archetypes=None):
         for entry in manifest['models']:
             records[entry['model']].append(('attribute_records' in manifest, manifest['frames'], level, path.parent, entry))
     require(records and all(model in records for model, _ in COVER), 'incomplete gallery sources')
+    if book:
+        require(all(model in records for model, _ in MISSION_MODELS), 'book requires the mission model exports')
     (folder / 'plates').mkdir(parents=True, exist_ok=True)
     sheets = {}
     sections = defaultdict(list)
@@ -121,6 +123,8 @@ def render(root, folder, archetypes=None):
     for level, rows in sorted(sections.items()):
         lines.extend([f'### {level}', '', '| Лист | Уровни с этой моделью | Источник позы |',
                       '| --- | --- | --- |', *rows, ''])
+    if book:
+        lines[2:2] = ['[Скачать атлас в PDF](RR2NW-Geometry-Atlas.pdf) · Оглавление и закладки по моделям.', '']
     lines.extend(['## Воспроизведение', '',
                   'Получите локальные экспорты по [инструкции физического атласа]'
                   '(../design/physics-navigation/LegacyIntegration.md#просмотр-настоящих-моделей). '
@@ -131,9 +135,16 @@ def render(root, folder, archetypes=None):
                   "foreach ($level in '01D','01N','02D','02N','03N','04D','05D','06N','07N') {",
                   '  & $export "$data/Level.$level" "$out/unit-archetypes/$level" --archetypes',
                   '  if ($LASTEXITCODE) { throw "Level.$level" }', '}',
-                  'python tools/render_geometry_gallery.py "$out/unit-models" docs/geometry-atlas --archetypes "$out/unit-archetypes"', '```', '',
-                  '[Происхождение исходных материалов](../DataProvenance.md)', ''])
+                  'python tools/render_geometry_gallery.py "$out/unit-models" docs/geometry-atlas --archetypes "$out/unit-archetypes"' + (' --pdf' if book else ''), '```', ''])
+    if book:
+        lines.extend(['Для сборки PDF понадобится ReportLab и шрифт Segoe UI или DejaVu Sans. '
+                      'Чтобы собрать книгу из готовых листов, выполните '
+                      '`python tools/build_geometry_atlas_pdf.py docs/geometry-atlas`.', ''])
+    lines.extend(['[Происхождение исходных материалов](../DataProvenance.md)', ''])
     (folder / 'README.md').write_text('\n'.join(lines), encoding='utf-8')
+    if book:
+        from build_geometry_atlas_pdf import write_book
+        write_book(folder)
 
 
 if __name__ == '__main__':
@@ -141,5 +152,6 @@ if __name__ == '__main__':
     parser.add_argument('export_root', type=Path)
     parser.add_argument('gallery', type=Path)
     parser.add_argument('--archetypes', type=Path, help='include rest models from attribute table exports')
+    parser.add_argument('--pdf', action='store_true', help='bind the full gallery with ReportLab')
     args = parser.parse_args()
-    render(args.export_root, args.gallery, args.archetypes)
+    render(args.export_root, args.gallery, args.archetypes, args.pdf)
