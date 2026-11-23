@@ -118,9 +118,13 @@ struct CharacterContactPolicy final : JPH::CharacterContactListener {
       JPH::CharacterContactSettings& settings) override { settings.mCanPushCharacter=false; }
 };
 struct OnlySurface final : JPH::BodyFilter {
-  explicit OnlySurface(JPH::BodyID value) : id(value) {}
-  bool ShouldCollide(const JPH::BodyID& other) const override { return id.IsInvalid() || id==other; }
+  OnlySurface(JPH::BodyID value,const std::vector<JPH::BodyID>& all,SurfaceId terrain) : id(value),statics(all),firstTerrain(terrain) {}
+  bool ShouldCollide(const JPH::BodyID& other) const override {
+    return (id.IsInvalid() || id==other) && (!firstTerrain || RegisteredSurface(statics,other)>=firstTerrain);
+  }
   JPH::BodyID id;
+  const std::vector<JPH::BodyID>& statics;
+  SurfaceId firstTerrain;
 };
 
 JPH::RefConst<JPH::Shape> Mesh(const TriangleMesh& mesh,Point3 origin={0,0,0}) {
@@ -939,6 +943,7 @@ struct PhysicsWorld::Impl {
   }
   SpawnStatus Ground(const SpawnRequest& request,const JPH::Shape& shape,Pose& pose,SurfaceId& surface) const {
     if (request.requiredSurface && SurfaceBody(request.requiredSurface).IsInvalid()) return SpawnStatus::NoSupport;
+    const OnlySurface filter(SurfaceBody(request.requiredSurface),statics,request.terrainOnly ? firstTerrainSurface : 0);
     if (IsChassis(request.body.motion)) {
       const auto current=units.find(request.body.unit);
       const auto ignored=current==units.end() ? JPH::BodyID() : current->second.body;
@@ -947,11 +952,10 @@ struct PhysicsWorld::Impl {
       if (request.body.swim.enabled && definition->scene.waterHeight &&
           SampleTerrainHeight(definition->terrain,pose.position.x,pose.position.z,floor)) water=definition->scene.waterHeight;
       const auto result=FitChassisGround(physics,request,shape,definition->bounds,
-          SurfaceBody(request.requiredSurface),ignored,water);
+          filter,ignored,water);
       pose=result.pose; surface=Surface(result.support);
       return result.status;
     }
-    const OnlySurface filter(SurfaceBody(request.requiredSurface));
     if (request.body.vehicleHull) {
       JPH::BodyID support;
       const auto status=FitFixedFootprint(physics,StaticOnly{},filter,request,kSkin,pose,support);
@@ -1521,12 +1525,37 @@ SurfaceId PhysicsWorld::SurfaceForPlacement(std::size_t placement) const {
 bool PhysicsWorld::IsTerrainSurface(SurfaceId id) const {
   return id>=impl_->firstTerrainSurface && id<=impl_->statics.size();
 }
+bool PhysicsWorld::SelectGroundLayer(SpawnRequest& request,bool terrainOnly) const {
+  const auto& p=request.pose.position;
+  double floor=0;
+  if (terrainOnly) {
+    if (!SampleTerrainHeight(impl_->definition->terrain,p.x,p.z,floor)) return false;
+  } else if (!SampleDriveSurface(p.x,p.z,impl_->definition->bounds.minimum.y,request.supportMaximumY,floor)) return false;
+  const auto& body=request.body;
+  double reach=body.dimensions.x,slope=body.character.slopeRadians;
+  if (const auto bounds=GroundVehicleBounds(body)) {
+    reach=std::hypot(std::max(-bounds->minimum.x,bounds->maximum.x),std::max(-bounds->minimum.z,bounds->maximum.z));
+    slope=body.motion==MotionKind::Drum ? body.drum.slopeRadians : body.chassis.slopeRadians;
+  } else if (body.motion!=MotionKind::Character) return false;
+  const double band=reach*std::tan(slope)+.1;
+  // A road can continue across separate meshes or meet the terrain flush.
+  // Object-following actors may bear on both at the same physical level.
+  request.terrainOnly=terrainOnly;
+  request.requiredSurface=0;
+  request.supportMinimumY=floor-band; request.supportMaximumY=floor+band;
+  request.maximumSlopeRadians=slope;
+  return true;
+}
 const Bounds& PhysicsWorld::WorldBounds() const { return impl_->definition->bounds; }
-bool PhysicsWorld::SampleDriveSurface(double x,double z,double low,double high,double& height,SurfaceId* surface) const {
+bool PhysicsWorld::SampleDriveSurface(double x,double z,double low,double high,double& height,SurfaceId* surface,
+    SurfaceId requiredSurface,bool terrainOnly) const {
   if (!Finite(x) || !Finite(z) || !Finite(low) || !Finite(high) || high<=low) return false;
+  const auto id=impl_->SurfaceBody(requiredSurface);
+  if (requiredSurface && id.IsInvalid()) return false;
+  const OnlySurface filter(id,impl_->statics,terrainOnly ? impl_->firstTerrainSurface : 0);
   const JPH::RRayCast ray({x,high,z},JPH::Vec3(0,float(low-high),0));
   JPH::RayCastResult hit;
-  if (!impl_->physics.GetNarrowPhaseQuery().CastRay(ray,hit,{},StaticOnly{})) return false;
+  if (!impl_->physics.GetNarrowPhaseQuery().CastRay(ray,hit,{},StaticOnly{},filter)) return false;
   height=ray.GetPointOnRay(hit.mFraction).GetY();
   if (surface) *surface=impl_->Surface(hit.mBodyID);
   return true;

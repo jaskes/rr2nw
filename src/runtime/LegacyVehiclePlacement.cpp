@@ -256,6 +256,49 @@ LegacyMovementProfile PrepareLegacyWalkerPlacement(SimulationContext& context,
   return result;
 }
 
+LegacyMovementProfile PrepareLegacyCrawlerPlacement(SimulationContext& context,
+    const LegacyUnitProfile& source,UnitId unit) {
+  const bool segmented=source.attribute=="Peop.Attr.msl_torp" && source.model=="sk.People.msl_torp";
+  const bool rings=source.attribute=="Peop.Attr.vhl_cpil" && source.model=="sk.People.vhl_cpil";
+  if (source.key.family!=LegacyUnitFamily::People || source.motionSource!="People.ON_LAND" ||
+      !(segmented || rings) || !unit) throw std::runtime_error("unsupported ground crawler: "+source.attribute);
+  const int parts=segmented ? 5 : 23;
+  const Point3 com=segmented ? Point3{0,-.72,-1.5} : Point3{0,2,.96};
+  const ModelParts points{Baseline(context,source,segmented ? 13176283200697137423ULL : 16477314771134844114ULL,parts),com};
+  LegacyMovementProfile result{segmented ? "crawler_torpeda" : "crawler_polzun",{},com,source.bounds.minimum.y};
+  auto& body=result.body;
+  body.unit=unit; body.profile=segmented ? 2010 : 2011;
+  body.shape=ShapeKind::VehicleHull; body.motion=MotionKind::Tracked;
+  body.mass=segmented ? 600 : 3500;
+  auto& c=body.chassis;
+  c.speed=LegacySourceValue(source,"m_speed"); c.reverseSpeed=.5*c.speed;
+  c.pivotTurnRate=LegacySourceValue(source,"m_rollSpeed");
+  c.suspensionMinimum=.04; c.suspensionMaximum=segmented ? .86 : .34; c.restCompression=segmented ? .32 : .13;
+  if (segmented) c.slopeRadians=1.0471975511965976;
+  const double bottom=result.soleY-com.y;
+  const double neutral=c.suspensionMaximum-c.restCompression;
+  std::vector<std::vector<Point3>> hulls;
+  for (int i=0;i<parts;++i) {
+    auto vertices=points({i});
+    // Each segment has one low vertex. Each ring has a bottom crossbar
+    // joining its sides. Sample the longitudinal position of the real sole.
+    if (segmented || (i>=10 && (i-10)%4==0)) {
+      double z=0; unsigned count=0;
+      for (const auto p:vertices) if (std::abs(p.y-bottom)<1e-5) { z+=p.z; ++count; }
+      if (count!=(segmented ? 1u : 4u)) throw std::runtime_error("invalid crawler contact geometry");
+      const double radius=segmented ? .8 : .12;
+      c.axles.push_back({{segmented ? .34 : .64,bottom+radius+neutral,z/count},radius,segmented ? .68 : 1.15});
+    }
+    for (auto& p:vertices) p.y=(std::max)(p.y,bottom+neutral-c.suspensionMinimum);
+    hulls.push_back(std::move(vertices));
+  }
+  std::sort(c.axles.begin(),c.axles.end(),[](const ChassisAxle& a,const ChassisAxle& b) {
+    return a.attachment.z<b.attachment.z;
+  });
+  body.vehicleHull=PrepareVehicleHull(hulls);
+  return result;
+}
+
 LegacyMovementProfile PrepareLegacyParkedProfile(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit) {
   if (source.key.family!=LegacyUnitFamily::Taxi || !source.modelOriginKnown || !unit)

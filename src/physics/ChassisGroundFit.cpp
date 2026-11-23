@@ -21,11 +21,6 @@ constexpr unsigned kMaximumWheels=12;
 struct StaticOnly final:JPH::ObjectLayerFilter {
   bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer==0; }
 };
-struct SupportOnly final:JPH::BodyFilter {
-  explicit SupportOnly(JPH::BodyID id):required(id) {}
-  bool ShouldCollide(const JPH::BodyID& id) const override { return required.IsInvalid() || required==id; }
-  JPH::BodyID required;
-};
 JPH::RVec3 R(Point3 p) { return {p.x,p.y,p.z}; }
 Point3 P(JPH::RVec3Arg p) { return {p.GetX(),p.GetY(),p.GetZ()}; }
 JPH::Quat Q(Quaternion q) { return {float(q.x),float(q.y),float(q.z),float(q.w)}; }
@@ -75,7 +70,7 @@ struct Fit {
   const JPH::PhysicsSystem& physics;
   const SpawnRequest& request;
   const JPH::Shape& hull;
-  SupportOnly filter;
+  const JPH::BodyFilter& filter;
   std::optional<double> water;
   JPH::Quat heading;
   std::array<JPH::Vec3,kMaximumWheels> attachments;
@@ -83,7 +78,7 @@ struct Fit {
   double halfTrack=0,halfBase=0;
 
   Fit(const JPH::PhysicsSystem& world,const SpawnRequest& input,const JPH::Shape& shape,
-      JPH::BodyID required,std::optional<double> height)
+      const JPH::BodyFilter& required,std::optional<double> height)
       :physics(world),request(input),hull(shape),filter(required),water(height),heading(Q(input.pose.rotation).Normalized()) {
     for (const auto& axle:input.body.chassis.axles) for (const float side:{-1.0f,1.0f}) {
       const auto point=axle.attachment;
@@ -294,13 +289,13 @@ SpawnStatus Clear(const JPH::PhysicsSystem& physics,const JPH::Shape& shape,cons
 
 ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
     const SpawnRequest& request,const JPH::Shape& hull,const Bounds& bounds,
-    JPH::BodyID requiredSupport,JPH::BodyID ignoredUnit,std::optional<double> waterHeight) {
+    const JPH::BodyFilter& supportFilter,JPH::BodyID ignoredUnit,std::optional<double> waterHeight) {
   ChassisGroundResult result;
   if (!IsChassis(request.body.motion) || !ValidChassis(request.body) ||
       (Q(request.pose.rotation).Normalized()*JPH::Vec3::sAxisY()).GetY()<0.99999f) {
     result.status=SpawnStatus::Invalid; return result;
   }
-  const Fit fit(physics,request,hull,requiredSupport,waterHeight);
+  const Fit fit(physics,request,hull,supportFilter,waterHeight);
   double seed[3];
   if (!fit.Seed(seed)) return result;
   Evaluation state;

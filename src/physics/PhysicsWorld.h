@@ -136,6 +136,7 @@ struct SpawnRequest {
   double maximumSlopeRadians=0.6981317007977318;
   double maximumSupportGap=0.02;
   SurfaceId requiredSurface=0;
+  bool terrainOnly=false;
 };
 struct SpawnResult { SpawnStatus status=SpawnStatus::Invalid; BodyHandle body; SurfaceId surface=0; };
 struct PlacementResult { SpawnStatus status=SpawnStatus::Invalid; Pose pose; SurfaceId surface=0; };
@@ -241,10 +242,14 @@ class PhysicsWorld {
   bool ReadSwimming(BodyHandle handle,bool& swimming) const;
   SurfaceId SurfaceForPlacement(std::size_t placement) const;
   bool IsTerrainSurface(SurfaceId surface) const;
+  // Choose terrain or the first supporting layer below the supplied top,
+  // then include the height variation across the body's footprint.
+  bool SelectGroundLayer(SpawnRequest& request,bool terrainOnly) const;
   const Bounds& WorldBounds() const;
   // Highest world-surface hit below the top of an explicit vertical band.
   // Unit bodies are excluded.
-  bool SampleDriveSurface(double x,double z,double minimumY,double maximumY,double& height,SurfaceId* surface=nullptr) const;
+  bool SampleDriveSurface(double x,double z,double minimumY,double maximumY,double& height,SurfaceId* surface=nullptr,
+      SurfaceId requiredSurface=0,bool terrainOnly=false) const;
   SurfaceId SurfaceForBox(std::size_t box) const;
   bool ReadSurface(SurfaceId surface,BodyState& state) const;
   bool ReadSurfaceBox(SurfaceId surface,Point3& halfExtents) const;

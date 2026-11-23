@@ -13,6 +13,8 @@ std::optional<LegacyMovementProfile> PeopleTemplate(SimulationContext& context,c
   if (source.attribute=="peop.attr.war_t04" || source.attribute=="peop.attr.Robot.P2" ||
       source.attribute=="Peop.Attr.vhl_robt")
     return PrepareLegacyWalkerPlacement(context,source,1);
+  if (source.attribute=="Peop.Attr.msl_torp" || source.attribute=="Peop.Attr.vhl_cpil")
+    return PrepareLegacyCrawlerPlacement(context,source,1);
   return SelectLegacyMovementProfile(source,1);
 }
 }
@@ -57,6 +59,7 @@ void LegacyPhysicsSession::Activate(const LegacyUnitProfile& source) {
     if (profile.body.motion==MotionKind::Drum && binding.family==LegacyUnitFamily::People)
       BindDrumSkin(source.liveOwner,binding);
     binding.modelCOM=profile.modelCOM;
+    binding.soleY=profile.soleY;
     binding.subjectToModelY=source.modelOrigin.y-source.subjectOrigin.y;
     if (binding.family==LegacyUnitFamily::Taxi) binding.seatHeight=LegacySourceValue(source,"m_bornY");
     if (binding.family==LegacyUnitFamily::People) {
@@ -67,6 +70,9 @@ void LegacyPhysicsSession::Activate(const LegacyUnitProfile& source) {
     // surface (3.8 m for the S25 soldiers). Keep the downward search bounded.
     const double below=binding.family==LegacyUnitFamily::People ? 5 : 3;
     request=GroundSpawnForLegacyModel(source,profile,source.modelOrigin.y-below,source.modelOrigin.y+2);
+    binding.terrainOnly=source.motionSource=="People.ON_LAND";
+    if (binding.family==LegacyUnitFamily::People && !world_.SelectGroundLayer(request,binding.terrainOnly))
+      throw LegacySpawnFailure(source,SpawnStatus::NoSupport);
     request.body.unit=binding.unit;
   }
   const auto inserted=bindings_.emplace(source.liveOwner,binding);

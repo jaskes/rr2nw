@@ -113,6 +113,26 @@ void UnsupportedMiddle(MotionKind kind) {
   auto request=Chassis(kind,0,true); request.supportMaximumY=.1;
   IdleAndReplay(world,request,5,true,"ground-fit unsupported-middle kind="+std::to_string(static_cast<int>(kind)));
 }
+void TerrainBelowBridge(MotionKind kind) {
+  auto scene=Scene();
+  scene->scene.models.clear(); scene->scene.placements.clear();
+  scene->terrain.width=scene->terrain.height=4; scene->terrain.cellSize=8;
+  scene->terrain.heightRatio=1; scene->terrain.samples.resize(16,0);
+  Quad(*scene,Local(-5,3,-5),Local(-5,3,5),Local(5,3,5),Local(5,3,-5));
+  PhysicsWorld world(scene);
+  auto request=Chassis(kind);
+  request.supportMaximumY=20;
+  Require(world.SelectGroundLayer(request,false),"bridge under elevated marker not found");
+  const auto upper=world.CheckPlacement(request);
+  Require(upper.status==SpawnStatus::Created && !world.IsTerrainSurface(upper.surface),"marker lost bridge support");
+  Require(world.SelectGroundLayer(request,true),"terrain under bridge not found");
+  // Both layers are inside this band. Keep the terrain identity through
+  // the wheel casts, and keep the bridge in the ordinary occupancy query.
+  request.supportMaximumY=20;
+  const auto lower=world.CheckPlacement(request);
+  Require(lower.status==SpawnStatus::Created && world.IsTerrainSurface(lower.surface) &&
+      std::abs(upper.pose.position.y-lower.pose.position.y-3)<.001,"terrain-only actor chose the overhead bridge");
+}
 void UnsupportedMiddlePairZeroSlope(MotionKind kind) {
   auto scene=Scene(-2);
   for (const double x:{-.85,.85}) for (const double z:{-1.5,1.5}) Pad(*scene,x,z,0);
@@ -284,6 +304,7 @@ void CheckChassisGroundFit() {
     Uneven(kind,.7,true);
     Uneven(kind,0,false,true);
     UnsupportedMiddle(kind);
+    TerrainBelowBridge(kind);
     UnsupportedMiddlePairZeroSlope(kind);
     Refusals(kind);
     DriveRise(kind);

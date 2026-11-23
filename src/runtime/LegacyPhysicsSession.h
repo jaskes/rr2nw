@@ -15,6 +15,8 @@ struct LegacyBodyBinding {
   // Local model COM for rendered units. The walking player uses a world-space
   // view offset from its upright collision sphere at this startup boundary.
   Point3 modelCOM{},viewOffset{};
+  double soleY=0;
+  bool terrainOnly=false;
   std::int32_t slot=-1,attribute=-1;
   double subjectToModelY=0,headingOffset=0,turnRate=0;
   double seatHeight=0;

@@ -704,7 +704,7 @@ GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& owner,const PhysicsWor
       double y=0;
       const double low=std::max(request.supportMinimumY,double(projected[1])-tolerance);
       const double high=std::min(request.supportMaximumY,double(projected[1])+tolerance);
-      if (!world.SampleDriveSurface(projected[0],projected[2],low,high,y,&surface) ||
+      if (!world.SampleDriveSurface(projected[0],projected[2],low,high,y,&surface,request.requiredSurface,request.terrainOnly) ||
           (!request.requiredSurface && !world.IsTerrainSurface(surface))) continue;
     } else {
       auto candidate=request;

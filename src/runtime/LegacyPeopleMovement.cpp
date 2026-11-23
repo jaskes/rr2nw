@@ -134,6 +134,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
   r.motion=body.motion;
   r.speed=r.actor->movementSpeed();
   const auto com=binding.modelCOM;
+  const double rideHeight=com.y-binding.soleY;
   r.path.push_back({state.pose.position,1,.8});
   r.nodes.push_back(std::size_t(r.source.previous));
   std::map<std::size_t,std::size_t> visited;
@@ -149,12 +150,14 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     // through the authored layer down to this cell's terrain. The first
     // support encountered retains bridges and roads above the terrain.
     double land=0;
-    if (!SampleTerrainHeight(level_->terrain,x,z,land) ||
-        !world.SampleDriveSurface(x,z,land-.1,(std::max)(land+.1,marker.y+2),floor,&support))
+    if (!SampleTerrainHeight(level_->terrain,x,z,land))
       throw GroundNavigationError(GroundReason::NoSupport,"route node has no support");
-    const bool terrain=world.IsTerrainSurface(support);
+    if (binding.terrainOnly) floor=land;
+    else if (!world.SampleDriveSurface(x,z,land-.1,(std::max)(land+.1,marker.y+2),floor,&support))
+      throw GroundNavigationError(GroundReason::NoSupport,"route node has no support");
+    const bool terrain=binding.terrainOnly || world.IsTerrainSurface(support);
     visited.emplace(to,r.path.size());
-    r.path.push_back({{x,floor+com.y,z},body.motion==MotionKind::Character ? .35 : 1.,.8,
+    r.path.push_back({{x,floor+rideHeight,z},body.motion==MotionKind::Character ? .35 : 1.,.8,
         terrain ? 0 : support,terrain});
     r.nodes.push_back(to);
     from=to;
@@ -207,9 +210,11 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       SpawnRequest request;
       request.body=body;
       request.pose.position=point.center;
-      request.supportMinimumY=point.center.y-com.y-3.5;
-      request.supportMaximumY=point.center.y-com.y+3.5;
+      request.supportMinimumY=point.center.y-rideHeight-3.5;
+      request.supportMaximumY=point.center.y-rideHeight+3.5;
       request.requiredSurface=point.requiredSurface;
+      if (i && binding.terrainOnly && !world.SelectGroundLayer(request,true))
+        throw GroundNavigationError(GroundReason::NoSupport,"route endpoint outside terrain");
       if (i==0) {
         double y=0;
         SurfaceId under=0;
@@ -247,7 +252,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
           retreat ? std::hypot(retreat->center.x-state.pose.position.x,retreat->center.z-state.pose.position.z) : 0.);
       for (std::size_t j=1;j+1<path->corners.size();++j) {
         const auto p=path->corners[j];
-        r.path.push_back({{p.x,p.y+com.y,p.z},.35,.8,0,false,VehiclePathUse::Transit});
+        r.path.push_back({{p.x,p.y+rideHeight,p.z},.35,.8,0,false,VehiclePathUse::Transit});
         r.nodes.push_back({});
       }
       if (!wrap) {
