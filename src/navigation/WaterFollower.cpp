@@ -1,8 +1,88 @@
 #include "WaterFollower.h"
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <queue>
+#include <tuple>
 
 namespace rr2nw::navigation {
+namespace {
+using namespace physics;
+double Heading(Point3 a,Point3 b) { return std::atan2(b.x-a.x,b.z-a.z); }
+double Range(Point3 a,Point3 b) { return std::hypot(b.x-a.x,b.z-a.z); }
+// Sample intermediate upright headings when a hull must turn beside a bank.
+bool CanTurn(const PhysicsWorld& world,BodyHandle unit,Point3 p,double from,double to,double depth) {
+  const double angle=std::remainder(to-from,6.283185307179586);
+  const int samples=int(std::ceil(std::abs(angle)/.15));
+  for (int i=1;i<=samples;++i)
+    if (!world.ClearWaterLeg(unit,p,p,from+angle*i/samples,depth)) return false;
+  return true;
+}
+bool PlanPassage(const PhysicsWorld& world,BodyHandle unit,Point3 start,Point3 goal,double yaw,
+    const BoatTrim& trim,std::vector<VehiclePathPoint>& via,double& depth) {
+  const double course=Heading(start,goal);
+  const auto changeDepth=[&](double target) {
+    return target==trim.target || world.ClearWaterLeg(unit,start,start,yaw,trim.target,target);
+  };
+  for (double candidate=0;candidate<=trim.maximum;candidate+=.5) {
+    if (changeDepth(candidate) && world.ClearWaterLeg(unit,start,goal,course,candidate) &&
+        (!candidate || world.ClearWaterLeg(unit,start,goal,course,candidate-.2)) &&
+        CanTurn(world,unit,start,yaw,course,candidate)) {
+      depth=candidate;
+      return true;
+    }
+  }
+  // Search water to either side of a shoal. Edges use a swept hull, and the
+  // incoming heading matters when the boat has to pivot in a narrow opening.
+  depth=trim.target;
+  const double step=std::clamp(trim.beam*.75,2.,8.);
+  struct Node { int x,z,heading,parent; double cost,yaw; bool astern; };
+  std::vector<Node> nodes{{0,0,0,-1,0,yaw,false}};
+  using Key=std::tuple<int,int,int>;
+  std::map<Key,double> costs{{Key{0,0,0},0}};
+  using Entry=std::pair<double,int>;
+  std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> open;
+  open.emplace(Range(start,goal),0);
+  const double c=std::cos(yaw),s=std::sin(yaw);
+  const auto position=[&](const Node& n) {
+    return Point3{start.x+(n.x*c+n.z*s)*step,start.y,start.z+(n.z*c-n.x*s)*step};
+  };
+  constexpr int dx[]={0,1,1,1,0,-1,-1,-1},dz[]={1,1,0,-1,-1,-1,0,1};
+  while (!open.empty()) {
+    const int index=open.top().second; open.pop();
+    const auto current=nodes[index];
+    if (current.cost>costs.at({current.x,current.z,current.heading})) continue;
+    const auto p=position(current);
+    const double finalYaw=Heading(p,goal);
+    if (world.ClearWaterLeg(unit,p,goal,finalYaw,depth) && CanTurn(world,unit,p,current.yaw,finalYaw,depth)) {
+      for (int i=index;i>0;i=nodes[i].parent) {
+        VehiclePathPoint point{position(nodes[i]),.10,.5};
+        if (nodes[i].astern) point.use=VehiclePathUse::Retreat;
+        via.push_back(point);
+      }
+      std::reverse(via.begin(),via.end());
+      return true;
+    }
+    if (nodes.size()>=4096) continue;
+    // Eight ahead courses and, if equipped, one reverse at the existing yaw.
+    for (int edge=0;edge<(trim.reverseSpeed>0 ? 9 : 8);++edge) {
+      const bool astern=edge==8;
+      const int h=astern ? current.heading : edge;
+      const int d=astern ? (h+4)%8 : h;
+      const double length=step*(d%2 ? std::sqrt(2.) : 1.);
+      Node n{current.x+dx[d],current.z+dz[d],h,index,current.cost+length*(astern ? 2 : 1),yaw+h*.7853981633974483,astern};
+      const Key key{n.x,n.z,h};
+      const auto known=costs.find(key);
+      if (known!=costs.end() && n.cost>=known->second) continue;
+      const auto q=position(n);
+      if (!world.ClearWaterLeg(unit,p,q,n.yaw,depth) || !CanTurn(world,unit,p,current.yaw,n.yaw,depth)) continue;
+      costs[key]=n.cost;
+      open.emplace(n.cost+Range(q,goal),int(nodes.size()));
+      nodes.push_back(n);
+    }
+  }
+  return false;
+}
 VehicleFollowStatus SailTo(physics::PhysicsWorld& world,physics::BodyHandle handle,
     const VehiclePathPoint& goal,double cruiseSpeed) {
   physics::BodyState state;
@@ -13,8 +93,10 @@ VehicleFollowStatus SailTo(physics::PhysicsWorld& world,physics::BodyHandle hand
   const double dx=goal.center.x-p.x,dz=goal.center.z-p.z;
   const double distance=std::hypot(dx,dz);
   const auto forward=physics::RotateVector(state.pose.rotation,{0,0,1});
-  double error=std::atan2(forward.z*dx-forward.x*dz,forward.x*dx+forward.z*dz);
-  double speed=std::min(cruiseSpeed,distance)*std::max(0.,1-std::abs(error));
+  const double gear=goal.use==VehiclePathUse::Retreat ? -1. : 1.;
+  double error=std::atan2(gear*(forward.z*dx-forward.x*dz),gear*(forward.x*dx+forward.z*dz));
+  // Turns were checked at the waypoint. Align there before feeding thrust.
+  double speed=gear*std::min(cruiseSpeed,distance)*std::clamp(1.-10*std::abs(error),0.,1.);
   // A marker aft of the mass centre describes a circle when the ship turns.
   // Sail to the fixed centre of the authored arrival pose; turn there if the
   // stern has yet to cross the marker. Steering at the stern itself can orbit it.
@@ -28,5 +110,37 @@ VehicleFollowStatus SailTo(physics::PhysicsWorld& world,physics::BodyHandle hand
   if (reached) speed=0;
   if (!world.Drive(handle,speed,reached ? 0 : std::clamp(error*2,-1.,1.))) return VehicleFollowStatus::Invalid;
   return reached ? VehicleFollowStatus::Arrived : VehicleFollowStatus::Driving;
+}
+} // namespace
+VehicleFollowStatus WaterFollower::Update(physics::PhysicsWorld& world,physics::BodyHandle unit,
+    const VehiclePathPoint& goal,double speed) {
+  physics::BodyState state;
+  physics::BoatTrim trim;
+  if (!std::isfinite(speed) || speed<=0 || !std::isfinite(goal.center.x) || !std::isfinite(goal.center.z) ||
+      !std::isfinite(goal.radius) || goal.radius<=0 || !world.Read(unit,state) || !world.ReadBoatTrim(unit,trim))
+    return VehicleFollowStatus::Invalid;
+  if (!goal_ || goal_->x!=goal.center.x || goal_->z!=goal.center.z) {
+    const auto forward=physics::RotateVector(state.pose.rotation,{0,0,1});
+    waypoints_.clear(); next_=0;
+    if (!PlanPassage(world,unit,state.pose.position,goal.center,std::atan2(forward.x,forward.z),trim,waypoints_,depth_)) {
+      world.Drive(unit,0,0);
+      return VehicleFollowStatus::Stalled;
+    }
+    if (!world.SetBoatImmersion(unit,depth_)) return VehicleFollowStatus::Invalid;
+    goal_=goal.center;
+  }
+  if (trim.maximum>0 && std::abs(trim.immersion-depth_)>.10) {
+    world.Drive(unit,0,0);
+    return VehicleFollowStatus::Driving;
+  }
+  if (next_<waypoints_.size()) {
+    const auto& point=waypoints_[next_];
+    const auto status=SailTo(world,unit,point,point.use==VehiclePathUse::Retreat ? trim.reverseSpeed : speed);
+    if (status==VehicleFollowStatus::Arrived) ++next_;
+    return status==VehicleFollowStatus::Invalid ? status : VehicleFollowStatus::Driving;
+  }
+  const auto status=SailTo(world,unit,goal,speed);
+  if (status==VehicleFollowStatus::Arrived) goal_.reset();
+  return status;
 }
 }

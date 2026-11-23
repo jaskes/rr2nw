@@ -921,20 +921,21 @@ struct PhysicsWorld::Impl {
     }
     return false;
   }
-  SpawnStatus Water(const SpawnRequest& request,const JPH::Shape& shape,Pose& pose,const JPH::ObjectLayerFilter& occupancy) const {
+  SpawnStatus Water(const SpawnRequest& request,const JPH::Shape& shape,Pose& pose,const JPH::ObjectLayerFilter& occupancy,
+      double immersion=0) const {
     if (request.body.motion!=MotionKind::Boat || request.requiredSurface!=0) return SpawnStatus::Invalid;
     if (!definition->scene.waterHeight) return SpawnStatus::NoSupport;
     const auto rotation=Q(pose.rotation).Normalized();
     if ((rotation*JPH::Vec3::sAxisY()).GetY()<0.99999f) return SpawnStatus::Invalid;
     const double height=*definition->scene.waterHeight;
     const auto& p=request.body.boat;
-    pose.position.y=height-shape.GetLocalBounds().mMin.GetY()-p.draft;
+    pose.position.y=height-shape.GetLocalBounds().mMin.GetY()-p.draft-immersion;
     // Box hulls have a flat keel over their entire footprint. A ship with
     // flared sides only draws its full draft near the centreline.
     const auto enoughDepth=[&](float x,float z) {
       const auto point=R(pose.position)+rotation*JPH::Vec3(x,0,z);
       double floor=0;
-      return SampleTerrainHeight(definition->terrain,point.GetX(),point.GetZ(),floor) && height-floor>=p.minimumDepth;
+      return SampleTerrainHeight(definition->terrain,point.GetX(),point.GetZ(),floor) && height-floor>=p.minimumDepth+immersion;
     };
     if (request.body.vehicleHull) {
       if (!enoughDepth(0,0)) return SpawnStatus::NoSupport;
@@ -1606,6 +1607,56 @@ bool PhysicsWorld::ClearHoverLeg(BodyHandle handle,Point3 from,Point3 to) const 
       impl_->Occupied(envelope,{from,{}},handle.unit) || impl_->Occupied(envelope,{to,{}},handle.unit)) return false;
   return impl_->ClearUprightSweep(&envelope,R(from),R(to),JPH::IgnoreSingleBodyFilter(record->body));
 }
+bool PhysicsWorld::ClearWaterLeg(BodyHandle handle,Point3 from,Point3 to,double heading,double immersion,
+    std::optional<double> arrivalImmersion) const {
+  const auto* unit=impl_->Resolve(handle);
+  const double atEnd=arrivalImmersion.value_or(immersion);
+  if (!unit || unit->definition.motion!=MotionKind::Boat || !Finite(from) || !Finite(to) ||
+      !Finite(heading) || !Finite(immersion) || immersion<0 || !Finite(atEnd) || atEnd<0) return false;
+  const auto hull=impl_->physics.GetBodyInterface().GetShape(unit->body);
+  SpawnRequest request;
+  request.body=unit->definition;
+  const Quaternion yaw{0,std::sin(.5*heading),0,std::cos(.5*heading)};
+  const StaticOnly level;
+  Pose start{from,yaw},end{to,yaw};
+  const auto clear=[&](Pose& pose,double depth) {
+    return impl_->Water(request,*hull,pose,level,depth)==SpawnStatus::Created && impl_->Fits(*hull,pose);
+  };
+  if (!clear(start,immersion)) return false;
+  if (from.x==to.x && from.z==to.z && immersion==atEnd) return true;
+  if (!clear(end,atEnd)) return false;
+  const auto direction=JPH::Vec3(R(end.position)-R(start.position));
+  if (direction.IsNearZero()) return true;
+  const auto& query=impl_->physics.GetNarrowPhaseQuery();
+  JPH::ShapeCastSettings settings;
+  settings.mBackFaceModeTriangles=JPH::EBackFaceMode::CollideWithBackFaces;
+  const auto sweep=[&](JPH::RVec3 origin) {
+    const JPH::RShapeCast cast(hull,JPH::Vec3::sOne(),RigidTransform(Q(yaw),origin),direction);
+    JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> hit;
+    query.CastShape(cast,settings,origin,hit,{},level);
+    return !hit.HadHit();
+  };
+  const auto origin=R(start.position);
+  const double keelClearance=request.body.boat.minimumDepth-request.body.boat.draft;
+  return sweep(origin) && (keelClearance==0 || sweep(origin-JPH::Vec3(0,float(keelClearance),0)));
+}
+bool PhysicsWorld::ReadBoatTrim(BodyHandle handle,BoatTrim& trim) const {
+  const auto* unit=impl_->Resolve(handle);
+  if (!unit || unit->definition.motion!=MotionKind::Boat || !impl_->definition->scene.waterHeight) return false;
+  const auto& bodies=impl_->physics.GetBodyInterface();
+  const auto bounds=bodies.GetShape(unit->body)->GetLocalBounds();
+  const auto& p=unit->definition.boat;
+  const double normalY=*impl_->definition->scene.waterHeight-bounds.mMin.GetY()-p.draft;
+  trim={normalY-bodies.GetPosition(unit->body).GetY(),unit->boat.immersion,
+      p.submersible ? bounds.GetSize().GetY()-p.draft : 0.,bounds.GetSize().GetX(),p.reverseSpeed};
+  return true;
+}
+bool PhysicsWorld::SetBoatImmersion(BodyHandle handle,double depth) {
+  BoatTrim trim;
+  if (impl_->failed || !Finite(depth) || depth<0 || !ReadBoatTrim(handle,trim) || depth>trim.maximum) return false;
+  impl_->units.at(handle.unit).boat.immersion=depth;
+  return true;
+}
 bool PhysicsWorld::Swim(BodyHandle handle,Point3 localVelocity,double steering) {
   const auto* record=impl_->Resolve(handle);
   if (!record || impl_->failed || !IsChassis(record->definition.motion) || !record->definition.swim.enabled ||
@@ -1960,7 +2011,7 @@ bool PhysicsWorld::SamePhysicalState(const WorldSnapshot& snapshot) const {
           fa.attitude.x!=fb.attitude.x || fa.attitude.y!=fb.attitude.y || fa.attitude.z!=fb.attitude.z || fa.attitude.w!=fb.attitude.w) return false;
     }
     if (a.motion==MotionKind::Boat && (!SameBoat(a.boat,b.boat) || found->second.boat.speed!=expected.boat.speed ||
-        found->second.boat.steering!=expected.boat.steering)) return false;
+        found->second.boat.steering!=expected.boat.steering || found->second.boat.immersion!=expected.boat.immersion)) return false;
     if (!SameSwim(a.swim,b.swim) || found->second.swimming!=expected.swimming) return false;
     if (a.swim.enabled) {
       const auto& actual=found->second.swim;

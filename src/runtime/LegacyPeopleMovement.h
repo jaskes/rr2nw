@@ -2,6 +2,7 @@
 #include "LegacyPhysicsSession.h"
 #include "GroundVehicleFollower.h"
 #include "HoverFollower.h"
+#include "WaterFollower.h"
 #include "GroundNavigation.h"
 #include "GroundTileArchive.h"
 #include <list>
@@ -21,9 +22,10 @@ private:
     LegacyPeopleRoute source;
     std::vector<navigation::VehiclePathPoint> path;
     std::vector<std::optional<std::size_t>> nodes;
-    std::optional<std::size_t> repeat,checkedWaterTarget;
+    std::optional<std::size_t> repeat;
     std::unique_ptr<navigation::GroundVehicleFollower> vehicle;
     navigation::HoverFollower hover;
+    navigation::WaterFollower ship;
     BodyHandle blocker;
     std::optional<GroundObstacle> waitingFor;
     Bounds waitingRegion{};

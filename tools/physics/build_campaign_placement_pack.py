@@ -9,7 +9,7 @@ from build_03n_placement_pack import placement_03n, write_pack
 
 def build(retail: Path, destination: Path) -> None:
     manifest, files = placement_03n(retail)
-    manifest.update(id="rr2nw.campaign-placement", version="1.4.1")
+    manifest.update(id="rr2nw.campaign-placement", version="1.4.2")
 
     def overlay(target: str, expected: str, moves: tuple, source: str) -> None:
         data = (retail / target).read_bytes()
@@ -76,13 +76,12 @@ def build(retail: Path, destination: Path) -> None:
             "3b971560bad7182c661d287018f31c2038359364b42d365d88dc52f61f66cfc2",
             ((b"[4130.600000,44.800000,-2989.740000]", b"[4131.670000,44.800000,-2990.791000]"),),
             "maps/04D/man37.rt")
-    # Four authored arrivals cannot fit the surfaced submarine. Retain their
+    # Three authored arrivals lie on shoals or the shore. Retain their
     # order and altitude, moving the hull into the adjacent channel.
     overlay("Level.04D/Route/SUB1.RT",
             "a0ec45e1a278f897687694a811fbae8b5226292038446a793dbdaa60c23c86b7",
             ((b"[3106.032,39.634,-1655.429]", b"[3114.032,39.634,-1647.429]"),
              (b"[3151.258,39.444,-1678.721]", b"[3151.258,39.444,-1662.721]"),
-             (b"[1385.140,36.631,-2943.403]", b"[1378.140,36.631,-2943.403]"),
              (b"[3300.893,39.435,-1788.441]", b"[3295.893,39.435,-1788.441]")),
             "maps/04D/sub1.rt")
     overlay("Level.05D/Route/car6.rt",

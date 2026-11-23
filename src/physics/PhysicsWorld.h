@@ -118,6 +118,11 @@ struct BoatProfile {
   double speed=6, reverseSpeed=2, acceleration=8, response=4;
   double turnRate=0.8, angularAcceleration=3;
   double linearDrag=0.5, angularDrag=0.1;
+  bool submersible=false;
+};
+struct BoatTrim {
+  double immersion=0,target=0,maximum=0,beam=0;
+  double reverseSpeed=0;
 };
 struct SwimProfile {
   bool enabled=false;
@@ -266,6 +271,12 @@ class PhysicsWorld {
   bool Fly(BodyHandle handle,const FlightIntent& intent);
   bool SteerHover(BodyHandle handle,Point3 worldVelocity,double heading);
   bool ClearHoverLeg(BodyHandle handle,Point3 from,Point3 to) const;
+  // Sweep the actual hull at an upright heading between two chart positions.
+  // The waterline, draft and additional immersion determine the height.
+  bool ClearWaterLeg(BodyHandle handle,Point3 from,Point3 to,double heading,double immersion=0,
+      std::optional<double> arrivalImmersion={}) const;
+  bool ReadBoatTrim(BodyHandle handle,BoatTrim& trim) const;
+  bool SetBoatImmersion(BodyHandle handle,double depth);
   // Neutral underwater motion for amphibious chassis. Character swimmers use
   // MoveCharacter in world coordinates. Commands never move the body directly.
   bool Swim(BodyHandle handle,Point3 localVelocity,double steering);

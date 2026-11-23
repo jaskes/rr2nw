@@ -1,4 +1,5 @@
 #include "PhysicsWorld.h"
+#include "WaterFollower.h"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -81,15 +82,82 @@ void FlaredHull() {
   for (double y:{-1.,.6}) for (double z:{-2.,2.}) for (double side:{-1.,1.})
     hull.push_back({side*(y<0 ? .4 : 1.4),y,z});
   for (double x:{-.15,.15}) for (double z:{-.15,.15}) for (double y:{.6,4.}) mast.push_back({x,y,z});
-  request.body.vehicleHull=PrepareVehicleHull({hull,mast});
   request.body.boat.draft=.75; request.body.boat.minimumDepth=1;
+  // Use the same ballast location as the ship importer before testing the
+  // helm. An unballasted slender mast is a different stability experiment.
+  const auto wet=DisplacementAtDraft(*PrepareVehicleHull({hull,mast}),request.body.boat.draft);
+  const double ballastY=wet.center.y-.04*request.body.boat.draft;
+  for (auto* part:{&hull,&mast}) for (auto& p:*part) p.y-=ballastY;
+  request.body.vehicleHull=PrepareVehicleHull({hull,mast});
+  request.body.mass=1000*wet.volume;
   const auto boat=world.Spawn(request);
   Require(boat.status==SpawnStatus::Created,"compound boat refused");
   for (unsigned i=0;i<300;++i) world.Tick();
   const auto pose=Read(world,boat.body).pose;
-  Require(std::abs(pose.position.y-5.25)<.015 && RotateVector(pose.rotation,{0,1,0}).y>.999,
+  Require(std::abs(pose.position.y-(5.25+ballastY))<.015 && RotateVector(pose.rotation,{0,1,0}).y>.999,
       "compound buoyancy did not balance at its actual draft");
+  const Point3 farBank{99,0,-128};
+  constexpr double east=1.5707963267948966;
+  Require(world.ClearWaterLeg(boat.body,farBank,farBank,east) &&
+      !world.ClearWaterLeg(boat.body,pose.position,farBank,east),"mast crossed the bridge between two free berths");
+  Require(world.ClearWaterLeg(boat.body,pose.position,farBank,east,2),"submerged hull did not clear the bridge");
+  Require(!world.ClearWaterLeg(boat.body,pose.position,farBank,east,5),"immersed keel passed through the bed");
+  Require(!world.SetBoatImmersion(boat.body,2),"surface vessel accepted ballast");
+  request.body.boat.submersible=true;
+  PhysicsWorld channel(Lake());
+  const auto sub=channel.Spawn(request);
+  Require(sub.status==SpawnStatus::Created && channel.SetBoatImmersion(sub.body,2),"submarine refused immersion");
+  Ticks(channel,30);
+  const auto diving=channel.Capture();
+  Ticks(channel,340);
+  BoatTrim trim;
+  Require(channel.ReadBoatTrim(sub.body,trim) && std::abs(trim.immersion-2)<.04,"submarine failed to hold depth");
+  const auto submerged=channel.Capture();
+  Require(channel.Restore(diving),"could not restore dive");
+  Ticks(channel,340);
+  Require(channel.SamePhysicalState(submerged),"dive continuation diverged");
+  Require(channel.SetBoatImmersion(channel.Find(1),0),"submarine refused surfacing");
+  Ticks(channel,360);
+  Require(channel.ReadBoatTrim(channel.Find(1),trim) && std::abs(trim.immersion)<.04,"submarine failed to surface");
   std::cout<<"PASS compound-ship waterline from displaced volume\n";
+
+  const auto cross=[&](PhysicsWorld& water,BodyHandle handle,bool dives) {
+    using namespace rr2nw::navigation;
+    WaterFollower pilot;
+    bool passedBridge=false;
+    double deepest=0;
+    for (auto destination:{farBank,Point3{110,0,-128}}) {
+      VehiclePathPoint goal{destination,.2,.5};
+      unsigned tick=0;
+      for (;tick<3600;++tick) {
+        const auto status=pilot.Update(water,handle,goal,5);
+        if (status==VehicleFollowStatus::Arrived) break;
+        Require(status==VehicleFollowStatus::Driving,"pilot could not negotiate bridge");
+        water.Tick();
+        BoatTrim depth;
+        Require(water.ReadBoatTrim(handle,depth),"lost pilot trim");
+        deepest=(std::max)(deepest,depth.immersion);
+        const auto state=Read(water,handle);
+        if (RotateVector(state.pose.rotation,{0,1,0}).y<=.99) {
+          std::cerr<<"heel on passage dives="<<dives<<" tick="<<tick<<" pos="<<state.pose.position.x<<","
+                   <<state.pose.position.y<<","<<state.pose.position.z<<" depth="<<depth.immersion<<'\n';
+          throw std::runtime_error("hull heeled into bridge");
+        }
+        if (state.pose.position.x>=75 && state.pose.position.x<=85) {
+          Require(dives ? depth.immersion>1.20 : std::abs(state.pose.position.z+125)>15,
+              "pilot crossed the bridge without clearance");
+          passedBridge=true;
+        }
+      }
+      Require(tick<3600,"pilot did not reach destination");
+    }
+    BoatTrim end;
+    Require(passedBridge && water.ReadBoatTrim(handle,end) && std::abs(end.immersion)<.1 &&
+        (dives ? deepest>1.20 : deepest<.1),"pilot did not complete the expected water passage");
+  };
+  cross(world,boat.body,false);
+  cross(channel,channel.Find(1),true);
+  std::cout<<"PASS sailing around bridge and submarine diving under bridge\n";
 }
 void MotionAndRestore() {
   PhysicsWorld world(Lake());

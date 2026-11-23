@@ -1,5 +1,4 @@
 #include "LegacyPeopleMovement.h"
-#include "WaterFollower.h"
 #include "LegacyUnitProfilesInternal.h"
 #include "obase/people/People.h"
 #include "kernel/h/context.h"
@@ -355,7 +354,6 @@ void LegacyPeopleMovement::Update() {
       r.blocked=false; r.prepared=false; r.detourAttempts=r.motion==MotionKind::Boat ? 0 : 1;
       r.source.previous=r.actor->m_previousRouteNode;
       r.source.next=r.actor->m_curNode;
-      r.checkedWaterTarget.reset();
       r.path.clear(); r.nodes.clear(); r.repeat.reset(); r.target=1;
     }
     const auto handle=world.Find(binding->unit);
@@ -405,28 +403,12 @@ void LegacyPeopleMovement::Update() {
       if (status==HoverStatus::Invalid) throw std::runtime_error("invalid airborne route owner");
       if (status==HoverStatus::Arrived) advance();
     } else if (r.motion==MotionKind::Boat) {
-      if (r.checkedWaterTarget!=r.target) {
-        // A dry waypoint later in a mission cannot prevent the passage of
-        // the earlier navigable legs. Test the complete hull on arrival heading.
-        const auto& goal=r.path[r.target];
-        const auto node=*r.nodes[r.target];
-        const auto marker=r.source.nodes[node];
-        const auto prior=r.source.nodes[r.actor->m_previousRouteNode];
-        const double yaw=std::atan2(marker.x-prior.x,marker.z-prior.z);
-        SpawnRequest probe;
-        probe.mode=SpawnMode::Waterborne;
-        if (!world.ReadDefinition(handle,probe.body)) throw std::runtime_error("lost ship profile");
-        probe.pose={goal.center,{0,std::sin(.5*yaw),0,std::cos(.5*yaw)}};
-        // Other ships can move before this one reaches the node.
-        if (!world.PlacementClearOfLevel(probe)) {
-          world.Drive(handle,0,0);
-          WaitForPassage(r,handle);
-          echo("Movement route %s blocked: no navigable water at node %u",r.source.name.c_str(),unsigned(node));
-          continue;
-        }
-        r.checkedWaterTarget=r.target;
+      const auto status=r.ship.Update(world,handle,r.path[r.target],r.speed);
+      if (status==VehicleFollowStatus::Stalled) {
+        WaitForPassage(r,handle);
+        echo("Movement route %s blocked: no water passage to node %d",r.source.name.c_str(),r.actor->m_curNode);
+        continue;
       }
-      const auto status=SailTo(world,handle,r.path[r.target],r.speed);
       if (status==VehicleFollowStatus::Invalid) throw std::runtime_error("ship drive refused");
       if (status==VehicleFollowStatus::Arrived) advance();
     } else {

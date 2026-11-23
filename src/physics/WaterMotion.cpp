@@ -89,7 +89,8 @@ bool ValidBoat(const BodyDefinition& definition) {
 bool SameBoat(const BoatProfile& a,const BoatProfile& b) {
   return a.draft==b.draft && a.minimumDepth==b.minimumDepth && a.speed==b.speed && a.reverseSpeed==b.reverseSpeed &&
       a.acceleration==b.acceleration && a.response==b.response && a.turnRate==b.turnRate &&
-      a.angularAcceleration==b.angularAcceleration && a.linearDrag==b.linearDrag && a.angularDrag==b.angularDrag;
+      a.angularAcceleration==b.angularAcceleration && a.linearDrag==b.linearDrag && a.angularDrag==b.angularDrag &&
+      a.submersible==b.submersible;
 }
 void StepBoat(JPH::PhysicsSystem& world,JPH::BodyID id,const BodyDefinition& definition,
     const BoatIntent& intent,double waterHeight,float buoyancy,float dt) {
@@ -97,7 +98,27 @@ void StepBoat(JPH::PhysicsSystem& world,JPH::BodyID id,const BodyDefinition& def
   if (!lock.Succeeded()) throw std::runtime_error("boat body unavailable");
   auto& body=lock.GetBody();
   const auto& p=definition.boat;
-  if (!body.ApplyBuoyancyImpulse(JPH::RVec3(0,waterHeight,0),JPH::Vec3::sAxisY(),buoyancy,
+  if (p.submersible) {
+    const auto position=body.GetPosition();
+    const auto rotation=body.GetRotation();
+    const Pose pose{{position.GetX(),position.GetY(),position.GetZ()},
+        {rotation.GetX(),rotation.GetY(),rotation.GetZ(),rotation.GetW()}};
+    const double fraction=HullImmersion(*body.GetShape(),pose,waterHeight);
+    if (fraction<=0) return;
+    // Ballast balances net lift and the fore/aft moment. Apply the balanced
+    // force at the mass centre, then trim pitch and roll with a bounded torque.
+    const auto gravity=world.GetGravity()*body.GetMotionProperties()->GetGravityFactor();
+    body.AddForce(-gravity*float(definition.mass*std::min(1.,fraction*buoyancy)));
+    const double target=waterHeight-body.GetShape()->GetLocalBounds().mMin.GetY()-p.draft-intent.immersion;
+    const double rise=std::clamp(target-position.GetY(),-1.25,1.25);
+    const double acceleration=std::clamp((rise-body.GetLinearVelocity().GetY())*p.response,-2.,2.);
+    body.AddForce(JPH::Vec3::sAxisY()*float(definition.mass*acceleration));
+    const auto up=rotation*JPH::Vec3::sAxisY();
+    auto tiltRate=body.GetAngularVelocity(); tiltRate.SetY(0);
+    const auto correction=Limit((up.Cross(JPH::Vec3::sAxisY())*float(p.response)-tiltRate)*float(p.response),
+        p.angularAcceleration);
+    body.AddTorque(body.GetInverseInertia().Inversed3x3().Multiply3x3(correction));
+  } else if (!body.ApplyBuoyancyImpulse(JPH::RVec3(0,waterHeight,0),JPH::Vec3::sAxisY(),buoyancy,
       float(p.linearDrag),float(p.angularDrag),JPH::Vec3::sZero(),world.GetGravity(),dt)) return;
   auto forward=body.GetRotation()*JPH::Vec3::sAxisZ();
   forward.SetY(0); forward=forward.NormalizedOr(JPH::Vec3::sAxisZ());

@@ -71,6 +71,11 @@ bool LegacyLevelMovement::ReadBody(const KR_ObjectID& object,BodyHandle& handle,
 unsigned LegacyLevelMovement::RouteDetours(const KR_ObjectID& actor) const {
   return Owns(actor) ? impl_->people.Detours(actor.id) : 0;
 }
+bool LegacyLevelMovement::ReadBoatTrim(const KR_ObjectID& actor,BoatTrim& trim) const {
+  if (!Owns(actor)) return false;
+  const auto& world=impl_->session.World();
+  return world.ReadBoatTrim(world.Find(impl_->session.Binding(actor.id)->unit),trim);
+}
 bool LegacyLevelMovement::Show(People& actor) {
   const auto id=actor.getObjectID();
   return Owns(id) || impl_->session.Activate(ReadLiveUnitProfile(impl_->context,id,LegacyUnitFamily::People),true);

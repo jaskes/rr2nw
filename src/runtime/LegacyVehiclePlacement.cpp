@@ -451,11 +451,15 @@ LegacyMovementProfile PrepareLegacyShipPlacement(SimulationContext& context,cons
   body.unit=unit; body.profile=boat->id;
   body.mass=motor ? mass : 1000*wet.volume;
   body.motion=MotionKind::Boat; body.shape=ShapeKind::VehicleHull;
+  body.boat.submersible=source.model=="sk.Peop.cln_smn2" || source.model=="sk.Peop.cln_smn1";
   body.vehicleHull=PrepareVehicleHull(parts);
   body.boat.draft=draft;
   body.boat.minimumDepth=parked ? draft : (std::max)(draft,LegacySourceValue(source,"m_maxDeep"));
   body.boat.speed=LegacySourceValue(source,parked ? "vessel.fMaxSpeed" : "m_speed");
   body.boat.reverseSpeed=parked ? LegacySourceValue(source,"vessel.fMaxBackSpeed") : 0;
+  // The scripted submarine has only a cruising speed in People. Give its
+  // propeller a low astern gear for turning away from a shoal.
+  if (body.boat.submersible) body.boat.reverseSpeed=(std::min)(2.,.5*body.boat.speed);
   body.boat.turnRate=parked ? LegacySourceValue(source,"vessel.fMaxTurnSpeed")*3.14159265358979323846/180 :
       LegacySourceValue(source,"m_rollSpeed");
   if (parked) body.boat.acceleration=body.boat.speed/LegacySourceValue(source,"vessel.fMaxSpeedTime");

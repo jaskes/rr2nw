@@ -4,7 +4,7 @@
 
 class CViewScene;
 class SimulationContext;
-namespace rr2nw::physics { struct BodyHandle; struct BodyState; }
+namespace rr2nw::physics { struct BodyHandle; struct BodyState; struct BoatTrim; }
 
 // Created after seance/Vehicle initialization, before the first simulation
 // tick. Destroy before clearing the Arena or releasing the drawable scene.
@@ -19,6 +19,7 @@ public:
     bool Dismount(Vehicle &player,double time) override;
     bool Eject(Vehicle &player,double time) override;
     bool ReadBody(const KR_ObjectID &actor,rr2nw::physics::BodyHandle &handle,rr2nw::physics::BodyState &state) const;
+    bool ReadBoatTrim(const KR_ObjectID &actor,rr2nw::physics::BoatTrim &trim) const;
     unsigned RouteDetours(const KR_ObjectID &actor) const;
     bool Show(People &actor) override;
     void Place(Taxi &actor) override;

@@ -2,7 +2,14 @@
 #include "GroundVehicleFollower.h"
 
 namespace rr2nw::navigation {
-// Cruise to one waterborne waypoint. The caller owns route order and the clock.
-VehicleFollowStatus SailTo(physics::PhysicsWorld& world,physics::BodyHandle handle,
-    const VehiclePathPoint& goal,double cruiseSpeed);
+class WaterFollower {
+ public:
+  VehicleFollowStatus Update(physics::PhysicsWorld& world,physics::BodyHandle handle,
+      const VehiclePathPoint& goal,double cruiseSpeed);
+ private:
+  std::optional<physics::Point3> goal_;
+  std::vector<VehiclePathPoint> waypoints_;
+  std::size_t next_=0;
+  double depth_=0;
+};
 }

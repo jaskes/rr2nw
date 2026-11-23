@@ -5,7 +5,7 @@
 
 namespace JPH { class PhysicsSystem; class Shape; }
 namespace rr2nw::physics {
-struct BoatIntent { double speed=0,steering=0; };
+struct BoatIntent { double speed=0,steering=0,immersion=0; };
 struct SwimIntent { Point3 velocity{0,0,0}; double steering=0; };
 bool ValidBoat(const BodyDefinition& definition);
 bool SameBoat(const BoatProfile& a,const BoatProfile& b);

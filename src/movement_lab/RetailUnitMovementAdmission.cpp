@@ -794,6 +794,7 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
   Point3 previous=source.subjectOrigin;
   int last=0;
   bool observed=false;
+  double lastTrim=0,transitionStart=0,deepest=0;
   const auto profile=course.groundProfile ? course.groundProfile(context,source,1) : course.air ?
       SelectLegacyHoverPlacement(context,source,1).value() : SelectLegacyMovementProfile(source,1).value();
   const auto com=profile.modelCOM;
@@ -816,10 +817,15 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
     const Point3 published{model.transform[0][3],model.transform[1][3]-subjectOffset,model.transform[2][3]};
     Require(Length(Sub(published,p))<.001,"patrol publication diverged from its body");
     if (profile.body.motion==MotionKind::Boat) {
-      const double heightError=p.y-ZAV_Scene()->GetTerrain()->Waterline();
+      BoatTrim trim;
+      Require(movement.ReadBoatTrim(id,trim),"ship lost its trim telemetry");
+      const double depth=ZAV_Scene()->GetTerrain()->Waterline()-p.y;
+      if (trim.target!=lastTrim) { lastTrim=trim.target; transitionStart=trim.immersion; }
+      if (std::abs(trim.immersion-trim.target)<.10) transitionStart=trim.target;
+      deepest=(std::max)(deepest,depth);
       const double up=RotateVector(state.pose.rotation,{0,1,0}).y;
-      if (std::abs(heightError)>=.25 || up<=.98) {
-        std::cerr<<"ship next_node="<<actor->m_curNode<<" tick="<<tick<<" waterline_error_m="<<heightError
+      if (depth<(std::min)(transitionStart,lastTrim)-.25 || depth>(std::max)(transitionStart,lastTrim)+.25 || up<=.98) {
+        std::cerr<<"ship next_node="<<actor->m_curNode<<" tick="<<tick<<" depth_m="<<depth<<" commanded_m="<<lastTrim
                  <<" up_y="<<up<<" published="<<p.x<<','<<p.y<<','<<p.z<<'\n';
         throw std::runtime_error("ship lost its waterline or stable attitude");
       }
@@ -835,6 +841,11 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
     Require(miss<(course.air ? .8 : 1.5),"patrol advanced away from authored node");
     if (course.air && last==3) preview();
     if (last+1==int(route.nodes.size())) {
+      if (profile.body.boat.submersible) {
+        Require(deepest>1 && lastTrim==0 && std::abs(p.y-ZAV_Scene()->GetTerrain()->Waterline())<.25,
+            "submarine did not dive and return to the surface");
+        std::cout<<"submarine deepest_m="<<deepest<<'\n';
+      }
       if (!course.air) preview();
       std::cout<<"game-"<<course.label<<"-patrol PASS legs="<<last<<" ticks="<<tick<<'\n';
       return;
@@ -1259,6 +1270,7 @@ int main(int argc,char** argv) {
       Require(boat.status==SpawnStatus::Created,"ship spawn failed");
       for (unsigned i=0;i<120;++i) world.Tick();
       BodyState state;
+      rr2nw::navigation::WaterFollower pilot;
       const auto local=LegacyModelToPhysicsLocal(profile.modelCOM);
       for (std::size_t node=1;node<route.nodes.size();++node) {
         const auto marker=route.nodes[node],from=route.nodes[node-1];
@@ -1267,13 +1279,31 @@ int main(int argc,char** argv) {
         rr2nw::navigation::VehiclePathPoint goal{Add(marker,offset),.65,.8};
         goal.marker=rr2nw::navigation::VehicleRouteMarker{marker,local};
         unsigned ticks=0;
-        double maxHeight=0,minUp=1;
+        double maxHeight=0,minUp=1,maxTrim=0,astern=0;
         for (;ticks<3000;++ticks) {
-          const auto status=rr2nw::navigation::SailTo(world,boat.body,goal,profile.body.boat.speed);
+          const auto status=pilot.Update(world,boat.body,goal,profile.body.boat.speed);
+          if (status==rr2nw::navigation::VehicleFollowStatus::Stalled) {
+            Require(world.Read(boat.body,state),"lost stalled ship");
+            const auto p=state.pose.position,f=RotateVector(state.pose.rotation,{0,0,1});
+            const double initial=std::atan2(f.x,f.z);
+            std::cout<<"water stall pose="; PrintPoint(p);
+            std::cout<<" yaw="<<initial<<" target="; PrintPoint(goal.center);
+            std::cout<<std::endl;
+            throw std::runtime_error("no physical water passage to node "+std::to_string(node));
+          }
           Require(status!=rr2nw::navigation::VehicleFollowStatus::Invalid,"ship drive failed");
           if (status==rr2nw::navigation::VehicleFollowStatus::Arrived) break;
           world.Tick();
           Require(world.Read(boat.body,state),"lost ship");
+          BoatTrim trim;
+          Require(world.ReadBoatTrim(boat.body,trim),"lost boat trim");
+          maxTrim=(std::max)(maxTrim,trim.target);
+          const auto nose=RotateVector(state.pose.rotation,{0,0,1});
+          astern=(std::max)(astern,-(nose.x*state.linearVelocity.x+nose.z*state.linearVelocity.z));
+          auto actual=request;
+          actual.mode=SpawnMode::Airborne;
+          actual.pose=state.pose;
+          Require(world.PlacementClearOfLevel(actual),"floating hull intersected level geometry");
           const auto placement=LegacyModelPlacement(state.pose,profile.modelCOM);
           const double heightError=placement.transform[1][3]-(source.modelOrigin.y-source.subjectOrigin.y)-*definition->scene.waterHeight;
           if (std::abs(heightError)>std::abs(maxHeight)) maxHeight=heightError;
@@ -1284,7 +1314,8 @@ int main(int argc,char** argv) {
         const auto forward=RotateVector(state.pose.rotation,{0,0,1});
         const double miss=std::hypot(model.transform[0][3]-marker.x,model.transform[2][3]-marker.z);
         std::cout<<"ship-course node="<<node<<" ticks="<<ticks<<" miss_m="<<miss<<" heading="<<std::atan2(forward.x,forward.z)
-                 <<" waterline_error_m="<<maxHeight<<" min_up_y="<<minUp<<" at="; PrintPoint(state.pose.position); std::cout<<std::endl;
+                 <<" waterline_offset_m="<<maxHeight<<" commanded_immersion_m="<<maxTrim<<" min_up_y="<<minUp
+                 <<" astern_mps="<<astern<<" at="; PrintPoint(state.pose.position); std::cout<<std::endl;
         Require(ticks<3000 && miss<.66,"ship did not arrive at its authored marker");
       }
       std::cout<<"ship-course PASS legs="<<route.nodes.size()-1<<std::endl;
