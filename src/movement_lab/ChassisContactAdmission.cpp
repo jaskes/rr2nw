@@ -228,8 +228,9 @@ void PassengerAtSurface() {
   SpawnRequest person;
   person.body.unit=100; person.body.motion=MotionKind::Character; person.body.shape=ShapeKind::Capsule;
   person.body.dimensions={1,0,1}; person.mode=SpawnMode::Airborne;
-  // The original walking player is a sphere, exactly tangent to an authored triangle.
-  for (double y:{1.,2.}) {
+  // At the 01N garage the settled sphere overlaps the floor by 1/65536 m.
+  // Both sides must still distinguish moving away from crossing a face.
+  for (double y:{1.,2.,1.-1./65536,2.+1./65536}) {
     person.pose.position={8,y,0};
     const auto body=world.Spawn(person);
     Require(body.status==SpawnStatus::Created,"could not stage a touching passenger");

@@ -47,7 +47,7 @@ void LegacyPhysicsSession::Board(Vehicle& player,const KR_ObjectID& taxi) {
   BodyState state;
   if (!world_.ReadDefinition(world_.Find(parked.unit),body) || !world_.Read(world_.Find(parked.unit),state))
     throw std::logic_error("lost parked chassis during boarding");
-  parked.parkedAttribute=parked.attribute;
+  parked.parkedAttribute=static_cast<Taxi&>(ResolveOwner(taxi.id,parked)).taxiAttributeID();
   parked.attribute=player.m_vehicleAttrID.id;
   parked.family=LegacyUnitFamily::Vehicle;
   parked.slot=occupant.slot;
@@ -61,7 +61,7 @@ void LegacyPhysicsSession::Board(Vehicle& player,const KR_ObjectID& taxi) {
 
 bool LegacyPhysicsSession::Dismount(Vehicle& player,double time) {
   auto& seat=bindings_.at(player.getObjectID().id);
-  if (!drivenBody_ || seat.parkedAttribute!=player.CurrentAttribute().m_taxiID.id || !nextUnit_) return false;
+  if (!drivenBody_ || seat.attribute!=player.m_vehicleAttrID.id || !seat.parkedAttribute || !nextUnit_) return false;
   auto passenger=walkingBody_;
   passenger.unit=nextUnit_;
   const auto car=world_.Find(seat.unit);
@@ -97,12 +97,13 @@ bool LegacyPhysicsSession::Dismount(Vehicle& player,double time) {
     parked=g_arena.newObject("Taxi","Taxi.Object");
     if (parked.isNUL()) { rollback(); return false; }
     auto* taxi=dynamic_cast<Taxi*>(static_cast<KR_Object*>(context_.queryInterface(parked,IUnknownIID)));
-    if (!taxi || !taxi->RestorePassengerVehicle(attr.m_taxiID,player.m_damage,player.m_secBulletCnt)) {
+    if (!taxi || !taxi->RestorePassengerVehicle(*seat.parkedAttribute,player.m_damage,player.m_secBulletCnt) ||
+        taxi->getAttributeForVehicle()!=player.m_vehicleAttrID) {
       rollback(); return false;
     }
     auto binding=seat;
     binding.family=LegacyUnitFamily::Taxi;
-    binding.attribute=seat.parkedAttribute; binding.parkedAttribute=-1; binding.slot=parked.getCachePos();
+    binding.attribute=seat.parkedAttribute->id; binding.parkedAttribute.reset(); binding.slot=parked.getCachePos();
     bound=bindings_.emplace(parked.id,binding).second;
     if (!bound) throw std::logic_error("duplicate dismount owner");
     taxi->ct_Subject::setPosition({model.transform[0][3],model.transform[1][3]-seat.subjectToModelY,model.transform[2][3]});

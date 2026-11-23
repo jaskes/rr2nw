@@ -38,25 +38,28 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
   const bool hopper=mode=="--runtime-jump-grasshopper",turtle=mode=="--runtime-jump-turtle";
   const bool mount=dinosaur || chicken;
   const bool boat=mode=="--runtime-board-boat";
+  const bool damagedTank=mode=="--runtime-board-damaged-tank";
   const bool jump=mode=="--runtime-jump-tower-jeep" || mount || hopper || turtle;
-  const bool authored=mode=="--runtime-board-tower-jeep" || mode=="--runtime-jump-tower-jeep";
+  const bool tower=mode=="--runtime-board-tower-jeep" || mode=="--runtime-jump-tower-jeep";
+  const bool authored=tower || damagedTank;
   if (authored) Frames(40);
   else { Frames(10); control(MOVE_FORWARD,1); Frames(30); control(MOVE_FORWARD,0); Frames(90); }
   const auto before=actor();
-  const bool jeep=authored || mode=="--runtime-board-jeep" || mode=="--runtime-eject-jeep";
+  const bool jeep=tower || mode=="--runtime-board-jeep" || mode=="--runtime-eject-jeep";
   const bool voluntaryBail=mode=="--runtime-bail-hover";
   const bool air=mode=="--runtime-board-hover" || mode=="--runtime-eject-hover" || voluntaryBail;
   const char* variant=boat ? "wtr_boat" : dinosaur ? "anl_00" : chicken ? "anl_01" : hopper ? "srg_ghop" : turtle ? "wtr_t06" :
-      authored ? "Jeep" : jeep ? "war_t07" : mode=="--runtime-board-roller" ? "vhl_roll" :
-      air ? "war_t06" : "war_t00";
-  const std::string attribute=std::string(authored || mount ? "Taxi.Attr." : "taxi.attr.")+variant;
+      tower ? "Jeep" : jeep ? "war_t07" : mode=="--runtime-board-roller" ? "vhl_roll" :
+      air ? "war_t06" : damagedTank ? "HTank" : "war_t00";
+  const bool cityOrMount=authored || mount;
+  const std::string attribute=std::string(cityOrMount ? "Taxi.Attr." : "taxi.attr.")+variant+(damagedTank ? ".Dead" : "");
   auto taxi=KR_ObjectID::NUL();
   if (authored) {
     for (const auto& unit:BuildLegacyUnitProfiles(context)) if (unit.key.family==LegacyUnitFamily::Taxi && unit.attribute==attribute) {
-      Check(taxi.isNUL(),"ambiguous initial Jeep");
+      Check(taxi.isNUL(),"ambiguous parked "+attribute);
       taxi=KR_ObjectID(unit.liveOwner,unit.liveSlot);
     }
-    Check(!taxi.isNUL(),"original tower Jeep missing");
+    Check(!taxi.isNUL(),"missing parked "+attribute);
   } else if (boat) {
     // Walk and swim from the island start to the nearest original mooring.
     BodyHandle selected;
@@ -113,6 +116,10 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
   BodyState parked,walking,state;
   Check(movement->ReadBody(taxi,vehicleHandle,parked) && movement->ReadBody(player,walkingHandle,walking),
       "staged actors lack separate bodies");
+  auto* parkedUnit=static_cast<IUnit*>(context.queryInterface(taxi,IUnitIID));
+  Check(parkedUnit!=nullptr,"parked vehicle has no damage state");
+  const double initialHealth=parkedUnit->getDamage();
+  if (damagedTank) Check(initialHealth>0 && initialHealth<1,"garage spawned an undamaged tank");
   std::cout<<"staged "<<variant<<" separation="<<Distance(parked.pose.position,walking.pose.position)
       <<" player="<<walking.pose.position.x<<","<<walking.pose.position.y<<","<<walking.pose.position.z
       <<" chassis="<<parked.pose.position.x<<","<<parked.pose.position.y<<","<<parked.pose.position.z<<std::endl;
@@ -123,7 +130,8 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
       std::string("boarding failed to preserve chassis identity, player=")+VehicleRuntimeState_AttributeName(&context,player));
   Check(Distance(parked.pose.position,state.pose.position)<.03,"boarding displaced the chassis");
   const auto board=actor();
-  Check(std::string(VehicleRuntimeState_AttributeName(&context,player))==std::string(authored || mount ? "Vehicle.Attr." : "vehicle.attr.")+variant &&
+  Check(board.damage==initialHealth,"boarding changed the parked vehicle's health");
+  Check(std::string(VehicleRuntimeState_AttributeName(&context,player))==std::string(cityOrMount ? "Vehicle.Attr." : "vehicle.attr.")+variant &&
       Abs(board.position-board.subjectPosition)<.001,"occupied camera or attribute disagrees");
   if (jump) {
     const auto start=state.pose.position;
@@ -167,12 +175,19 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
     Check(actor().position.y>board.position.y+3,"aircraft did not climb");
     Frames(1);
   }
+  if (damagedTank) {
+    // Its original parking heading faces the garage wall. Back out before
+    // checking forward acceleration and steering in the open yard.
+    control(MOVE_BACKWARD,1); Frames(48); control(MOVE_BACKWARD,0); Frames(40);
+    Check((actor().position-board.position)*board.direction.Row(2)>2,"damaged tank could not back out of its bay");
+  }
+  const auto driveStart=actor();
   control(MOVE_FORWARD,1); Frames(25);
   const auto straight=actor();
   const auto distanceAlong=[](CFVector3 delta,CFVector3 axis) {
     return delta.x*axis.x+delta.z*axis.z;
   };
-  const auto forwardTravel=distanceAlong(straight.position-board.position,-board.direction.Row(2));
+  const auto forwardTravel=distanceAlong(straight.position-driveStart.position,-driveStart.direction.Row(2));
   Check(forwardTravel>.3,"forward input moved away from camera heading: "+std::to_string(forwardTravel));
   control(TURN_RIGHT,1); Frames(20); control(TURN_RIGHT,0); control(MOVE_FORWARD,0); Frames(60);
   const auto turned=actor();
@@ -222,12 +237,16 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
     Frames(25);
     Check(actor().touchingGround && Abs(actor().speed)<.15,"passenger did not settle at the exit");
   }
+  auto* pedestrian=static_cast<Vehicle*>(context.queryInterface(player,IVehicleIID));
+  Check(pedestrian && movement->CanBoard(*pedestrian,parkedAgain),
+      "the cabin cannot be reached from the passenger exit, distance_m="+std::to_string(exitDistance));
   control(CHANGE_VEHICLE,1); control(CHANGE_VEHICLE,0);
   for (unsigned i=0;i<240 && context.isExist(parkedAgain);++i) Frames(1);
   Check(!context.isExist(parkedAgain) && movement->ReadBody(player,current,state) &&
       current.unit==vehicleHandle.unit && current.generation==vehicleHandle.generation,
-      "second boarding lost the parked chassis");
-  Check(actor().damage==damaged.damage && actor().secondaryBulletCount==damaged.secondaryBulletCount,
+      "second boarding lost the parked chassis, player attribute="+std::to_string(actor().attribute.id));
+  const auto reboarded=actor();
+  Check(reboarded.damage==damaged.damage && reboarded.secondaryBulletCount==damaged.secondaryBulletCount,
       "reboarding changed damage or ammunition");
   if (mode=="--runtime-eject-jeep" || mode=="--runtime-eject-hover" || voluntaryBail) {
     if (air) { control(STRAFE_UP,1); Frames(30); control(STRAFE_UP,0); }
@@ -259,5 +278,6 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
         <<" start_y="<<ejected.position.y<<" landing_y="<<landed.position.y<<" ticks="<<elapsed+1<<" wreck_impact=1\n";
   }
   std::cout<<"passenger PASS "<<variant<<" travel_m="<<travel<<" forward_m="<<forwardTravel
-      <<" turn_right="<<turn<<" reverse_m="<<reverse<<" exit_m="<<exitDistance<<" chassis_retained=1\n";
+      <<" turn_right="<<turn<<" reverse_m="<<reverse<<" exit_m="<<exitDistance
+      <<" initial_health="<<initialHealth<<" reboard_health="<<reboarded.damage<<" chassis_retained=1\n";
 }

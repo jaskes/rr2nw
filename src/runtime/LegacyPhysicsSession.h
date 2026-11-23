@@ -1,6 +1,8 @@
 #pragma once
 #include "LegacyMovementProfiles.h"
+#include "kernel/h/Krtypes.h"
 #include <map>
+#include <optional>
 #include <stdexcept>
 
 class ct_Subject;
@@ -27,7 +29,7 @@ struct LegacyBodyBinding {
   double subjectToModelY=0,headingOffset=0,turnRate=0;
   double seatHeight=0;
   bool published=false;
-  std::int32_t parkedAttribute=-1; // Occupied chassis retains its original Taxi identity.
+  std::optional<KR_ObjectID> parkedAttribute; // Restore this Taxi variant on dismount.
   Point3 publishedPosition{};
   Skin* drumSkin=nullptr;
 };
@@ -35,7 +37,7 @@ Point3 DriverEye(const StaticPlacement& model,const LegacyBodyBinding& binding);
 Point3 PassengerCenterAtSeat(const Pose& car,const LegacyBodyBinding& binding,Point3 viewOffset);
 
 struct LegacySpawnFailure : std::runtime_error {
-  LegacySpawnFailure(const LegacyUnitProfile& source,SpawnStatus reason);
+  LegacySpawnFailure(const LegacyUnitProfile& source,SpawnStatus reason,const SpawnRequest* request,bool clearOfLevel);
   LegacyUnitKey owner;
   SpawnStatus status;
 };

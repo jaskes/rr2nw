@@ -326,11 +326,16 @@ void ChassisMotion::UpdateFootBalance() {
   JPH::Vec3 normal=JPH::Vec3::sZero();
   for (const auto* foot:vehicle->GetWheels()) if (foot->HasContact() && foot->GetContactNormal().GetY()>0)
     normal+=foot->GetSuspensionLambda()*foot->GetContactNormal();
-  // A legged body can brace against the loaded feet. With no support its
-  // angular momentum is free. This changes only the native angular limit.
-  const auto bearing=normal.NormalizedOr(JPH::Vec3::sZero());
-  const float angle=bearing.GetY()>0 ? std::acos(std::clamp(bearing.GetY(),0.f,1.f))+float(*profile.chassis.stanceLeanRadians) : JPH::JPH_PI;
-  vehicle->SetMaxPitchRollAngle(angle);
+  float limit=JPH::JPH_PI;
+  if (normal.GetY()>0) {
+    const auto up=vehicle->GetVehicleBody()->GetRotation()*JPH::Vec3::sAxisY();
+    const auto lean=JPH::Vec3(up.GetX(),0,up.GetZ()).NormalizedOr(JPH::Vec3::sZero());
+    // The ground permits extra lean in the direction of its normal. An
+    // uphill-facing walker pitching nose-down has only its own stance margin.
+    const auto grade=std::atan2(std::max(0.f,normal.Dot(lean)),normal.GetY());
+    limit=grade+float(*profile.chassis.stanceLeanRadians);
+  }
+  vehicle->SetMaxPitchRollAngle(limit);
 }
 
 void ChassisMotion::DrivePads(float target,float yawRate,float seconds) {

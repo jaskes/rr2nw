@@ -62,6 +62,7 @@ void PrintPoint(Point3 p) { std::cout << p.x << ',' << p.y << ',' << p.z; }
 // Diagnostic only. A shifted candidate repeats the same layer selection as
 // a scripted placement at those coordinates. Nothing is moved in the game.
 void ReportClearNeighbor(PhysicsWorld& world,const LegacyUnitProfile& source,const LegacyMovementProfile& profile) {
+  if (IsFlight(profile.body.motion) && source.motionSource=="People.NO_LAND") return;
   static constexpr std::array<Point3,8> directions{{{-1,0,0},{1,0,0},{0,0,-1},{0,0,1},
       {-.70710678,0,-.70710678},{-.70710678,0,.70710678},{.70710678,0,-.70710678},{.70710678,0,.70710678}}};
   for (unsigned ring=1;ring<=48;++ring) for (const auto dir:directions) {
@@ -150,6 +151,58 @@ void StageMission(const char* center,const char* project) {
 }
 void StageGuideMission(bool jeep) {
   StageMission(jeep ? "Marauders.Recruit.0" : "Inhabitants.Recruit.0",jeep ? "ProjectS25" : "ProjectS22");
+}
+
+// Keep the original event queue running while measuring the authored starts in
+// a separate world. The normal runtime aborts on the first invalid placement.
+void CheckMissionFooting(const std::shared_ptr<const WorldDefinition>& definition) {
+  auto& context=*g_super.m_context;
+  const auto profiles=BuildLegacyBodyTemplates(context,BuildLegacyPeopleArchetypes(context),BuildLegacyTaxiArchetypes(context));
+  LegacyPhysicsSession physics(definition,context);
+  std::set<std::int32_t> initial;
+  for (const auto& source:BuildLegacyUnitProfiles(context)) initial.insert(source.liveOwner);
+  RecruitCenterMissionProbeSummary mission{};
+  bool staged=false;
+  if (!RecruitCenterSubjectState_StageMissionExecutionProbe(&context,Session::m_viewTime,&staged,&mission) || !staged)
+    throw std::runtime_error(std::string("mission footing could not stage mission: ")+RecruitCenterSubjectState_LastError());
+  std::set<std::int32_t> measured;
+  unsigned failures=0,refusedBeforeShow=0;
+  for (unsigned frame=0;frame<=1;++frame) {
+    if (frame) Require(RecoveredGameServices_RunFrameAt(Session::m_viewTime+kTick),"legacy mission frame failed");
+    for (const auto& source:BuildLegacyUnitProfiles(context)) {
+      if (!frame && !source.dead && source.notCreated && !initial.count(source.liveOwner) &&
+          source.key.family==LegacyUnitFamily::People &&
+          (source.motionSource=="People.ON_OBJ" || source.motionSource=="People.ON_LAND")) {
+        auto profile=profiles.at(source.attribute).movement;
+        profile.body.unit=UINT32_MAX;
+        const auto candidate=GroundSpawnAtLegacyMarker(physics.World(),source,profile);
+        const auto status=candidate ? physics.World().CheckPlacement(*candidate).status : SpawnStatus::NoSupport;
+        const bool waiting=status==SpawnStatus::Occupied && physics.World().PlacementClearOfLevel(*candidate);
+        if (status!=SpawnStatus::Created && !waiting) {
+          ++refusedBeforeShow;
+          std::cout<<"before show "<<source.key.name<<' '<<source.attribute<<" status="<<int(status)<<" pose=";
+          PrintPoint(source.modelOrigin); std::cout<<" forward="; PrintPoint(source.forward);
+          ReportClearNeighbor(physics.World(),source,profile);
+          std::cout<<std::endl;
+        }
+      }
+      if (source.dead || source.notCreated || physics.Binding(source.liveOwner) || !measured.insert(source.liveOwner).second) continue;
+      try { physics.Activate(source); }
+      catch (const LegacySpawnFailure& failure) {
+        ++failures;
+        std::cout<<failure.what()<<" forward=";
+        PrintPoint(source.forward);
+        // Use a fresh identity for placement queries so no initial actor is ignored.
+        auto profile=profiles.at(source.attribute).movement;
+        profile.body.unit=UINT32_MAX;
+        ReportClearNeighbor(physics.World(),source,profile);
+        std::cout<<std::endl;
+      }
+    }
+  }
+  std::cout<<"mission-footing project="<<mission.projectName<<" additions="<<measured.size()
+           <<" refused_before_show="<<refusedBeforeShow<<" refused_after_show="<<failures<<std::endl;
+  Require(!failures && !refusedBeforeShow,"mission footing refused at least one authored start");
 }
 
 void CheckPopulation(const std::shared_ptr<const WorldDefinition>& definition,bool jeep,const std::vector<LegacyUnitProfile>& initialSources) {
@@ -776,32 +829,30 @@ struct PatrolCourse {
   std::size_t nodes;
   unsigned tickLimit;
   bool air;
-  decltype(&PrepareLegacyWalkerPlacement) groundProfile;
   unsigned occurrence=0;
   const char* center=nullptr;
   const char* project=nullptr;
   bool shallowSegment=false;
 };
-constexpr std::array<PatrolCourse,13> patrolCourses{{
-    {"--runtime-crystal-guide","crystal","E.Unit.01G.prov1","People.NO_LAND",21,18000,true,nullptr,0,"Our.Recruit.0","Miss_Part1"},
-    {"--runtime-submarine-shoal","submarine-shoal","Peop.Auto","People.ON_WATER",7,18000,false,PrepareLegacyShipPlacement,61,nullptr,nullptr,true},
-    {"--runtime-dragonfly-patrol","dragonfly","r.unit.ma30.df01","People.NO_LAND",9,9000,true,nullptr,0,"Civilians.Recruit.0","ProjectA30"},
-    {"--runtime-turtle-patrol","turtle","r.unit.ma30.tr02","People.ON_WATER",9,14000,false,PrepareLegacyShipPlacement,0,"Civilians.Recruit.0","ProjectA30"},
-    {"--runtime-wagon-patrol","wagon","Train.00","People.NO_LAND",157,90000,true,nullptr},
-    {"--runtime-island-walk","islander","Peop.Auto","People.ON_OBJ",12,10000,false,nullptr,56},
-    {"--runtime-submarine-patrol","submarine","Peop.Auto","People.ON_WATER",204,145000,false,PrepareLegacyShipPlacement,61},
-    {"--runtime-lorry-patrol","lorry","Peop.Auto","People.ON_OBJ",37,19000,false,
-        [](SimulationContext& context,const LegacyUnitProfile& source,UnitId unit) {
-          return SelectLegacyRoadVehicle(context,source,unit).value();
-        },19},
-    {"--runtime-knight-patrol","knight","MP.42","People.ON_OBJ",7,6000,false,nullptr},
-    {"--runtime-air-patrol","air","E.Unit.05G.fly4","People.NO_LAND",19,7200,true,nullptr},
-    {"--runtime-walker-patrol","walker","E.Unit.01G.robt0","People.ON_OBJ",4,2000,false,PrepareLegacyWalkerPlacement},
-    {"--runtime-crawler-patrol","crawler","E.Unit.1G.msl0","People.ON_LAND",5,4800,false,PrepareLegacyCrawlerPlacement},
-    {"--runtime-ship-patrol","ship","k.unit.mdef.sh00","People.ON_WATER",50,40000,false,PrepareLegacyShipPlacement}
+constexpr std::array<PatrolCourse,14> patrolCourses{{
+    {"--runtime-king-patrol","king","k.unit.ma20.00","People.ON_OBJ",15,16000,false,0,"Magician.Recruit.0","ProjectDSCM"},
+    {"--runtime-crystal-guide","crystal","E.Unit.01G.prov1","People.NO_LAND",21,18000,true,0,"Our.Recruit.0","Miss_Part1"},
+    {"--runtime-submarine-shoal","submarine-shoal","Peop.Auto","People.ON_WATER",7,18000,false,61,nullptr,nullptr,true},
+    {"--runtime-dragonfly-patrol","dragonfly","r.unit.ma30.df01","People.NO_LAND",9,9000,true,0,"Civilians.Recruit.0","ProjectA30"},
+    {"--runtime-turtle-patrol","turtle","r.unit.ma30.tr02","People.ON_WATER",9,14000,false,0,"Civilians.Recruit.0","ProjectA30"},
+    {"--runtime-wagon-patrol","wagon","Train.00","People.NO_LAND",157,90000,true},
+    {"--runtime-island-walk","islander","Peop.Auto","People.ON_OBJ",12,10000,false,56},
+    {"--runtime-submarine-patrol","submarine","Peop.Auto","People.ON_WATER",204,145000,false,61},
+    {"--runtime-lorry-patrol","lorry","Peop.Auto","People.ON_OBJ",37,19000,false,19},
+    {"--runtime-knight-patrol","knight","MP.42","People.ON_OBJ",7,6000,false},
+    {"--runtime-air-patrol","air","E.Unit.05G.fly4","People.NO_LAND",19,7200,true},
+    {"--runtime-walker-patrol","walker","E.Unit.01G.robt0","People.ON_OBJ",4,2000,false},
+    {"--runtime-crawler-patrol","crawler","E.Unit.1G.msl0","People.ON_LAND",5,4800,false},
+    {"--runtime-ship-patrol","ship","k.unit.mdef.sh00","People.ON_WATER",50,40000,false}
 }};
 void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std::filesystem::path& directory,
     const std::filesystem::path& previewFile) {
+  const auto profiles=BuildLegacyBodyTemplates(context,BuildLegacyPeopleArchetypes(context),BuildLegacyTaxiArchetypes(context));
   if (course.center) StageMission(course.center,course.project);
   const LegacyUnitKey key{LegacyUnitFamily::People,course.actor,course.occurrence};
   const auto source=ExtractLegacyUnitProfile(context,key);
@@ -813,8 +864,7 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
   int last=0;
   bool observed=false;
   double lastTrim=0,transitionStart=0,deepest=0;
-  const auto profile=course.groundProfile ? course.groundProfile(context,source,1) : course.air ?
-      SelectLegacyHoverPlacement(context,source,1).value() : SelectLegacyMovementProfile(source,1).value();
+  const auto& profile=profiles.at(source.attribute).movement;
   const auto com=profile.modelCOM;
   const double subjectOffset=source.modelOrigin.y-source.subjectOrigin.y;
   Point3 lastMovingPosition=previous;
@@ -902,6 +952,7 @@ void CheckGroundTemplates(const LegacyBodyTemplates& profiles) {
     request.body=body;
     request.mode=SpawnMode::Grounded;
     request.supportMinimumY=-1; request.supportMaximumY=1;
+    Require(world.SelectGroundLayer(request,false),"could not select the floor for "+attribute);
     const auto placed=world.Spawn(request);
     if (placed.status!=SpawnStatus::Created) {
       std::cout<<"ground-template "<<attribute<<" refused="<<int(placed.status)<<'\n';
@@ -976,19 +1027,20 @@ int main(int argc,char** argv) {
   const bool groundCourse=roadCourse || footing!=std::end(footingCourses);
   const bool mountedJump=mode=="--runtime-jump-tower-jeep" || mode=="--runtime-jump-dinosaur" ||
       mode=="--runtime-jump-chicken" || mode=="--runtime-jump-grasshopper" || mode=="--runtime-jump-turtle";
-  const bool board=mode=="--runtime-board-boat" || mode=="--runtime-board-jeep" || mode=="--runtime-board-tower-jeep" || mountedJump || mode=="--runtime-board-tank" ||
+  const bool board=mode=="--runtime-board-boat" || mode=="--runtime-board-jeep" || mode=="--runtime-board-tower-jeep" || mountedJump || mode=="--runtime-board-tank" || mode=="--runtime-board-damaged-tank" ||
       mode=="--runtime-board-roller" || mode=="--runtime-board-hover" || mode=="--runtime-eject-jeep" ||
       mode=="--runtime-eject-hover" || mode=="--runtime-bail-hover";
   const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || death || levelStart || sharedStart || nativePatrol;
   const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--ground-templates";
-  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || templates || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) && std::string(argv[3])=="--mod-dir";
+  const bool missionFooting=mode=="--mission-footing";
+  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || templates || missionFooting || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) && std::string(argv[3])=="--mod-dir";
   const int previewArg=withPack ? 5 : 3;
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && std::string(argv[previewArg])=="--preview";
   if (argc!=3 && !(argc==5 && withPack) && !preview) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-placement, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
-              << "  --people-templates, --taxi-templates, --ground-templates, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,crawler,ship,submarine,lorry,wagon,knight,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
-              << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,hover,boat},\n"
+              << "  --people-templates, --taxi-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,crawler,ship,submarine,lorry,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
+              << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;
   }
@@ -1110,6 +1162,7 @@ int main(int argc,char** argv) {
       return 0;
     }
     if (board) {
+      if (mode=="--runtime-board-damaged-tank") StageMission("Recruit.Outsider","Mission");
       CheckRetailBoarding(*g_super.m_context,mode);
       if (preview) SaveFramePreview(previewFile);
       return 0;
@@ -1335,6 +1388,7 @@ int main(int argc,char** argv) {
     definition->identity=directory.string()+"/real-unit-lab-frozen-authored-pose";
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
+    if (missionFooting) { CheckMissionFooting(definition); return 0; }
     if (shore) {
       std::vector<BodyDefinition> profiles;
       for (const auto* attribute:{"taxi.attr.srg_ghop","taxi.attr.wtr_t06"}) {

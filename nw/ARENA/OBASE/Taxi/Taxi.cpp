@@ -485,6 +485,7 @@ int Taxi::receiveEvent( KR_Event &event )
            break;
 
 	case EV_VEHICLE_DROP_TAXI:
+        m_surfacePlacementReady = false;
 		{
 			CFMatrix3x4 fallbackDirection;
 			fallbackDirection.LoadTransposed(g_vehicle->GetDir());
@@ -556,6 +557,7 @@ int Taxi::receiveEvent( KR_Event &event )
 
     case KR_SET_ATTR:
 		{
+            m_surfacePlacementReady = false;
 			
 		
 			KR_ObjectID oID;
@@ -571,6 +573,13 @@ int Taxi::receiveEvent( KR_Event &event )
 			m_damage = m_attr->m_initialDamage;
 			
 			pos.y =  500;
+            if (context->movement) {
+                // This two-coordinate event asks for the upper surface at X/Z.
+                // Use the same seed as the full parking event. The physical
+                // body tests its whole footprint and resolves unit occupancy.
+                if (!placeOnSurface(pos, 0.0)) return 0;
+                break;
+            }
 			CFVector3 from(pos),
 				toDir(0,-100,0);
 			double    clzTime;
@@ -669,6 +678,7 @@ int Taxi::receiveEvent( KR_Event &event )
 void Taxi::addNotify()
  {
     ct_Subject::addNotify();
+    m_surfacePlacementReady = false;
 	m_taxiDir.LoadIdentity();
     // insert your code this
     m_bulletCnt = g_levelAttr.m_maxSecBulletCnt;

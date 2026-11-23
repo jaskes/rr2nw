@@ -887,7 +887,7 @@ struct PhysicsWorld::Impl {
         // the cast even when the shape is leaving it. The swept shape
         // is convex and centered at the query origin, so its contact point
         // identifies which side actually contains the passenger.
-        if (hit.mFraction==0 && hit.mPenetrationDepth<=1.e-5f && normal.Dot(hit.mContactPointOn1)>0)
+        if (hit.mFraction==0 && hit.mPenetrationDepth<=kSkin && normal.Dot(hit.mContactPointOn1)>0)
           normal=-normal;
         if (normal.Dot(delta)<-1.e-6f) {
           blocked=true; ForceEarlyOut();
@@ -1718,7 +1718,7 @@ bool PhysicsWorld::SelectGroundLayer(SpawnRequest& request,bool terrainOnly) con
   if (const auto bounds=GroundVehicleBounds(body)) {
     reach=std::hypot(std::max(-bounds->minimum.x,bounds->maximum.x),std::max(-bounds->minimum.z,bounds->maximum.z));
     slope=body.motion==MotionKind::Drum ? body.drum.slopeRadians : body.chassis.slopeRadians;
-  } else if (IsFlight(body.motion) && body.vehicleHull) {
+  } else if ((IsFlight(body.motion) || body.motion==MotionKind::Rigid) && body.vehicleHull) {
     const auto box=body.vehicleHull->shape->GetLocalBounds();
     const auto extent=JPH::Vec3::sMax(box.mMin.Abs(),box.mMax.Abs());
     reach=std::hypot(extent.GetX(),extent.GetZ());

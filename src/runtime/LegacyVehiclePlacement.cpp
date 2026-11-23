@@ -95,7 +95,7 @@ constexpr FlightModel rotorcraft{"sk.Peop.cln_f04",7175435645327029345ULL,28,{0,
 constexpr FlightModel balloon{"sk.Peop.shiz_f0a",4093581688486022703ULL,29,{0,7,-1}};
 constexpr FlightModel dragonfly{"sk.peop.srg_dfly",8090440729987087515ULL,34,{0,1,3},"sk.taxi.srg_dfly"};
 constexpr FlightModel duck{"sk.peop.srg_duck",8213214807416798530ULL,15,{0,.35,0},"sk.taxi.srg_duck"};
-constexpr FlightModel patrolFly{"sk.People.vhl_fly",6355770935035998496ULL,14,{0,1.8,1}};
+constexpr FlightModel patrolFly{"sk.People.vhl_fly",6355770935035998496ULL,14,{0,1.8,1},"sk.Taxi.vhl_fly"};
 constexpr FlightModel warship{"sk.peop.war_t06",17783703978041520336ULL,21,{0,1.6,-5.5},"sk.taxi.war_t06"};
 constexpr FlightModel guideCrystal{"sk.peop.crystal",1088557434465152701ULL,13,{0,1,0}};
 constexpr FlightModel bee{"sk.People.vhl_bee",7165175530371841389ULL,11,{0,1.594,-.270}};
@@ -898,6 +898,20 @@ static std::optional<LegacyMovementProfile> ParkedModel(SimulationContext& conte
     const LegacyUnitProfile& source,UnitId unit) {
   if (source.key.family!=LegacyUnitFamily::Taxi || !unit)
     throw std::runtime_error("parked vehicle requires a Taxi source");
+  if (source.attribute=="Taxi.Attr.CorpseFinal") {
+    if (source.model!="sk.corpse.final" || source.linkedVehicleAttribute!="Vehicle.Attr.default" ||
+        source.vesselProfile!="TankGenn0" || source.motionSource!="Taxi.parked/Vehicle.CVesselWheels")
+      throw std::runtime_error("unexpected fallen pilot model or attribute");
+    const ModelParts points{Baseline(context,source,12009535905605822481ULL,16),source.bounds.center};
+    LegacyMovementProfile result{"fallen_pilot",{},points.com,source.bounds.minimum.y};
+    auto& body=result.body;
+    body.unit=unit; body.profile=2086; body.shape=ShapeKind::VehicleHull; body.motion=MotionKind::Rigid;
+    body.mass=LegacySourceValue(source,"vessel.fMass");
+    std::vector<std::vector<Point3>> hulls;
+    for (int i=0;i<points.base.NumBodies();++i) hulls.push_back(points({i}));
+    body.vehicleHull=PrepareLandingHull(hulls);
+    return result;
+  }
   if (source.attribute=="taxi.attr.vhl_roll") return PrepareLegacyRollerPlacement(context,source,unit);
   if (source.attribute=="taxi.attr.wtr_boat") return PrepareLegacyShipPlacement(context,source,unit);
   if (source.attribute=="Taxi.Attr.anl_00" || source.attribute=="Taxi.Attr.anl_01") return BipedMount(context,source,unit);
@@ -927,6 +941,7 @@ static std::optional<LegacyMovementProfile> ParkedModel(SimulationContext& conte
       {"taxi.attr.srg_duck","vehicle.attr.srg_duck","Dragon",duck,"duck",2048,MotionKind::Plane,true},
       {"taxi.attr.war_t06","vehicle.attr.war_t06","Emveshka",warship,"hover_war_t06",2005,MotionKind::Hover,false},
       {"Taxi.Attr.Fly","Vehicle.Attr.Fly","Emveshka",cityFly,"hover_fly",2014,MotionKind::Hover,false},
+      {"Taxi.Attr.vhl_fly","Vehicle.Attr.vhl_fly","Emveshka",patrolFly,"hover_vhl_fly",2012,MotionKind::Hover,true},
       {"Taxi.Attr.Falcon","Vehicle.Attr.Falcon","Emveshka1",cityFalcon,"plane_falcon",2015,MotionKind::Plane,false},
       {"Taxi.Attr.anl_02","Vehicle.Attr.anl_02","Dragon",parkedDragon,"dragon",2029,MotionKind::Hover,true},
       {"Taxi.Attr.vhl_hel","Vehicle.Attr.vhl_hel","Emveshka",helix,"helix",2030,MotionKind::Hover,true}};
@@ -957,6 +972,14 @@ static std::optional<LegacyMovementProfile> ParkedModel(SimulationContext& conte
 
 std::optional<LegacyMovementProfile> SelectLegacyParkedProfile(SimulationContext& context,const LegacyUnitProfile& source,UnitId unit) {
   auto result=ParkedModel(context,source,unit);
+  if (!result && !source.linkedTaxiAttribute.empty() && source.linkedTaxiAttribute!=source.attribute) {
+    // Damaged variants reference the same drivable vehicle and skin. Only its
+    // running gear is shared. Health, parking offset and script identity stay local.
+    const auto standard=legacy_profiles::TaxiArchetype(context,source.linkedTaxiAttribute);
+    if (standard.linkedVehicleAttribute==source.linkedVehicleAttribute && standard.model==source.model &&
+        standard.motionSource==source.motionSource && standard.linkedTaxiAttribute==standard.attribute)
+      result=ParkedModel(context,standard,unit);
+  }
   if (result && IsChassis(result->body.motion) && LegacySourceValue(source,"vessel.bJump")!=0)
     result->body.chassis.gravity=LegacySourceValue(source,"vessel.g");
   return result;

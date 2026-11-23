@@ -118,7 +118,7 @@ void LegacyPhysicsSession::Publish(double time) {
     const auto handle=world_.Find(binding.unit);
     if (!world_.Read(handle,frame.state)) throw std::runtime_error("missing physical body at publication");
     frame.subject=&ResolveOwner(entry.first,binding);
-    if (binding.parkedAttribute!=-1) PrepareDriver(world_,frame);
+    if (binding.parkedAttribute) PrepareDriver(world_,frame);
     else if (binding.family==LegacyUnitFamily::Vehicle) {
       auto* actor=static_cast<Vehicle*>(frame.subject);
       CFVector3 center;
@@ -151,7 +151,7 @@ void LegacyPhysicsSession::Publish(double time) {
   // any setter updates the spatial index. The commit sends no Arena events.
   for (auto& frame:ready) {
     auto& binding=*frame.binding;
-    if (binding.parkedAttribute!=-1) CommitDriver(*static_cast<Vehicle*>(frame.subject),frame);
+    if (binding.parkedAttribute) CommitDriver(*static_cast<Vehicle*>(frame.subject),frame);
     else if (binding.family==LegacyUnitFamily::Vehicle) {
       auto* actor=static_cast<Vehicle*>(frame.subject);
       actor->PublishWalkingState(Vector(frame.state.pose.position),Vector(frame.state.linearVelocity),

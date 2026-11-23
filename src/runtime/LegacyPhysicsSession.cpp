@@ -1,6 +1,7 @@
 #include "LegacyPhysicsSession.h"
 #include <algorithm>
 #include <cmath>
+#include <sstream>
 #include <stdexcept>
 
 namespace rr2nw::physics {
@@ -57,9 +58,29 @@ LegacyBodyTemplates BuildLegacyBodyTemplates(SimulationContext& context,const st
   return result;
 }
 
-LegacySpawnFailure::LegacySpawnFailure(const LegacyUnitProfile& source,SpawnStatus reason)
-    :std::runtime_error("physics spawn refused "+source.key.name+"/"+std::to_string(source.key.occurrence)+
-        " ("+source.attribute+"), status="+std::to_string(int(reason))),owner(source.key),status(reason) {}
+static std::string SpawnFailureMessage(const LegacyUnitProfile& source,SpawnStatus reason,
+    const SpawnRequest* request,bool clearOfLevel) {
+  std::ostringstream message;
+  message.precision(8);
+  const auto p=source.modelOrigin;
+  message<<"physics spawn refused "<<source.key.name<<'/'<<source.key.occurrence<<" ("<<source.attribute
+         <<"), status="<<int(reason);
+  if (reason==SpawnStatus::Occupied) message<<(clearOfLevel ? " blocked by unit" : " blocked by level");
+  message<<" pose=("<<p.x<<','<<p.y<<','<<p.z<<')';
+  if (source.requestedParking) {
+    const auto marker=*source.requestedParking;
+    message<<" input=("<<marker.x<<','<<marker.y<<','<<marker.z<<')';
+  }
+  if (!request) message<<" no ground layer";
+  else if (request->mode==SpawnMode::Grounded) {
+    message<<" floor=["<<request->supportMinimumY<<','<<request->supportMaximumY<<"] surface="<<request->requiredSurface;
+    if (request->centerSupportY) message<<" centerY="<<*request->centerSupportY;
+  }
+  return message.str();
+}
+LegacySpawnFailure::LegacySpawnFailure(const LegacyUnitProfile& source,SpawnStatus reason,
+    const SpawnRequest* request,bool clearOfLevel)
+    :std::runtime_error(SpawnFailureMessage(source,reason,request,clearOfLevel)),owner(source.key),status(reason) {}
 
 LegacyPhysicsSession::LegacyPhysicsSession(std::shared_ptr<const WorldDefinition> definition,SimulationContext& context)
     :world_(std::move(definition)),context_(context) {
@@ -109,7 +130,7 @@ bool LegacyPhysicsSession::Activate(const LegacyUnitProfile& source,bool waitFor
     } else {
       // Ground actors can have markers several metres above their support.
       const auto ground=GroundSpawnAtLegacyMarker(world_,source,profile);
-      if (!ground) throw LegacySpawnFailure(source,SpawnStatus::NoSupport);
+      if (!ground) throw LegacySpawnFailure(source,SpawnStatus::NoSupport,nullptr,false);
       request=*ground;
       binding.terrainOnly=source.motionSource=="People.ON_LAND";
     }
@@ -119,11 +140,14 @@ bool LegacyPhysicsSession::Activate(const LegacyUnitProfile& source,bool waitFor
   if (!inserted.second) throw std::runtime_error("duplicate physical owner activation: "+source.key.name);
   try {
     const auto result=world_.Spawn(request);
-    if (waitForActor && result.status==SpawnStatus::Occupied && world_.PlacementClearOfLevel(request)) {
-      bindings_.erase(inserted.first);
-      return false;
+    if (result.status!=SpawnStatus::Created) {
+      const bool actorBlocked=result.status==SpawnStatus::Occupied && world_.PlacementClearOfLevel(request);
+      if (waitForActor && actorBlocked) {
+        bindings_.erase(inserted.first);
+        return false;
+      }
+      throw LegacySpawnFailure(source,result.status,&request,actorBlocked);
     }
-    if (result.status!=SpawnStatus::Created) throw LegacySpawnFailure(source,result.status);
   } catch (...) { bindings_.erase(inserted.first); throw; }
   ++nextUnit_;
   return true;
@@ -132,7 +156,7 @@ bool LegacyPhysicsSession::Activate(const LegacyUnitProfile& source,bool waitFor
 bool LegacyPhysicsSession::Remove(std::int32_t liveOwner) {
   const auto it=bindings_.find(liveOwner);
   if (it==bindings_.end() || !world_.Remove(world_.Find(it->second.unit))) return false;
-  if (it->second.parkedAttribute!=-1) drivenBody_.reset();
+  if (it->second.parkedAttribute) drivenBody_.reset();
   ReleaseSkin(liveOwner,it->second);
   bindings_.erase(it);
   return true;

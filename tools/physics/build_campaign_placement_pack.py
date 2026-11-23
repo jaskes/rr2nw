@@ -7,9 +7,9 @@ from pathlib import Path
 from build_03n_placement_pack import placement_03n, write_pack
 
 
-def build(retail: Path, destination: Path, submarine_shoal: bool = False) -> None:
+def build(retail: Path, destination: Path, submarine_shoal: bool = False, damaged_garage: bool = False) -> None:
     manifest, files = placement_03n(retail)
-    manifest.update(id="rr2nw.campaign-placement", version="1.4.2")
+    manifest.update(id="rr2nw.campaign-placement", version="1.4.3")
 
     def overlay(target: str, expected: str, moves: tuple, source: str) -> None:
         data = (retail / target).read_bytes()
@@ -21,6 +21,25 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False) -> Non
             data = data.replace(before, after)
         files[source] = data
         manifest["files"].append({"source": source, "target": target})
+    # Mission-only parking. The four original city hulls intersect the level
+    # and the helicopter cannot balance on the original terrain footprint.
+    overlay("Level.01N/Brief/mission.sc",
+            "1bdf7bbe0469fb9db52627a7168e0021311af101ba9e04e36808753f44205005",
+            ((b"[3961.029,3125.603,109.550]", b"[3961.029,3136.853,109.550]"),
+             (b"[539.271,1929.315,109.550]", b"[539.271,1928.815,109.550]"),
+             (b"[494.380,1929.813,109.550]", b"[494.380,1928.813,109.550]"),
+             (b"[4305.735,1173.807,113.300]", b"[4305.735,1174.807,113.300]")),
+            "scripts/01N/mission.sc")
+    overlay("Level.02N/Brief/br2g03.sc",
+            "2310a518ae50b5a85038557d8f25670786e039225974e3586cfd4279db47e977",
+            ((b"[3084.251, 2800.139, 52.026]", b"[3084.251, 2800.639, 52.026]"),),
+            "scripts/02N/br2g03.sc")
+    # Preserve the original release height and route order. Both feet can
+    # sustain the initial heading one metre north of the first A20 marker.
+    overlay("Level.02D/Route/A20/eg00.rt",
+            "17c5f6d284a59843cecaa5d2fce51592d1e39e889c291b73c35eb48283ed67b4",
+            ((b"[3285.710000,0.050000,-2469.520000]", b"[3285.710000,0.050000,-2468.520000]"),),
+            "maps/02D/A20/eg00.rt")
     # Five robot parking places clip the east wall in both versions of the
     # city. The two additional night markers are under a low roof.
     city = (
@@ -118,6 +137,12 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False) -> Non
         segment = points[174:181]
         files[route] = b"\r\n".join([name, str(len(segment)).encode("ascii"), *segment, b""])
         manifest["id"] = "rr2nw.test-submarine-shoal"
+    if damaged_garage:
+        overlay("Level.01N/LEVEL.CFG",
+                "b3e71b24adea91a1f2c60273d3d6a8860ca44a71bdd43dca53a3cb0f08c5c179",
+                ((b"Init=4411.000 123.050 -3178.690", b"Init=551.271 111.250 -1928.815"),),
+                "maps/01N/LEVEL.CFG")
+        manifest["id"] = "rr2nw.test-damaged-garage"
     write_pack(destination, manifest, files)
 
 
@@ -125,6 +150,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("retail", type=Path)
     parser.add_argument("destination", type=Path)
-    parser.add_argument("--submarine-shoal", action="store_true", help="use 04D route nodes 174 through 180 for the regression")
+    fixture = parser.add_mutually_exclusive_group()
+    fixture.add_argument("--submarine-shoal", action="store_true", help="use 04D route nodes 174 through 180 for the regression")
+    fixture.add_argument("--damaged-garage", action="store_true", help="start the 01N player beside the damaged mission tank")
     arguments = parser.parse_args()
-    build(arguments.retail, arguments.destination, arguments.submarine_shoal)
+    build(arguments.retail, arguments.destination, arguments.submarine_shoal, arguments.damaged_garage)

@@ -113,7 +113,7 @@ void LegacyLevelMovement::Tick(double time) {
       throw std::runtime_error("lost physical player before control");
     if (vehicle->m_dead) {
       if (binding) throw std::logic_error("deceased player retained a physical body");
-    } else if (binding->parkedAttribute!=-1) impl_->session.ApplyDriverInput(*vehicle,time);
+    } else if (binding->parkedAttribute) impl_->session.ApplyDriverInput(*vehicle,time);
     else {
       const auto handle=world.Find(binding->unit);
       CFVector3 velocity,jumpImpulse;
