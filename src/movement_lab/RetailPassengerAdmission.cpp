@@ -11,6 +11,7 @@ class CGRPanel;
 #include "obase/orphan/OrphanSubjectState.h"
 #include "obase/vehicle/VehicleRuntimeState.h"
 #include <cmath>
+#include <limits>
 #include <iostream>
 
 using namespace rr2nw::physics;
@@ -36,6 +37,7 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
   const bool dinosaur=mode=="--runtime-jump-dinosaur",chicken=mode=="--runtime-jump-chicken";
   const bool hopper=mode=="--runtime-jump-grasshopper",turtle=mode=="--runtime-jump-turtle";
   const bool mount=dinosaur || chicken;
+  const bool boat=mode=="--runtime-board-boat";
   const bool jump=mode=="--runtime-jump-tower-jeep" || mount || hopper || turtle;
   const bool authored=mode=="--runtime-board-tower-jeep" || mode=="--runtime-jump-tower-jeep";
   if (authored) Frames(40);
@@ -44,7 +46,7 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
   const bool jeep=authored || mode=="--runtime-board-jeep" || mode=="--runtime-eject-jeep";
   const bool voluntaryBail=mode=="--runtime-bail-hover";
   const bool air=mode=="--runtime-board-hover" || mode=="--runtime-eject-hover" || voluntaryBail;
-  const char* variant=dinosaur ? "anl_00" : chicken ? "anl_01" : hopper ? "srg_ghop" : turtle ? "wtr_t06" :
+  const char* variant=boat ? "wtr_boat" : dinosaur ? "anl_00" : chicken ? "anl_01" : hopper ? "srg_ghop" : turtle ? "wtr_t06" :
       authored ? "Jeep" : jeep ? "war_t07" : mode=="--runtime-board-roller" ? "vhl_roll" :
       air ? "war_t06" : "war_t00";
   const std::string attribute=std::string(authored || mount ? "Taxi.Attr." : "taxi.attr.")+variant;
@@ -55,6 +57,38 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
       taxi=KR_ObjectID(unit.liveOwner,unit.liveSlot);
     }
     Check(!taxi.isNUL(),"original tower Jeep missing");
+  } else if (boat) {
+    // Walk and swim from the island start to the nearest original mooring.
+    BodyHandle selected;
+    BodyState moored;
+    double nearest=std::numeric_limits<double>::infinity();
+    for (const auto& unit:BuildLegacyUnitProfiles(context)) {
+      if (unit.key.family!=LegacyUnitFamily::Taxi || unit.attribute!=attribute) continue;
+      const KR_ObjectID id(unit.liveOwner,unit.liveSlot);
+      BodyState body;
+      Check(movement->ReadBody(id,selected,body),"missing moored hull");
+      const auto at=body.pose.position;
+      const double d=std::hypot(before.position.x-at.x,before.position.z-at.z);
+      if (d<nearest) { nearest=d; taxi=id; moored=body; }
+    }
+    Check(!taxi.isNUL(),"no original motorboat");
+    unsigned ticks=0;
+    double remaining=nearest;
+    while (remaining>10 && ticks<2400) {
+      const auto walker=actor();
+      CFVector3 delta(moored.pose.position.x-walker.position.x,0,moored.pose.position.z-walker.position.z);
+      remaining=Abs(delta);
+      if (remaining<=10) break;
+      delta/=remaining;
+      const double forward=delta*(-walker.direction.Row(2)),side=delta*walker.direction.Row(0);
+      control(forward>=0 ? MOVE_FORWARD : MOVE_BACKWARD,std::abs(forward));
+      control(side>=0 ? STRAFE_RIGHT : STRAFE_LEFT,std::abs(side));
+      Frames(4); ticks+=4;
+    }
+    control(MOVE_FORWARD,0); control(STRAFE_RIGHT,0);
+    std::cout<<"approach mooring ticks="<<ticks<<" initial_m="<<nearest<<" remaining_m="<<remaining
+             <<" player_y="<<actor().position.y<<std::endl;
+    Check(remaining<=10,"player could not reach the mooring");
   } else {
     STaxiDebugSpawnPlacement placed{};
     std::string failure;
@@ -171,8 +205,23 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
     }
   }
   Check(!parkedAgain.isNUL(),"dismount lost the parked chassis");
-  Frames(25);
-  Check(actor().touchingGround && Abs(actor().speed)<.15,"passenger did not settle at the exit");
+  if (boat) {
+    Frames(80);
+    const double surface=actor().position.y;
+    control(STRAFE_DOWN,1); Frames(24); control(STRAFE_DOWN,0);
+    const double submerged=actor().position.y;
+    // Upward input must first cancel the descent at the swimmer's acceleration.
+    control(STRAFE_UP,1);
+    for (unsigned i=0;i<120 && actor().position.y<surface;++i) Frames(1);
+    control(STRAFE_UP,0);
+    const auto surfaced=actor();
+    Check(!surfaced.dead && submerged<surface-.5 && surfaced.position.y>=surface,
+        "passenger could not dive and ascend after going overboard");
+    std::cout<<"overboard dive_m="<<surface-submerged<<" ascent_m="<<surfaced.position.y-submerged<<std::endl;
+  } else {
+    Frames(25);
+    Check(actor().touchingGround && Abs(actor().speed)<.15,"passenger did not settle at the exit");
+  }
   control(CHANGE_VEHICLE,1); control(CHANGE_VEHICLE,0);
   for (unsigned i=0;i<240 && context.isExist(parkedAgain);++i) Frames(1);
   Check(!context.isExist(parkedAgain) && movement->ReadBody(player,current,state) &&

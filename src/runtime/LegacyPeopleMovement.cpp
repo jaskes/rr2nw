@@ -82,7 +82,7 @@ unsigned LegacyPeopleMovement::Detours(std::int32_t owner) const {
 const GroundNavMesh& LegacyPeopleMovement::RouteMesh(const BodyDefinition& body,GroundTileRect area,
     const GroundBakeSettings& settings) {
   for (auto it=meshes_.begin();it!=meshes_.end();++it) {
-    if (it->Covers(body,area)) {
+    if (it->Covers(body,area,&session_.World())) {
       meshes_.splice(meshes_.begin(),meshes_,it);
       return meshes_.front();
     }
@@ -95,11 +95,30 @@ const GroundNavMesh& LegacyPeopleMovement::RouteMesh(const BodyDefinition& body,
     retained-=meshes_.back().Report().residentBytes;
     meshes_.pop_back();
   }
-  meshes_.push_front(BakeGroundNavigation(level_,body,area,settings,{},&archive_));
+  meshes_.push_front(BakeGroundNavigation(level_,body,area,settings,{},&archive_,&session_.World()));
   const auto& report=meshes_.front().Report();
   echo("Movement navigation profile %u tiles %u loaded %u bytes %u time_ms %.1f",body.profile,
       report.tiles,report.loadedTiles,unsigned(report.residentBytes),report.milliseconds);
   return meshes_.front();
+}
+
+void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
+  auto& world=session_.World();
+  r.blocked=true;
+  GroundObstacle vehicle;
+  if (r.blocker.unit && world.ReadObstacle(r.blocker,vehicle)) r.waitingFor=vehicle;
+  BodyState state;
+  BodyDefinition body;
+  if (!world.Read(handle,state) || !world.ReadDefinition(handle,body))
+    throw std::runtime_error("waiting route lost its physical body");
+  const auto a=state.pose.position,b=r.source.nodes.at(r.actor->m_curNode);
+  const auto bounds=GroundVehicleBounds(body);
+  const double margin=bounds ? std::hypot(bounds->maximum.x-bounds->minimum.x,bounds->maximum.z-bounds->minimum.z) :
+      2*body.dimensions.x;
+  r.waitingRegion={{(std::min)(a.x,b.x)-margin,world.WorldBounds().minimum.y,(std::min)(a.z,b.z)-margin},
+      {(std::max)(a.x,b.x)+margin,world.WorldBounds().maximum.y,(std::max)(a.z,b.z)+margin}};
+  r.waitingMechanisms=world.MovingSurfaceBounds(r.waitingRegion);
+  r.retryTick=world.TickNumber()+40;
 }
 
 void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
@@ -138,9 +157,7 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
   route.path.clear(); route.nodes.clear(); route.repeat.reset(); route.target=1;
   route.retryTick=world.TickNumber()+40;
   if (++route.detourAttempts>3) {
-    route.blocked=true;
-    GroundObstacle envelope;
-    if (route.blocker.unit && world.ReadObstacle(route.blocker,envelope)) route.waitingFor=envelope;
+    WaitForPassage(route,handle);
     echo("Movement route %s blocked at node %d after three detours",route.source.name.c_str(),route.actor->m_curNode);
   }
 }
@@ -170,9 +187,6 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     } else if (body.motion==MotionKind::Boat) {
       if (!level_->scene.waterHeight) throw GroundNavigationError(GroundReason::NoSupport,"no water on this level");
       const auto water=*level_->scene.waterHeight;
-      double bed=0;
-      if (!SampleTerrainHeight(level_->terrain,x,z,bed) || water-bed<body.boat.minimumDepth)
-        throw GroundNavigationError(GroundReason::NoSupport,"ship route node has insufficient depth");
       r.path.push_back({{x,water+binding.subjectToModelY+com.y,z},.65,.8});
       r.path.back().marker=VehicleRouteMarker{marker,LegacyModelToPhysicsLocal(com)};
     } else {
@@ -228,7 +242,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     if (avoidUnit) {
       auto local=bake;
       local.obstacle=blockerBounds;
-      bypass=BakeGroundNavigation(level_,body,RouteTiles(*level_,r.path,2,bake.tileSize,margin),local,{},&archive_);
+      bypass=BakeGroundNavigation(level_,body,RouteTiles(*level_,r.path,2,bake.tileSize,margin),local,{},&archive_,&world);
     }
     const auto& mesh=bypass && !wholeCourse ? *bypass :
         RouteMesh(body,RouteTiles(*level_,r.path,count,bake.tileSize,wholeCourse ? bake.tileSize : margin),bake);
@@ -244,14 +258,20 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       request.supportMinimumY=point.center.y-rideHeight-3.5;
       request.supportMaximumY=point.center.y-rideHeight+3.5;
       request.requiredSurface=point.requiredSurface;
-      if (i && binding.terrainOnly && !world.SelectGroundLayer(request,true))
+      if (i && point.terrainOnly && !world.SelectGroundLayer(request,true))
         throw GroundNavigationError(GroundReason::NoSupport,"route endpoint outside terrain");
       if (i==0) {
-        double y=0;
+        CharacterSupport contact;
         SurfaceId under=0;
-        if (world.SampleDriveSurface(point.center.x,point.center.z,request.supportMinimumY,
-            request.supportMaximumY,y,&under) && !world.IsTerrainSurface(under))
-          request.requiredSurface=under;
+        double y=0;
+        if (!retreat && world.ReadCharacterSupport(handle,contact) && contact.grounded)
+          under=contact.surface;
+        else
+          world.SampleDriveSurface(point.center.x,point.center.z,request.supportMinimumY,request.supportMaximumY,y,&under);
+        if (under) {
+          request.terrainOnly=world.IsTerrainSurface(under);
+          request.requiredSurface=request.terrainOnly ? 0 : under;
+        }
       }
       if (body.motion==MotionKind::Character) request.maximumSlopeRadians=body.character.slopeRadians;
       const auto endpoint=ResolveGroundEndpoint(sector,world,request,2,body.motion==MotionKind::Character
@@ -274,6 +294,14 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
           BeginGroundPath(mesh,endpoints[i-1],endpoints[target]);
       const GroundPathResult* path;
       do { path=&AdvanceGroundPath(search,256); } while (path->status==GroundPathStatus::Pending);
+      if (r.trace && path->status==GroundPathStatus::Partial && !path->corners.empty()) {
+        const auto& start=endpoints[i-1];
+        const auto& goal=endpoints[target];
+        const auto end=path->corners.back();
+        echo("Movement route trace %s partial from %.2f %.2f %.2f surface %u to %.2f %.2f %.2f surface %u; reached %.2f %.2f %.2f after %u expansions",
+            r.source.name.c_str(),start.point.x,start.point.y,start.point.z,start.surface,goal.point.x,goal.point.y,goal.point.z,
+            goal.surface,end.x,end.y,end.z,path->expansions);
+      }
       if (i==1 && bypass && path->status==GroundPathStatus::Partial && path->reason==GroundReason::None)
         throw GroundNavigationError(GroundReason::Occupied,"obstruction disconnects the route");
       if (path->status!=GroundPathStatus::Full || path->corners.empty())
@@ -315,17 +343,20 @@ void LegacyPeopleMovement::Update() {
     const auto* binding=session_.Binding(entry.first);
     if (!binding || r.finished || world.TickNumber()<r.retryTick) continue;
     if (r.blocked) {
-      if (!r.waitingFor) continue;
+      if (!r.waitingFor && r.waitingMechanisms.empty()) continue;
       GroundObstacle current;
       const auto nearby=[](Point3 a,Point3 b){ return std::hypot(a.x-b.x,a.y-b.y,a.z-b.z)<.5; };
-      if (world.ReadObstacle(r.blocker,current) &&
-          std::equal(current.base.begin(),current.base.end(),r.waitingFor->base.begin(),nearby)) {
-        r.retryTick=world.TickNumber()+40;
-        continue;
-      }
-      r.waitingFor.reset();
-      r.blocked=false;
-      r.detourAttempts=1;
+      const bool carMoved=r.waitingFor && (!world.ReadObstacle(r.blocker,current) ||
+          !std::equal(current.base.begin(),current.base.end(),r.waitingFor->base.begin(),nearby));
+      const bool gateMoved=!r.waitingMechanisms.empty() &&
+          r.waitingMechanisms!=world.MovingSurfaceBounds(r.waitingRegion);
+      if (!carMoved && !gateMoved) { r.retryTick=world.TickNumber()+40; continue; }
+      r.waitingFor.reset(); r.waitingMechanisms.clear();
+      r.blocked=false; r.prepared=false; r.detourAttempts=r.motion==MotionKind::Boat ? 0 : 1;
+      r.source.previous=r.actor->m_previousRouteNode;
+      r.source.next=r.actor->m_curNode;
+      r.checkedWaterTarget.reset();
+      r.path.clear(); r.nodes.clear(); r.repeat.reset(); r.target=1;
     }
     const auto handle=world.Find(binding->unit);
     if (!r.prepared) {
@@ -336,7 +367,10 @@ void LegacyPeopleMovement::Update() {
             (r.detourAttempts && error.Reason()==GroundReason::UnknownCoverage);
         echo("Movement route %s %s: %s (%s)",r.source.name.c_str(),retry ? "retrying" : "blocked",
             error.what(),GroundReasonName(error.Reason()));
-        if (retry) Retry(r,handle); else r.blocked=true;
+        if (retry) Retry(r,handle);
+        else if (error.Reason()==GroundReason::NoPolygon || error.Reason()==GroundReason::NoSupport ||
+            error.Reason()==GroundReason::None) WaitForPassage(r,handle);
+        else r.blocked=true;
         continue;
       }
     }
@@ -371,6 +405,27 @@ void LegacyPeopleMovement::Update() {
       if (status==HoverStatus::Invalid) throw std::runtime_error("invalid airborne route owner");
       if (status==HoverStatus::Arrived) advance();
     } else if (r.motion==MotionKind::Boat) {
+      if (r.checkedWaterTarget!=r.target) {
+        // A dry waypoint later in a mission cannot prevent the passage of
+        // the earlier navigable legs. Test the complete hull on arrival heading.
+        const auto& goal=r.path[r.target];
+        const auto node=*r.nodes[r.target];
+        const auto marker=r.source.nodes[node];
+        const auto prior=r.source.nodes[r.actor->m_previousRouteNode];
+        const double yaw=std::atan2(marker.x-prior.x,marker.z-prior.z);
+        SpawnRequest probe;
+        probe.mode=SpawnMode::Waterborne;
+        if (!world.ReadDefinition(handle,probe.body)) throw std::runtime_error("lost ship profile");
+        probe.pose={goal.center,{0,std::sin(.5*yaw),0,std::cos(.5*yaw)}};
+        // Other ships can move before this one reaches the node.
+        if (!world.PlacementClearOfLevel(probe)) {
+          world.Drive(handle,0,0);
+          WaitForPassage(r,handle);
+          echo("Movement route %s blocked: no navigable water at node %u",r.source.name.c_str(),unsigned(node));
+          continue;
+        }
+        r.checkedWaterTarget=r.target;
+      }
       const auto status=SailTo(world,handle,r.path[r.target],r.speed);
       if (status==VehicleFollowStatus::Invalid) throw std::runtime_error("ship drive refused");
       if (status==VehicleFollowStatus::Arrived) advance();

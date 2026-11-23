@@ -12,7 +12,13 @@ struct Quaternion { double x=0, y=0, z=0, w=1; };
 Point3 RotateVector(Quaternion rotation,Point3 local);
 struct Pose { Point3 position{0,0,0}; Quaternion rotation; };
 struct BodyHandle { UnitId unit=0; std::uint64_t generation=0; };
-struct Bounds { Point3 minimum, maximum; };
+struct Bounds {
+  Point3 minimum,maximum;
+  bool operator==(const Bounds& b) const {
+    return minimum.x==b.minimum.x && minimum.y==b.minimum.y && minimum.z==b.minimum.z &&
+        maximum.x==b.maximum.x && maximum.y==b.maximum.y && maximum.z==b.maximum.z;
+  }
+};
 // Horizontal projection of an occupied body, in winding order. All four
 // base points are at the bottom of its conservative vertical interval.
 struct GroundObstacle {
@@ -277,6 +283,8 @@ class PhysicsWorld {
   SurfaceId SurfaceForBox(std::size_t box) const;
   bool ReadSurface(SurfaceId surface,BodyState& state) const;
   bool ReadSurfaceBox(SurfaceId surface,Point3& halfExtents) const;
+  // Live solid mechanism envelopes intersecting a sector, in surface ID order.
+  std::vector<Bounds> MovingSurfaceBounds(const Bounds& region) const;
   // Atomic guarded geometry change between ticks, at most once per surface
   // per tick. Fixed orientation; growth/motion requires a clear swept box.
   // Resizing never pushes a passenger/crushes an occupant. Occupancy holds the

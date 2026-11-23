@@ -543,6 +543,28 @@ void FailureAndLifetimeCases() {
   EmptyMemory();
   auto dynamic=std::make_shared<WorldDefinition>(*definition); dynamic->scene.placements[0].kinematic=true;
   ExpectBakeFailure(GroundReason::DynamicGeometryUnsupported,[&] { BakeGroundNavigation(dynamic,body,{0,0,4,2},settings); },"kinematic geometry silently frozen"); EmptyMemory();
+  {
+    auto dock=Scene("nav-live-gate"); Floor(*dock);
+    const Pose pose{{16,1.5,-8},{}};
+    dock->boxSurfaces.push_back({pose,{.25,1.5,7.9}});
+    PhysicsWorld physics(dock);
+    const auto closed=physics.Capture();
+    const GroundTileRect area{0,0,4,2};
+    const auto bake=[&]{return BakeGroundNavigation(dock,body,area,settings,{},nullptr,&physics);};
+    const auto path=[&](const GroundNavMesh& m){return Route(m,physics,body,{4,0,-8},{28,0,-8}).status;};
+    const auto blocked=bake();
+    Require(path(blocked)==GroundPathStatus::Partial && blocked.Covers(body,area,&physics),
+        "closed native door admitted a path");
+    Require(physics.TryResizeSurfaces({{physics.SurfaceForBox(0),pose,{0,1.5,7.9}}}),"gate could not retract");
+    physics.Tick();
+    Require(!blocked.Covers(body,area,&physics),"closed gate cache survived opening");
+    const auto opened=bake();
+    Require(path(opened)==GroundPathStatus::Full && opened.Covers(body,area,&physics),
+        "open native door blocked the floor");
+    Require(physics.Restore(closed) && !opened.Covers(body,area,&physics) && blocked.Covers(body,area,&physics),
+        "restored gate did not invalidate the open corridor");
+  }
+  EmptyMemory();
   auto tall=std::make_shared<WorldDefinition>(*definition); Floor(*tall,0,32,-16,0,500);
   ExpectBakeFailure(GroundReason::UnsupportedVerticalRange,[&] { BakeGroundNavigation(tall,body,{0,0,4,2},settings); },"vertical span range silently clamped"); EmptyMemory();
   auto occupied=Scene("nav-occupied"); Floor(*occupied); Box(*occupied,{12,0,-10},{20,5,-6});

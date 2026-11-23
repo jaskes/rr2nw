@@ -200,6 +200,9 @@ struct GroundNavMesh::Impl {
   GroundBakeSettings settings;
   GroundTileRect tiles;
   Bounds coverage;
+  bool hasMechanisms=false;
+  Bounds mechanismRegion{};
+  std::vector<Bounds> mechanismBounds;
   GroundBakeReport report;
   NavOwner nav{nullptr,dtFreeNavMesh};
   // Native allocations retain &resident, which outlives nav and every query.
@@ -242,12 +245,14 @@ GroundNavMesh::~GroundNavMesh()=default;
 const GroundBakeReport& GroundNavMesh::Report() const {
   Require(bool(impl_),GroundReason::InvalidInput,"moved-from navigation mesh"); return impl_->report;
 }
-bool GroundNavMesh::Covers(const BodyDefinition& profile,GroundTileRect area) const {
+bool GroundNavMesh::Covers(const BodyDefinition& profile,GroundTileRect area,const PhysicsWorld* liveWorld) const {
   if (!impl_ || impl_->settings.obstacle || !area.width || !area.height || !SameProfile(impl_->profile,profile)) return false;
   const auto& tiles=impl_->tiles;
-  return area.x>=tiles.x && area.z>=tiles.z &&
-      std::uint64_t(area.x)+area.width<=std::uint64_t(tiles.x)+tiles.width &&
-      std::uint64_t(area.z)+area.height<=std::uint64_t(tiles.z)+tiles.height;
+  if (area.x<tiles.x || area.z<tiles.z || std::uint64_t(area.x)+area.width>std::uint64_t(tiles.x)+tiles.width ||
+      std::uint64_t(area.z)+area.height>std::uint64_t(tiles.z)+tiles.height) return false;
+  if (!impl_->hasMechanisms) return true;
+  if (!liveWorld || !liveWorld->UsesDefinition(impl_->definition)) return false;
+  return impl_->mechanismBounds==liveWorld->MovingSurfaceBounds(impl_->mechanismRegion);
 }
 GroundPathSearch::GroundPathSearch(std::unique_ptr<Impl> impl):impl_(std::move(impl)){}
 GroundPathSearch::GroundPathSearch(GroundPathSearch&&) noexcept=default;
@@ -256,7 +261,7 @@ GroundPathSearch::~GroundPathSearch()=default;
 
 GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> definition,
     const BodyDefinition& profile,GroundTileRect tiles,const GroundBakeSettings& settings,
-    const std::function<void(const GroundBakeReport&)>& progress,GroundTileArchive* archive) try {
+    const std::function<void(const GroundBakeReport&)>& progress,GroundTileArchive* archive,const PhysicsWorld* liveWorld) try {
   const auto began=std::chrono::steady_clock::now();
   Require(definition && !definition->identity.empty(),GroundReason::InvalidInput,"missing world identity");
   const auto& bounds=definition->bounds;
@@ -278,7 +283,10 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
       settings.maximumSpansPerTile<=1000000&&settings.maximumTriangleVisits>0&&
       settings.maximumPolygonsPerTile>0&&settings.maximumPolygonsPerTile<=kMaximumPolygons,
       GroundReason::InvalidInput,"invalid bake settings");
-  Require(definition->boxSurfaces.empty(),GroundReason::DynamicGeometryUnsupported,"resizing surfaces need a separate navigation gate");
+  const bool mechanisms=!definition->boxSurfaces.empty() || std::any_of(definition->scene.placements.begin(),
+      definition->scene.placements.end(),[](const StaticPlacement& placement){ return placement.kinematic; });
+  Require(!mechanisms || liveWorld,GroundReason::DynamicGeometryUnsupported,"moving level geometry requires live surface bounds");
+  Require(!liveWorld || liveWorld->UsesDefinition(definition),GroundReason::IdentityMismatch,"navigation world mismatch");
   const double tileCells=settings.tileSize/settings.cellSize;
   Require(std::abs(tileCells-std::round(tileCells))<1e-9,GroundReason::InvalidInput,"tile size must be an integer number of cells");
   const double columns=std::ceil((bounds.maximum.x-bounds.minimum.x)/settings.tileSize);
@@ -355,6 +363,14 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
     turnCells=static_cast<unsigned>(std::min(127.,std::ceil(extra/settings.cellSize)));
   }
   report.borderCells=report.radiusCells+turnCells+3;
+  mesh->hasMechanisms=mechanisms;
+  if (mechanisms) {
+    const double border=(report.borderCells+1)*settings.cellSize;
+    mesh->mechanismRegion=mesh->coverage;
+    mesh->mechanismRegion.minimum.x-=border; mesh->mechanismRegion.minimum.z-=border;
+    mesh->mechanismRegion.maximum.x+=border; mesh->mechanismRegion.maximum.z+=border;
+    mesh->mechanismBounds=liveWorld->MovingSurfaceBounds(mesh->mechanismRegion);
+  }
   if (archive && !archive->For(mesh->definition)) archive=nullptr;
   std::uint64_t cookKey=14695981039346656037ull;
   if (archive) {
@@ -397,10 +413,11 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
     }
     for (std::size_t i=0;i<scene.placements.size();++i) {
       const auto& placement=scene.placements[i];
-      Require(!placement.kinematic,GroundReason::DynamicGeometryUnsupported,"kinematic geometry needs revision/invalidation gate");
+
       Require(placement.model<scene.models.size(),GroundReason::InvalidInput,"invalid placement model index");
       try { ValidatePlacement(placement); } catch (...) { throw GroundNavigationError(GroundReason::InvalidInput,"invalid placement matrix"); }
       new (placementBounds+i) Bounds(EmptyBounds());
+      if (placement.kinematic) continue; // Carved at its current native pose below.
       const auto& source=scene.models[placement.model].mesh;
       for (auto vertex:source.vertices) {
         Require(++vertexVisits<=10000000,GroundReason::TriangleBudget,"placement bounds vertex budget exhausted");
@@ -450,7 +467,14 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
     Bounds tile{{bounds.minimum.x+x*settings.tileSize-border,0,bounds.minimum.z+z*settings.tileSize-border},
         {bounds.minimum.x+(x+1)*settings.tileSize+border,0,bounds.minimum.z+(z+1)*settings.tileSize+border}};
     const bool carve=settings.obstacle && Overlap(tile,obstacleBounds);
-    auto* tileArchive=carve ? nullptr : archive;
+    // Store only tiles derived entirely from permanent geometry on disk.
+    const double padding=settings.cellSize*.5;
+    auto paddedTile=tile;
+    paddedTile.minimum.x-=padding; paddedTile.minimum.z-=padding;
+    paddedTile.maximum.x+=padding; paddedTile.maximum.z+=padding;
+    const bool hasMover=std::any_of(mesh->mechanismBounds.begin(),mesh->mechanismBounds.end(),
+        [&](const Bounds& b){return Overlap(b,paddedTile);});
+    auto* tileArchive=carve || hasMover ? nullptr : archive;
     const GroundTileArchive::Tile key{x,z,settings.maximumPolygonsPerTile,cookKey};
     if (tileArchive) {
       unsigned char* data=nullptr; int bytes=0; unsigned polys=0;
@@ -564,6 +588,15 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
       const auto bottom=float(std::max(obstacleBounds.minimum.y,double(compact->bmin[1])));
       const auto top=float(std::min(obstacleBounds.maximum.y,double(compact->bmax[1])));
       rcMarkConvexPolyArea(&context,footprint,4,bottom,top,RC_NULL_AREA,*compact);
+    }
+    if (hasMover) for (const auto& b:mesh->mechanismBounds) {
+      if (!Overlap(b,paddedTile)) continue;
+      const double low=std::max(double(compact->bmin[1]),b.minimum.y-height-kPadding-settings.cellHeight);
+      const double high=std::min(double(compact->bmax[1]),b.maximum.y+kPadding+settings.cellHeight);
+      if (low>high) continue;
+      const float bottom[]={float(b.minimum.x-padding),float(low),float(b.minimum.z-padding)};
+      const float top[]={float(b.maximum.x+padding),float(high),float(b.maximum.z+padding)};
+      rcMarkBoxArea(&context,bottom,top,RC_NULL_AREA,*compact);
     }
     backend(rcErodeWalkableArea(&context,config.walkableRadius,*compact),"walkable erosion");
     backend(rcBuildDistanceField(&context,*compact),"distance field");
@@ -719,7 +752,11 @@ GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& owner,const PhysicsWor
     if (!surface || (request.requiredSurface && request.requiredSurface!=surface)) continue;
     // Grounded placement proves support in the explicitly intersected band.
     // COM-halfHeight is NOT the surface height on a tilted support plane.
-    if (found&&std::abs(projected[1]-layerY)>tolerance*2) { result.reason=GroundReason::AmbiguousLayer; result.polygon=0; return result; }
+    // The terrain is a height field. Neighbouring projected points can be
+    // metres apart vertically on a hillside, but cannot be separate storeys.
+    if (found && !request.terrainOnly && std::abs(projected[1]-layerY)>tolerance*2) {
+      result.reason=GroundReason::AmbiguousLayer; result.polygon=0; return result;
+    }
     if (!found||distance<bestDistance||(distance==bestDistance&&refs[i]<result.polygon)) {
       found=true; bestDistance=distance; layerY=projected[1];
       result.point={projected[0],projected[1],projected[2]}; result.surface=surface; result.polygon=refs[i];

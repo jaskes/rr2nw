@@ -21,11 +21,13 @@ private:
     LegacyPeopleRoute source;
     std::vector<navigation::VehiclePathPoint> path;
     std::vector<std::optional<std::size_t>> nodes;
-    std::optional<std::size_t> repeat;
+    std::optional<std::size_t> repeat,checkedWaterTarget;
     std::unique_ptr<navigation::GroundVehicleFollower> vehicle;
     navigation::HoverFollower hover;
     BodyHandle blocker;
     std::optional<GroundObstacle> waitingFor;
+    Bounds waitingRegion{};
+    std::vector<Bounds> waitingMechanisms;
     MotionKind motion=MotionKind::Rigid;
     double speed=0;
     std::size_t target=1;
@@ -36,6 +38,7 @@ private:
   };
   void Prepare(Route& route,const LegacyBodyBinding& binding,BodyHandle handle);
   void Retry(Route& route,BodyHandle handle);
+  void WaitForPassage(Route& route,BodyHandle handle);
   const navigation::GroundNavMesh& RouteMesh(const BodyDefinition& body,navigation::GroundTileRect area,
       const navigation::GroundBakeSettings& settings);
   std::shared_ptr<const WorldDefinition> level_;

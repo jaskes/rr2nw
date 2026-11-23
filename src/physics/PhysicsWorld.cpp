@@ -1679,6 +1679,23 @@ bool PhysicsWorld::ReadSurfaceBox(SurfaceId surface,Point3& halfExtents) const {
   halfExtents=found->second.halfExtents;
   return true;
 }
+std::vector<Bounds> PhysicsWorld::MovingSurfaceBounds(const Bounds& region) const {
+  std::vector<Bounds> result;
+  const auto& bodies=impl_->physics.GetBodyLockInterfaceNoLock();
+  for (const auto& entry:impl_->surfaceTargets) {
+    const auto box=impl_->boxSurfaces.find(entry.first);
+    if (box!=impl_->boxSurfaces.end()) {
+      const auto h=box->second.halfExtents;
+      if (h.x==0 || h.y==0 || h.z==0) continue;
+    }
+    const auto& native=bodies.TryGetBody(impl_->SurfaceBody(entry.first))->GetWorldSpaceBounds();
+    const Bounds b{P(JPH::RVec3(native.mMin)),P(JPH::RVec3(native.mMax))};
+    if (b.maximum.x>=region.minimum.x && b.minimum.x<=region.maximum.x &&
+        b.maximum.y>=region.minimum.y && b.minimum.y<=region.maximum.y &&
+        b.maximum.z>=region.minimum.z && b.minimum.z<=region.maximum.z) result.push_back(b);
+  }
+  return result;
+}
 bool PhysicsWorld::TryResizeSurfaces(const std::vector<BoxSurfaceUpdate>& updates) {
   return TryAnimateSurfaces({},updates);
 }

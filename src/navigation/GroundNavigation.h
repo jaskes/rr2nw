@@ -90,13 +90,14 @@ class GroundNavMesh {
   ~GroundNavMesh();
   GroundNavMesh(const GroundNavMesh&)=delete;
   const GroundBakeReport& Report() const;
-  bool Covers(const physics::BodyDefinition& profile,GroundTileRect area) const;
+  bool Covers(const physics::BodyDefinition& profile,GroundTileRect area,
+      const physics::PhysicsWorld* liveWorld=nullptr) const;
  private:
   explicit GroundNavMesh(std::shared_ptr<Impl> impl);
   std::shared_ptr<Impl> impl_;
   friend GroundNavMesh BakeGroundNavigation(std::shared_ptr<const physics::WorldDefinition>,
       const physics::BodyDefinition&,GroundTileRect,const GroundBakeSettings&,
-      const std::function<void(const GroundBakeReport&)>&,GroundTileArchive*);
+      const std::function<void(const GroundBakeReport&)>&,GroundTileArchive*,const physics::PhysicsWorld*);
   friend GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh&,const physics::PhysicsWorld&,
       const physics::SpawnRequest&,double,GroundEndpointUse);
   friend GroundPathSearch BeginGroundPath(const GroundNavMesh&,const GroundEndpoint&,
@@ -119,7 +120,8 @@ class GroundPathSearch {
 
 GroundNavMesh BakeGroundNavigation(std::shared_ptr<const physics::WorldDefinition> definition,
     const physics::BodyDefinition& profile,GroundTileRect tiles,const GroundBakeSettings& settings={},
-    const std::function<void(const GroundBakeReport&)>& progress={},GroundTileArchive* archive=nullptr);
+    const std::function<void(const GroundBakeReport&)>& progress={},GroundTileArchive* archive=nullptr,
+    const physics::PhysicsWorld* liveWorld=nullptr);
 GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& mesh,const physics::PhysicsWorld& world,
     const physics::SpawnRequest& request,double maximumHorizontalSnap=.125,
     GroundEndpointUse use=GroundEndpointUse::Placement);
