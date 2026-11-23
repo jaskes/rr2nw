@@ -5,11 +5,21 @@
 #include "kernel/h/echo.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 
 namespace rr2nw::physics {
 using namespace navigation;
 namespace {
+std::filesystem::path NavigationDirectory() {
+#ifdef _WIN32
+  if (const auto* directory=_wgetenv(L"RR2NW_NAV_CACHE")) return directory;
+  if (const auto* base=_wgetenv(L"LOCALAPPDATA")) return std::filesystem::path(base)/"RR2NW"/"navigation";
+#else
+  if (const auto* directory=std::getenv("RR2NW_NAV_CACHE")) return directory;
+#endif
+  return {};
+}
 GroundTileRect RouteTiles(const WorldDefinition& level,const std::vector<VehiclePathPoint>& path,
     std::size_t count,double tile,double margin) {
   const auto& b=level.bounds;
@@ -32,6 +42,9 @@ GroundTileRect RouteTiles(const WorldDefinition& level,const std::vector<Vehicle
   return {unsigned(x0),unsigned(z0),unsigned(x1-x0+1),unsigned(z1-z0+1)};
 }
 }
+
+LegacyPeopleMovement::LegacyPeopleMovement(std::shared_ptr<const WorldDefinition> level,LegacyPhysicsSession& session)
+    :level_(std::move(level)),archive_(level_,NavigationDirectory()),session_(session) {}
 
 void LegacyPeopleMovement::Start(People& actor) {
   const auto id=actor.getObjectID();
@@ -75,10 +88,10 @@ const GroundNavMesh& LegacyPeopleMovement::RouteMesh(const BodyDefinition& body,
     retained-=meshes_.back().Report().residentBytes;
     meshes_.pop_back();
   }
-  meshes_.push_front(BakeGroundNavigation(level_,body,area,settings));
+  meshes_.push_front(BakeGroundNavigation(level_,body,area,settings,{},&archive_));
   const auto& report=meshes_.front().Report();
-  echo("Movement navigation baked profile %u tiles %u bytes %u time_ms %.1f",body.profile,
-      report.tiles,unsigned(report.residentBytes),report.milliseconds);
+  echo("Movement navigation profile %u tiles %u loaded %u bytes %u time_ms %.1f",body.profile,
+      report.tiles,report.loadedTiles,unsigned(report.residentBytes),report.milliseconds);
   return meshes_.front();
 }
 

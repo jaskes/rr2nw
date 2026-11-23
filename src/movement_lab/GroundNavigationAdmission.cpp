@@ -1,11 +1,14 @@
 #include "GroundNavigation.h"
 #include "GroundCharacterFollower.h"
 #include "GroundVehicleFollower.h"
+#include "GroundTileArchive.h"
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -220,6 +223,57 @@ void ChassisPassage(MotionKind kind) {
     ExpectPath(scene,body,{5,0,-8},{27,0,-8},fits ? GroundPathStatus::Full : GroundPathStatus::Partial,
         fits ? "straight chassis passage within turning radius" : "passage narrower than the steering footprint");
   }
+}
+
+void CookedTileCases() {
+  const auto root=std::filesystem::temp_directory_path()/("rr2nw-ground-admission-"+
+      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  Require(std::filesystem::create_directory(root),"cache fixture directory already exists");
+  struct Cleanup {
+    std::filesystem::path directory;
+    ~Cleanup() { std::error_code ec; std::filesystem::remove_all(directory,ec); }
+  } cleanup{root};
+  auto scene=Scene("cooked-wall");
+  Floor(*scene,0,24); Box(*scene,{9,0,-11},{11,5,-5});
+  const auto body=Soldier(); const auto settings=Settings(body);
+  PhysicsWorld world(scene);
+  struct Evidence { GroundBakeReport report; std::vector<Point3> corners; };
+  const auto run=[&](const std::shared_ptr<WorldDefinition>& source,GroundTileRect area) {
+    GroundTileArchive archive(source,root);
+    const auto mesh=BakeGroundNavigation(source,body,area,settings,{},&archive);
+    auto corners=source==scene ? Route(mesh,world,body,{4,0,-8},{20,0,-8}).corners : std::vector<Point3>{};
+    return Evidence{mesh.Report(),std::move(corners)};
+  };
+  const GroundTileRect all{0,0,4,2};
+  const auto cold=run(scene,all),warm=run(scene,all),subset=run(scene,{0,0,3,2});
+  Require(cold.report.loadedTiles==0 && cold.report.emptyTiles>0 && warm.report.loadedTiles==8 &&
+      subset.report.loadedTiles==6 && warm.report.triangleVisits==0,"tile archive missed full, empty or overlapping tiles");
+  Require(cold.report.contentHash==warm.report.contentHash && cold.report.polygons==warm.report.polygons &&
+      cold.corners.size()>2 && cold.corners.size()==warm.corners.size(),"cache changed baked geometry or route");
+  for (std::size_t i=0;i<cold.corners.size();++i) {
+    const auto a=cold.corners[i],b=warm.corners[i];
+    Require(a.x==b.x && a.y==b.y && a.z==b.z,"cache changed a turn");
+  }
+  for (const auto& entry:std::filesystem::recursive_directory_iterator(root)) {
+    if (entry.path().extension()!=".nav" || entry.file_size()<64) continue;
+    std::filesystem::resize_file(entry.path(),63);
+    break;
+  }
+  const auto repaired=run(scene,all);
+  Require(repaired.report.loadedTiles==7 && repaired.report.contentHash==cold.report.contentHash &&
+      run(scene,all).report.loadedTiles==8,"truncated tile was used or failed to repair");
+  auto changed=std::make_shared<WorldDefinition>(*scene);
+  changed->scene.models.front().mesh.vertices.back().y+=.25;
+  Require(run(changed,all).report.loadedTiles==0,"changed collision geometry reused stale tiles");
+  auto wider=body;
+  wider.dimensions.x=wider.dimensions.z=body.dimensions.x+.25;
+  GroundTileArchive archive(scene,root);
+  Require(BakeGroundNavigation(scene,wider,all,settings,{},&archive).Report().loadedTiles==0,
+      "wider body reused tiles eroded for a narrower body");
+  Require(BakeGroundNavigation(scene,wider,all,settings,{},&archive).Report().loadedTiles==8,
+      "second profile lost its cooked tiles");
+  Require(run(scene,all).report.loadedTiles==8,"profiles overwrote each other's tiles");
+  std::cout<<"PASS cooked tiles reload, subset reuse, damage recovery, geometry and profile invalidation\n";
 }
 
 void GeometryCases(const BodyDefinition& body) {
@@ -634,6 +688,7 @@ int main(int argc,char** argv) {
     PhysicalFollowerCases(); EmptyMemory();
     ChassisWallDetour(MotionKind::Wheeled); ChassisWallDetour(MotionKind::Tracked); EmptyMemory();
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();
+    CookedTileCases(); EmptyMemory();
     for (const auto body:{Soldier(),Walker()}) for (const bool fits:{false,true}) {
       NarrowPassage(body,fits); EmptyMemory();
     }

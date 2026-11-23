@@ -2,14 +2,14 @@
 #include "LegacyPhysicsSession.h"
 #include "GroundVehicleFollower.h"
 #include "GroundNavigation.h"
+#include "GroundTileArchive.h"
 #include <list>
 
 class People;
 namespace rr2nw::physics {
 class LegacyPeopleMovement {
 public:
-  LegacyPeopleMovement(std::shared_ptr<const WorldDefinition> level,LegacyPhysicsSession& session)
-      :level_(std::move(level)),session_(session) {}
+  LegacyPeopleMovement(std::shared_ptr<const WorldDefinition> level,LegacyPhysicsSession& session);
   void Start(People& actor);
   void Stop(std::int32_t owner);
   void Update();
@@ -35,6 +35,7 @@ private:
   const navigation::GroundNavMesh& RouteMesh(const BodyDefinition& body,navigation::GroundTileRect area,
       const navigation::GroundBakeSettings& settings);
   std::shared_ptr<const WorldDefinition> level_;
+  navigation::GroundTileArchive archive_;
   LegacyPhysicsSession& session_;
   std::map<std::int32_t,Route> routes_;
   std::list<navigation::GroundNavMesh> meshes_;

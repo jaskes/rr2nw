@@ -1,4 +1,5 @@
 #include "GroundNavigation.h"
+#include "GroundTileArchive.h"
 
 #include <Recast.h>
 #include <RecastAlloc.h>
@@ -255,7 +256,7 @@ GroundPathSearch::~GroundPathSearch()=default;
 
 GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> definition,
     const BodyDefinition& profile,GroundTileRect tiles,const GroundBakeSettings& settings,
-    const std::function<void(const GroundBakeReport&)>& progress) try {
+    const std::function<void(const GroundBakeReport&)>& progress,GroundTileArchive* archive) try {
   const auto began=std::chrono::steady_clock::now();
   Require(definition && !definition->identity.empty(),GroundReason::InvalidInput,"missing world identity");
   const auto& bounds=definition->bounds;
@@ -327,6 +328,15 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
     turnCells=static_cast<unsigned>(std::min(127.,std::ceil(extra/settings.cellSize)));
   }
   report.borderCells=report.radiusCells+turnCells+3;
+  if (archive && !archive->For(mesh->definition)) archive=nullptr;
+  std::uint64_t cookKey=14695981039346656037ull;
+  if (archive) {
+    const auto field=[&](const auto& v){ Hash(cookKey,&v,sizeof(v)); };
+    field(mesh->radius); field(mesh->slope); field(height); field(report.climbCells);
+    field(settings.cellSize); field(settings.cellHeight); field(settings.tileSize); field(turnCells);
+    field(profile.motion); field(settings.maximumSpansPerTile); field(settings.maximumTriangleVisits);
+    field(settings.maximumPolygonsPerTile); field(settings.scratchBytes); field(settings.residentBytes);
+  }
   const auto padded=std::uint64_t(tileCells)+2*report.borderCells;
   Require(padded*padded<=1100000&&report.heightCells<255,GroundReason::TileCapacity,"tile grid or compact clearance range exceeded");
   Budget scratch{Pool::Scratch,settings.scratchBytes}; AllocationScope allocation(scratch,mesh->resident);
@@ -337,47 +347,52 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
   const auto& scene=mesh->definition->scene;
   Require(scene.placements.size()<=1000000,GroundReason::InvalidInput,"placement count exceeded");
   // Charged native array, not an unbounded second copy of transformed geometry.
-  Owner<void,rcFree> boundStorage(rcAlloc(scene.placements.size()*sizeof(Bounds),RC_ALLOC_TEMP),rcFree);
-  backend(scene.placements.empty()||bool(boundStorage),"placement bounds allocation");
-  auto* placementBounds=static_cast<Bounds*>(boundStorage.get());
-  std::uint64_t vertexVisits=0;
-  std::uint64_t validatedTriangles=0;
-  for (const auto& model:scene.models) {
-    for (const auto& vertex:model.mesh.vertices) {
-      Require(++vertexVisits<=10000000,GroundReason::TriangleBudget,"source vertex validation budget exhausted");
-      Require(Finite(vertex)&&std::abs(vertex.x)<=1e7&&std::abs(vertex.y)<=1e7&&std::abs(vertex.z)<=1e7,
-          GroundReason::InvalidInput,"nonfinite/out-of-range source vertex");
-    }
-    for (const auto& t:model.mesh.triangles) {
-      Require(++validatedTriangles<=settings.maximumTriangleVisits,GroundReason::TriangleBudget,"source triangle validation budget exhausted");
-      Require(t.a<model.mesh.vertices.size()&&t.b<model.mesh.vertices.size()&&t.c<model.mesh.vertices.size(),
-          GroundReason::InvalidInput,"invalid source triangle index");
-    }
-  }
-  for (std::size_t i=0;i<scene.placements.size();++i) {
-    const auto& placement=scene.placements[i];
-    Require(!placement.kinematic,GroundReason::DynamicGeometryUnsupported,"kinematic geometry needs revision/invalidation gate");
-    Require(placement.model<scene.models.size(),GroundReason::InvalidInput,"invalid placement model index");
-    try { ValidatePlacement(placement); } catch (...) { throw GroundNavigationError(GroundReason::InvalidInput,"invalid placement matrix"); }
-    new (placementBounds+i) Bounds(EmptyBounds());
-    const auto& source=scene.models[placement.model].mesh;
-    for (auto vertex:source.vertices) {
-      Require(++vertexVisits<=10000000,GroundReason::TriangleBudget,"placement bounds vertex budget exhausted");
-      vertex=TransformPoint(placement,vertex);
-      Require(Finite(vertex)&&std::abs(vertex.x)<=1e7&&std::abs(vertex.y)<=1e7&&std::abs(vertex.z)<=1e7,
-          GroundReason::InvalidInput,"out-of-range placed vertex");
-      Include(placementBounds[i],vertex);
-    }
-    report.sourceTriangles+=source.triangles.size();
-  }
+  Owner<void,rcFree> boundStorage(nullptr,rcFree);
+  Bounds* placementBounds=nullptr;
   const auto& terrain=mesh->definition->terrain;
-  if (!terrain.samples.empty()) {
-    double ignored=0;
-    try { Require(SampleTerrainHeight(terrain,0,0,ignored),GroundReason::InvalidInput,"invalid source terrain"); }
-    catch (const std::exception&) { throw GroundNavigationError(GroundReason::InvalidInput,"invalid source terrain"); }
-    report.sourceTriangles+=std::uint64_t(terrain.width)*terrain.height*2;
-  }
-  Require(!scene.waterHeight||Finite(*scene.waterHeight),GroundReason::InvalidInput,"nonfinite water height");
+  const auto prepareSource=[&] {
+    boundStorage.reset(rcAlloc(scene.placements.size()*sizeof(Bounds),RC_ALLOC_TEMP));
+    backend(scene.placements.empty()||bool(boundStorage),"placement bounds allocation");
+    placementBounds=static_cast<Bounds*>(boundStorage.get());
+    std::uint64_t vertexVisits=0;
+    std::uint64_t validatedTriangles=0;
+    for (const auto& model:scene.models) {
+      for (const auto& vertex:model.mesh.vertices) {
+        Require(++vertexVisits<=10000000,GroundReason::TriangleBudget,"source vertex validation budget exhausted");
+        Require(Finite(vertex)&&std::abs(vertex.x)<=1e7&&std::abs(vertex.y)<=1e7&&std::abs(vertex.z)<=1e7,
+            GroundReason::InvalidInput,"nonfinite/out-of-range source vertex");
+      }
+      for (const auto& t:model.mesh.triangles) {
+        Require(++validatedTriangles<=settings.maximumTriangleVisits,GroundReason::TriangleBudget,"source triangle validation budget exhausted");
+        Require(t.a<model.mesh.vertices.size()&&t.b<model.mesh.vertices.size()&&t.c<model.mesh.vertices.size(),
+            GroundReason::InvalidInput,"invalid source triangle index");
+      }
+    }
+    for (std::size_t i=0;i<scene.placements.size();++i) {
+      const auto& placement=scene.placements[i];
+      Require(!placement.kinematic,GroundReason::DynamicGeometryUnsupported,"kinematic geometry needs revision/invalidation gate");
+      Require(placement.model<scene.models.size(),GroundReason::InvalidInput,"invalid placement model index");
+      try { ValidatePlacement(placement); } catch (...) { throw GroundNavigationError(GroundReason::InvalidInput,"invalid placement matrix"); }
+      new (placementBounds+i) Bounds(EmptyBounds());
+      const auto& source=scene.models[placement.model].mesh;
+      for (auto vertex:source.vertices) {
+        Require(++vertexVisits<=10000000,GroundReason::TriangleBudget,"placement bounds vertex budget exhausted");
+        vertex=TransformPoint(placement,vertex);
+        Require(Finite(vertex)&&std::abs(vertex.x)<=1e7&&std::abs(vertex.y)<=1e7&&std::abs(vertex.z)<=1e7,
+            GroundReason::InvalidInput,"out-of-range placed vertex");
+        Include(placementBounds[i],vertex);
+      }
+      report.sourceTriangles+=source.triangles.size();
+    }
+    if (!terrain.samples.empty()) {
+      double ignored=0;
+      try { Require(SampleTerrainHeight(terrain,0,0,ignored),GroundReason::InvalidInput,"invalid source terrain"); }
+      catch (const std::exception&) { throw GroundNavigationError(GroundReason::InvalidInput,"invalid source terrain"); }
+      report.sourceTriangles+=std::uint64_t(terrain.width)*terrain.height*2;
+    }
+    Require(!scene.waterHeight||Finite(*scene.waterHeight),GroundReason::InvalidInput,"nonfinite water height");
+  };
+  bool prepared=false;
   auto* initializingNav=dtAllocNavMesh();
   dtNavMeshParams navParams{};
   navParams.orig[0]=float(bounds.minimum.x); navParams.orig[2]=float(bounds.minimum.z);
@@ -404,6 +419,22 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
       progress(report);
     }
     ++report.tiles; report.columns+=padded*padded;
+    const GroundTileArchive::Tile key{x,z,settings.maximumPolygonsPerTile,cookKey};
+    if (archive) {
+      unsigned char* data=nullptr; int bytes=0; unsigned polys=0;
+      if (archive->Read(key,data,bytes,polys)) {
+        Owner<void,dtFree> tileData(data,dtFree);
+        if (data) {
+          Hash(report.contentHash,data,std::size_t(bytes));
+          backend(dtStatusSucceed(mesh->nav->addTile(data,bytes,DT_TILE_FREE_DATA,0,nullptr)),"cooked tile insertion");
+          tileData.release();
+          report.polygons+=polys; report.maximumTilePolygons=std::max(report.maximumTilePolygons,polys);
+        } else ++report.emptyTiles;
+        ++report.loadedTiles;
+        continue;
+      }
+    }
+    if (!prepared) { prepareSource(); prepared=true; }
     const auto visitsBeforeTile=report.triangleVisits;
     const auto rasterizedBeforeTile=report.rasterizedTriangles;
     const double border=report.borderCells*settings.cellSize;
@@ -440,7 +471,10 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
     };
     auto extent=EmptyBounds();
     triangles([&](const auto& triangle) { for (auto point:triangle) Include(extent,point); });
-    if (extent.minimum.y>extent.maximum.y) { ++report.emptyTiles; continue; }
+    if (extent.minimum.y>extent.maximum.y) {
+      if (archive) archive->Write(key,nullptr,0);
+      ++report.emptyTiles; continue;
+    }
     rcConfig config{};
     config.cs=float(settings.cellSize); config.ch=float(settings.cellHeight);
     config.walkableSlopeAngle=float(mesh->slope*180/3.14159265358979323846);
@@ -544,7 +578,10 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
           walkableBefore,walkableBefore-walkableAfter,scratch.used,scratch.peak,mesh->resident.used,mesh->resident.peak);
       throw GroundNavigationError(GroundReason::TileCapacity,diagnostic);
     }
-    if (!polys->npolys) { ++report.emptyTiles; continue; }
+    if (!polys->npolys) {
+      if (archive) archive->Write(key,nullptr,0);
+      ++report.emptyTiles; continue;
+    }
     backend(rcBuildPolyMeshDetail(&context,*polys,*compact,config.detailSampleDist,config.detailSampleMaxError,*detail),"detail mesh build");
     for (int i=0;i<polys->npolys;++i) polys->flags[i]=1;
     dtNavMeshCreateParams params{};
@@ -559,6 +596,7 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
     unsigned char* data=nullptr; int bytes=0;
     backend(dtCreateNavMeshData(&params,&data,&bytes),"Detour tile data build");
     Owner<void,dtFree> tileData(data,dtFree);
+    if (archive) archive->Write(key,data,bytes);
     Hash(report.contentHash,data,std::size_t(bytes));
     backend(dtStatusSucceed(mesh->nav->addTile(data,bytes,DT_TILE_FREE_DATA,0,nullptr)),"Detour tile insertion");
     tileData.release();

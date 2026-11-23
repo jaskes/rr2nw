@@ -41,6 +41,7 @@ struct GroundBakeReport {
   std::uint64_t rasterizedTriangles=0,columns=0;
   std::uint64_t walkableBeforeLedges=0,ledgeFilteredSpans=0;
   std::uint32_t tiles=0,emptyTiles=0,polygons=0,maximumTilePolygons=0;
+  std::uint32_t loadedTiles=0;
   std::uint32_t radiusCells=0,heightCells=0,climbCells=0,borderCells=0;
   std::uint32_t nativeReferenceBytes=0;
   std::size_t scratchPeakBytes=0,residentBytes=0;
@@ -78,6 +79,7 @@ struct GroundPathResult {
 };
 
 class GroundPathSearch;
+class GroundTileArchive;
 class GroundNavMesh {
  public:
   struct Impl;
@@ -92,7 +94,7 @@ class GroundNavMesh {
   std::shared_ptr<Impl> impl_;
   friend GroundNavMesh BakeGroundNavigation(std::shared_ptr<const physics::WorldDefinition>,
       const physics::BodyDefinition&,GroundTileRect,const GroundBakeSettings&,
-      const std::function<void(const GroundBakeReport&)>&);
+      const std::function<void(const GroundBakeReport&)>&,GroundTileArchive*);
   friend GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh&,const physics::PhysicsWorld&,
       const physics::SpawnRequest&,double,GroundEndpointUse);
   friend GroundPathSearch BeginGroundPath(const GroundNavMesh&,const GroundEndpoint&,
@@ -115,7 +117,7 @@ class GroundPathSearch {
 
 GroundNavMesh BakeGroundNavigation(std::shared_ptr<const physics::WorldDefinition> definition,
     const physics::BodyDefinition& profile,GroundTileRect tiles,const GroundBakeSettings& settings={},
-    const std::function<void(const GroundBakeReport&)>& progress={});
+    const std::function<void(const GroundBakeReport&)>& progress={},GroundTileArchive* archive=nullptr);
 GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& mesh,const physics::PhysicsWorld& world,
     const physics::SpawnRequest& request,double maximumHorizontalSnap=.125,
     GroundEndpointUse use=GroundEndpointUse::Placement);
