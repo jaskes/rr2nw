@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <new>
 
 #include "RecoveredLegacyScriptHost.h"
@@ -241,6 +242,10 @@ bool RunMemory(const char* source, const char* programName,
     CleanupScriptAttempt(attempt);
     SetResult(result, RECOVERED_LEGACY_SCRIPT_RUN_ALLOCATION_FAILURE,
               "legacy script execution allocation failed");
+    return false;
+  } catch (const std::exception& error) {
+    CleanupScriptAttempt(attempt);
+    SetResult(result, RECOVERED_LEGACY_SCRIPT_RUN_EXCEPTION,error.what());
     return false;
   } catch (...) {
     CleanupScriptAttempt(attempt);

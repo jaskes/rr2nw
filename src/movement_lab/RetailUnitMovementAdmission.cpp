@@ -142,9 +142,11 @@ void CaptureGuideView(const LegacyUnitProfile& guide,const std::filesystem::path
 void StageMission(const char* center,const char* project) {
   RecruitCenterMissionProbeSummary mission{};
   bool staged=false;
-  Require(RecruitCenterSubjectState_StageMissionExecutionProbeForCenter(g_super.m_context,
-      Session::m_viewTime,center,&staged,&mission) && staged && std::string(mission.projectName)==project,
-      "mission activation failed");
+  if (!RecruitCenterSubjectState_StageMissionExecutionProbeForCenter(g_super.m_context,
+      Session::m_viewTime,center,&staged,&mission) || !staged)
+    throw std::runtime_error(std::string("could not start mission at ")+center+": "+RecruitCenterSubjectState_LastError());
+  if (std::string(mission.projectName)!=project)
+    throw std::runtime_error(std::string("unexpected project at ")+center+": "+mission.projectName);
 }
 void StageGuideMission(bool jeep) {
   StageMission(jeep ? "Marauders.Recruit.0" : "Inhabitants.Recruit.0",jeep ? "ProjectS25" : "ProjectS22");
@@ -780,7 +782,8 @@ struct PatrolCourse {
   const char* project=nullptr;
   bool shallowSegment=false;
 };
-constexpr std::array<PatrolCourse,12> patrolCourses{{
+constexpr std::array<PatrolCourse,13> patrolCourses{{
+    {"--runtime-crystal-guide","crystal","E.Unit.01G.prov1","People.NO_LAND",21,18000,true,nullptr,0,"Our.Recruit.0","Miss_Part1"},
     {"--runtime-submarine-shoal","submarine-shoal","Peop.Auto","People.ON_WATER",7,18000,false,PrepareLegacyShipPlacement,61,nullptr,nullptr,true},
     {"--runtime-dragonfly-patrol","dragonfly","r.unit.ma30.df01","People.NO_LAND",9,9000,true,nullptr,0,"Civilians.Recruit.0","ProjectA30"},
     {"--runtime-turtle-patrol","turtle","r.unit.ma30.tr02","People.ON_WATER",9,14000,false,PrepareLegacyShipPlacement,0,"Civilians.Recruit.0","ProjectA30"},
@@ -885,6 +888,45 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
   throw std::runtime_error(std::string(course.label)+" patrol stopped after node "+std::to_string(last)+
       " horizontal miss_m="+std::to_string(Horizontal(delta)));
 }
+void CheckGroundTemplates(const LegacyBodyTemplates& profiles) {
+  auto floor=std::make_shared<WorldDefinition>();
+  floor->identity="mission-chassis-flat";
+  floor->bounds={{-100,-20,-100},{100,100,100}};
+  floor->boxSurfaces.push_back({{{0,-2,0},{}},{95,2,95}});
+  PhysicsWorld world(floor);
+  unsigned checked=0,failed=0;
+  for (const auto& [attribute,source]:profiles) {
+    const auto& body=source.movement.body;
+    if (!IsChassis(body.motion) && body.motion!=MotionKind::Rigid) continue;
+    SpawnRequest request;
+    request.body=body;
+    request.mode=SpawnMode::Grounded;
+    request.supportMinimumY=-1; request.supportMaximumY=1;
+    const auto placed=world.Spawn(request);
+    if (placed.status!=SpawnStatus::Created) {
+      std::cout<<"ground-template "<<attribute<<" refused="<<int(placed.status)<<'\n';
+      ++failed; continue;
+    }
+    BodyState start,atRest,end;
+    Require(world.Read(placed.body,start),"lost initial template pose");
+    for (unsigned i=0;i<80;++i) world.Tick();
+    Require(world.Read(placed.body,atRest),"lost resting template pose");
+    const double drift=Length(Sub(atRest.pose.position,start.pose.position));
+    const bool mobile=IsChassis(body.motion);
+    if (mobile) Require(world.Drive(placed.body,(std::min)(body.chassis.speed,4.),0),"template drive rejected");
+    for (unsigned i=0;i<120;++i) world.Tick();
+    Require(world.Read(placed.body,end),"lost driven template pose");
+    const double forward=end.pose.position.z-atRest.pose.position.z;
+    const double up=RotateVector(end.pose.rotation,{0,1,0}).y;
+    std::cout<<"ground-template "<<attribute<<" drift_m="<<drift<<" forward_m="<<forward<<" up_y="<<up<<'\n';
+    const bool heldOrAdvanced=mobile ? forward>=2 : Length(Sub(end.pose.position,start.pose.position))<=.15;
+    if (drift>.15 || up<.95 || !heldOrAdvanced) ++failed;
+    Require(world.Remove(placed.body),"could not release template");
+    ++checked;
+  }
+  std::cout<<"ground-templates checked="<<checked<<" failed="<<failed<<std::endl;
+  Require(!failed,"ground template did not hold its stance or move under power");
+}
 struct FootingCourse {
   const char* mode;
   const char* firstAttribute;
@@ -938,14 +980,14 @@ int main(int argc,char** argv) {
       mode=="--runtime-board-roller" || mode=="--runtime-board-hover" || mode=="--runtime-eject-jeep" ||
       mode=="--runtime-eject-hover" || mode=="--runtime-bail-hover";
   const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || death || levelStart || sharedStart || nativePatrol;
-  const bool templates=mode=="--people-templates";
+  const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--ground-templates";
   const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || templates || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) && std::string(argv[3])=="--mod-dir";
   const int previewArg=withPack ? 5 : 3;
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && std::string(argv[previewArg])=="--preview";
   if (argc!=3 && !(argc==5 && withPack) && !preview) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-placement, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
-              << "  --people-templates, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-submarine-shoal, --runtime-{air,walker,crawler,ship,submarine,lorry,wagon,knight,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
+              << "  --people-templates, --taxi-templates, --ground-templates, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,crawler,ship,submarine,lorry,wagon,knight,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,hover,boat},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;
@@ -982,15 +1024,21 @@ int main(int argc,char** argv) {
         std::string("services not ready: ")+RecoveredGameServices_LastFrameFailure());
     if (templates) {
       auto& context=*g_super.m_context;
-      const auto roster=BuildLegacyPeopleArchetypes(context);
+      const auto people=BuildLegacyPeopleArchetypes(context),taxis=BuildLegacyTaxiArchetypes(context);
+      const auto profiles=BuildLegacyBodyTemplates(context,people,taxis);
+      if (mode=="--ground-templates") { CheckGroundTemplates(profiles); return 0; }
+      const auto& roster=mode=="--taxi-templates" ? taxis : people;
       unsigned missing=0;
       for (const auto& source:roster) {
-        if (PrepareLegacyPeopleTemplate(context,source)) continue;
+        if (profiles.count(source.attribute)) continue;
         std::cout<<"missing-template "<<source.attribute<<" "<<source.model<<" "<<source.motionSource
-            <<" vertices_hash="<<source.bounds.vertexFingerprint<<" speed="<<LegacySourceValue(source,"m_speed")<<'\n';
+            <<" vertices_hash="<<source.bounds.vertexFingerprint<<" bodies="<<source.bounds.firstBaseBodies
+            <<" bounds="<<source.bounds.minimum.x<<','<<source.bounds.minimum.y<<','<<source.bounds.minimum.z
+            <<".."<<source.bounds.maximum.x<<','<<source.bounds.maximum.y<<','<<source.bounds.maximum.z
+            <<'\n';
         ++missing;
       }
-      std::cout<<"people-templates total="<<roster.size()<<" missing="<<missing<<std::endl;
+      std::cout<<mode.substr(2)<<" total="<<roster.size()<<" missing="<<missing<<std::endl;
       return missing ? 1 : 0;
     }
     if (nativePatrol) {

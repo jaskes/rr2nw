@@ -105,6 +105,29 @@ void MixedMotion(MotionKind kind) {
   std::cout << "per-axle kind=" << int(kind) << " idle-dy=" << drift
             << " rim-slip=" << maximumSlip << " rim-spread=" << maximumSpread << " drive-brake-restore PASS\n";
 }
+void SingleWheel() {
+  PhysicsWorld world(Scene());
+  auto trike=Mixed(MotionKind::Wheeled);
+  auto& front=trike.body.chassis.axles.back();
+  front.single=true;
+  front.attachment.x=.95;
+  // Move the wide rear pair forward enough to carry the off-centre nose wheel.
+  trike.body.chassis.axles.front().attachment.z=-.7;
+  const auto vehicle=world.Spawn(trike);
+  Require(vehicle.status==SpawnStatus::Created,"three-wheel stance refused");
+  const auto state=Read(world);
+  const Point3 side{.95,front.attachment.y-.3,front.attachment.z};
+  Require(world.CheckPlacement(Tiny(At(state,side))).status==SpawnStatus::Occupied &&
+      world.CheckPlacement(Tiny(At(state,{-side.x,side.y,side.z}))).status==SpawnStatus::Created,
+      "single tyre guard did not match its signed location");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  const auto wheels=Wheels(world);
+  Require(wheels.size()==3 && std::all_of(wheels.begin(),wheels.end(),[](const WheelState& w){return w.bearing;}),
+      "single tyre did not carry its share of the load");
+  Require(world.Drive(vehicle.body,3,0),"three-wheel steering refused drive");
+  for (unsigned i=0;i<80;++i) world.Tick();
+  Require(Read(world).pose.position.z-state.pose.position.z>1,"single-wheel differential did not drive");
+}
 void OverhangPlacement(MotionKind kind) {
   PhysicsWorld world(Scene()); const auto request=Mixed(kind);
   Require(world.Spawn(request).status==SpawnStatus::Created,"overhang fixture failed");
@@ -281,6 +304,6 @@ void CheckPerAxleChassis() {
   for (const auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) {
     MixedMotion(kind); OverhangPlacement(kind); NeighbourWheels(kind);
   }
-  SteeringVolume(); UnloadedTrackTurn(); ArticulatedPadTraction(); RigidImplementPlacement(); ProfileRefusals();
+  SingleWheel(); SteeringVolume(); UnloadedTrackTurn(); ArticulatedPadTraction(); RigidImplementPlacement(); ProfileRefusals();
   std::cout << "PASS per-axle independent radius-height-width asymmetric-support bounds occupancy steering neighbours\n";
 }

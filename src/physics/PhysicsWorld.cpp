@@ -961,11 +961,11 @@ struct PhysicsWorld::Impl {
   SpawnStatus CheckWheels(const BodyDefinition& unit,const Pose& pose,double length,const JPH::ObjectLayerFilter& occupancy) const {
     const auto& p=unit.chassis;
     const auto rotation=Q(pose.rotation);
-    for (const auto& axle : p.axles) for (float side : {-1.0f,1.0f}) {
+    for (const auto& axle : p.axles) for (unsigned i=0;i<axle.WheelCount();++i) {
       const JPH::CylinderShape tire(float(axle.width*0.5),float(axle.radius),0);
       const auto attachment=axle.attachment;
       Pose wheel;
-      wheel.position=P(R(pose.position)+rotation*JPH::Vec3(float(attachment.x)*side,float(attachment.y-length),float(attachment.z)));
+      wheel.position=P(R(pose.position)+rotation*JPH::Vec3(float(axle.WheelX(i!=0)),float(attachment.y-length),float(attachment.z)));
       wheel.rotation=Q(rotation*JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),JPH::JPH_PI*0.5f));
       if (!Fits(tire,wheel)) return SpawnStatus::OutOfBounds;
       if (Occupied(tire,wheel,unit.unit,occupancy)) return SpawnStatus::Occupied;

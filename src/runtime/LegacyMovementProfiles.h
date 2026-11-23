@@ -37,6 +37,7 @@ LegacyMovementProfile PrepareLegacyCartPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);
 std::optional<LegacyMovementProfile> SelectLegacyRoadVehicle(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);
+LegacyMovementProfile PrepareLegacyRaceBarrier(SimulationContext& context,const LegacyUnitProfile& source,UnitId unit);
 LegacyMovementProfile PrepareLegacyShipPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);
 LegacyMovementProfile PrepareLegacyHighwayGroundPlacement(SimulationContext& context,
@@ -45,6 +46,10 @@ std::optional<LegacyMovementProfile> SelectLegacyHoverPlacement(SimulationContex
     const LegacyUnitProfile& source,UnitId unit);
 LegacyMovementProfile PrepareLegacyParkedProfile(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit);
+std::optional<LegacyMovementProfile> SelectLegacyParkedProfile(SimulationContext& context,
+    const LegacyUnitProfile& source,UnitId unit);
+std::optional<LegacyMovementProfile> ShareLegacyChassis(SimulationContext& context,
+    const LegacyUnitProfile& source,const LegacyUnitProfile& donor,const LegacyMovementProfile& rig);
 
 // Exact model(-Z forward) <-> body(+Z forward) mapping. Grounded placement may
 // subsequently change body height; publish the accepted body pose through the

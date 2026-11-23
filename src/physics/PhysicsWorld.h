@@ -74,9 +74,12 @@ struct CharacterProfile {
   double stepUp=0.3, stepDown=0.2;
 };
 struct ChassisAxle {
-  // A symmetric left/right pair. x is half lateral spacing, not wheel width.
+  // For a pair, x is half the lateral spacing. A single wheel uses its signed x.
   Point3 attachment{0,0,0};
   double radius=0.5,width=0.2;
+  bool single=false;
+  unsigned WheelCount() const { return single ? 1u : 2u; }
+  double WheelX(bool positive) const { return single || positive ? attachment.x : -attachment.x; }
 };
 struct ChassisProfile {
   // Two to six distinct axles, rear to front. Individual height/radius/width;

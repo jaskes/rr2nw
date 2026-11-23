@@ -27,7 +27,7 @@ JPH::AABox ChassisWheelEnvelope(const BodyDefinition& definition,std::size_t ind
   const auto& axle=definition.chassis.axles.at(index);
   const auto half=ChassisWheelSweptExtent(definition,index);
   const JPH::Vec3 extent(float(half.x),float(half.y),float(half.z));
-  const JPH::Vec3 attachment(float(positiveX ? axle.attachment.x : -axle.attachment.x),
+  const JPH::Vec3 attachment(float(axle.WheelX(positiveX)),
       float(axle.attachment.y),float(axle.attachment.z));
   // Zero length also covers a compressed suspension at a hard obstacle. The
   // chassis constraint owns the actual spring limit; this shape never changes.
@@ -37,8 +37,8 @@ JPH::RefConst<JPH::Shape> BuildChassisCollisionShape(const BodyDefinition& defin
   JPH::StaticCompoundShapeSettings settings;
   settings.AddShape(JPH::Vec3::sZero(),JPH::Quat::sIdentity(),hull);
   for (std::size_t axle=0;axle<definition.chassis.axles.size();++axle)
-    for (const bool positiveX:{false,true}) {
-      const auto bounds=ChassisWheelEnvelope(definition,axle,positiveX);
+    for (unsigned i=0;i<definition.chassis.axles[axle].WheelCount();++i) {
+      const auto bounds=ChassisWheelEnvelope(definition,axle,i!=0);
       JPH::Ref<JPH::BoxShape> guard=new JPH::BoxShape(bounds.GetExtent(),0);
       guard->SetUserData(kWheelGuardTag);
       settings.AddShape(bounds.GetCenter(),JPH::Quat::sIdentity(),guard.GetPtr());

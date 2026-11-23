@@ -211,10 +211,10 @@ std::optional<SpawnRequest> GroundSpawnAtLegacyMarker(const PhysicsWorld& world,
     // On flat parking decks this keeps the original narrow floor window.
     const auto& c=profile.body.chassis;
     request.maximumSlopeRadians=c.slopeRadians;
-    for (const auto& axle:c.axles) for (double side:{-1.,1.}) {
+    for (const auto& axle:c.axles) for (unsigned i=0;i<axle.WheelCount();++i) {
       const auto& hub=axle.attachment;
       const double modelY=profile.modelCOM.y+hub.y-axle.radius-c.suspensionMaximum+c.restCompression;
-      const double y=source.modelOrigin.y+source.modelRight.y*(profile.modelCOM.x-side*hub.x)+
+      const double y=source.modelOrigin.y+source.modelRight.y*(profile.modelCOM.x-axle.WheelX(i!=0))+
           source.modelUp.y*modelY+source.modelBack.y*(profile.modelCOM.z-hub.z);
       request.supportMinimumY=std::min(request.supportMinimumY,y-3);
       request.supportMaximumY=std::max(request.supportMaximumY,y+2);

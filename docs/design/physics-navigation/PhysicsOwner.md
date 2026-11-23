@@ -1,8 +1,8 @@
 # Фактическая реализация PhysicsWorld
 
-`src/physics/PhysicsWorld.h/.cpp` — первый owner P1. Он ещё не подключён к
-игровым объектам. Общая целевая схема остаётся в [Architecture.md](Architecture.md),
-статус и результаты — в [Progress.md](Progress.md).
+`PhysicsWorld` владеет телами игрового уровня при запуске с `--new-movement`.
+Создание и удаление объектов Arena, публикация поз и посадка в технику проходят через
+`LegacyPhysicsSession`. [Архитектура](Architecture.md) · [Проверенные сценарии](Progress.md)
 
 ## Ответственность и границы
 

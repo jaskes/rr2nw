@@ -22,6 +22,7 @@ LegacyPeopleRoute PeopleRoute(SimulationContext&, KR_Object&);
 LegacyUnitProfile Tank(SimulationContext&, KR_Object&, const LegacyUnitKey&);
 LegacyUnitProfile Vehicle(SimulationContext&, KR_Object&, const LegacyUnitKey&);
 LegacyUnitProfile Taxi(SimulationContext&, KR_Object&, const LegacyUnitKey&);
+LegacyUnitProfile TaxiArchetype(SimulationContext&,const std::string& name);
 void VehicleAttribute(LegacyUnitProfile&, SimulationContext&, const std::string&);
 void LinkedTaxiGeometry(LegacyUnitProfile&, SimulationContext&, const std::string&);
 

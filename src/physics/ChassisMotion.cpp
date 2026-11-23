@@ -54,7 +54,7 @@ JPH::AABox ChassisEnvelope(const BodyDefinition& body) {
   const JPH::Vec3 hull(float(body.dimensions.x),float(body.dimensions.y),float(body.dimensions.z));
   JPH::AABox bounds=body.vehicleHull ? body.vehicleHull->shape->GetLocalBounds() : JPH::AABox(-hull,hull);
   for (std::size_t i=0;i<p.axles.size();++i)
-    for (const bool positiveX:{false,true}) bounds.Encapsulate(ChassisWheelEnvelope(body,i,positiveX));
+    for (unsigned j=0;j<p.axles[i].WheelCount();++j) bounds.Encapsulate(ChassisWheelEnvelope(body,i,j!=0));
   return bounds;
 }
 bool ValidChassis(const BodyDefinition& body) {
@@ -75,11 +75,12 @@ bool ValidChassis(const BodyDefinition& body) {
     const auto& axle=p.axles[i];
     const auto point=axle.attachment;
     if (!within(axle.radius,0.05,10) || !within(axle.width,0.02,5) ||
-        !within(point.x,0.05,100) || !within(point.y,-100,100) || !within(point.z,-100,100)) return false;
+        !within(point.x,axle.single ? -100 : 0.05,100) || !within(point.y,-100,100) || !within(point.z,-100,100) ||
+        (axle.single && body.motion!=MotionKind::Wheeled)) return false;
     const auto extent=ChassisWheelSweptExtent(body,i);
     // Disjoint complete steering footprints guarantee no wheel overlap for
     // any suspension lengths. This is intentionally conservative geometry.
-    if (point.x<extent.x || point.z-extent.z<previousBack) return false;
+    if ((!axle.single && point.x<extent.x) || point.z-extent.z<previousBack) return false;
     previousBack=point.z+extent.z;
   }
   return true;
@@ -94,7 +95,7 @@ bool SameChassis(const ChassisProfile& a,const ChassisProfile& b) {
       a.strafeSpeed!=b.strafeSpeed || a.axles.size()!=b.axles.size()) return false;
   for (std::size_t i=0; i<a.axles.size(); ++i) {
     const auto& aa=a.axles[i]; const auto& ba=b.axles[i];
-    if (aa.attachment.x!=ba.attachment.x || aa.attachment.y!=ba.attachment.y ||
+    if (aa.single!=ba.single || aa.attachment.x!=ba.attachment.x || aa.attachment.y!=ba.attachment.y ||
         aa.attachment.z!=ba.attachment.z || aa.radius!=ba.radius || aa.width!=ba.width) return false;
   }
   return true;
@@ -105,7 +106,8 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
     : hull_(hull),physics(world),profile(definition) {
   const auto& p=profile.chassis;
   const bool tracked=profile.motion==MotionKind::Tracked;
-  const auto count=static_cast<unsigned>(p.axles.size()*2);
+  unsigned count=0;
+  for (const auto& axle:p.axles) count+=axle.WheelCount();
   const double referenceRadius=p.axles.back().radius;
   JPH::VehicleConstraintSettings settings;
   settings.mUserData=profile.unit;
@@ -128,11 +130,11 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
   const float stiffness=float(profile.mass*p.gravity/(count*p.restCompression));
   const float damping=2*std::sqrt(stiffness*float(profile.mass/count));
   for (unsigned axle=0; axle<p.axles.size(); ++axle)
-    for (unsigned side=0; side<2; ++side) {
+    for (unsigned side=0; side<p.axles[axle].WheelCount(); ++side) {
       const auto& geometry=p.axles[axle];
       const auto position=geometry.attachment;
       JPH::WheelSettings* wheel=tracked ? static_cast<JPH::WheelSettings*>(new JPH::WheelSettingsTV) : new JPH::WheelSettingsWV;
-      wheel->mPosition=JPH::Vec3(float((side==0 ? 1 : -1)*position.x),float(position.y),float(position.z));
+      wheel->mPosition=JPH::Vec3(float(geometry.WheelX(side==0)),float(position.y),float(position.z));
       wheel->mEnableSuspensionForcePoint=true;
       wheel->mSuspensionForcePoint=ChassisForcePoint(p,wheel->mPosition);
       wheel->mRadius=float(geometry.radius); wheel->mWidth=float(geometry.width);
@@ -158,9 +160,11 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
     }
   } else {
     wv->mDifferentials.resize(p.axles.size());
+    int wheel=0;
     for (unsigned axle=0; axle<p.axles.size(); ++axle) {
       auto& differential=wv->mDifferentials[axle];
-      differential.mLeftWheel=int(axle*2); differential.mRightWheel=int(axle*2+1);
+      differential.mLeftWheel=wheel++;
+      differential.mRightWheel=p.axles[axle].single ? -1 : wheel++;
       differential.mDifferentialRatio=float(p.axles[axle].radius/referenceRadius);
       differential.mEngineTorqueRatio=1.0f/float(p.axles.size());
     }

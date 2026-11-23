@@ -33,6 +33,7 @@ struct LegacyModelBounds {
   Point3 minimum{}, maximum{}, center{};
   double radius = 0, radiusFromOrigin = 0;
   std::uint32_t vertices = 0;
+  std::uint32_t firstBaseBodies = 0;
   std::uint64_t vertexFingerprint = 0;
 };
 struct LegacyWheelSphere { Point3 center; double radius; };
@@ -94,6 +95,7 @@ LegacyUnitProfile ReadLiveUnitProfile(SimulationContext& context,const KR_Object
 // Includes loaded attributes whose first owner is created later by a mission.
 // Archetypes have geometry and settings but no live owner or placement.
 std::vector<LegacyUnitProfile> BuildLegacyPeopleArchetypes(SimulationContext& context);
+std::vector<LegacyUnitProfile> BuildLegacyTaxiArchetypes(SimulationContext& context);
 void WriteLegacyUnitProfileCatalog(
     std::ostream& output, const std::vector<LegacyUnitProfile>& profiles);
 

@@ -9,8 +9,10 @@ class Vehicle;
 
 namespace rr2nw::physics {
 
-// Compile a People attribute before animation changes its shared geometry.
-std::optional<LegacyMovementProfile> PrepareLegacyPeopleTemplate(SimulationContext& context,const LegacyUnitProfile& source);
+struct LegacyModelTemplate { LegacyUnitFamily family; std::string model,motion; LegacyMovementProfile movement; };
+using LegacyBodyTemplates=std::map<std::string,LegacyModelTemplate>;
+LegacyBodyTemplates BuildLegacyBodyTemplates(SimulationContext& context,const std::vector<LegacyUnitProfile>& people,
+    const std::vector<LegacyUnitProfile>& taxis);
 
 struct LegacyBodyBinding {
   UnitId unit;
@@ -72,8 +74,7 @@ private:
   void ReleaseSkin(std::int32_t id,const LegacyBodyBinding& binding) const;
   PhysicsWorld world_;
   SimulationContext& context_;
-  struct ModelTemplate { LegacyUnitFamily family; std::string model,motion; LegacyMovementProfile movement; };
-  std::map<std::string,ModelTemplate> templates_;
+  LegacyBodyTemplates templates_;
   std::map<std::int32_t,LegacyBodyBinding> bindings_;
   UnitId nextUnit_=1;
   std::optional<std::uint64_t> publishedTick_;

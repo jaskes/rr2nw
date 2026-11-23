@@ -18,26 +18,37 @@ void LinkedTaxiGeometry(LegacyUnitProfile& profile, SimulationContext& context,
   Add(profile, "linked_taxi.m_yOffset", attribute->m_yOffset);
 }
 
+LegacyUnitProfile TaxiArchetype(SimulationContext& context,const std::string& name) {
+  auto* attr=dynamic_cast<AttributeTaxi*>(&Attribute(context,name));
+  if (!attr) throw std::runtime_error("legacy unit profile: invalid TaxiAttr "+name);
+  LegacyUnitProfile profile;
+  profile.key={LegacyUnitFamily::Taxi,name,0};
+  profile.attribute=name;
+  const auto vehicle=Name(context,attr->m_attrForVehicle);
+  if (vehicle!=attr->m_attrForVehicleName)
+    throw std::runtime_error("legacy unit profile: Taxi Vehicle reference mismatch");
+  VehicleAttribute(profile,context,vehicle);
+  profile.motionSource="Taxi.parked/"+profile.motionSource;
+  profile.model=Name(context,attr->m_skinID);
+  if (profile.model!=attr->m_skinName || SkinModel(context,profile.model)!=attr->m_cacheSkin)
+    throw std::runtime_error("legacy unit profile: Taxi skin identity mismatch");
+  Geometry(profile,attr->m_cacheSkin);
+  Add(profile,"m_yOffset",attr->m_yOffset);
+  return profile;
+}
+
 LegacyUnitProfile Taxi(SimulationContext& context, KR_Object& object, const LegacyUnitKey& key) {
   auto* taxi = dynamic_cast<::Taxi*>(&object);
   if (!taxi || !taxi->m_attr || !taxi->runtimeReady())
     throw std::runtime_error("legacy unit profile: unresolved Taxi " + key.name);
-  LegacyUnitProfile profile;
+  auto profile=TaxiArchetype(context,Name(context,taxi->m_taxiAttrID));
   profile.key = key;
   profile.liveAttribute=taxi->m_taxiAttrID.id;
-  profile.attribute = Name(context, taxi->m_taxiAttrID);
   if (&Attribute(context, profile.attribute) != taxi->m_attr)
     throw std::runtime_error("legacy unit profile: Taxi attribute pointer disagrees with its ID");
-  const std::string vehicleAttribute = Name(context, taxi->getAttributeForVehicle());
-  if (vehicleAttribute != taxi->m_attr->m_attrForVehicleName)
+  if (Name(context,taxi->getAttributeForVehicle())!=profile.linkedVehicleAttribute)
     throw std::runtime_error("legacy unit profile: Taxi Vehicle reference mismatch");
-  VehicleAttribute(profile, context, vehicleAttribute);
-  // Parked vehicles share source dynamics with their resolved VehicleAttr;
-  // this does not select their new controller or enable a running engine.
-  profile.motionSource = "Taxi.parked/" + profile.motionSource;
-  profile.model = Name(context, taxi->m_attr->m_skinID);
-  if (profile.model != taxi->m_attr->m_skinName || taxi->m_skin.Model() != taxi->m_attr->m_cacheSkin ||
-      SkinModel(context, profile.model) != taxi->m_skin.Model())
+  if (taxi->m_skin.Model()!=taxi->m_attr->m_cacheSkin)
     throw std::runtime_error("legacy unit profile: Taxi model reference mismatch");
   profile.subjectOrigin = Point(taxi->getPosition());
   profile.modelOrigin = profile.subjectOrigin;
@@ -48,12 +59,10 @@ LegacyUnitProfile Taxi(SimulationContext& context, KR_Object& object, const Lega
     profile.requestedParking=Point(parking.requestedPosition);
   // The dynamic interface exposes identity/up constants, not this parked pose.
   Orientation(profile, taxi->GetDir());
-  Geometry(profile, taxi->m_skin.Model());
   profile.legacyCollisionCenter = Point(taxi->getCenter());
   profile.legacyCollisionRadius = taxi->getRadius();
   profile.legacyInterfaceMass = taxi->getMass();
   profile.dead = taxi->m_damage <= 0;
-  Add(profile, "m_yOffset", taxi->m_attr->m_yOffset);
   return profile;
 }
 }  // namespace rr2nw::physics::legacy_profiles

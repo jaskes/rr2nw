@@ -115,6 +115,7 @@ void Geometry(LegacyUnitProfile& profile, CViewObjectModel* model) {
     auto& baseSet = model->BaseSet(set);
     Require(baseSet.NumBases() > 0, profile.key.name + " has an empty model reduction set");
     auto& base = baseSet.Base(0);
+    if (set==0) result.firstBaseBodies=base.NumBodies();
     for (int vertex = 0; vertex < base.NumVertices(); ++vertex) {
       const auto point = Point(base.GetVertex(vertex));
       Require(Finite(point), profile.key.name + " has nonfinite model vertex");
@@ -237,6 +238,14 @@ std::vector<LegacyUnitProfile> BuildLegacyPeopleArchetypes(SimulationContext& co
   std::vector<LegacyUnitProfile> result;
   for (const auto& attribute:TableRoster(context,"PeopleAttr"))
     result.push_back(legacy_profiles::PeopleArchetype(context,attribute.name));
+  return result;
+}
+
+std::vector<LegacyUnitProfile> BuildLegacyTaxiArchetypes(SimulationContext& context) {
+  Require(g_arena.getContext()==&context,"context does not own the open Arena");
+  std::vector<LegacyUnitProfile> result;
+  for (const auto& attribute:TableRoster(context,"TaxiAttr"))
+    result.push_back(legacy_profiles::TaxiArchetype(context,attribute.name));
   return result;
 }
 

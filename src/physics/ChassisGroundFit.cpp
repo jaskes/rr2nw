@@ -78,6 +78,7 @@ struct Fit {
   std::optional<double> water;
   JPH::Quat heading;
   std::array<JPH::Vec3,kMaximumWheels> attachments;
+  std::array<const ChassisAxle*,kMaximumWheels> axles{};
   unsigned count=0;
   double halfTrack=0,halfBase=0;
   std::array<Point3,2> sole{};
@@ -86,10 +87,11 @@ struct Fit {
   Fit(const JPH::PhysicsSystem& world,const SpawnRequest& input,const JPH::Shape& shape,
       const JPH::BodyFilter& required,std::optional<double> height)
       :physics(world),request(input),hull(shape),filter(required),water(height),heading(Q(input.pose.rotation).Normalized()) {
-    for (const auto& axle:input.body.chassis.axles) for (const float side:{-1.0f,1.0f}) {
+    for (const auto& axle:input.body.chassis.axles) for (unsigned i=0;i<axle.WheelCount();++i) {
       const auto point=axle.attachment;
-      attachments[count++]={float(point.x)*side,float(point.y),float(point.z)};
-      halfTrack=(std::max)(halfTrack,point.x);
+      axles[count]=&axle;
+      attachments[count++]={float(axle.WheelX(i!=0)),float(point.y),float(point.z)};
+      halfTrack=(std::max)(halfTrack,std::abs(point.x));
       halfBase=(std::max)(halfBase,std::abs(point.z));
     }
   }
@@ -114,7 +116,7 @@ struct Fit {
       JPH::RayCastResult hit;
       if (!physics.GetNarrowPhaseQuery().CastRay(ray,hit,{},StaticOnly{},filter)) continue;
       const double row[3]={1,attachments[i].GetX(),attachments[i].GetZ()};
-      const auto& axle=request.body.chassis.axles[i/2];
+      const auto& axle=*axles[i];
       const double offset=axle.radius-axle.attachment.y;
       const double height=ray.GetPointOnRay(hit.mFraction).GetY()+offset;
       geometryOffset+=offset;
@@ -155,7 +157,7 @@ struct Fit {
     contact.length=p.suspensionMaximum;
     contact.forcePoint=origin+rotation*ChassisForcePoint(p,attachments[index]);
     const auto start=origin+rotation*attachments[index];
-    const auto& axle=p.axles[index/2];
+    const auto& axle=*axles[index];
     const JPH::CylinderShape probe(float(axle.width*0.5),float(axle.radius),0);
     const auto wheelRotation=rotation*JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),JPH::JPH_PI*0.5f);
     const JPH::RShapeCast cast(&probe,JPH::Vec3::sReplicate(1),
@@ -419,7 +421,7 @@ ChassisGroundResult ValidatePose(const Fit& fit,const Evaluation& state,const Bo
   if (result.status!=SpawnStatus::Created) return result;
   const auto rotation=Q(state.pose.rotation);
   for (unsigned i=0; i<fit.count; ++i) {
-    const auto& axle=p.axles[i/2];
+    const auto& axle=*fit.axles[i];
     const JPH::CylinderShape tire(float(axle.width*0.5),float(axle.radius),0);
     Pose wheel;
     wheel.position=P(R(state.pose.position)+rotation*(fit.attachments[i]-

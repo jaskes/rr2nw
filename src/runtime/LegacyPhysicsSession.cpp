@@ -4,12 +4,14 @@
 #include <stdexcept>
 
 namespace rr2nw::physics {
-std::optional<LegacyMovementProfile> PrepareLegacyPeopleTemplate(SimulationContext& context,const LegacyUnitProfile& source) {
+static std::optional<LegacyMovementProfile> PrepareLegacyPeopleTemplate(SimulationContext& context,const LegacyUnitProfile& source) {
+  if (source.model=="sk.peop.kozly") return PrepareLegacyRaceBarrier(context,source,1);
   if (source.attribute=="peop.attr.vhl_roll") return PrepareLegacyRollerPlacement(context,source,1);
   if (source.attribute=="peop.attr.war_t07" || source.attribute=="peop.attr.Jeep.P1" ||
       source.attribute=="Peop.Attr.vhl_jeep")
     return PrepareLegacyJeepPlacement(context,source,1);
   if (source.attribute=="peop.attr.war_t04" || source.attribute=="peop.attr.Robot.P2" ||
+      source.model=="sk.htk.robot.small" || source.model=="sk.peop.war_t02" ||
       source.attribute=="Peop.Attr.vhl_robt" || source.attribute=="Peop.Attr.Robot.Huge.Land")
     return PrepareLegacyWalkerPlacement(context,source,1);
   if (source.attribute=="Peop.Attr.msl_torp" || source.attribute=="Peop.Attr.vhl_cpil")
@@ -30,19 +32,39 @@ std::optional<LegacyMovementProfile> PrepareLegacyPeopleTemplate(SimulationConte
   return SelectLegacyMovementProfile(source,1);
 }
 
+LegacyBodyTemplates BuildLegacyBodyTemplates(SimulationContext& context,const std::vector<LegacyUnitProfile>& people,
+    const std::vector<LegacyUnitProfile>& taxis) {
+  LegacyBodyTemplates result;
+  std::vector<const LegacyUnitProfile*> chassis,unresolved;
+  const auto insert=[&](const LegacyUnitProfile& source,LegacyMovementProfile profile) {
+    if (!result.emplace(source.attribute,LegacyModelTemplate{source.key.family,source.model,source.motionSource,std::move(profile)}).second)
+      throw std::runtime_error("duplicate physical template: "+source.attribute);
+  };
+  for (const auto* roster:{&people,&taxis}) for (const auto& source:*roster) {
+    auto profile=source.key.family==LegacyUnitFamily::Taxi ? SelectLegacyParkedProfile(context,source,1) :
+        PrepareLegacyPeopleTemplate(context,source);
+    if (profile) {
+      if (IsChassis(profile->body.motion)) chassis.push_back(&source);
+      insert(source,std::move(*profile));
+    } else unresolved.push_back(&source);
+  }
+  for (const auto* source:unresolved) for (const auto* donor:chassis) {
+    if (auto shared=ShareLegacyChassis(context,*source,*donor,result.at(donor->attribute).movement)) {
+      insert(*source,std::move(*shared));
+      break;
+    }
+  }
+  return result;
+}
+
 LegacySpawnFailure::LegacySpawnFailure(const LegacyUnitProfile& source,SpawnStatus reason)
     :std::runtime_error("physics spawn refused "+source.key.name+"/"+std::to_string(source.key.occurrence)+
         " ("+source.attribute+"), status="+std::to_string(int(reason))),owner(source.key),status(reason) {}
 
 LegacyPhysicsSession::LegacyPhysicsSession(std::shared_ptr<const WorldDefinition> definition,SimulationContext& context)
     :world_(std::move(definition)),context_(context) {
-  for (const auto& source:BuildLegacyPeopleArchetypes(context)) {
-    if (auto profile=PrepareLegacyPeopleTemplate(context,source))
-      templates_.emplace(source.attribute,ModelTemplate{source.key.family,source.model,source.motionSource,std::move(*profile)});
-  }
+  templates_=BuildLegacyBodyTemplates(context,BuildLegacyPeopleArchetypes(context),BuildLegacyTaxiArchetypes(context));
   for (const auto& source:BuildLegacyUnitProfiles(context)) {
-    if (source.key.family==LegacyUnitFamily::Taxi && !templates_.count(source.attribute))
-      templates_.emplace(source.attribute,ModelTemplate{source.key.family,source.model,source.motionSource,PrepareLegacyParkedProfile(context,source,1)});
     if (!source.dead && !source.notCreated) Activate(source);
   }
 }

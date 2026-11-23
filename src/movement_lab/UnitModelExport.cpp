@@ -230,6 +230,12 @@ ModelCounts ExportModel(std::ostream& out, std::ostream& obj, const std::string&
     if (i) out << ',';
     const auto& p = references[i];
     out << "{\"family\":"; String(out, LegacyUnitFamilyName(p.key.family));
+    if (p.liveOwner==-1) {
+      out << ",\"attribute\":"; String(out,p.attribute);
+      out << ",\"motion_source\":"; String(out,p.motionSource);
+      out << ",\"source\":\"attribute\"}";
+      continue;
+    }
     out << ",\"name\":"; String(out, p.key.name);
     out << ",\"occurrence\":" << p.key.occurrence << ",\"attribute\":"; String(out, p.attribute);
     out << ",\"not_created\":" << (p.notCreated ? "true" : "false")
@@ -307,8 +313,9 @@ unsigned Frames(const char* value) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 3 || argc > 7 || argc % 2 == 0) {
-    std::cerr << "usage: rr2nw_unit_model_export <retail-Level-dir> <output-dir> [--mission-center name] [--frames count]\n";
+  const bool archetypes=argc==4 && std::string(argv[3])=="--archetypes";
+  if (!archetypes && (argc < 3 || argc > 7 || argc % 2 == 0)) {
+    std::cerr << "usage: rr2nw_unit_model_export <retail-Level-dir> <output-dir> [--archetypes | [--mission-center name] [--frames count]]\n";
     return 1;
   }
   struct Lifetime { ~Lifetime() { ZAV_Deinit(); RecoveredModRuntime_Release(); } } lifetime;
@@ -316,7 +323,7 @@ int main(int argc, char** argv) {
     unsigned frames = 0;
     bool haveFrames = false;
     std::string center;
-    for (int arg = 3; arg < argc; arg += 2) {
+    for (int arg = 3; !archetypes && arg < argc; arg += 2) {
       const std::string option(argv[arg]);
       if (option == "--frames" && !haveFrames) {
         frames = Frames(argv[arg + 1]);
@@ -346,7 +353,15 @@ int main(int argc, char** argv) {
       Require(RecoveredGameServices_RunFrameAt(start + tick * 0.025),
               RecoveredGameServices_LastFrameFailure());
     const auto before = Capture();
-    const auto profiles = BuildLegacyUnitProfiles(*g_super.m_context);
+    const auto readProfiles=[&] {
+      auto& context=*g_super.m_context;
+      if (!archetypes) return BuildLegacyUnitProfiles(context);
+      auto result=BuildLegacyPeopleArchetypes(context);
+      const auto taxis=BuildLegacyTaxiArchetypes(context);
+      result.insert(result.end(),taxis.begin(),taxis.end());
+      return result;
+    };
+    const auto profiles = readProfiles();
     const auto catalog = Catalog(profiles);
     std::map<std::string, std::vector<LegacyUnitProfile>> models;
     unsigned noModel = 0;
@@ -364,8 +379,8 @@ int main(int argc, char** argv) {
       manifest << ",\"mission_center\":"; String(manifest, center);
       manifest << ",\"mission_project\":"; String(manifest, mission.projectName);
     }
-    manifest << ",\"frames\":" << frames << ",\"unit_records\":" << profiles.size()
-        << ",\"units_without_model\":" << noModel << ",\"models\":[";
+    manifest << ",\"frames\":" << frames << (archetypes ? ",\"attribute_records\":" : ",\"unit_records\":") << profiles.size()
+        << (archetypes ? ",\"attributes_without_model\":" : ",\"units_without_model\":") << noModel << ",\"models\":[";
     unsigned index = 0;
     for (const auto& entry : models) {
       if (index) manifest << ',';
@@ -385,13 +400,13 @@ int main(int argc, char** argv) {
       manifest << ",\"vertices\":" << counts.vertices << ",\"faces\":" << counts.faces << '}';
     }
     Require(before == Capture(), "export changed continuation bytes");
-    Require(catalog == Catalog(BuildLegacyUnitProfiles(*g_super.m_context)),
+    Require(catalog == Catalog(readProfiles()),
             "export changed unit profile or decoded model vertices");
     manifest << "],\"continuation_unchanged\":true,\"profiles_unchanged\":true}\n";
     std::ofstream destination(output / "manifest.json", std::ios::binary);
     destination << manifest.str(); destination.close();
     Require(destination.good(), "manifest write failed");
-    std::cout << "unit-model-export PASS models=" << models.size() << " units=" << profiles.size()
+    std::cout << "unit-model-export PASS models=" << models.size() << (archetypes ? " attributes=" : " units=") << profiles.size()
               << " frames=" << frames << " continuation=unchanged profiles=unchanged\n";
     return 0;
   } catch (const std::exception& error) {
