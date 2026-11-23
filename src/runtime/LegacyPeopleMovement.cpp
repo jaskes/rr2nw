@@ -104,7 +104,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       request.supportMaximumY=point.center.y-com.y+3.5;
       request.requiredSurface=point.requiredSurface;
       const auto endpoint=ResolveGroundEndpoint(mesh,world,request,2,point.requiredSurface
-          ? GroundEndpointUse::Placement : GroundEndpointUse::TerrainTransit);
+          ? GroundEndpointUse::Placement : GroundEndpointUse::SurfaceTransit);
       if (endpoint.reason!=GroundReason::None)
         throw GroundNavigationError(endpoint.reason,"route endpoint rejected");
       endpoints.push_back(endpoint);

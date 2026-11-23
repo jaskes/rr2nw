@@ -59,9 +59,9 @@ struct GroundEndpoint {
   physics::SurfaceId surface=0;
   std::uint64_t meshIdentity=0,polygon=0;
 };
-// TerrainTransit projects a drum vehicle's pass-through target onto a polygon
-// backed by a native terrain hit. Arrival still requires measured contact.
-enum class GroundEndpointUse { Placement, TerrainTransit };
+// SurfaceTransit resolves a passing vehicle's target on the requested native
+// surface, or on terrain if no ID is supplied. Arrival requires real contacts.
+enum class GroundEndpointUse { Placement, SurfaceTransit };
 struct GroundQueryLimits {
   std::uint32_t nodes=16384,pathEntries=4096,maximumExpansions=65536;
   std::size_t allocationBytes=8u*1024u*1024u;

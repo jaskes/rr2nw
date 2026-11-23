@@ -1,5 +1,6 @@
 #include "GroundNavigation.h"
 #include "GroundCharacterFollower.h"
+#include "GroundVehicleFollower.h"
 
 #include <algorithm>
 #include <cmath>
@@ -130,6 +131,93 @@ void EmptyMemory() {
   const auto memory=ReadGroundNavigationMemory();
   Require(memory.scratchBytes==0&&memory.residentBytes==0&&memory.queryBytes==0&&memory.trackedAllocations==0,
       "navigation allocation outlived its owner");
+}
+
+BodyDefinition Chassis(MotionKind kind) {
+  BodyDefinition body;
+  body.unit=21; body.profile=21; body.motion=kind; body.mass=1450;
+  body.dimensions={.8,.45,1.5};
+  body.chassis.axles={{{.9,-.25,-1},.45,.2},{{.9,-.25,1},.45,.2}};
+  return body;
+}
+void ChassisWallDetour(MotionKind kind) {
+  auto scene=Scene("chassis-wall-detour");
+  scene->bounds={{0,-5,-48},{48,15,0}};
+  Floor(*scene,0,48,-48,0);
+  Box(*scene,{18,0,-25},{30,5,-23});
+  const auto body=Chassis(kind);
+  auto settings=Settings(body); settings.cellSize=.25;
+  PhysicsWorld world(scene);
+  const auto mesh=BakeGroundNavigation(scene,body,{0,0,6,6},settings);
+  const Point3 start{24,0,-41},goal{24,0,-7};
+  auto request=Request(body,start);
+  auto changed=request;
+  changed.body.chassis.axles.back().attachment.x+=.3;
+  Require(ResolveGroundEndpoint(mesh,world,changed).reason==GroundReason::InvalidProfile,
+      "mesh accepted a different steering footprint");
+  changed=request;
+  changed.body.chassis.slopeRadians*=.5;
+  Require(ResolveGroundEndpoint(mesh,world,changed).reason==GroundReason::InvalidProfile,
+      "mesh accepted a different chassis slope limit");
+  const auto spawn=world.Spawn(request);
+  BodyState state;
+  Require(spawn.status==SpawnStatus::Created && world.Read(spawn.body,state),"chassis spawn failed");
+  const double y=state.pose.position.y;
+  auto surfaceRequest=request;
+  Require(ResolveGroundEndpoint(mesh,world,surfaceRequest,1,GroundEndpointUse::SurfaceTransit).reason==GroundReason::NoPolygon,
+      "terrain transit jumped onto a static platform");
+  surfaceRequest.requiredSurface=spawn.surface;
+  Require(ResolveGroundEndpoint(mesh,world,surfaceRequest,1,GroundEndpointUse::SurfaceTransit).reason==GroundReason::None,
+      "explicit platform transit lost the wheel support");
+  double direct=0;
+  Require(world.ChassisHullClearance(spawn.body,34,body.chassis.slopeRadians,direct) && direct<16,
+      "wall did not obstruct the direct drive");
+  GroundVehicleFollower directDrive(world,spawn.body,{{{goal.x,y,goal.z},.35,.25,spawn.surface}},4);
+  VehicleFollowStatus directStatus;
+  for (unsigned i=0;(directStatus=directDrive.Update())==VehicleFollowStatus::Driving && i<600;++i)
+    world.Tick();
+  Require(directStatus==VehicleFollowStatus::Stalled && world.Read(spawn.body,state),"missing physical wall stop");
+  const Point3 stopped{state.pose.position.x,0,state.pose.position.z};
+  const auto path=Route(mesh,world,body,stopped,goal);
+  Require(path.status==GroundPathStatus::Full && path.corners.size()>2,"missing chassis detour");
+  std::vector<VehiclePathPoint> points;
+  for (std::size_t i=1;i<path.corners.size();++i) {
+    const auto p=path.corners[i];
+    points.push_back({{p.x,y,p.z},.35,.25,spawn.surface});
+  }
+  GroundVehicleFollower driver(world,spawn.body,points,4);
+  VehicleFollowStatus status=VehicleFollowStatus::Driving;
+  unsigned tick=0;
+  bool passedWall=false;
+  while (tick<3000 && (status=driver.Update())==VehicleFollowStatus::Driving) {
+    world.Tick(); ++tick;
+    Require(world.Read(spawn.body,state),"chassis disappeared while driving");
+    const auto p=state.pose.position;
+    if (p.z>=-25 && p.z<=-23) {
+      Require(p.x<18 || p.x>30,"chassis crossed the solid wall");
+      passedWall=true;
+    }
+  }
+  if (status!=VehicleFollowStatus::Arrived)
+    std::cerr<<"chassis motion="<<int(kind)<<" status="<<int(status)<<" tick="<<tick
+        <<" corner="<<driver.Next()<<" x="<<state.pose.position.x<<" z="<<state.pose.position.z<<'\n';
+  Require(status==VehicleFollowStatus::Arrived && passedWall &&
+      std::hypot(state.pose.position.x-goal.x,state.pose.position.z-goal.z)<=points.back().radius,
+      "chassis did not physically reach the goal around the wall");
+  std::cout<<"PASS chassis wall detour motion="<<int(kind)<<" corners="<<path.corners.size()<<" ticks="<<tick<<'\n';
+}
+
+void ChassisPassage(MotionKind kind) {
+  auto body=Chassis(kind);
+  body.chassis.slopeRadians=0;
+  const auto envelope=GroundVehicleBounds(body).value();
+  const double width=envelope.maximum.x-envelope.minimum.x;
+  for (const bool fits:{false,true}) {
+    auto scene=Scene("straight-chassis-passage");
+    Corridor(*scene,width+(fits ? 1. : -.15));
+    ExpectPath(scene,body,{5,0,-8},{27,0,-8},fits ? GroundPathStatus::Full : GroundPathStatus::Partial,
+        fits ? "straight chassis passage within turning radius" : "passage narrower than the steering footprint");
+  }
 }
 
 void GeometryCases(const BodyDefinition& body) {
@@ -542,6 +630,8 @@ int main(int argc,char** argv) {
     GeometryCases(Walker()); EmptyMemory();
     FailureAndLifetimeCases(); EmptyMemory();
     PhysicalFollowerCases(); EmptyMemory();
+    ChassisWallDetour(MotionKind::Wheeled); ChassisWallDetour(MotionKind::Tracked); EmptyMemory();
+    ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();
     for (const auto body:{Soldier(),Walker()}) for (const bool fits:{false,true}) {
       NarrowPassage(body,fits); EmptyMemory();
     }

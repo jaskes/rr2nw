@@ -42,7 +42,8 @@ bool ValidChassis(const BodyDefinition& body) {
       !within(p.restCompression,0.01,p.suspensionMaximum-p.suspensionMinimum-0.01) ||
       !within(p.speed,0.1,100) || !within(p.reverseSpeed,0,100) || !within(p.acceleration,0.1,100) ||
       !within(p.brakeAcceleration,0.1,100) || !within(p.steeringRadians,0.01,1.2) ||
-      !within(p.trackLateralFriction,0.01,4) || !within(p.pivotTurnRate,0.1,4)) return false;
+      !within(p.trackLateralFriction,0.01,4) || !within(p.pivotTurnRate,0.1,4) ||
+      !within(p.slopeRadians,0,1.4)) return false;
   double previousBack=-1e9;
   for (std::size_t i=0;i<p.axles.size();++i) {
     const auto& axle=p.axles[i];
@@ -62,7 +63,7 @@ bool SameChassis(const ChassisProfile& a,const ChassisProfile& b) {
       a.suspensionMaximum!=b.suspensionMaximum || a.restCompression!=b.restCompression || a.speed!=b.speed ||
       a.reverseSpeed!=b.reverseSpeed || a.acceleration!=b.acceleration || a.brakeAcceleration!=b.brakeAcceleration ||
       a.steeringRadians!=b.steeringRadians || a.trackLateralFriction!=b.trackLateralFriction ||
-      a.pivotTurnRate!=b.pivotTurnRate || a.axles.size()!=b.axles.size()) return false;
+      a.pivotTurnRate!=b.pivotTurnRate || a.slopeRadians!=b.slopeRadians || a.axles.size()!=b.axles.size()) return false;
   for (std::size_t i=0; i<a.axles.size(); ++i) {
     const auto& aa=a.axles[i]; const auto& ba=b.axles[i];
     if (aa.attachment.x!=ba.attachment.x || aa.attachment.y!=ba.attachment.y ||

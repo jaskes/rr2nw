@@ -73,6 +73,7 @@ GroundVehicleFollower::GroundVehicleFollower(PhysicsWorld& world,BodyHandle vehi
             point.verticalTolerance<0 || !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z);
       })) { world_.Drive(vehicle_,0,0); return; }
   chassis_=profile.chassis;
+  slopeRadians_=motion_==MotionKind::Drum ? profile.drum.slopeRadians : chassis_.slopeRadians;
   start_=state.pose.position;
   brakeAcceleration_=chassis_.brakeAcceleration;
   if (motion_==MotionKind::Wheeled)
@@ -80,7 +81,6 @@ GroundVehicleFollower::GroundVehicleFollower(PhysicsWorld& world,BodyHandle vehi
   else if (motion_==MotionKind::Drum) {
     turnRate_=profile.drum.turnRate;
     brakeAcceleration_=profile.drum.brakeAcceleration;
-    slopeRadians_=profile.drum.slopeRadians;
     cruise_=std::min(cruise_,profile.drum.speed);
   } else {
     turnRate_=chassis_.pivotTurnRate;

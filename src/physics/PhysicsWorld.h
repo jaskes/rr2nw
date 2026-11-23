@@ -65,7 +65,10 @@ struct ChassisProfile {
   double steeringRadians=0.5235987755982988;
   double trackLateralFriction=0.5;
   double pivotTurnRate=1;
+  double slopeRadians=.6108652381980153;
 };
+bool IsChassis(MotionKind kind);
+bool SameChassis(const ChassisProfile& a,const ChassisProfile& b);
 struct FlightProfile {
   double speed=30, reverseSpeed=15, strafeSpeed=30, climbSpeed=30;
   double acceleration=60, response=4, turnRate=1.5707963267948966, angularAcceleration=6;

@@ -73,7 +73,7 @@ void CheckRetailRollerPatrol(PhysicsWorld& world,const std::shared_ptr<const Wor
     SpawnRequest request;
     request.body=profile; request.pose.position=p;
     request.supportMinimumY=p.y-com.y-3.5; request.supportMaximumY=p.y-com.y+3.5;
-    const auto endpoint=ResolveGroundEndpoint(mesh,world,request,2,GroundEndpointUse::TerrainTransit);
+    const auto endpoint=ResolveGroundEndpoint(mesh,world,request,2,GroundEndpointUse::SurfaceTransit);
     Require(endpoint.reason==GroundReason::None,"S22 corridor endpoint node="+std::to_string(i)+" reason="+GroundReasonName(endpoint.reason));
     endpoints.push_back(endpoint);
   }

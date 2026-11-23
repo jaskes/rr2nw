@@ -54,7 +54,7 @@ class GroundVehicleFollower {
   std::vector<physics::WheelState> wheels_;
   physics::ChassisProfile chassis_;
   physics::MotionKind motion_=physics::MotionKind::Wheeled;
-  double turnRate_=0,brakeAcceleration_=0,slopeRadians_=.6108652381980153;
+  double turnRate_=0,brakeAcceleration_=0,slopeRadians_=0;
   physics::Point3 start_{};
   double cruise_=0;
   Cursor cursor_;
