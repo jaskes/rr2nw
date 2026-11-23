@@ -2,12 +2,16 @@
 #include "PhysicsWorld.h"
 
 namespace rr2nw::navigation {
+enum class VehiclePathUse { Destination, Transit, Retreat };
 struct VehiclePathPoint {
   physics::Point3 center;
   double radius,verticalTolerance;
   physics::SurfaceId requiredSurface=0;
   bool terrainOnly=false; // A terrain layer can span multiple native tile bodies.
+  VehiclePathUse use=VehiclePathUse::Destination;
 };
+std::optional<VehiclePathPoint> FindVehicleRetreat(const physics::PhysicsWorld& world,physics::BodyHandle handle,
+    const physics::BodyDefinition& body,const physics::BodyState& state,physics::UnitId blocker);
 struct VehiclePathTraversal {
   std::size_t firstTarget=0;
   // After the last point, repeat this suffix. A period needs at least two
@@ -25,6 +29,10 @@ class GroundVehicleFollower {
     std::uint64_t progressTick=0;
     std::optional<std::uint64_t> updated;
     double bestDistance=0,shuntSteer=0;
+    double bestShuntAngle=0;
+    physics::Point3 shuntPosition{};
+    std::uint64_t shuntTick=0;
+    bool alternateShunt=false;
     bool reverse=false,chooseGear=true,shunting=false,repeating=false;
     VehicleFollowStatus status=VehicleFollowStatus::Invalid;
   };
@@ -57,6 +65,7 @@ class GroundVehicleFollower {
   double turnRate_=0,brakeAcceleration_=0,slopeRadians_=0;
   physics::Point3 start_{};
   double cruise_=0;
+  double halfWidth_=0;
   Cursor cursor_;
   VehicleFollowStatus Stop(VehicleFollowStatus status);
   VehicleFollowStatus Drive(double target,double steering,double speed);

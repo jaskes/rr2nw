@@ -143,14 +143,31 @@ BodyDefinition Chassis(MotionKind kind) {
   body.chassis.axles={{{.9,-.25,-1},.45,.2},{{.9,-.25,1},.45,.2}};
   return body;
 }
-void ChassisWallDetour(MotionKind kind) {
+void ChassisWallDetour(MotionKind kind,bool parkedVehicle=false) {
   auto scene=Scene("chassis-wall-detour");
   scene->bounds={{0,-5,-48},{48,15,0}};
   Floor(*scene,0,48,-48,0);
-  Box(*scene,{18,0,-25},{30,5,-23});
+  Bounds obstruction{{18,0,-25},{30,5,-23}};
+  if (!parkedVehicle) Box(*scene,obstruction.minimum,obstruction.maximum);
   const auto body=Chassis(kind);
   auto settings=Settings(body); settings.cellSize=.25;
   PhysicsWorld world(scene);
+  BodyHandle parked;
+  BodyState parkedStart;
+  GroundObstacle parkedShape;
+  if (parkedVehicle) {
+    auto truck=Chassis(MotionKind::Wheeled);
+    truck.unit=22; truck.dimensions.z=5;
+    truck.chassis.axles.front().attachment.z=-4;
+    truck.chassis.axles.back().attachment.z=4;
+    auto parking=Request(truck,{24,0,-24});
+    parking.pose.rotation={0,std::sin(kPi/4),0,std::cos(kPi/4)};
+    const auto result=world.Spawn(parking);
+    Require(result.status==SpawnStatus::Created,"parked truck setup rejected");
+    parked=result.body;
+    Require(world.Read(parked,parkedStart) && world.ReadObstacle(parked,parkedShape),"parked truck has no envelope");
+    obstruction=parkedShape.Envelope();
+  }
   const auto mesh=BakeGroundNavigation(scene,body,{0,0,6,6},settings);
   const Point3 start{24,0,-41},goal{24,0,-7};
   auto request=Request(body,start);
@@ -183,12 +200,22 @@ void ChassisWallDetour(MotionKind kind) {
     world.Tick();
   Require(directStatus==VehicleFollowStatus::Stalled && world.Read(spawn.body,state),"missing physical wall stop");
   const Point3 stopped{state.pose.position.x,0,state.pose.position.z};
-  const auto path=Route(mesh,world,body,stopped,goal);
+  std::optional<GroundNavMesh> detour;
+  if (parkedVehicle) {
+    UnitId blocker=0;
+    Require(world.ChassisHullClearance(spawn.body,4,body.chassis.slopeRadians,direct,&blocker) && blocker==parked.unit,
+        "failed to identify the parked vehicle ahead");
+    Require(Route(mesh,world,body,stopped,goal).corners.size()==2,"static floor unexpectedly included parked vehicle");
+    settings.obstacle=parkedShape;
+    detour=BakeGroundNavigation(scene,body,{0,0,6,6},settings);
+  }
+  const auto path=Route(detour ? *detour : mesh,world,body,stopped,goal);
   Require(path.status==GroundPathStatus::Full && path.corners.size()>2,"missing chassis detour");
   std::vector<VehiclePathPoint> points;
   for (std::size_t i=1;i<path.corners.size();++i) {
     const auto p=path.corners[i];
-    points.push_back({{p.x,y,p.z},.35,.25,spawn.surface});
+    points.push_back({{p.x,y,p.z},.35,.25,spawn.surface,false,
+        i+1==path.corners.size() ? VehiclePathUse::Destination : VehiclePathUse::Transit});
   }
   GroundVehicleFollower driver(world,spawn.body,points,4);
   VehicleFollowStatus status=VehicleFollowStatus::Driving;
@@ -198,8 +225,8 @@ void ChassisWallDetour(MotionKind kind) {
     world.Tick(); ++tick;
     Require(world.Read(spawn.body,state),"chassis disappeared while driving");
     const auto p=state.pose.position;
-    if (p.z>=-25 && p.z<=-23) {
-      Require(p.x<18 || p.x>30,"chassis crossed the solid wall");
+    if (p.z>=obstruction.minimum.z && p.z<=obstruction.maximum.z) {
+      Require(p.x<obstruction.minimum.x || p.x>obstruction.maximum.x,"chassis crossed the obstruction");
       passedWall=true;
     }
   }
@@ -209,7 +236,12 @@ void ChassisWallDetour(MotionKind kind) {
   Require(status==VehicleFollowStatus::Arrived && passedWall &&
       std::hypot(state.pose.position.x-goal.x,state.pose.position.z-goal.z)<=points.back().radius,
       "chassis did not physically reach the goal around the wall");
-  std::cout<<"PASS chassis wall detour motion="<<int(kind)<<" corners="<<path.corners.size()<<" ticks="<<tick<<'\n';
+  if (parkedVehicle) {
+    BodyState after;
+    Require(world.Read(parked,after) && std::hypot(after.pose.position.x-parkedStart.pose.position.x,
+        after.pose.position.z-parkedStart.pose.position.z)<.05,"parked truck was displaced by detouring vehicle");
+  }
+  std::cout<<"PASS chassis detour parked="<<parkedVehicle<<" motion="<<int(kind)<<" corners="<<path.corners.size()<<" ticks="<<tick<<'\n';
 }
 
 void ChassisPassage(MotionKind kind) {
@@ -273,6 +305,23 @@ void CookedTileCases() {
   Require(BakeGroundNavigation(scene,wider,all,settings,{},&archive).Report().loadedTiles==8,
       "second profile lost its cooked tiles");
   Require(run(scene,all).report.loadedTiles==8,"profiles overwrote each other's tiles");
+  auto blocked=settings;
+  GroundObstacle barrier;
+  barrier.base={Point3{16,0,-16},Point3{16,0,0},Point3{18,0,0},Point3{18,0,-16}};
+  barrier.top=4;
+  blocked.obstacle=barrier;
+  const auto temporary=BakeGroundNavigation(scene,body,all,blocked,{},&archive);
+  Require(Route(temporary,world,body,{4,0,-8},{20,0,-8}).status==GroundPathStatus::Partial &&
+      temporary.Report().loadedTiles>0 && temporary.Report().loadedTiles<8 && !temporary.Covers(body,all),
+      "local obstruction affected the wrong tiles or left an open route");
+  for (auto& p:barrier.base) p.y=9;
+  barrier.top=11;
+  blocked.obstacle=barrier;
+  const auto overhead=BakeGroundNavigation(scene,body,all,blocked,{},&archive);
+  Require(overhead.Report().contentHash==cold.report.contentHash,"overhead vehicle closed the lower floor");
+  const auto clear=run(scene,all);
+  Require(clear.report.loadedTiles==8 && clear.report.contentHash==cold.report.contentHash,
+      "temporary vehicle obstruction changed persistent navigation");
   std::cout<<"PASS cooked tiles reload, subset reuse, damage recovery, geometry and profile invalidation\n";
 }
 
@@ -687,6 +736,7 @@ int main(int argc,char** argv) {
     FailureAndLifetimeCases(); EmptyMemory();
     PhysicalFollowerCases(); EmptyMemory();
     ChassisWallDetour(MotionKind::Wheeled); ChassisWallDetour(MotionKind::Tracked); EmptyMemory();
+    ChassisWallDetour(MotionKind::Wheeled,true); ChassisWallDetour(MotionKind::Tracked,true); EmptyMemory();
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();
     CookedTileCases(); EmptyMemory();
     for (const auto body:{Soldier(),Walker()}) for (const bool fits:{false,true}) {

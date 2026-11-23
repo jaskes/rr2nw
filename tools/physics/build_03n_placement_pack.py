@@ -33,7 +33,15 @@ def build(retail: Path, destination: Path, test_detour: str = "") -> None:
         ],
     }
     files = {"scripts/SET_TAXI.SCI": source, "maps/rb30.rt": route}
-    if test_detour:
+    if test_detour == "parked":
+        # Park an existing tank across the first leg of the unchanged S25 route.
+        original = b'[1804.969,2065.443,114.500],0~,"taxi.attr.war_t00"'
+        across_leg = b'[2764.125,2650.930,63.250],135~,"taxi.attr.war_t00"'
+        if source.count(original) != 1:
+            raise ValueError("expected one parked S25 obstacle fixture donor")
+        files["scripts/SET_TAXI.SCI"] = source.replace(original, across_leg)
+        manifest["id"] = "rr2nw.test-parked-detour"
+    elif test_detour:
         route_name = {"jeep": "jp00", "soldier": "emn00"}[test_detour]
         manifest["id"] = f"rr2nw.test-{test_detour}-detour"
         manifest["files"].append({"source": f"maps/{route_name}.rt", "target": f"Level.03N/Route/S25/{route_name}.rt"})
@@ -61,6 +69,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("retail", type=Path)
     parser.add_argument("destination", type=Path)
-    parser.add_argument("--test-detour", choices=("jeep", "soldier"), default="", help="stage a three-node 03N wall course")
+    parser.add_argument("--test-detour", choices=("jeep", "soldier", "parked"), default="",
+                        help="stage a 03N wall course or park a tank across the original S25 route")
     arguments = parser.parse_args()
     build(arguments.retail, arguments.destination, arguments.test_detour)

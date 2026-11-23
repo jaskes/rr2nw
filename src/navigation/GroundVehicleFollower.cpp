@@ -56,6 +56,47 @@ void PlanSpeeds(const std::vector<VehiclePathPoint>& path,Point3 start,VehiclePa
   }
 }
 }
+std::optional<VehiclePathPoint> FindVehicleRetreat(const PhysicsWorld& world,BodyHandle handle,const BodyDefinition& body,
+    const BodyState& state,UnitId blocker) {
+  const auto bounds=GroundVehicleBounds(body);
+  if (!bounds || !blocker) return {};
+  const bool drum=body.motion==MotionKind::Drum;
+  if ((drum ? body.drum.reverseSpeed : body.chassis.reverseSpeed)<=0) return {};
+  const double slope=drum ? body.drum.slopeRadians : body.chassis.slopeRadians;
+  double room=std::max(-bounds->minimum.z,bounds->maximum.z);
+  if (body.motion==MotionKind::Wheeled)
+    room=std::max(room,(body.chassis.axles.back().attachment.z-body.chassis.axles.front().attachment.z)/std::tan(body.chassis.steeringRadians));
+  room=std::min(room,12.);
+  UnitId ahead=0; double gap=0,back=0;
+  if (!world.ChassisHullClearance(handle,room,slope,gap,&ahead) || ahead!=blocker ||
+      !world.ChassisHullClearance(handle,-room,slope,back)) return {};
+  const auto p=state.pose.position;
+  const auto q=state.pose.rotation;
+  const double yaw=std::atan2(2*(q.x*q.z+q.w*q.y),1-2*(q.x*q.x+q.y*q.y));
+  const double fx=std::sin(yaw),fz=std::cos(yaw);
+  double floor=p.y+bounds->minimum.y;
+  SpawnRequest request;
+  request.body=body; request.pose.rotation={0,std::sin(.5*yaw),0,std::cos(.5*yaw)};
+  request.maximumSlopeRadians=slope;
+  std::optional<VehiclePathPoint> result;
+  // Check the footprint along the reverse lane as well as sweeping the hull.
+  // A clear rear bumper alone gives no evidence of support beyond a drop.
+  constexpr double step=.5;
+  for (double d=step;d<=back-.35;d+=step) {
+    const double x=p.x-d*fx,z=p.z-d*fz;
+    const double band=step*std::tan(slope)+.12;
+    const double low=floor-band,high=floor+band+(d==step && !drum ? body.chassis.suspensionMaximum : 0.);
+    if (!world.SampleDriveSurface(x,z,low,high,floor,&request.requiredSurface)) break;
+    request.pose.position={x,p.y,z};
+    request.supportMinimumY=floor-room*std::tan(slope)-.1;
+    request.supportMaximumY=floor+room*std::tan(slope)+.1;
+    const auto placement=world.CheckPlacement(request);
+    if (placement.status!=SpawnStatus::Created) break;
+    const bool terrain=world.IsTerrainSurface(placement.surface);
+    if (d>=1) result=VehiclePathPoint{placement.pose.position,.35,.6,terrain ? 0 : placement.surface,terrain,VehiclePathUse::Retreat};
+  }
+  return result;
+}
 GroundVehicleFollower::GroundVehicleFollower(PhysicsWorld& world,BodyHandle vehicle,
     std::vector<VehiclePathPoint> points,double cruiseSpeed,VehiclePathTraversal traversal)
     :world_(world),vehicle_(vehicle),path_(std::make_shared<const std::vector<VehiclePathPoint>>(std::move(points))),
@@ -73,6 +114,7 @@ GroundVehicleFollower::GroundVehicleFollower(PhysicsWorld& world,BodyHandle vehi
             point.verticalTolerance<0 || !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z);
       })) { world_.Drive(vehicle_,0,0); return; }
   chassis_=profile.chassis;
+  if (const auto bounds=GroundVehicleBounds(profile)) halfWidth_=std::max(-bounds->minimum.x,bounds->maximum.x);
   slopeRadians_=motion_==MotionKind::Drum ? profile.drum.slopeRadians : chassis_.slopeRadians;
   start_=state.pose.position;
   brakeAcceleration_=chassis_.brakeAcceleration;
@@ -164,9 +206,16 @@ VehicleFollowStatus GroundVehicleFollower::Update() {
   if ((now-cursor_.progressTick)*PhysicsWorld::TickSeconds>=progressSeconds) return Stop(VehicleFollowStatus::Stalled);
   const bool last=cursor_.next+1==path_->size();
   const double speed=std::hypot(state.linearVelocity.x,state.linearVelocity.z);
-  if (distance<=point.radius) {
+  bool passedTurn=false;
+  if (!last && motion_!=MotionKind::Drum && point.use==VehiclePathUse::Transit && distance<=halfWidth_) {
+    // A funnel corner guides the centerline. Once the body straddles the
+    // corner and its center enters the outgoing segment, follow that segment.
+    const auto next=(*path_)[cursor_.next+1].center;
+    passedTurn=(p.x-goal.x)*(next.x-goal.x)+(p.z-goal.z)*(next.z-goal.z)>0;
+  }
+  if (distance<=point.radius || passedTurn) {
     if (Supported(point) && std::abs(goal.y-p.y)<=point.verticalTolerance) {
-      if (last && !traversal_.repeatFrom && speed>.15) {
+      if ((point.use==VehiclePathUse::Retreat || (last && !traversal_.repeatFrom)) && speed>.15) {
         world_.Drive(vehicle_,0,0);
         return cursor_.status;
       }
@@ -192,6 +241,10 @@ VehicleFollowStatus GroundVehicleFollower::Update() {
   if (horizontal<.1) return Stop(VehicleFollowStatus::Stalled);
   const double gx=goal.x-p.x,gz=goal.z-p.z;
   const double side=(gx*fz-gz*fx)/horizontal,ahead=(gx*fx+gz*fz)/horizontal;
+  if (point.use==VehiclePathUse::Retreat) {
+    const double limit=std::min(2.,std::sqrt(2*approachDeceleration*(distance-.5*point.radius)));
+    return Drive(-limit,0,speed);
+  }
   if (turnRate_) {
     const double angle=std::atan2(side,ahead);
     const double steer=std::clamp(2*angle/turnRate_,-1.,1.);
@@ -225,10 +278,25 @@ VehicleFollowStatus GroundVehicleFollower::Update() {
       (alignment<-.1 || (required*radius>1.05 && std::abs(side)>point.radius*.8))) {
     cursor_.shunting=true;
     cursor_.shuntSteer=side>=0 ? -1. : 1.;
+    cursor_.shuntPosition=p; cursor_.shuntTick=now;
+    cursor_.alternateShunt=false;
+    cursor_.bestShuntAngle=std::acos(std::clamp(alignment,-1.,1.));
   }
   if (cursor_.shunting) {
-    const double limit=(std::min)({2.5,cruise_,cursor_.reverse ? chassis_.speed : chassis_.reverseSpeed});
-    return Drive(cursor_.reverse ? limit : -limit,aligned ? 0 : cursor_.shuntSteer,speed);
+    const double angle=std::acos(std::clamp(alignment,-1.,1.));
+    if (angle+.05<cursor_.bestShuntAngle) { cursor_.bestShuntAngle=angle; cursor_.progressTick=now; }
+    if (now-cursor_.shuntTick>=40) {
+      if (std::hypot(p.x-cursor_.shuntPosition.x,p.z-cursor_.shuntPosition.z)<.15) {
+        // At a bumper stop the opposite gear and steering lock produce
+        // the same yaw. Let both motions use the ordinary clearance probe.
+        cursor_.alternateShunt=!cursor_.alternateShunt;
+      }
+      cursor_.shuntPosition=p; cursor_.shuntTick=now;
+    }
+    const bool forward=cursor_.reverse!=cursor_.alternateShunt;
+    const double limit=(std::min)({2.5,cruise_,forward ? chassis_.speed : chassis_.reverseSpeed});
+    const double steering=cursor_.alternateShunt ? -cursor_.shuntSteer : cursor_.shuntSteer;
+    return Drive(forward ? limit : -limit,aligned ? 0 : steering,speed);
   }
   if (distance<2*radius) aim=goal;
   const double dx=aim.x-p.x,dz=aim.z-p.z;

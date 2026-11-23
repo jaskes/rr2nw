@@ -35,6 +35,8 @@ struct GroundBakeSettings {
   std::uint32_t maximumTiles=64,maximumSpansPerTile=1000000;
   std::uint64_t maximumTriangleVisits=10000000;
   std::uint32_t maximumPolygonsPerTile=4096;
+  // One physical blocker sampled for the current stalled leg.
+  std::optional<physics::GroundObstacle> obstacle;
 };
 struct GroundBakeReport {
   std::uint64_t identity=0,contentHash=0,sourceTriangles=0,triangleVisits=0;

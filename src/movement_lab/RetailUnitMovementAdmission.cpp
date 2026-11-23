@@ -733,7 +733,8 @@ void CheckJeepSpawn(const std::shared_ptr<const WorldDefinition>& definition,
 int main(int argc,char** argv) {
   const std::string mode=argc>=3 ? argv[2] : "";
   const bool population=mode=="--population-s22" || mode=="--population-s25";
-  const bool longPatrol=mode=="--runtime-patrol-s22" || mode=="--runtime-patrol-s25";
+  const bool parkedDetour=mode=="--runtime-patrol-s25-parked";
+  const bool longPatrol=mode=="--runtime-patrol-s22" || mode=="--runtime-patrol-s25" || parkedDetour;
   const bool soldierDetour=mode=="--runtime-detour-soldier";
   const bool detour=mode=="--runtime-detour-s25" || soldierDetour;
   const bool walk=mode=="--runtime-walk";
@@ -750,7 +751,7 @@ int main(int argc,char** argv) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --raw-parking-refusal, --player-start, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
-              << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,hover},\n"
+              << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,hover},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;
   }
@@ -895,7 +896,7 @@ int main(int argc,char** argv) {
       return 0;
     }
     if (runtime) {
-      const bool jeep=mode=="--runtime-s25" || mode=="--runtime-patrol-s25" || detour;
+      const bool jeep=mode=="--runtime-s25" || mode=="--runtime-patrol-s25" || parkedDetour || detour;
       auto& context=*g_super.m_context;
       Require(context.movement!=nullptr,"normal game loop lacks its physical owner");
       const LegacyUnitKey guide{LegacyUnitFamily::People,soldierDetour ? "i.unit.ms25.mn00" :
@@ -910,6 +911,10 @@ int main(int argc,char** argv) {
       bool crossedWall=false,visitedDetourGoal=false;
       Point3 previous{};
       KR_ObjectID guideId=KR_ObjectID::NUL();
+      KR_ObjectID tankId=KR_ObjectID::NUL();
+      Point3 tankCenter{};
+      double tankCoreRadius=0;
+      const auto& movement=dynamic_cast<const LegacyLevelMovement&>(*context.movement);
       for (unsigned tick=1;tick<=ticks;++tick) {
         if (!RecoveredGameServices_RunScheduledPresentation(kTick))
           throw std::runtime_error("scheduled presentation "+std::to_string(tick)+": "+RecoveredGameServices_LastFrameFailure());
@@ -925,6 +930,21 @@ int main(int argc,char** argv) {
           Require(active==(jeep ? 172u : 166u),"incomplete active population");
           const auto profile=ExtractLegacyUnitProfile(context,guide);
           start=profile.subjectOrigin;
+          if (parkedDetour) {
+            const auto route=ReadLegacyPeopleRoute(context,guide);
+            const auto tank=ExtractLegacyUnitProfile(context,{LegacyUnitFamily::Taxi,"Taxi.Obj",0});
+            Require(route.nodes.size()==34 && tank.attribute=="taxi.attr.war_t00" &&
+                std::hypot(tank.modelOrigin.x-2764.125,tank.modelOrigin.z+2650.930)<.1,
+                "expected the parked tank across the unchanged S25 route");
+            const auto chassis=PrepareLegacyTrackedPlacement(context,tank,1).body;
+            const auto& stations=chassis.chassis.axles;
+            tankCoreRadius=std::min({stations.front().attachment.x,-stations.front().attachment.z,stations.back().attachment.z});
+            Require(tankCoreRadius>1,"parked tank is missing its track footprint");
+            tankId=KR_ObjectID(tank.liveOwner,tank.liveSlot);
+            BodyHandle handle; BodyState state;
+            Require(movement.ReadBody(tankId,handle,state),"parked tank lost its body at startup");
+            tankCenter=state.pose.position;
+          }
           if (detour) {
             const auto route=ReadLegacyPeopleRoute(context,guide);
             const double startX=soldierDetour ? 718 : 714.666667;
@@ -950,6 +970,15 @@ int main(int argc,char** argv) {
           lastAdvance=tick;
           if (lastNode==(jeep ? 33 : 14)) ++lastVisits;
           std::cout<<"runtime guide node="<<lastNode<<" tick="<<tick<<std::endl;
+        }
+        if (parkedDetour && lastNode<=1) {
+          BodyHandle handle;
+          BodyState tank,car;
+          Require(movement.ReadBody(tankId,handle,tank) && movement.ReadBody(guideId,handle,car),
+              "the guide and its obstacle must both remain physical");
+          Require(Horizontal(Sub(tank.pose.position,tankCenter))<.25,"guide displaced parked tank");
+          Require(Horizontal(Sub(car.pose.position,tank.pose.position))>tankCoreRadius,"guide crossed the parked hull");
+          if (lastNode==1) Require(movement.RouteDetours(guideId)>0,"guide reached node 1 without a bypass");
         }
         if (longPatrol && tick-lastAdvance>=800 && (tick-lastAdvance)%400==0) {
           const auto p=actor->getPosition();

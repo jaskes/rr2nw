@@ -12,6 +12,13 @@ struct Quaternion { double x=0, y=0, z=0, w=1; };
 struct Pose { Point3 position{0,0,0}; Quaternion rotation; };
 struct BodyHandle { UnitId unit=0; std::uint64_t generation=0; };
 struct Bounds { Point3 minimum, maximum; };
+// Horizontal projection of an occupied body, in winding order. All four
+// base points are at the bottom of its conservative vertical interval.
+struct GroundObstacle {
+  std::array<Point3,4> base{};
+  double top=0;
+  Bounds Envelope() const;
+};
 
 // A proved box whose caps may move in its fixed local basis. Zero extent on
 // any axis means no collision, while retaining the surface's stable identity.
@@ -199,6 +206,8 @@ class PhysicsWorld {
   BodyHandle Find(UnitId unit) const;
   bool Read(BodyHandle handle, BodyState& state) const;
   bool ReadDefinition(BodyHandle handle,BodyDefinition& definition) const;
+  // World-space occupied envelope for planning around a live body.
+  bool ReadObstacle(BodyHandle handle,GroundObstacle& obstacle) const;
   // Last native character support, never COM-minus-height. Grounded requires
   // an allowed world surface; another Unit is not a support. Before the first
   // controller update this may be ungrounded even after a Grounded spawn.

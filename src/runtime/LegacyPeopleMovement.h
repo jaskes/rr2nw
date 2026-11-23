@@ -22,11 +22,13 @@ private:
     std::vector<std::optional<std::size_t>> nodes;
     std::optional<std::size_t> repeat;
     std::unique_ptr<navigation::GroundVehicleFollower> vehicle;
+    BodyHandle blocker;
+    std::optional<GroundObstacle> waitingFor;
     MotionKind motion=MotionKind::Rigid;
     double speed=0;
     std::size_t target=1;
     unsigned detourAttempts=0,detours=0;
-    bool prepared=false,finished=false,blocked=false;
+    bool prepared=false,finished=false,blocked=false,trace=false;
     std::uint64_t retryTick=0,progressTick=0;
     double bestDistance=0;
   };

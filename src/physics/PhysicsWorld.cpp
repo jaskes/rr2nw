@@ -1256,6 +1256,34 @@ bool PhysicsWorld::ReadDefinition(BodyHandle handle,BodyDefinition& definition) 
   definition=record->definition;
   return true;
 }
+Bounds GroundObstacle::Envelope() const {
+  Bounds box{base[0],{base[0].x,top,base[0].z}};
+  for (const auto p:base) {
+    box.minimum.x=std::min(box.minimum.x,p.x); box.maximum.x=std::max(box.maximum.x,p.x);
+    box.minimum.z=std::min(box.minimum.z,p.z); box.maximum.z=std::max(box.maximum.z,p.z);
+  }
+  return box;
+}
+bool PhysicsWorld::ReadObstacle(BodyHandle handle,GroundObstacle& obstacle) const {
+  const auto* record=impl_->Resolve(handle);
+  if (!record) return false;
+  const auto* body=impl_->physics.GetBodyLockInterfaceNoLock().TryGetBody(record->body);
+  if (!body) return false;
+  const bool chassis=IsChassis(record->definition.motion);
+  const auto transform=chassis ? body->GetWorldTransform() : body->GetCenterOfMassTransform();
+  const auto local=chassis ? ChassisEnvelope(record->definition) : body->GetShape()->GetLocalBounds();
+  const auto forward=transform.Multiply3x3(JPH::Vec3::sAxisZ());
+  const auto yaw=JPH::Quat::sRotation(JPH::Vec3::sAxisY(),std::atan2(forward.GetX(),forward.GetZ()));
+  // Bound pitch and roll in a frame aligned with the actual vehicle heading.
+  // A world-axis box can swallow both the stopped car and its destination
+  // when a long truck is parked diagonally across the lane.
+  const auto box=local.Transformed(JPH::Mat44::sRotation(yaw.Conjugated())*transform.GetRotation());
+  const auto lo=box.mMin,hi=box.mMax;
+  const auto corner=[&](float x,float z){return P(transform.GetTranslation()+yaw*JPH::Vec3(x,lo.GetY(),z));};
+  obstacle.base={corner(lo.GetX(),lo.GetZ()),corner(lo.GetX(),hi.GetZ()),corner(hi.GetX(),hi.GetZ()),corner(hi.GetX(),lo.GetZ())};
+  obstacle.top=transform.GetTranslation().GetY()+hi.GetY();
+  return true;
+}
 bool PhysicsWorld::ReadCharacterSupport(BodyHandle handle,CharacterSupport& support) const {
   const auto* record=impl_->Resolve(handle);
   if (!record || record->definition.motion!=MotionKind::Character) return false;
