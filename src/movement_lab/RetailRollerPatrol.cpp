@@ -29,6 +29,42 @@ double DrumRoadGap(const PhysicsWorld& world,const Pose& pose,Point3 com) {
   return lowest;
 }
 }
+void CheckRetailRollerRoadEdge(const std::shared_ptr<const WorldDefinition>& definition,const BodyDefinition& roller) {
+  // Observed S22 approach to node 13. Start just above the physical road so
+  // the real hull acquires its own pitch, roll and load-bearing contacts.
+  PhysicsWorld world(definition);
+  SpawnRequest request;
+  request.body=roller; request.mode=SpawnMode::Airborne;
+  const double yaw=std::atan2(2017.67-2036.64,-2703.45+2690.12);
+  request.pose={{2036.64,85.2,-2690.12},{0,std::sin(.5*yaw),0,std::cos(.5*yaw)}};
+  const auto spawn=world.Spawn(request);
+  Require(spawn.status==SpawnStatus::Created,"road edge setup rejected");
+  for (unsigned i=0;i<50;++i) world.Tick();
+  double height=0;
+  SurfaceId road=0;
+  Require(world.SampleDriveSurface(2036.64,-2690.12,82,84,height,&road) && !world.IsTerrainSurface(road),
+      "retail road fixture lost its raised surface");
+  Require(world.Drive(spawn.body,3,0),"road traversal command rejected");
+  unsigned bearing=0,falseStops=0;
+  BodyState state;
+  for (unsigned i=0;i<220;++i) {
+    Require(world.Read(spawn.body,state),"road edge vehicle disappeared");
+    if (state.pose.position.x<2031) break;
+    std::array<DrumSupport,2> contacts;
+    Require(world.ReadDrumSupports(spawn.body,contacts),"road support missing");
+    if (std::any_of(contacts.begin(),contacts.end(),[road](const DrumSupport& s){return s.lowestId==road || s.highestId==road;})) {
+      ++bearing;
+      double clearance=0;
+      SurfaceId blocking=0;
+      Require(world.ChassisHullClearance(spawn.body,.5,roller.drum.slopeRadians,clearance,nullptr,&blocking),
+          "road approach sweep rejected");
+      if (blocking==road && clearance<.35) ++falseStops;
+    }
+    world.Tick();
+  }
+  std::cout<<"retail-road-edge bearing_ticks="<<bearing<<" false_stops="<<falseStops<<" final_x="<<state.pose.position.x<<'\n';
+  Require(state.pose.position.x<2031 && bearing>20 && !falseStops,"driveable supporting road reported as an obstacle");
+}
 void CheckRetailRollerPatrol(PhysicsWorld& world,const std::shared_ptr<const WorldDefinition>& definition,UnitId id,Point3 com,
     const LegacyPeopleRoute& route,unsigned waitTicks) {
   const auto& terrain=definition->terrain;

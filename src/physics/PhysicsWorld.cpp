@@ -1362,7 +1362,10 @@ bool PhysicsWorld::ReadDrumRotation(BodyHandle handle,std::array<double,2>& resu
   result=record->drumRotation;
   return true;
 }
-bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,double travel,double slope,double& distance) const {
+bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,double travel,double slope,double& distance,
+    UnitId* blockingUnit,SurfaceId* blockingSurface) const {
+  if (blockingUnit) *blockingUnit=0;
+  if (blockingSurface) *blockingSurface=0;
   const auto* record=impl_->Resolve(handle);
   if (!record || (!IsChassis(record->definition.motion) && record->definition.motion!=MotionKind::Drum) || !std::isfinite(travel) ||
       std::abs(travel)>100 || !std::isfinite(slope) || slope<0 || slope>1.4) return false;
@@ -1380,40 +1383,55 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,double travel,double s
     const std::vector<JPH::BodyID>& surfaces;
     const JPH::PhysicsSystem& system;
     const VehicleHull* drums;
+    const std::array<DrumSupport,2>& supports;
     JPH::RVec3 origin;
     JPH::Vec3 up;
     JPH::Vec3 direction;
     double walkable;
     float fraction=1;
-    Blocker(const std::vector<JPH::BodyID>& ids,const JPH::PhysicsSystem& native,const VehicleHull* hull,
+    JPH::BodyID hitBody;
+    Blocker(const std::vector<JPH::BodyID>& ids,const JPH::PhysicsSystem& native,const UnitRecord& vehicle,
         JPH::RVec3Arg base,JPH::Vec3Arg localUp,JPH::Vec3Arg delta,double y)
-        :surfaces(ids),system(native),drums(hull),origin(base),up(localUp),direction(delta),walkable(y) {}
+        :surfaces(ids),system(native),drums(vehicle.definition.motion==MotionKind::Drum ? vehicle.definition.vehicleHull.get() : nullptr),
+        supports(vehicle.drumSupports),origin(base),up(localUp),direction(delta),walkable(y) {}
     void AddHit(const JPH::ShapeCastResult& hit) override {
       if (hit.mFraction>=fraction) return;
       const auto n=-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
       if (n.Dot(direction)>=-1e-6f) return;
-      if (RegisteredSurface(surfaces,hit.mBodyID2)) {
+      if (const auto surface=RegisteredSurface(surfaces,hit.mBodyID2)) {
         if (n.GetY()>=walkable) return;
-        // At the edge of a road triangle a swept cylinder can report a
-        // horizontal separating axis on a perfectly traversable incline.
-        // Below the axle use the actual road face. The hull and vertical
-        // faces keep their full obstacle response.
+        // An edge can give a sideways separating axis on a drivable face.
+        // For the belly use the road normal only below both axles and only
+        // on a surface that a drum currently bears on. A vertical side of
+        // the same mesh still stops the sweep.
         if (drums) {
           const auto index=DriveDrumIndex(*drums->shape,hit.mSubShapeID1);
-          if (index && up.Dot(hit.mContactPointOn2-hit.mFraction*direction)<(*drums->drums)[*index].y) {
+          const auto& axles=*drums->drums;
+          const bool onRoad=std::any_of(supports.begin(),supports.end(),[surface](const DrumSupport& s) {
+            return s.lowestId==surface || s.highestId==surface;
+          });
+          const double axleY=index ? axles[*index].y : std::min(axles[0].y,axles[1].y);
+          if ((index || onRoad) && up.Dot(hit.mContactPointOn2-hit.mFraction*direction)<axleY) {
             const auto* other=system.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
             if (other->GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,origin+hit.mContactPointOn2).GetY()>=walkable) return;
           }
         }
       }
       fraction=hit.mFraction;
+      hitBody=hit.mBodyID2;
       if (fraction==0) ForceEarlyOut(); else UpdateEarlyOutFraction(fraction);
     }
-  } hits(impl_->statics,system,record->definition.motion==MotionKind::Drum ? record->definition.vehicleHull.get() : nullptr,
+  } hits(impl_->statics,system,*record,
       transform.GetTranslation(),transform.Multiply3x3(JPH::Vec3::sAxisY()),direction,std::cos(slope));
   system.GetNarrowPhaseQuery().CastShape(cast,settings,transform.GetTranslation(),hits,{}, {},
       JPH::IgnoreSingleBodyFilter(record->body));
   distance*=hits.fraction;
+  if (!hits.hitBody.IsInvalid() && (blockingUnit || blockingSurface)) {
+    const auto surface=RegisteredSurface(impl_->statics,hits.hitBody);
+    if (blockingSurface) *blockingSurface=surface;
+    if (blockingUnit && !surface)
+      *blockingUnit=system.GetBodyInterface().GetUserData(hits.hitBody);
+  }
   return true;
 }
 bool PhysicsWorld::Fly(BodyHandle handle,const FlightIntent& intent) {

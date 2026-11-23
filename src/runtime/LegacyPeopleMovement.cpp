@@ -97,6 +97,17 @@ const GroundNavMesh& LegacyPeopleMovement::RouteMesh(const BodyDefinition& body,
 
 void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
   auto& world=session_.World();
+  if (route.vehicle && route.vehicle->Next()<route.path.size()) {
+    BodyState state;
+    BodyDefinition body;
+    double gap=0; UnitId blocker=0; SurfaceId surface=0;
+    if (world.Read(handle,state) && world.ReadDefinition(handle,body) && world.ChassisHullClearance(handle,8,
+        body.motion==MotionKind::Drum ? body.drum.slopeRadians : body.chassis.slopeRadians,gap,&blocker,&surface)) {
+      const auto p=state.pose.position,t=route.path[route.vehicle->Next()].center;
+      echo("Movement route %s stalled at %.2f %.2f %.2f aiming %.2f %.2f %.2f forward_gap %.2f blocker %llu surface %u",
+          route.source.name.c_str(),p.x,p.y,p.z,t.x,t.y,t.z,gap,static_cast<unsigned long long>(blocker),surface);
+    }
+  }
   route.vehicle.reset();
   if (route.motion==MotionKind::Character) world.MoveCharacter(handle,{});
   if (++route.detourAttempts>3) {

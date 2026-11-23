@@ -217,7 +217,8 @@ class PhysicsWorld {
   // Linear cast of the oriented chassis hull at its current pitch and yaw.
   // Returns the distance to an opposing wall/unit, or abs(travel) if clear.
   // Tyres, turn curvature and continuation of the support layer are separate.
-  bool ChassisHullClearance(BodyHandle handle,double travel,double maximumSlopeRadians,double& distance) const;
+  bool ChassisHullClearance(BodyHandle handle,double travel,double maximumSlopeRadians,double& distance,
+      UnitId* blockingUnit=nullptr,SurfaceId* blockingSurface=nullptr) const;
   bool ReadWheels(BodyHandle handle,std::vector<WheelState>& wheels) const;
   bool ReadDrumSupports(BodyHandle handle,std::array<DrumSupport,2>& rearAndFront) const;
   // Unwrapped angles about chassis-local +X, rear then front. Measured

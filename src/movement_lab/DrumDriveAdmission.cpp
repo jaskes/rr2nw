@@ -215,11 +215,28 @@ void YieldAndBackAway() {
   for (unsigned i=0;i<60;++i) world.Tick();
   Require(Read(world).pose.position.z<stopped.pose.position.z-2,"unit ahead prevented backing away");
 }
+void RoadWithUprightFace() {
+  auto scene=Course(Road::Flat);
+  auto& mesh=scene->scene.models[0].mesh;
+  const auto a=std::uint32_t(mesh.vertices.size());
+  mesh.vertices.insert(mesh.vertices.end(),{{-8,0,8},{-8,.7,8},{8,.7,8},{8,0,8}});
+  mesh.triangles.push_back({a,a+1,a+2}); mesh.triangles.push_back({a,a+2,a+3});
+  PhysicsWorld world(scene);
+  auto r=Vehicle();
+  const auto spawn=world.Spawn(r);
+  Require(spawn.status==SpawnStatus::Created,"road face setup failed");
+  for (unsigned i=0;i<20;++i) world.Tick();
+  const auto road=world.SurfaceForPlacement(0);
+  ExpectSupport(world,road);
+  double clearance=0; SurfaceId obstruction=0;
+  Require(world.ChassisHullClearance(spawn.body,8,r.body.drum.slopeRadians,clearance,nullptr,&obstruction) &&
+      obstruction==road && clearance>3 && clearance<4,"upright face on load-bearing road failed to block");
+}
 }
 int main() {
   try {
     for (Road r:{Road::Flat,Road::Lip,Road::Ramp}) Traverse(r);
-    UnsupportedAndTurn(); MovingRoad(); UnitIsNotRoad(); YieldAndBackAway(); ParkedMotorIsolation();
+    UnsupportedAndTurn(); MovingRoad(); UnitIsNotRoad(); YieldAndBackAway(); ParkedMotorIsolation(); RoadWithUprightFace();
     std::cout<<"drum-drive PASS\n"; return 0;
   }
   catch (const std::exception& e) { std::cerr<<"drum-drive FAIL "<<e.what()<<'\n'; return 1; }

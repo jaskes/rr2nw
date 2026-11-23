@@ -79,11 +79,11 @@ void SaveFramePreview(const std::filesystem::path& file) {
   Require(bool(stream),"could not write game frame preview");
 }
 
-// Render one extra view after the final simulated frame, without moving the
-// player or changing the mission's route or clock. Only used with --preview.
-void CaptureGuideView(const LegacyUnitProfile& guide,const std::filesystem::path& file) {
-  const auto focus=Add(guide.modelOrigin,{0,2,0});
-  const auto eye=Add(focus,Add(Scale(guide.modelRight,14),Add(Scale(guide.forward,7),{0,4,0})));
+// The observer uses the same view for Arena's dynamic-object cull and drawing.
+void CaptureGuideView(const LegacyUnitProfile& guide,const std::filesystem::path& file,bool atWall=false) {
+  const auto focus=Add(guide.modelOrigin,{0,atWall ? 1.2 : 2,0});
+  const auto eye=atWall ? Add(focus,{-6,3,8}) :
+      Add(focus,Add(Scale(guide.modelRight,14),Add(Scale(guide.forward,7),{0,4,0})));
   const auto normalize=[](Point3 p){return Scale(p,1/Length(p));};
   const auto back=normalize(Sub(eye,focus));
   const auto right=normalize(Cross({0,1,0},back));
@@ -95,9 +95,13 @@ void CaptureGuideView(const LegacyUnitProfile& guide,const std::filesystem::path
   }
   CViewDynamicList dynamics;
   Require(GRSoftwareBeginFrame(GRFillColor(0,0,0)) && GRStartScene(),"could not begin guide preview");
+  const auto oldView=CViewObject::m_viewPointDirMx;
+  const auto scale=CViewObject::m_viewPointScale;
+  CViewObject::SetViewPoint(camera,scale);
   SUA_BeginRender(ZAV_Scene(),dynamics);
   ZAV_RenderFrame(&camera,dynamics);
   ZAV_PrintFrameInfo(); SUA_EndRender(ZAV_Scene()); ZAV_EndRenderFrame();
+  CViewObject::SetViewPoint(oldView,scale);
   SaveFramePreview(file);
 }
 void StageGuideMission(bool jeep) {
@@ -742,7 +746,7 @@ int main(int argc,char** argv) {
   const bool withPack=(argc==5 || preview) && (mode=="--parked-ground" || population || runtime) && std::string(argv[3])=="--mod-dir";
   if (argc!=3 && !withPack) {
     std::cerr << "expected Level.03N directory followed by a CSV path or a mode:\n"
-              << "  --raw-parking-refusal, --mission-spawn, --roller-drive, --roller-patrol, --jeep-spawn, --jeep-route, --jeep-patrol\n"
+              << "  --raw-parking-refusal, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --parked-ground, --population-s22, --population-s25, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-patrol-s22, --runtime-patrol-s25, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,roller,tank,hover},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
@@ -884,7 +888,7 @@ int main(int argc,char** argv) {
       Point3 start{};
       double distance=0;
       const unsigned ticks=longPatrol ? 18000 : detour ? 6000 : jeep ? 1680 : 960;
-      unsigned lastVisits=0,completed=0;
+      unsigned lastVisits=0,completed=0,lastAdvance=0;
       int lastNode=-1;
       bool crossedWall=false,visitedDetourGoal=false;
       Point3 previous{};
@@ -926,8 +930,15 @@ int main(int argc,char** argv) {
         }
         if (actor->m_previousRouteNode!=lastNode) {
           lastNode=actor->m_previousRouteNode;
+          lastAdvance=tick;
           if (lastNode==(jeep ? 33 : 14)) ++lastVisits;
           std::cout<<"runtime guide node="<<lastNode<<" tick="<<tick<<std::endl;
+        }
+        if (longPatrol && tick-lastAdvance>=800 && (tick-lastAdvance)%400==0) {
+          const auto p=actor->getPosition();
+          std::cout<<"runtime guide waiting tick="<<tick<<" target="<<actor->m_curNode<<" position="
+              <<p.x<<","<<p.y<<","<<p.z<<" detours="
+              <<dynamic_cast<LegacyLevelMovement&>(*context.movement).RouteDetours(guideId)<<std::endl;
         }
         if (detour) {
           const auto position=actor->getPosition();
@@ -940,7 +951,7 @@ int main(int argc,char** argv) {
             Require(x<708 || x>728,"guide passed through the imported wall");
             crossedWall=true;
             std::cout<<"detour wall cross x="<<x<<" tick="<<tick<<std::endl;
-            if (preview) CaptureGuideView(ExtractLegacyUnitProfile(context,guide),previewFile);
+            if (preview) CaptureGuideView(ExtractLegacyUnitProfile(context,guide),previewFile,true);
           }
           previous={position.x,position.y,position.z};
           if (lastNode==1) {
@@ -989,6 +1000,12 @@ int main(int argc,char** argv) {
     definition->identity=directory.string()+"/real-unit-lab-frozen-authored-pose";
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
+    if (mode=="--roller-road-edge") {
+      const auto model=std::find_if(sources.begin(),sources.end(),[](const auto& source){return source.model=="sk.taxi.vhl_roll";});
+      Require(model!=sources.end(),"missing retail roller model");
+      CheckRetailRollerRoadEdge(definition,PrepareLegacyRollerPlacement(*g_super.m_context,*model,1).body);
+      return 0;
+    }
     if (population) {
       CheckPopulation(definition,mode=="--population-s25",sources);
       return 0;
