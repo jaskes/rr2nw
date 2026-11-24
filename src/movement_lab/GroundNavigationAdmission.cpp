@@ -325,6 +325,32 @@ void WalkerLeavesOccupiedTurningCircle() {
   }
   Require(status==VehicleFollowStatus::Arrived,"walker waited forever for a stationary neighbour behind its shoulder");
 }
+void WalkerCrossesNarrowPassage() {
+  auto scene=Scene("walker-crosses-passage");
+  Floor(*scene);
+  Box(*scene,{4,0,-16},{28,4,-9.35});
+  Box(*scene,{4,0,-6.65},{28,4,0});
+  auto body=Chassis(MotionKind::Tracked);
+  body.chassis.articulatedPads=true;
+  body.dimensions={2.5,.45,.95};
+  body.chassis.axles={{{2,-.25,-.55},.35,.2},{{2,-.25,.55},.35,.2}};
+  PhysicsWorld world(scene);
+  const auto spawn=world.Spawn(Request(body,{9,0,-8}));
+  BodyState state;
+  Require(spawn.status==SpawnStatus::Created && world.Read(spawn.body,state),"passage fixture spawn failed");
+  const Point3 goal{24,state.pose.position.y,-8};
+  VehiclePathPoint point{goal,.4,.3,spawn.surface,false,VehiclePathUse::Transit};
+  GroundVehicleFollower follower(world,spawn.body,{point},3);
+  auto status=VehicleFollowStatus::Driving;
+  for (unsigned i=0;i<600 && (status=follower.Update())==VehicleFollowStatus::Driving;++i) {
+    world.Tick();
+    Require(world.Read(spawn.body,state) && std::abs(state.pose.position.z-goal.z)<.3 &&
+        std::abs(state.pose.position.y-goal.y)<.3,"walker lost its supported lane");
+    Require(std::abs(RotateVector(state.pose.rotation,{0,0,1}).x)<.05,"walker twisted into a passage wall");
+  }
+  Require(status==VehicleFollowStatus::Arrived && std::abs(state.pose.position.x-goal.x)<=point.radius,
+      "walker tried to pivot between walls instead of walking across the passage");
+}
 void WalkerSideStepAtEdge(bool connected) {
   auto scene=Scene("walker-side-step-at-edge");
   Floor(*scene,0,13.1);
@@ -1066,6 +1092,7 @@ int main(int argc,char** argv) {
     WalkerChecksDeparture(); WalkerWallStep(false); WalkerWallStep(true);
     WalkerSideStepAtEdge(false); WalkerSideStepAtEdge(true);
     WalkerLeavesOccupiedTurningCircle();
+    WalkerCrossesNarrowPassage();
     WalkerTurnNearWall();
     WalkerTurnPastPost();
     ReversedMarkerOnGrade();

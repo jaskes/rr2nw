@@ -900,8 +900,9 @@ struct PatrolCourse {
   const char* project=nullptr;
   bool shallowSegment=false;
 };
-constexpr std::array<PatrolCourse,23> patrolCourses{{
+constexpr std::array<PatrolCourse,24> patrolCourses{{
     {"--runtime-deck-patrol","03N joined road slabs","r.unit.rb51.1","People.ON_OBJ",25,18000,false},
+    {"--runtime-courtyard-patrol","03N courtyard","r.unit.rb50","People.ON_OBJ",11,16000,false},
     {"--runtime-biped-slope-patrol","03N biped hillside","r.unit.rb07","People.ON_OBJ",14,7000,false},
     {"--runtime-rubble-patrol","03N rubble passage","r.unit.rb21","People.ON_OBJ",15,10000,false},
     {"--runtime-robot-third-patrol","03N two-legged robot","r.unit.rb24","People.ON_OBJ",24,16000,false},
@@ -1112,10 +1113,14 @@ void InspectWalkerRoute(const std::shared_ptr<const WorldDefinition>& definition
   PhysicsWorld world(definition);
   Require(route.nodes.size()>1,"walker has no patrol");
   auto candidate=source;
+  std::vector<double> radii{0.,.25,.5,.75,.95,1.};
+  for (double d=1.25;d<=8.;d+=.25) radii.push_back(d);
   for (std::size_t node=0;node<route.nodes.size();++node) {
     const auto marker=route.nodes[node];
     bool found=false;
-    for (double miss:{0.,.25,.5,.75,.95,1.}) {
+    // Beyond the arrival tolerance report the nearest sampled fit for map
+    // authors. The live patrol still has to visit every accepted marker.
+    for (const double miss:radii) {
       const int offsets=miss ? 16 : 1;
       for (int i=0;i<offsets && !found;++i) {
         const double angle=2*3.141592653589793*i/offsets;
@@ -1125,14 +1130,15 @@ void InspectWalkerRoute(const std::shared_ptr<const WorldDefinition>& definition
           candidate.forward={std::sin(yaw),0,std::cos(yaw)};
           const auto request=GroundSpawnAtLegacyMarker(world,candidate,profile);
           if (!request || world.CheckPlacement(*request).status!=SpawnStatus::Created) continue;
-          std::cout<<"route-fit node="<<node<<" miss_m="<<miss<<" yaw_deg="<<360.*j/32<<" x="<<candidate.modelOrigin.x
+          std::cout<<(miss>1. ? "route-fit outside tolerance node=" : "route-fit node=")
+              <<node<<" miss_m="<<miss<<" yaw_deg="<<360.*j/32<<" x="<<candidate.modelOrigin.x
               <<" z="<<candidate.modelOrigin.z<<'\n';
           found=true;
         }
       }
       if (found) break;
     }
-    if (!found) std::cout<<"route-fit node="<<node<<" no sampled placement within 1 m\n";
+    if (!found) std::cout<<"route-fit node="<<node<<" no sampled placement within 8 m\n";
   }
 }
 struct FootingCourse {

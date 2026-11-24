@@ -29,7 +29,7 @@ def incline_01n_rail_frame(route: bytes) -> tuple[bytes, bytes]:
 def build(retail: Path, destination: Path, submarine_shoal: bool = False, damaged_garage: bool = False,
           encounter_s22: str | None = None, four_legged_corner: bool = False) -> None:
     manifest, files = placement_03n(retail)
-    manifest.update(id="rr2nw.campaign-placement", version="1.9.0")
+    manifest.update(id="rr2nw.campaign-placement", version="1.10.0")
 
     # Fixed guideway geometry is authored per Level. Each recording has been
     # physically driven by the movement lab against this retail route.
@@ -56,6 +56,20 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
         files[source] = data
         manifest["files"].append({"source": source, "target": target})
 
+    # The T06 is 11.6 m wide at a 10 m courtyard entrance. Translate the
+    # three joined sections together on their level foundation. Keep the
+    # first turn within the widened lane and the other ten markers in place.
+    moves = []
+    for x, z, cos_yaw, sin_yaw in ((4377, -2754, 1, 0),
+                                   (4357, -2789, 7.044874666267686e-16, -1),
+                                   (4397, -2789, 7.044874666267686e-16, -1)):
+        original = (cos_yaw, 0, sin_yaw, x, 0, 1, 0, 98.75, -sin_yaw, 0, cos_yaw, z)
+        moves.append((struct.pack("<12d", *original), struct.pack("<12d", *original[:-1], z + 3.5)))
+    overlay("Level.03N/1.sce", "79b199795fbd1925383253b7f1e57a0b4b858f5f686fda831a7ec65c4432c620",
+            tuple(moves), "maps/03N/yard.sce")
+    overlay("Level.03N/Route/DEF/rb50.rt", "fe7d65932dbfb5f7d14407f41c60a611623f5b3f3d998303fae689abb34f9a80",
+            ((b"[4381.640000,100.550000,-2821.400000]", b"[4381.640000,100.550000,-2818.400000]"),),
+            "maps/03N/rb50.rt")
     # The T05 cannot settle at the first A37 marker on the slope.
     # The adjacent footprint half a metre south carries the loaded chassis.
     overlay("Level.03N/Route/A37/erb04.rt", "587f17314fd2e6d79c74d232f43b6c8a39147b38fc0e20110cb1ed4d03b4f887",
