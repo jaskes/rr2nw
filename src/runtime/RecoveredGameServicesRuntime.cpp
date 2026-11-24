@@ -6260,6 +6260,17 @@ bool RecoveredGameServices_VehicleControlJournalTelemetry(
 
 namespace {
 
+void RebaseRestoredPresentation() {
+  g_productionCadenceReady = false;
+  // The next tick and visibility pass both consult the last rendered view.
+  // Reconstruct it without running a frame or advancing the taxi/death camera.
+  if (g_vehicle && ZAV_Scene()) {
+    CFMatrix3x4 direction;
+    g_vehicle->ReadCameraPose(direction);
+    ZAV_Scene()->SetWorldCamera(direction);
+  }
+}
+
 bool RestoredGameplayAuthorityReady(
     const SLevelContinuationSummary& continuation,
     std::string* failure) {
@@ -6434,7 +6445,7 @@ bool RecoveredGameServices_RestoreLevelContinuation(
     // from LCN1. A committed restore establishes a new authoritative clock
     // origin; the next scheduled presentation must start a fresh epoch rather
     // than consuming wall time accumulated against the replaced world.
-    g_productionCadenceReady = false;
+    RebaseRestoredPresentation();
     g_levelContinuationFailure.clear();
     return true;
   }
@@ -6474,7 +6485,7 @@ bool RecoveredGameServices_RestoreLevelContinuation(
   } else {
     // A failed target still replaced the live world before backup adoption.
     // Rebase the nonserialized cadence on the rolled-back CLK1 origin too.
-    g_productionCadenceReady = false;
+    RebaseRestoredPresentation();
   }
   return false;
 }

@@ -20,6 +20,13 @@ void CViewScene::PromoteDynamic(CViewDynamicList& list, bool willDraw) {
   m_pOrder->PromoteDynamic();
 }
 
+void CViewScene::SetWorldCamera(TCSFMatrix3x4& viewDirection) {
+  CViewObject::SetViewPoint(viewDirection, m_scale);
+  CViewObject::SetBelowWater(
+      -viewDirection.Column(1) * viewDirection.Offset() < m_pTerrain->Waterline());
+  CViewFigure::SetHaze(CPaletteTranslator::Haze(MAKEBOOL(CViewObject::IsBelowWater())));
+}
+
 void CViewScene::Draw(TCSFMatrix3x4& viewDirection,
                       CViewDynamicList& list) {
   CViewOrdered* viewNode = m_pOrder;
@@ -51,13 +58,11 @@ void CViewScene::Draw(TCSFMatrix3x4& viewDirection,
     GRClearScreen(TRUE, CPaletteTranslator::Haze(1).nColor);
   }
 
-  CViewObject::SetViewPoint(viewDirection, m_scale);
+  SetWorldCamera(viewDirection);
   GRSetScale(static_cast<float>(CViewObject::m_viewPointScale_1.x),
              static_cast<float>(-CViewObject::m_viewPointScale_1.y));
 
   CViewObject::SetHaze(TRUE);
-  CViewFigure::SetHaze(
-      CPaletteTranslator::Haze(MAKEBOOL(CViewObject::IsBelowWater())));
   CViewObject::SetClipPlanes(CViewObject::m_fFrontClip,
                              CViewFigure::HazeMax());
   PromoteDynamic(list, TRUE);

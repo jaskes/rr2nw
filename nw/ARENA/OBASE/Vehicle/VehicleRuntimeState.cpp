@@ -1365,10 +1365,10 @@ bool VehicleRuntimeState_BuildCamera(
     if (!g_owner.active || context == NULL || direction == NULL ||
         g_owner.context != context || !VehicleReady(g_owner.vehicle))
         return false;
-    *direction = g_owner.vehicle->GetDir();
     SRecoveredVehicleCameraTelemetry &telemetry = g_owner.cameraTelemetry;
     if (Vehicle::m_isTakingTaxiNow)
     {
+        *direction = g_owner.vehicle->GetDir();
         const int step = Vehicle::transformMatrix(*direction);
         if (step == RECOVERED_VEHICLE_DEATH_CAMERA_INVALID)
         {
@@ -1402,7 +1402,7 @@ bool VehicleRuntimeState_BuildCamera(
     }
     else
     {
-        direction->TranslateR(-g_owner.vehicle->Pos());
+        g_owner.vehicle->ReadCameraPose(*direction);
         telemetry.mode = RECOVERED_VEHICLE_CAMERA_LIVE;
         telemetry.deathOffsetY = Vehicle::m_currentTaxiOurPos.y;
         g_owner.deathCompletionObserved = false;

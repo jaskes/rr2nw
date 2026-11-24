@@ -25,6 +25,26 @@
 #endif
 
 
+namespace {
+void ApplyTaxiCameraPose(CFMatrix3x4 &direction)
+{
+    if (Vehicle::m_dead) {
+        const CFVector3 forward = -direction.Row(2);
+        direction.RotateOxL(M_PI/2 + atan2(forward.y,hypot(forward.x,forward.z)));
+    } else {
+        direction.RotateOyR(Vehicle::m_takingTaxiCurrentAngle);
+    }
+    direction.TranslateR(Vehicle::m_currentTaxiOurPos);
+}
+}
+
+void Vehicle::ReadCameraPose(CFMatrix3x4 &direction)
+{
+    direction = GetDir();
+    if (m_isTakingTaxiNow) ApplyTaxiCameraPose(direction);
+    else direction.TranslateR(-Pos());
+}
+
 int Vehicle::transformMatrix(CFMatrix3x4 &tdir)
 {
 	const double currentMoment = Session::m_moment;
@@ -44,29 +64,23 @@ int Vehicle::transformMatrix(CFMatrix3x4 &tdir)
 			m_takingTaxiFinalAngle,
 			m_taxiRotateSpeed,
 			dt );
-		
-		tdir.RotateOyR(m_takingTaxiCurrentAngle);
-		
+
 		m_currentTaxiOurPos.x -= m_spX * dt;
 		m_currentTaxiOurPos.z -= m_spZ * dt;			
 		m_currentTaxiOurPos.y += m_spY * dt;					
 	}
 	else
 	{
-		CFVector3 v = - tdir.Row(2);
-		double angle = atan2(v.y, hypot(v.x, v.z));
-		tdir.RotateOxL(M_PI / 2 + angle);
-
 		const int step = VehicleDeathCameraState_Advance(
 			currentMoment, CViewFigure::HazeMin(), CViewFigure::HazeMax(),
 			8.0, 0.05, &m_lastEventTime, &m_currentTaxiOurPos);
 		if (step == RECOVERED_VEHICLE_DEATH_CAMERA_INVALID)
 			return step;
-		tdir.TranslateR(m_currentTaxiOurPos);
+		ApplyTaxiCameraPose(tdir);
 		return step;
 	}
 
-	tdir.TranslateR(m_currentTaxiOurPos);
+	ApplyTaxiCameraPose(tdir);
 	return RECOVERED_VEHICLE_DEATH_CAMERA_ASCENDING;
 }
 

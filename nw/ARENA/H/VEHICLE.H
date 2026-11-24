@@ -239,6 +239,7 @@ public:
 	// ordinary Taxi motion reports the active value. The transform never owns
 	// process shutdown.
 	static int transformMatrix(CFMatrix3x4 & tdir);
+    void ReadCameraPose(CFMatrix3x4 &direction);
 
     virtual CFVector3  realPosition();
     IPlayer &player() { return m_player; }

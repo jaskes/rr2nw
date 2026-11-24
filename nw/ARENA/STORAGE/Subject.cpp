@@ -140,6 +140,7 @@ void ct_Subject::addNotify()
     m_inCellPos = ct_Arena::CACHE_POS_SIZE * ct_Arena::CACHE_POS_SIZE;
     insertToCachePos( ct_Arena::m_cacheSubjectPos[m_inCellPos] );
     m_nextRender       = NULL;
+    m_lastMoveTimeStamp = Session::m_moment;
     m_audibleThisFrame = 0;
     m_isVisible        = 0;
  }

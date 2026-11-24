@@ -594,6 +594,7 @@ public:
 	~CViewScene();
 	bool Commit();
 	void SetScale(double fScaleX,double fScaleY) { m_scale=CFVector3(fScaleX,-fScaleY,-1); }
+	void SetWorldCamera(TCSFMatrix3x4 &dir);
 	void Draw(TCSFMatrix3x4 &dir,CViewDynamicList &list);
 	void PromoteDynamic(CViewDynamicList &list,bool bWillDraw=FALSE); // { m_pOrder->LoadDyns(list); m_pOrder->PromoteDynamic(); }
 	void CheckDynamicMap() { ASSERT(m_landDynamic.IsEmpty()); }

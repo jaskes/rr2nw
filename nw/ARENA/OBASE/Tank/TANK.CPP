@@ -133,7 +133,9 @@ int Tank::receiveEvent( KR_Event &event )
     {
     case UNIT_I_DRIVE: 
             {
-              m_lastDeltaT        = event.timeStamp-m_lastMoveTimeStamp;
+              // Old saves can contain an unset first-sample timestamp.
+              m_lastDeltaT = event.timeStamp > m_lastMoveTimeStamp
+                  ? event.timeStamp-m_lastMoveTimeStamp : 0.;
               m_lastMoveTimeStamp = event.timeStamp;
               m_lastMovePos       = getPosition();
 
@@ -437,6 +439,7 @@ void Tank::addNotify()
     m_needPow      = 0;
     m_needAng      = 0;
     m_lastDeltaT   = 0;
+    m_checkRotateCount = 0;
 
     carrierAddNotify(context,Session::m_moment);
     // Green  BEGIN
