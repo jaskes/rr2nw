@@ -1112,7 +1112,8 @@ int main(int argc,char** argv) {
   const bool overlapGuideway=mode=="--guideway-overlaps",cookPoses=mode=="--guideway-cook-poses";
   const bool driveGuideway=cookPoses || mode=="--guideway-drive";
   const bool planLeg=mode=="--guideway-plan-leg";
-  const bool guidewayCourse=planLeg || mode=="--guideway-course" || mode=="--guideway-course-from" || mode=="--guideway-leg" || bakeGuideway;
+  const bool traceCourse=mode=="--guideway-trace-from";
+  const bool guidewayCourse=traceCourse || planLeg || mode=="--guideway-course" || mode=="--guideway-course-from" || mode=="--guideway-leg" || bakeGuideway;
   const bool guideway=guidewayCourse || overlapGuideway || driveGuideway || mode=="--guideway-placement" || mode=="--guideway-sweep";
   const auto footing=std::find_if(std::begin(footingCourses),std::end(footingCourses),
       [&](const FootingCourse& c){return mode==c.mode;});
@@ -1134,7 +1135,7 @@ int main(int argc,char** argv) {
   if (argc!=3 && !(argc==5 && withPack) && !preview) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path]\n"
-              << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-{placement,course,course-from,leg,sweep,overlaps,drive,bake,bake-leg,cook-poses,plan-leg}, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
+              << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-{placement,course,course-from,trace-from,leg,sweep,overlaps,drive,bake,bake-leg,cook-poses,plan-leg}, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --people-templates, --taxi-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,lorry,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
@@ -1750,7 +1751,7 @@ int main(int argc,char** argv) {
       if (guidewayCourse) {
         const bool single=planLeg || mode=="--guideway-leg" || mode=="--guideway-bake-leg";
         std::size_t node=1;
-        if (single || mode=="--guideway-course-from") {
+        if (single || traceCourse || mode=="--guideway-course-from") {
           auto& p=request.pose.position; auto& q=request.pose.rotation;
           Require(bool(std::cin>>node>>p.x>>p.y>>p.z>>q.x>>q.y>>q.z>>q.w) && node>0 && node<route.nodes.size(),
               "expected next_node com_x com_y com_z qx qy qz qw on stdin");
@@ -1766,7 +1767,7 @@ int main(int argc,char** argv) {
         GroundTileArchive archive(definition,GroundTileArchive::UserDirectory());
         Require(!bakeGuideway || !archive.Directory().empty(),"guideway bake needs a writable navigation cache");
         const auto packagedFile=LevelGuidewayFiles(directory);
-        pilot.SetPassageDirectory(archive.Directory(),bakeGuideway,[&](const std::filesystem::path& name) {
+        pilot.SetPassageDirectory(traceCourse ? std::filesystem::path{} : archive.Directory(),bakeGuideway,[&](const std::filesystem::path& name) {
           const auto file=packagedFile(name);
           if (mode=="--guideway-leg" && !file.empty() && std::filesystem::is_regular_file(file))
             std::cout<<"guideway packaged candidate "<<name.string()<<'\n';
@@ -1837,6 +1838,9 @@ int main(int argc,char** argv) {
         unsigned idle=0;
         BodyState state;
         Require(world.Read(handle,state),"lost wagon at departure");
+        rr2nw::navigation::GuidewayRecording trace{state.pose,{}};
+        unsigned traced=0;
+        if (traceCourse) Require(!archive.Directory().empty(),"guideway trace needs an output cache");
         std::cout<<"guideway start node="<<node; PrintGuidewayPose(state); std::cout<<std::endl;
         std::vector<double> pilotMilliseconds;
         auto lastMotion=request.pose.position;
@@ -1860,10 +1864,18 @@ int main(int argc,char** argv) {
           }
           if (command==rr2nw::navigation::HoverStatus::Arrived) {
             Require(Length(Sub(state.pose.position,Add(marker,RotateVector(state.pose.rotation,offset))))<.55,"guideway advanced outside the marker");
+            if (traceCourse) {
+              const double miss=Length(Sub(state.pose.position,Add(marker,RotateVector(state.pose.rotation,offset))));
+              if (miss<rr2nw::navigation::GuidewayRecording::GoalTolerance && trace.Simplify(world,handle,state.pose)) {
+                PublishGuideway(archive.Directory(),trace,marker,offset,state);
+                ++traced;
+              } else std::cout<<"guideway trace omitted node="<<node<<std::endl;
+              trace={state.pose,{}};
+            }
             std::cout<<"guideway node="<<node<<" tick="<<tick;
             PrintGuidewayPose(state); std::cout<<std::endl;
             ++node; idle=0;
-          }
+          } else if (traceCourse) trace.Observe(state.pose);
         }
         if (!pilotMilliseconds.empty()) {
           const auto slowTick=1+std::distance(pilotMilliseconds.begin(),std::max_element(pilotMilliseconds.begin(),pilotMilliseconds.end()));
@@ -1872,6 +1884,10 @@ int main(int argc,char** argv) {
               <<" max="<<pilotMilliseconds.back()<<" slowest_tick="<<slowTick<<std::endl;
         }
         Require(node==stop,"incomplete guideway course");
+        if (traceCourse) {
+          std::cout<<"guideway traced "<<traced<<" of "<<node-first<<" legs\n";
+          Require(traced==node-first,"incomplete guideway recording");
+        }
         std::cout<<mode.substr(2)<<" PASS legs="<<node-first<<" baked="<<pilot.BakedPassages()
             <<" loaded="<<pilot.LoadedPassages()<<std::endl;
         return 0;

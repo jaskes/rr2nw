@@ -2,20 +2,40 @@
 
 import argparse
 import hashlib
+import math
+import struct
 from pathlib import Path
 
 from build_03n_placement_pack import placement_03n, write_pack
 
 
+def incline_01n_rail_frame(route: bytes) -> tuple[bytes, bytes]:
+    # Placement 1829 uses a local origin below the centre of the opening.
+    # Keep that opening fixed while aligning local +Z with the ascending track.
+    nodes = route.splitlines()[2:]
+    start, end = ([float(v) for v in line.strip(b"[]").split(b",")] for line in nodes[126:128])
+    dx, dy, dz = (b - a for a, b in zip(start, end))
+    yaw = math.atan2(dx, dz)
+    pitch = math.atan2(dy, math.hypot(dx, dz))
+    x = (math.cos(yaw), 0, -math.sin(yaw))
+    y = (-math.sin(yaw) * math.sin(pitch), math.cos(pitch), -math.cos(yaw) * math.sin(pitch))
+    z = (math.sin(yaw) * math.cos(pitch), math.sin(pitch), math.cos(yaw) * math.cos(pitch))
+    pivot = (515, 187.223, -1235)
+    original = struct.pack("<12d", 1, 0, 0, 515, 0, 1, 0, 183.125, 0, 0, 1, -1235)
+    rows = [(x[i], y[i], z[i], pivot[i] - y[i] * (pivot[1] - 183.125)) for i in range(3)]
+    return original, struct.pack("<12d", *(value for row in rows for value in row))
+
+
 def build(retail: Path, destination: Path, submarine_shoal: bool = False, damaged_garage: bool = False,
           encounter_s22: str | None = None, four_legged_corner: bool = False) -> None:
     manifest, files = placement_03n(retail)
-    manifest.update(id="rr2nw.campaign-placement", version="1.7.0")
+    manifest.update(id="rr2nw.campaign-placement", version="1.8.0")
 
     # Fixed guideway geometry is authored per Level. Each recording has been
     # physically driven by the movement lab against this retail route.
     train_route = retail / "Level.01N/Route/Pwr_Def/train_01.rt"
-    if hashlib.sha256(train_route.read_bytes()).hexdigest() != "b37d47c62b72b3ce97fe244d86177dd3597acdb16a2201251c4b82b2022f7472":
+    route_bytes = train_route.read_bytes()
+    if hashlib.sha256(route_bytes).hexdigest() != "b37d47c62b72b3ce97fe244d86177dd3597acdb16a2201251c4b82b2022f7472":
         raise ValueError(f"unrecognized retail route {train_route}")
     recordings = sorted((Path(__file__).parent / "guideways" / "01N").glob("guideway-v2-*.poses"))
     if not recordings:
@@ -35,6 +55,9 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
             data = data.replace(before, after)
         files[source] = data
         manifest["files"].append({"source": source, "target": target})
+
+    overlay("Level.01N/1.sce", "1c72398e7c84ed6436d7da08ed3e70a66f804de84da1a4e504dcc598df8c4df4",
+            (incline_01n_rail_frame(route_bytes),), "maps/01N/1.sce")
     # Mission-only parking. The four original city hulls intersect the level
     # and the helicopter cannot balance on the original terrain footprint.
     overlay("Level.01N/Brief/mission.sc",
