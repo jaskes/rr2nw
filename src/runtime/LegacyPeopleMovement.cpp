@@ -936,7 +936,13 @@ void LegacyPeopleMovement::Update() {
       if (status==HoverStatus::Invalid) throw std::runtime_error("invalid airborne route owner");
       if (status==HoverStatus::Arrived) advance();
     } else if (r.motion==MotionKind::Boat) {
+      const auto began=r.trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
       const auto status=r.ship.Update(world,handle,r.path[r.target],r.speed);
+      if (r.trace) {
+        const double elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-began).count();
+        if (elapsed>5.) echo("Movement route trace %s water tick %llu node %d time_ms %.2f",r.source.name.c_str(),
+            static_cast<unsigned long long>(world.TickNumber()),r.Next(),elapsed);
+      }
       if (status==VehicleFollowStatus::Stalled) {
         WaitForPassage(r,handle);
         echo("Movement route %s blocked: no water passage to node %d",r.source.name.c_str(),r.Next());

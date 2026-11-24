@@ -209,6 +209,38 @@ void OccupiedPassage() {
   }
   throw std::runtime_error("pilot never reached free berth beyond traffic");
 }
+void LongRiverBend() {
+  using namespace rr2nw::navigation;
+  auto river=std::make_shared<WorldDefinition>();
+  river->identity="long-river-bend";
+  auto& terrain=river->terrain;
+  terrain.width=terrain.height=64; terrain.cellSize=16.; terrain.heightRatio=1./16.;
+  river->bounds={{0,-8,-1024},{1024,32,0}};
+  river->scene.waterHeight=8.;
+  terrain.samples.resize(64*64);
+  // A headland splits the river. The only passage to the eastern reach
+  // follows the north channel past x=800 before turning south.
+  for (unsigned row=0;row<64;++row) for (unsigned x=0;x<64;++x) {
+    const bool water=(row>=6 && row<=10) || (x>=50 && x<=55 && row>=6 && row<=54);
+    terrain.samples[row*64+x]=water ? 0 : 24;
+  }
+  PhysicsWorld world(river);
+  auto spawn=Boat(1,96,-128);
+  spawn.pose.rotation={0,std::sqrt(.5),0,std::sqrt(.5)};
+  const auto boat=world.Spawn(spawn);
+  Require(boat.status==SpawnStatus::Created,"river departure berth unavailable");
+  VehiclePathPoint goal{{840,0,-820},.4,.5};
+  WaterFollower helm;
+  auto status=VehicleFollowStatus::Driving;
+  bool rounded=false;
+  for (int i=0;i<18000 && status==VehicleFollowStatus::Driving;++i) {
+    status=helm.Update(world,boat.body,goal,6.);
+    world.Tick();
+    const auto p=Read(world,boat.body).pose.position;
+    if (p.x>792 && p.z>-180) rounded=true;
+  }
+  Require(rounded && status==VehicleFollowStatus::Arrived,"boat did not round the headland on its long river leg");
+}
 void MotionAndRestore() {
   PhysicsWorld world(Lake());
   const auto boat=world.Spawn(Boat(10));
@@ -390,6 +422,6 @@ void ShoreTransitions() {
 }
 }
 int main() {
-  try { TerrainSampling(); Placement(); FlaredHull(); OccupiedPassage(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShallowSubmergedPlacement(); ShoreTransitions(); return 0; }
+  try { TerrainSampling(); Placement(); FlaredHull(); OccupiedPassage(); LongRiverBend(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShallowSubmergedPlacement(); ShoreTransitions(); return 0; }
   catch (const std::exception& e) { std::cerr << "water FAIL " << e.what() << '\n'; return 1; }
 }

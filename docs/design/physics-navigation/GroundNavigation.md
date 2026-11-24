@@ -13,6 +13,11 @@ stable body ID in the staged world and rebuilds corner speeds from the original
 departure. A cyclic vehicle ran another 1,200 ticks from a saved turn, crossed
 at least three markers, and reproduced the original physics and cursor bytes.
 The water follower retains its intermediate berths and requested immersion.
+It first checks the straight leg and the turn at departure. When a long leg
+crosses land, it searches with a grid spacing of up to 64 m, decreasing the
+spacing to the local hull scale if necessary. Every accepted edge uses the
+same physical hull and keel-clearance sweep as the direct leg. The helm also
+checks the intervening headings before turning beside a bank.
 Hover saves also retain the next pose and the search frontier for a narrow
 opening. In the waterway and inclined-flight checks, the restored pilot
 reached the goal on the same tick with the same physical state.

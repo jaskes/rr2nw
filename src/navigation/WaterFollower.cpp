@@ -19,24 +19,11 @@ bool CanTurn(const PhysicsWorld& world,BodyHandle unit,Point3 p,double from,doub
     if (!world.ClearWaterLeg(unit,p,p,from+angle*i/samples,depth)) return false;
   return true;
 }
-bool PlanPassage(const PhysicsWorld& world,BodyHandle unit,Point3 start,Point3 goal,double yaw,
-    const BoatTrim& trim,std::vector<VehiclePathPoint>& via,double& depth) {
-  const double course=Heading(start,goal);
-  const auto changeDepth=[&](double target) {
-    return target==trim.target || world.ClearWaterLeg(unit,start,start,yaw,trim.target,target);
-  };
-  for (double candidate=0;candidate<=trim.maximum;candidate+=.5) {
-    if (changeDepth(candidate) && world.ClearWaterLeg(unit,start,goal,course,candidate) &&
-        (!candidate || world.ClearWaterLeg(unit,start,goal,course,candidate-.2)) &&
-        CanTurn(world,unit,start,yaw,course,candidate)) {
-      depth=candidate;
-      return true;
-    }
-  }
+bool SearchPassage(const PhysicsWorld& world,BodyHandle unit,Point3 start,Point3 goal,double yaw,
+    const BoatTrim& trim,double step,std::vector<VehiclePathPoint>& via) {
   // Search water to either side of a shoal. Edges use a swept hull, and the
   // incoming heading matters when the boat has to pivot in a narrow opening.
-  depth=trim.target;
-  const double step=std::clamp(trim.beam*.75,2.,8.);
+  const double depth=trim.target;
   struct Node { int x,z,heading,parent; double cost,yaw; bool astern; };
   std::vector<Node> nodes{{0,0,0,-1,0,yaw,false}};
   using Key=std::tuple<int,int,int>;
@@ -83,6 +70,28 @@ bool PlanPassage(const PhysicsWorld& world,BodyHandle unit,Point3 start,Point3 g
     }
   }
   return false;
+}
+bool PlanPassage(const PhysicsWorld& world,BodyHandle unit,Point3 start,Point3 goal,double yaw,
+    const BoatTrim& trim,std::vector<VehiclePathPoint>& via,double& depth) {
+  const double course=Heading(start,goal);
+  const auto changeDepth=[&](double target) {
+    return target==trim.target || world.ClearWaterLeg(unit,start,start,yaw,trim.target,target);
+  };
+  for (double candidate=0;candidate<=trim.maximum;candidate+=.5) {
+    if (changeDepth(candidate) && world.ClearWaterLeg(unit,start,goal,course,candidate) &&
+        (!candidate || world.ClearWaterLeg(unit,start,goal,course,candidate-.2)) &&
+        CanTurn(world,unit,start,yaw,course,candidate)) {
+      depth=candidate;
+      return true;
+    }
+  }
+  depth=trim.target;
+  const double local=std::clamp(trim.beam*.75,2.,8.);
+  // On a long river leg, start with long swept edges. The short helm grid
+  // remains available for narrow channels and confined departures.
+  for (double step=std::min(64.,Range(start,goal)/24);step>=2*local;step*=.5)
+    if (SearchPassage(world,unit,start,goal,yaw,trim,step,via)) return true;
+  return SearchPassage(world,unit,start,goal,yaw,trim,local,via);
 }
 VehicleFollowStatus SailTo(physics::PhysicsWorld& world,physics::BodyHandle handle,
     const VehiclePathPoint& goal,double cruiseSpeed) {

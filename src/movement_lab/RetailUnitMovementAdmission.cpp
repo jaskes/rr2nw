@@ -900,11 +900,13 @@ struct PatrolCourse {
   const char* center=nullptr;
   const char* project=nullptr;
   bool shallowSegment=false;
+  bool closeLoop=false;
 };
-constexpr std::array<PatrolCourse,25> patrolCourses{{
+constexpr std::array<PatrolCourse,26> patrolCourses{{
     {"--runtime-deck-patrol","03N joined road slabs","r.unit.rb51.1","People.ON_OBJ",25,18000,false},
     {"--runtime-courtyard-patrol","03N courtyard","r.unit.rb50","People.ON_OBJ",11,16000,false},
     {"--runtime-actek-escort","04D Actek escort","A.Unit.pm0","People.ON_OBJ",38,30000,false,0,"A.Recr0","ProjectG0"},
+    {"--runtime-actek-submarine-patrol","G0 submarine","C.Unit.0G.sm0","People.ON_WATER",32,50000,false,0,"A.Recr0","ProjectG0",false,true},
     {"--runtime-biped-slope-patrol","03N biped hillside","r.unit.rb07","People.ON_OBJ",14,7000,false},
     {"--runtime-rubble-patrol","03N rubble passage","r.unit.rb21","People.ON_OBJ",15,10000,false},
     {"--runtime-robot-third-patrol","03N two-legged robot","r.unit.rb24","People.ON_OBJ",24,16000,false},
@@ -936,6 +938,7 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
   const auto source=ExtractLegacyUnitProfile(context,key);
   const auto route=ReadLegacyPeopleRoute(context,key);
   Require(source.motionSource==course.motionSource && route.nodes.size()==course.nodes && route.previous==0,"expected the original patrol");
+  if (course.closeLoop) Require(route.repeatFrom==0u,"expected the original return to the first marker");
   const KR_ObjectID id(source.liveOwner,source.liveSlot);
   auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
   Point3 previous=source.subjectOrigin;
@@ -1035,8 +1038,9 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
     observed=true;
     previous=p;
     if (actor->m_previousRouteNode==last) continue;
-    Require(actor->m_previousRouteNode==last+1,"patrol skipped an authored node");
-    ++last;
+    const bool closing=course.closeLoop && last+1==int(route.nodes.size());
+    last=closing ? 0 : last+1;
+    Require(actor->m_previousRouteNode==last,"patrol skipped an authored node");
     if (movementOnly && last==1) std::cout<<"switching to movement-only ticks after the first marker at tick "<<tick<<'\n';
     const auto delta=Sub(route.nodes[last],p);
     const double miss=course.air ? Length(delta) : Horizontal(delta);
@@ -1046,20 +1050,22 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
     const double allowed=profile.fixedGuideway ? .55 : course.air ? .8 : profile.body.chassis.articulatedPads ? 1.001 : 1.5;
     Require(miss<allowed,"patrol advanced away from authored node");
     if (course.air && last==3) preview();
-    if (last+1==int(route.nodes.size())) {
-      if (profile.body.boat.submersible && !course.shallowSegment) {
+    if (course.closeLoop ? closing : last+1==int(route.nodes.size())) {
+      if (profile.body.boat.submersible && !course.shallowSegment && !course.closeLoop) {
         Require(deepest>1 && lastTrim==0 && std::abs(p.y-ZAV_Scene()->GetTerrain()->Waterline())<.25,
             "submarine did not dive and return to the surface");
         std::cout<<"submarine deepest_m="<<deepest<<'\n';
       }
       if (!course.air) preview();
-      std::cout<<(movementOnly ? "movement-only-" : "game-")<<course.label<<"-patrol PASS legs="<<last<<" ticks="<<tick<<'\n';
+      std::cout<<(movementOnly ? "movement-only-" : "game-")<<course.label<<"-patrol PASS legs="
+               <<(closing ? route.nodes.size() : std::size_t(last))<<" ticks="<<tick<<'\n';
       return;
     }
   }
   const auto stopped=ExtractLegacyUnitProfile(context,key);
   preview();
-  const auto delta=Sub(stopped.subjectOrigin,route.nodes[last+1]);
+  const auto next=std::size_t(last+1)<route.nodes.size() ? std::size_t(last+1) : route.repeatFrom.value();
+  const auto delta=Sub(stopped.subjectOrigin,route.nodes.at(next));
   throw std::runtime_error(std::string(course.label)+" patrol stopped after node "+std::to_string(last)+
       " horizontal miss_m="+std::to_string(Horizontal(delta)));
 }
@@ -1276,7 +1282,7 @@ int main(int argc,char** argv) {
               << "  --physics-archive-{write,read}=file, --owner-archive-{write,read}=file, --{driver,s22}-archive-write=file [--mod-dir path]\n"
               << "  --movement-archive-{write,read}=file, --movement-{s22,s25}-archive-write=file [--mod-dir path] [--at-tick N for writers]\n"
               << "  --movement-actek-archive-write=file [--mod-dir path] records after the original G0 briefing and boarding\n"
-              << "  --people-templates, --taxi-templates, --tank-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,lorry,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
+              << "  --people-templates, --taxi-templates, --tank-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,actek-submarine,lorry,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-{robot-third,rubble,biped-slope}-patrol, --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;
