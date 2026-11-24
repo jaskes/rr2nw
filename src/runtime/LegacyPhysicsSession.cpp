@@ -12,7 +12,7 @@ static std::optional<LegacyMovementProfile> PrepareLegacyPeopleTemplate(Simulati
       source.attribute=="Peop.Attr.vhl_jeep")
     return PrepareLegacyJeepPlacement(context,source,1);
   if (source.attribute=="peop.attr.war_t04" || source.attribute=="peop.attr.Robot.P2" ||
-      source.model=="sk.htk.robot.small" || source.model=="sk.peop.war_t02" ||
+      source.model=="sk.htk.robot.small" || source.model=="sk.peop.war_t02" || source.model=="sk.peop.war_t05" ||
       source.attribute=="Peop.Attr.vhl_robt" || source.attribute=="Peop.Attr.Robot.Huge.Land")
     return PrepareLegacyWalkerPlacement(context,source,1);
   if (source.attribute=="Peop.Attr.msl_torp" || source.attribute=="Peop.Attr.vhl_cpil")

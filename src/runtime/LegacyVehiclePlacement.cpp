@@ -292,7 +292,9 @@ LegacyMovementProfile PrepareLegacyWalkerPlacement(SimulationContext& context,
   const bool scout=source.model=="sk.htk.robot.small" &&
       (source.motionSource=="People.ON_OBJ" || source.motionSource=="People.ON_LAND");
   const bool sentry=source.model=="sk.peop.war_t02" && source.motionSource=="People.ON_OBJ";
-  if (source.key.family!=LegacyUnitFamily::People || !unit || !(biped || fourFeet || huge || scout || sentry))
+  const bool warT05=source.model=="sk.peop.war_t05" &&
+      (source.motionSource=="People.ON_OBJ" || source.motionSource=="People.ON_LAND");
+  if (source.key.family!=LegacyUnitFamily::People || !unit || !(biped || fourFeet || huge || scout || sentry || warT05))
     throw std::runtime_error("unsupported walker: "+source.attribute);
   // Put the projected mass centre between the bearing ends of the feet.
   struct Walker { const char* name; unsigned id; int parts; std::uint64_t fingerprint; Point3 com; double mass; };
@@ -301,7 +303,8 @@ LegacyMovementProfile PrepareLegacyWalkerPlacement(SimulationContext& context,
   constexpr Walker patrolWalker{"walker_war_t04",2006,32,8649353052399102434ULL,{0,3.25,0},7500};
   constexpr Walker scoutWalker{"walker_scout",2081,14,9671757623791844555ULL,{0,1,-.10},150};
   constexpr Walker sentryWalker{"walker_war_t02",2082,19,14740870828463970711ULL,{0,3,0},5000};
-  const auto& model=scout ? scoutWalker : sentry ? sentryWalker : huge ? cityWalker : biped ? smallWalker : patrolWalker;
+  constexpr Walker combatWalker{"walker_war_t05",2087,22,12505544085284951636ULL,{0,3,-.722222},2500};
+  const auto& model=warT05 ? combatWalker : scout ? scoutWalker : sentry ? sentryWalker : huge ? cityWalker : biped ? smallWalker : patrolWalker;
   const auto com=model.com;
   const ModelParts points{Baseline(context,source,model.fingerprint,model.parts),com};
   LegacyMovementProfile result{model.name,{},com};
@@ -317,9 +320,12 @@ LegacyMovementProfile PrepareLegacyWalkerPlacement(SimulationContext& context,
   c.reverseSpeed=4; c.acceleration=12; c.brakeAcceleration=16;
   c.suspensionMinimum=biped ? .06 : .1; c.restCompression=biped ? .10 : .3;
   c.suspensionMaximum=biped ? .46 : .7;
-  c.articulatedPads=fourFeet || scout || sentry;
+  c.articulatedPads=fourFeet || scout || sentry || warT05;
   if (scout) {
     c.suspensionMinimum=.02; c.suspensionMaximum=.12; c.restCompression=.04;
+  }
+  if (warT05) {
+    c.suspensionMinimum=.06; c.suspensionMaximum=1.16; c.restCompression=.55;
   }
   if (huge) {
     // Tank4 in the city data specifies 2 m step-up and 4 m walk height.
@@ -329,14 +335,28 @@ LegacyMovementProfile PrepareLegacyWalkerPlacement(SimulationContext& context,
   }
   const double neutral=c.suspensionMaximum-c.restCompression;
   std::vector<std::vector<Point3>> hulls;
+  if (warT05) {
+    // Three plates form one continuous sole. Use the complete width at
+    // heel and toe. The mirrored foot supplies the other end of each axle.
+    const auto sole=points({15,16,17});
+    double rear=100,front=-100;
+    for (const auto& p:sole) if (std::abs(p.y+com.y)<1.e-6) {
+      rear=(std::min)(rear,p.z); front=(std::max)(front,p.z);
+    }
+    AddSoleEnds(c,sole,-com.y,rear,front,.15);
+    c.uprightOnFeet=true;
+  }
   for (int part=0;part<model.parts;++part) {
+    if (warT05 && (part==9 || part==10 || part==16 || part==17)) continue;
     auto vertices=points({part});
+    if (warT05 && part==8) vertices=points({8,9,10});
+    if (warT05 && part==15) vertices=points({15,16,17});
     const bool rearSole=biped && (part==14 || part==15 || part==17);
     if (vertices.empty()) throw std::runtime_error("missing walker hull");
     const auto lowest=rearSole ? std::min_element(vertices.begin(),vertices.end(),[](Point3 a,Point3 b){return a.y<b.y;})->y : -com.y;
     const bool bearingSole=scout ? part==5 : sentry ? (part==13 || part==14 || part==17 || part==18) :
         huge ? (part==21 || part==44) : biped ? (part==2 || part==15) :
-        (part==3 || part==4 || part==9 || part==10);
+        fourFeet && (part==3 || part==4 || part==9 || part==10);
     if (bearingSole) {
       // Each sole has a mirrored partner. On the biped a single long sole
       // bears weight at both ends. Use its actual width at each station.

@@ -276,6 +276,32 @@ void WalkerWallStep(bool ledge) {
   std::cout<<"PASS walker wall step ledge="<<ledge<<'\n';
 }
 
+void WalkerLeavesOccupiedTurningCircle() {
+  auto scene=Scene("walker-occupied-turning-circle");
+  Floor(*scene);
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Tracked);
+  body.chassis.articulatedPads=true;
+  auto walker=world.Spawn(Request(body,{12,0,-10}));
+  auto foot=Soldier();
+  const auto neighbour=world.Spawn(Request(foot,{13.55,0,-10}));
+  BodyState state,other;
+  Require(walker.status==SpawnStatus::Created && neighbour.status==SpawnStatus::Created &&
+      world.Read(walker.body,state) && world.Read(neighbour.body,other) && !world.CanPivotInTraffic(walker.body),
+      "parked neighbour must occupy the pivot circle but leave room on the other side");
+  const auto initial=other.pose.position;
+  const Point3 goal{6,state.pose.position.y,-4};
+  VehiclePathPoint point{goal,.4,.3,walker.surface};
+  point.marker=VehicleRouteMarker{goal,{}};
+  GroundVehicleFollower follower(world,walker.body,{point},3);
+  auto status=VehicleFollowStatus::Driving;
+  for (unsigned i=0;i<600 && (status=follower.Update())==VehicleFollowStatus::Driving;++i) {
+    world.Tick();
+    Require(world.Read(neighbour.body,other) && std::hypot(other.pose.position.x-initial.x,
+        other.pose.position.z-initial.z)<.02,"turning walker displaced its neighbour");
+  }
+  Require(status==VehicleFollowStatus::Arrived,"walker waited forever for a stationary neighbour behind its shoulder");
+}
 void WalkerSideStepAtEdge() {
   auto scene=Scene("walker-side-step-at-edge");
   Floor(*scene,0,13.1);
@@ -912,6 +938,7 @@ int main(int argc,char** argv) {
     ChassisWallDetour(MotionKind::Wheeled,true); ChassisWallDetour(MotionKind::Tracked,true); EmptyMemory();
     WalkerWallStep(false); WalkerWallStep(true);
     WalkerSideStepAtEdge();
+    WalkerLeavesOccupiedTurningCircle();
     WalkerTurnNearWall();
     WalkerTurnPastPost();
     PedestrianPassingPlace();

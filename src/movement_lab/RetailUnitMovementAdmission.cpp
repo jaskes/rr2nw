@@ -870,7 +870,8 @@ struct PatrolCourse {
   const char* project=nullptr;
   bool shallowSegment=false;
 };
-constexpr std::array<PatrolCourse,19> patrolCourses{{
+constexpr std::array<PatrolCourse,20> patrolCourses{{
+    {"--runtime-robot-third-patrol","03N two-legged robot","r.unit.rb24","People.ON_OBJ",24,16000,false},
     {"--runtime-four-legged-wall","03N confined robot","r.unit.rb37.1","People.ON_OBJ",56,32000,false},
     {"--runtime-oncoming-patrol","03N oncoming robot","r.unit.rb38.1","People.ON_OBJ",62,32000,false},
     {"--runtime-four-legged-corner","03N robot corner","r.unit.rb45.1","People.ON_OBJ",6,3000,false},
@@ -1074,6 +1075,7 @@ struct FootingCourse {
 };
 constexpr FootingCourse footingCourses[]={
     {"--walker-footing","Peop.Attr.vhl_robt","",PrepareLegacyWalkerPlacement,5,5},
+    {"--robot-third-footing","peop.attr.war_t05","",PrepareLegacyWalkerPlacement,59,59},
     {"--jeep-footing","Peop.Attr.vhl_jeep","",PrepareLegacyJeepPlacement,7,7},
     {"--crawler-footing","Peop.Attr.msl_torp","Peop.Attr.vhl_cpil",PrepareLegacyCrawlerPlacement,48,48},
     {"--dozer-footing","Peop.Attr.Car.Buldoser","",PrepareLegacyHighwayGroundPlacement,5,5},
@@ -1135,9 +1137,9 @@ int main(int argc,char** argv) {
   if (argc!=3 && !(argc==5 && withPack) && !preview) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path]\n"
-              << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-{placement,course,course-from,trace-from,leg,sweep,overlaps,drive,bake,bake-leg,cook-poses,plan-leg}, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
+              << "  --raw-parking-refusal, --player-start, --{walker,robot-third,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-{placement,course,course-from,trace-from,leg,sweep,overlaps,drive,bake,bake-leg,cook-poses,plan-leg}, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --people-templates, --taxi-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,lorry,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
-              << "  --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat},\n"
+              << "  --runtime-robot-third-patrol, --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;
   }

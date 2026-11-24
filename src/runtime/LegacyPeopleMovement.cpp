@@ -142,14 +142,33 @@ void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
       {(std::max)(a.x,b.x)+margin,world.WorldBounds().maximum.y,(std::max)(a.z,b.z)+margin}};
   r.waitingObstacles=world.PassageObstacleBounds(r.waitingRegion,r.motion==MotionKind::Boat ? handle.unit : 0);
   r.retryTick=world.TickNumber()+40;
-  if (r.motion!=MotionKind::Character || !r.waitingFor) return;
-  for (const auto& [owner,other]:routes_) {
+  if (r.motion!=MotionKind::Character && !IsChassis(r.motion)) return;
+  for (auto& [owner,other]:routes_) {
     const auto* binding=session_.Binding(owner);
-    if (!binding || binding->unit!=r.blocker.unit || other.finished || !IsChassis(other.motion)) continue;
-    r.trafficOwner=owner;
-    SelectPassingPlace(r,handle,other,*r.waitingFor,false);
-    break;
+    if (!binding || other.finished) continue;
+    const auto neighbour=world.Find(binding->unit);
+    // Either participant may see the obstruction first. A pedestrian stopped
+    // by a wall can still step aside for the vehicle waiting behind them.
+    if (r.motion==MotionKind::Character && IsChassis(other.motion) &&
+        (r.blocker.unit==neighbour.unit || (other.blocked && other.blocker.unit==handle.unit))) {
+      if (OfferPassingPlace(r,handle,other,neighbour)) break;
+    } else if (IsChassis(r.motion) && other.motion==MotionKind::Character && other.blocked &&
+               r.blocker.unit==neighbour.unit) {
+      OfferPassingPlace(other,neighbour,r,handle);
+      break;
+    }
   }
+}
+
+bool LegacyPeopleMovement::OfferPassingPlace(Route& pedestrian,BodyHandle walker,const Route& driver,BodyHandle vehicle) {
+  GroundObstacle footprint;
+  if (pedestrian.passing || !session_.World().ReadObstacle(vehicle,footprint)) return false;
+  SelectPassingPlace(pedestrian,walker,driver,footprint,false);
+  if (!pedestrian.passing) return false;
+  pedestrian.trafficOwner=driver.actor->getObjectID().id;
+  pedestrian.blocker=vehicle;
+  pedestrian.waitingFor=footprint;
+  return true;
 }
 
 void LegacyPeopleMovement::SelectPassingPlace(Route& r,BodyHandle handle,const Route& driver,
@@ -292,6 +311,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
   if (!world.ReadDefinition(handle,body) || !world.Read(handle,state))
     throw std::runtime_error("route owner lost its physical body");
   r.motion=body.motion;
+  r.walkingChassis=body.chassis.articulatedPads;
   if (binding.fixedGuideway) r.hover.SetPassageDirectory(archive_.Directory(),false,LevelGuidewayFiles(level_->identity));
   r.speed=r.actor->movementSpeed();
   const auto com=binding.modelCOM;
@@ -389,8 +409,9 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       margin=(std::max)(8.,2*reach)*r.detourAttempts;
     }
     std::optional<GroundNavMesh> bypass;
-    const auto retreat=avoid ? FindVehicleRetreat(world,handle,body,state,
-        avoidUnit ? VehicleObstruction{r.blocker.unit,0,r.bumper.behind} : r.bumper) : std::nullopt;
+    const bool wallAtFeet=body.chassis.articulatedPads && r.bumper.surface && !world.IsTerrainSurface(r.bumper.surface);
+    const auto retreat=(avoid || wallAtFeet) ? FindVehicleRetreat(world,handle,body,state,
+        avoidUnit ? VehicleObstruction{r.blocker.unit,0,r.bumper.behind} : r.bumper,binding.terrainOnly) : std::nullopt;
     if (avoid) {
       auto local=bake;
       local.obstacle=blockerBounds;
@@ -410,9 +431,9 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       request.supportMinimumY=point.center.y-rideHeight-3.5;
       request.supportMaximumY=point.center.y-rideHeight+3.5;
       request.requiredSurface=point.requiredSurface;
-      if (i && point.terrainOnly && !world.SelectGroundLayer(request,true))
+      if ((point.terrainOnly || (!i && binding.terrainOnly)) && !world.SelectGroundLayer(request,true))
         throw GroundNavigationError(GroundReason::NoSupport,"route endpoint outside terrain");
-      if (i==0) {
+      if (i==0 && !request.terrainOnly) {
         CharacterSupport contact;
         SurfaceId under=0;
         double y=0;
@@ -498,16 +519,33 @@ void LegacyPeopleMovement::Update() {
     const auto handle=world.Find(binding->unit);
     CFVector3 aim;
     bool hold=false;
-    const bool tracking=r.motion==MotionKind::Character && r.actor->trackPhysicalTarget(aim,hold);
+    const bool tracking=(r.motion==MotionKind::Character || r.walkingChassis) && r.actor->trackPhysicalTarget(aim,hold);
+    std::optional<WalkerAim> walkerAim;
     if (tracking) {
       BodyState state;
       if (!world.Read(handle,state)) throw std::runtime_error("walking shooter lost body");
-      FaceCharacter(world,handle,state,aim.x-state.pose.position.x,aim.z-state.pose.position.z,binding->turnRate);
-      if (hold) {
-        if (!world.MoveCharacter(handle,{})) throw std::runtime_error("walking shooter could not stop");
-        r.progressTick=world.TickNumber();
-        continue;
+      const double dx=aim.x-state.pose.position.x,dz=aim.z-state.pose.position.z;
+      if (r.walkingChassis) {
+        const auto forward=RotateVector(state.pose.rotation,{0,0,1});
+        const double error=std::remainder(std::atan2(dx,dz)-std::atan2(forward.x,forward.z),6.283185307179586);
+        const double steering=std::clamp(2*error/binding->turnRate,-1.,1.);
+        walkerAim=WalkerAim{steering,hold};
+      } else {
+        FaceCharacter(world,handle,state,dx,dz,binding->turnRate);
+        if (hold) {
+          if (!world.MoveCharacter(handle,{})) throw std::runtime_error("walking shooter could not stop");
+          r.progressTick=world.TickNumber();
+          continue;
+        }
       }
+    }
+    if (r.walkingChassis && ((walkerAim && walkerAim->holdPosition) || r.finished || r.blocked || world.TickNumber()<r.retryTick)) {
+      // The drive retains its last command between ticks. Release the turn
+      // on loss of sight even when the route has finished or is waiting.
+      const double steering=walkerAim ? walkerAim->steering : 0.;
+      if (r.vehicle) r.vehicle->Update(WalkerAim{steering,true});
+      else if (!world.Drive(handle,0,steering)) throw std::runtime_error("walking shooter lost its drive");
+      if (walkerAim && walkerAim->holdPosition) continue;
     }
     if (r.finished || world.TickNumber()<r.retryTick) continue;
     if (r.blocked) {
@@ -555,7 +593,7 @@ void LegacyPeopleMovement::Update() {
       else r.finished=true;
     };
     if (r.vehicle) {
-      const auto status=r.vehicle->Update();
+      const auto status=r.vehicle->Update(walkerAim);
       if (r.trace && r.detourAttempts && world.TickNumber()%20==0 && r.vehicle->Next()<r.path.size()) {
         BodyState actual;
         if (world.Read(handle,actual)) {

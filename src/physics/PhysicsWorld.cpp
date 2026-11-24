@@ -1575,6 +1575,11 @@ bool PhysicsWorld::ReadDrumRotation(BodyHandle handle,std::array<double,2>& resu
   result=record->drumRotation;
   return true;
 }
+bool PhysicsWorld::CanPivotInTraffic(BodyHandle handle) const {
+  if (!impl_->Resolve(handle)) return false;
+  const auto found=impl_->chassis.find(handle.unit);
+  return found!=impl_->chassis.end() && found->second->PivotClear();
+}
 bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,double travel,double slope,double& distance,
     UnitId* blockingUnit,SurfaceId* blockingSurface) const {
   return ChassisHullClearance(handle,Point3{0,0,travel},slope,distance,blockingUnit,blockingSurface);

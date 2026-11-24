@@ -39,6 +39,8 @@ Point3 TransformPoint(const StaticPlacement& placement, Point3 point);
 // True when the loaded support positions surround the centre of mass in XZ.
 // Offsets are relative to the centre in world axes. Points on the rim fail.
 bool SupportsProjectedCenter(std::vector<Point3> offsets);
+// Per-step callers can reuse both buffers. Offsets are sorted in place.
+bool SupportsProjectedCenter(std::vector<Point3>& offsets,std::vector<Point3>& polygon);
 // Jolt rigid bodies cannot silently represent a scaled/sheared/reflected pose.
 // Matches the legacy orthogonality tolerance, also in optimized builds.
 void ValidatePlacement(const StaticPlacement& placement);

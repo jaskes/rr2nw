@@ -5,10 +5,14 @@
 
 namespace rr2nw::physics {
 bool SupportsProjectedCenter(std::vector<Point3> points) {
+  std::vector<Point3> polygon;
+  return SupportsProjectedCenter(points,polygon);
+}
+bool SupportsProjectedCenter(std::vector<Point3>& points,std::vector<Point3>& polygon) {
+  polygon.clear();
   if (points.size()<3) return false;
   std::sort(points.begin(),points.end(),[](Point3 a,Point3 b) { return a.x!=b.x ? a.x<b.x : a.z<b.z; });
   const auto turn=[](Point3 a,Point3 b,Point3 c) { return (b.x-a.x)*(c.z-a.z)-(b.z-a.z)*(c.x-a.x); };
-  std::vector<Point3> polygon;
   for (const auto point:points) {
     while (polygon.size()>1 && turn(polygon[polygon.size()-2],polygon.back(),point)<=0) polygon.pop_back();
     polygon.push_back(point);

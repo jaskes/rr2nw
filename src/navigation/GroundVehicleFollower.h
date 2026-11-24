@@ -23,7 +23,7 @@ struct VehicleObstruction {
   bool behind=false;
 };
 std::optional<VehiclePathPoint> FindVehicleRetreat(const physics::PhysicsWorld& world,physics::BodyHandle handle,
-    const physics::BodyDefinition& body,const physics::BodyState& state,VehicleObstruction blocker);
+    const physics::BodyDefinition& body,const physics::BodyState& state,VehicleObstruction blocker,bool terrainOnly=false);
 // A walker can back into a confined marker after turning on a supported patch.
 struct WalkerWallApproach { VehiclePathPoint turnSite; WalkerStep arrival; };
 std::optional<WalkerWallApproach> FindWalkerWallApproach(const physics::PhysicsWorld& world,physics::BodyHandle handle,
@@ -35,6 +35,7 @@ struct VehiclePathTraversal {
   std::optional<std::size_t> repeatFrom;
 };
 enum class VehicleFollowStatus { Driving, Arrived, Stalled, Invalid };
+struct WalkerAim { double steering; bool holdPosition; };
 // Tracks an ordered list of independently accepted world-space body centers.
 // The caller owns path planning and ticks the physics world. A stalled path
 // brakes the vehicle so the planner can supply a different approach.
@@ -65,7 +66,7 @@ class GroundVehicleFollower {
       std::vector<VehiclePathPoint> points,double cruiseSpeed,VehiclePathTraversal traversal={});
   ~GroundVehicleFollower();
   GroundVehicleFollower(const GroundVehicleFollower&)=delete;
-  VehicleFollowStatus Update();
+  VehicleFollowStatus Update(std::optional<WalkerAim> weaponAim={});
   std::size_t Next() const { return cursor_.next; }
   bool Shunting() const { return cursor_.shunting; }
   VehicleObstruction Obstruction() const { return cursor_.obstacle; }

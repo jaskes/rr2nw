@@ -96,6 +96,7 @@ struct ChassisProfile {
   double pivotTurnRate=1;
   double slopeRadians=.6108652381980153;
   std::optional<double> stanceLeanRadians; // Additional body lean while powered feet bear on a slope.
+  bool uprightOnFeet=false; // Independent biped legs level the torso while bearing on the ground.
 };
 bool IsChassis(MotionKind kind);
 bool IsFlight(MotionKind kind);
@@ -281,6 +282,8 @@ class PhysicsWorld {
   // Signed local forward speed; steering [-1,1], positive yaw turns +Z to +X.
   // Zero speed brakes. Tracks and drive drums can pivot with nonzero steering.
   bool Drive(BodyHandle handle, double speed, double steering,double sideSpeed=0);
+  // The drive refuses a stationary pivot if another unit occupies its turning circle.
+  bool CanPivotInTraffic(BodyHandle handle) const;
   // Linear cast of the oriented chassis hull at its current pitch and yaw.
   // Returns the distance to an opposing wall/unit, or abs(travel) if clear.
   // Tyres, turn curvature and continuation of the support layer are separate.

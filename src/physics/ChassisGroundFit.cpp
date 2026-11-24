@@ -362,6 +362,27 @@ bool Balance(const Fit& fit,const double seed[3],double lift,Evaluation& state,d
   std::copy(parameters,parameters+3,accepted);
   return true;
 }
+// The grounded torso constraint supplies pitch and roll reactions. Solve the
+// remaining vertical equilibrium, then require an actual support polygon and
+// the same wheel and hull checks used for a passive suspension.
+bool BalanceUpright(const Fit& fit,double height,Evaluation& state) {
+  const auto& chassis=fit.request.body.chassis;
+  const double reach=std::hypot(fit.halfTrack,fit.halfBase)*std::tan(fit.request.maximumSlopeRadians)+chassis.suspensionMaximum;
+  double upper=height+reach;
+  for (unsigned i=1;i<=32;++i) {
+    double lower=height+reach*(1-i/16.);
+    double pose[3]={lower,0,0};
+    if (!fit.Evaluate(pose,state)) return false;
+    if (state.residual[0]<0) { upper=lower; continue; }
+    for (unsigned j=0;j<32 && std::abs(state.residual[0])>1.e-5;++j) {
+      pose[0]=.5*(lower+upper);
+      if (!fit.Evaluate(pose,state)) return false;
+      if (state.residual[0]>0) lower=pose[0]; else upper=pose[0];
+    }
+    return std::abs(state.residual[0])<1.e-4 && Stable(state,fit.count,fit.request.body.mass*chassis.gravity);
+  }
+  return false;
+}
 SpawnStatus Clear(const JPH::PhysicsSystem& physics,const JPH::Shape& shape,const Pose& pose,
                   const Bounds& bounds,JPH::BodyID ignore,const JPH::ObjectLayerFilter& occupancy) {
   const auto transform=RigidTransform(Q(pose.rotation),R(pose.position));
@@ -446,6 +467,10 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
   Fit fit(physics,request,hull,supportFilter,waterHeight);
   double seed[3];
   if (!fit.Seed(seed)) return result;
+  if (request.body.chassis.uprightOnFeet) {
+    Evaluation state;
+    return BalanceUpright(fit,seed[0],state) ? ValidatePose(fit,state,bounds,ignoredUnit,occupancy) : result;
+  }
   double wheelSeed[3];
   std::copy(seed,seed+3,wheelSeed);
   const auto solve=[&]() {

@@ -179,8 +179,17 @@ std::string RunS22EncounterSmoke(SimulationContext& context,S22Encounter scenari
     auto* actor=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(shooter,IUnknownIID)));
     if (!actor || !context.movement->Owns(shooter)) continue;
     auto* playerUnit=static_cast<IUnit*>(context.queryInterface(player,IUnitIID));
-    Require(playerUnit && actor->isShooter() && !playerUnit->isFriend(actor->m_commanderID),
-        "expected an armed S22 robot hostile to the live player");
+    if (!playerUnit) {
+      std::ostringstream failure;
+      const auto* source=context.searchObject(hit.source);
+      failure<<"S22 player unavailable at tick "<<tick<<" dead="<<playerState.dead<<" health="<<playerState.damage
+             <<" last_attacker="<<(source ? source : "<none>")<<" first_target="<<firstTarget
+             <<" first_shot="<<firstShot<<" launches="<<launches<<" clear_ticks="<<clearTicks;
+      throw std::runtime_error(failure.str());
+    }
+    Require(actor->isShooter(),"S22 shooter has no registered bullet attribute");
+    if (playerUnit->isFriend(actor->m_commanderID))
+      throw std::runtime_error("S22 shooter is friendly to the player at tick "+std::to_string(tick));
     const auto eye=playerObject->getPos();
     Require(Abs(eye-actor->getPosition())<120,"encounter fixture left the authored sight radius");
     CFVector3 muzzle(0,0,0),facing(0,0,0);

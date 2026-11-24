@@ -62,6 +62,7 @@ bool ValidChassis(const BodyDefinition& body) {
   const auto within=[](double x,double low,double high) { return std::isfinite(x) && x>=low && x<=high; };
   if (p.stanceLeanRadians && (body.motion!=MotionKind::Tracked || !within(*p.stanceLeanRadians,0,1.4))) return false;
   if (p.articulatedPads && body.motion!=MotionKind::Tracked) return false;
+  if (p.uprightOnFeet && (!p.articulatedPads || p.stanceLeanRadians)) return false;
   if (p.strafeSpeed && (!p.articulatedPads || !within(*p.strafeSpeed,0.1,100))) return false;
   if ((body.shape!=ShapeKind::Box && body.shape!=ShapeKind::VehicleHull) || p.axles.size()<2 || p.axles.size()>6 ||
       !within(p.suspensionMinimum,0.01,10) || !within(p.suspensionMaximum,p.suspensionMinimum+0.02,12) ||
@@ -91,7 +92,7 @@ bool SameChassis(const ChassisProfile& a,const ChassisProfile& b) {
       a.reverseSpeed!=b.reverseSpeed || a.acceleration!=b.acceleration || a.brakeAcceleration!=b.brakeAcceleration ||
       a.gravity!=b.gravity || a.steeringRadians!=b.steeringRadians || a.trackLateralFriction!=b.trackLateralFriction ||
       a.pivotTurnRate!=b.pivotTurnRate || a.slopeRadians!=b.slopeRadians ||
-      a.stanceLeanRadians!=b.stanceLeanRadians || a.articulatedPads!=b.articulatedPads ||
+      a.stanceLeanRadians!=b.stanceLeanRadians || a.articulatedPads!=b.articulatedPads || a.uprightOnFeet!=b.uprightOnFeet ||
       a.strafeSpeed!=b.strafeSpeed || a.axles.size()!=b.axles.size()) return false;
   for (std::size_t i=0; i<a.axles.size(); ++i) {
     const auto& aa=a.axles[i]; const auto& ba=b.axles[i];
@@ -324,11 +325,21 @@ bool ChassisMotion::PivotClear() const {
 
 void ChassisMotion::UpdateFootBalance() {
   JPH::Vec3 normal=JPH::Vec3::sZero();
-  for (const auto* foot:vehicle->GetWheels()) if (foot->HasContact() && foot->GetContactNormal().GetY()>0)
+  const auto rotation=vehicle->GetVehicleBody()->GetRotation();
+  loadedFeet_.clear();
+  for (const auto* foot:vehicle->GetWheels()) {
+    if (!foot->HasContact() || foot->GetContactNormal().GetY()<=0 || foot->GetSuspensionLambda()<=0) continue;
     normal+=foot->GetSuspensionLambda()*foot->GetContactNormal();
+    if (profile.chassis.uprightOnFeet) {
+      const auto arm=rotation*foot->GetSettings()->mSuspensionForcePoint;
+      loadedFeet_.push_back({arm.GetX(),arm.GetY(),arm.GetZ()});
+    }
+  }
   float limit=JPH::JPH_PI;
-  if (normal.GetY()>0) {
-    const auto up=vehicle->GetVehicleBody()->GetRotation()*JPH::Vec3::sAxisY();
+  if (profile.chassis.uprightOnFeet) {
+    if (SupportsProjectedCenter(loadedFeet_,supportPolygon_)) limit=0;
+  } else if (normal.GetY()>0) {
+    const auto up=rotation*JPH::Vec3::sAxisY();
     const auto lean=JPH::Vec3(up.GetX(),0,up.GetZ()).NormalizedOr(JPH::Vec3::sZero());
     // The ground permits extra lean in the direction of its normal. An
     // uphill-facing walker pitching nose-down has only its own stance margin.
@@ -421,7 +432,7 @@ void ChassisMotion::ApplyTrackInput(double target,float velocity,float sign,bool
 void ChassisMotion::PrepareStep(bool groundDrive,float seconds) {
   const auto& p=profile.chassis;
   const auto* body=vehicle->GetVehicleBody();
-  if (p.stanceLeanRadians) UpdateFootBalance();
+  if (p.stanceLeanRadians || p.uprightOnFeet) UpdateFootBalance();
   const auto forward=body->GetRotation()*JPH::Vec3::sAxisZ();
   const float velocity=body->GetLinearVelocity().Dot(forward);
   const bool tracked=profile.motion==MotionKind::Tracked;

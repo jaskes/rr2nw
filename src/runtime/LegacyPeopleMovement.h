@@ -48,6 +48,7 @@ private:
     Bounds waitingRegion{};
     std::vector<Bounds> waitingObstacles;
     MotionKind motion=MotionKind::Rigid;
+    bool walkingChassis=false;
     double speed=0;
     std::size_t target=1;
     unsigned detourAttempts=0,detours=0;
@@ -58,6 +59,7 @@ private:
   void Prepare(Route& route,const LegacyBodyBinding& binding,BodyHandle handle);
   void Retry(Route& route,BodyHandle handle);
   void WaitForPassage(Route& route,BodyHandle handle);
+  bool OfferPassingPlace(Route& pedestrian,BodyHandle walker,const Route& driver,BodyHandle vehicle);
   void SelectPassingPlace(Route& route,BodyHandle handle,const Route& driver,const GroundObstacle& footprint,bool turning);
   bool YieldToVehicle(Route& route,BodyHandle handle);
   const navigation::GroundNavMesh& RouteMesh(const BodyDefinition& body,navigation::GroundTileRect area,

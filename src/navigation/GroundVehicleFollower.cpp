@@ -62,7 +62,7 @@ Point3 VehiclePathPoint::CenterAt(Quaternion orientation) const {
   return {marker->position.x+offset.x,center.y,marker->position.z+offset.z};
 }
 std::optional<VehiclePathPoint> FindVehicleRetreat(const PhysicsWorld& world,BodyHandle handle,const BodyDefinition& body,
-    const BodyState& state,VehicleObstruction blocker) {
+    const BodyState& state,VehicleObstruction blocker,bool terrainOnly) {
   const auto bounds=GroundVehicleBounds(body);
   if (!bounds || (!blocker.unit && !blocker.surface)) return {};
   const bool drum=body.motion==MotionKind::Drum;
@@ -84,6 +84,7 @@ std::optional<VehiclePathPoint> FindVehicleRetreat(const PhysicsWorld& world,Bod
   SpawnRequest request;
   request.body=body; request.pose.rotation={0,std::sin(.5*yaw),0,std::cos(.5*yaw)};
   request.maximumSlopeRadians=slope;
+  request.terrainOnly=terrainOnly;
   std::optional<VehiclePathPoint> result;
   // Check the footprint along the reverse lane as well as sweeping the hull.
   // A clear rear bumper alone gives no evidence of support beyond a drop.
@@ -92,7 +93,9 @@ std::optional<VehiclePathPoint> FindVehicleRetreat(const PhysicsWorld& world,Bod
     const double x=p.x-sign*d*fx,z=p.z-sign*d*fz;
     const double band=step*std::tan(slope)+.12;
     const double low=floor-band,high=floor+band+(d==step && !drum ? body.chassis.suspensionMaximum : 0.);
-    if (!world.SampleDriveSurface(x,z,low,high,floor,&request.requiredSurface)) break;
+    SurfaceId surfaceBelow=0;
+    if (!world.SampleDriveSurface(x,z,low,high,floor,&surfaceBelow,0,terrainOnly)) break;
+    request.requiredSurface=terrainOnly ? 0 : surfaceBelow;
     request.pose.position={x,p.y,z};
     request.supportMinimumY=floor-room*std::tan(slope)-.1;
     request.supportMaximumY=floor+room*std::tan(slope)+.1;
@@ -205,7 +208,7 @@ VehicleFollowStatus GroundVehicleFollower::Drive(double target,double steering,d
   const double horizontalNormal=normal.x*normal.x+normal.z*normal.z;
   const auto use=point.use;
   bool supportChecked=false;
-  if (!plannedStep && requested>0 && obstacle.surface && horizontalNormal>.01 && clearance<horizon &&
+  if (!plannedStep && requested>0 && (obstacle.unit || obstacle.surface) && horizontalNormal>.01 && clearance<horizon &&
       use!=VehiclePathUse::Retreat && use!=VehiclePathUse::PullForward &&
       !world_.IsTerrainSurface(obstacle.surface)) {
     const double inward=(sideTarget*normal.x+target*normal.z)/horizontalNormal;
@@ -306,7 +309,13 @@ bool GroundVehicleFollower::Supported(const VehiclePathPoint& point,const BodySt
   }
   return SupportsProjectedCenter(std::move(supports));
 }
-VehicleFollowStatus GroundVehicleFollower::Update() {
+VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weaponAim) {
+  if (weaponAim && (!chassis_.articulatedPads || !std::isfinite(weaponAim->steering) || std::abs(weaponAim->steering)>1))
+    return Stop(VehicleFollowStatus::Invalid);
+  if (weaponAim && weaponAim->holdPosition) {
+    cursor_.progressTick=world_.TickNumber();
+    return world_.Drive(vehicle_,0,weaponAim->steering) ? cursor_.status : Stop(VehicleFollowStatus::Invalid);
+  }
   if (cursor_.status!=VehicleFollowStatus::Driving) return cursor_.status;
   BodyState state;
   if (!world_.Read(vehicle_,state)) return Stop(VehicleFollowStatus::Invalid);
@@ -384,16 +393,19 @@ VehicleFollowStatus GroundVehicleFollower::Update() {
     return Drive(point.use==VehiclePathUse::Retreat ? -limit : limit,0,speed);
   }
   if (turnRate_) {
-    if (chassis_.articulatedPads && point.marker) {
+    if (weaponAim) {
+      const double gain=std::min(1.,cruise_/distance);
+      return Drive(gain*ahead,weaponAim->steering,speed,gain*side);
+    }
+    const double angle=std::atan2(side,ahead);
+    if (chassis_.articulatedPads && (point.marker || point.use==VehiclePathUse::Transit)) {
       // For a step within the turning footprint keep the current heading.
-      // Turning a long chassis at every closely spaced marker sweeps its
-      // nose or rear into the adjacent wall even on a straight sidewalk.
-      if (distance<=point.radius+turnClearance_) {
+      // If a neighbour prevents a stationary pivot, walk clear before turning.
+      if (distance<=point.radius+turnClearance_ || (std::abs(angle)>.45 && !world_.CanPivotInTraffic(vehicle_))) {
         const double gain=std::min(1.,cruise_/distance);
         return Drive(gain*ahead,0,speed,gain*side);
       }
     }
-    const double angle=std::atan2(side,ahead);
     const double steer=std::clamp(2*angle/turnRate_,-1.,1.);
     const double limit=std::sqrt(2*std::min(approachDeceleration,brakeAcceleration_)*(distance-.5*point.radius));
     double target=std::abs(angle)>.45 ? 0. : std::min(cruise_,limit)*std::cos(angle);

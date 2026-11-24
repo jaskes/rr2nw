@@ -26,11 +26,12 @@ class ChassisMotion {
   double speed=0,steering=0,sideSpeed=0;
   const JPH::VehicleConstraint& Constraint() const { return *vehicle; }
   const JPH::Shape* Hull() const { return hull_; }
+  bool PivotClear() const;
  private:
   JPH::RefConst<JPH::Shape> hull_;
   bool padTraction_=false;
+  std::vector<Point3> loadedFeet_,supportPolygon_;
   bool TravelClear() const;
-  bool PivotClear() const;
   void UpdateFootBalance();
   void DrivePads(float target,float yawRate,float seconds);
   void ApplyTrackInput(double target,float velocity,float sign,bool pivot,float seconds,float throttle,float brake);

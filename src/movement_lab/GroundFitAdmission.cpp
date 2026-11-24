@@ -303,6 +303,42 @@ void LowFrictionCrossSlopeDiagnostic() {
             << " dy=" << final.pose.position.y-initial.pose.position.y
             << " supported-but-sliding=1\n";
 }
+
+void UprightBipedCrossSlope() {
+  auto scene=Scene(-4);
+  Quad(*scene,Local(-4,-.64,-8),Local(-4,-.64,8),Local(4,.64,8),Local(4,.64,-8));
+  PhysicsWorld world(scene);
+  auto request=Chassis(MotionKind::Tracked);
+  auto& chassis=request.body.chassis;
+  chassis.axles={{{1.4,-2.24,-.68},.15,.8},{{1.4,-2.24,.68},.15,.8}};
+  chassis.articulatedPads=true; chassis.uprightOnFeet=true;
+  chassis.suspensionMinimum=.06; chassis.suspensionMaximum=1.16; chassis.restCompression=.55;
+  request.supportMinimumY=-1; request.supportMaximumY=1;
+  auto edge=request;
+  edge.pose.position.x+=3.9;
+  Require(world.CheckPlacement(edge).status==SpawnStatus::NoSupport,
+      "biped accepted an edge with only the downhill foot bearing");
+  IdleAndReplay(world,request,4,true,"upright biped cross-slope");
+  const auto start=Read(world);
+  const auto up=Rotate(start.pose.rotation,{0,1,0});
+  Require(up.y>.999,"biped leaned onto downhill foot on a walkable cross-slope");
+  Require(world.Drive(world.Find(1),3,0),"biped forward command failed");
+  for (unsigned tick=0;tick<80;++tick) world.Tick();
+  Require(Read(world).pose.position.z>start.pose.position.z+3,"upright biped did not advance on the slope");
+
+  auto ledge=Scene(-4);
+  Quad(*ledge,Local(1,0,-3),Local(1,0,3),Local(2,0,3),Local(2,0,-3));
+  PhysicsWorld drop(ledge);
+  request.mode=SpawnMode::Airborne;
+  request.pose.position=Local(0,3.8,0);
+  Require(drop.Spawn(request).status==SpawnStatus::Created,"one-foot landing setup intersects the ledge");
+  double minimumUp=1;
+  for (unsigned tick=0;tick<60;++tick) {
+    drop.Tick();
+    minimumUp=std::min(minimumUp,Rotate(Read(drop).pose.rotation,{0,1,0}).y);
+  }
+  Require(minimumUp<.85,"upright biped balanced over empty space with only one foot on the ledge");
+}
 }
 
 void CheckChassisGroundFit() {
@@ -321,5 +357,6 @@ void CheckChassisGroundFit() {
     DriveRise(kind);
   }
   LowFrictionCrossSlopeDiagnostic();
+  UprightBipedCrossSlope();
   std::cout << "ground-fit independent wheel-support pure-query stability exact-replay drive-rise PASS\n";
 }
