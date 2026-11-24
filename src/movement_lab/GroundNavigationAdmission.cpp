@@ -821,6 +821,22 @@ void FailureAndLifetimeCases() {
   ExpectBakeFailure(GroundReason::AllocationCapacity,[&] { BakeGroundNavigation(definition,body,{0,0,4,2},resident); },"resident allocation cap not enforced"); EmptyMemory();
   auto work=settings; work.maximumTriangleVisits=1;
   ExpectBakeFailure(GroundReason::TriangleBudget,[&] { BakeGroundNavigation(definition,body,{0,0,4,2},work); },"triangle budget not enforced"); EmptyMemory();
+  {
+    auto distant=std::make_shared<WorldDefinition>(*definition);
+    auto placement=Identity();
+    placement.transform[0][3]=1e7-32;
+    distant->scene.placements.push_back(placement);
+    const GroundTileRect area{0,0,1,1};
+    const auto original=BakeGroundNavigation(definition,body,area,settings);
+    const auto withDistant=BakeGroundNavigation(distant,body,area,settings);
+    Require(withDistant.Report().contentHash==original.Report().contentHash &&
+        withDistant.Report().sourceTriangles==2*original.Report().sourceTriangles,
+        "off-sector placement changed the tile or disappeared from the source inventory");
+    auto invalid=std::make_shared<WorldDefinition>(*distant);
+    invalid->scene.placements.back().transform[0][3]+=1;
+    ExpectBakeFailure(GroundReason::InvalidInput,[&]{BakeGroundNavigation(invalid,body,area,settings);},
+        "invalid transformed vertex outside the sector was skipped");
+  }
   auto spans=settings; spans.maximumSpansPerTile=1;
   ExpectBakeFailure(GroundReason::SpanCapacity,[&] { BakeGroundNavigation(definition,body,{0,0,4,2},spans); },"span budget not enforced"); EmptyMemory();
   auto tiles=settings; tiles.maximumTiles=1;

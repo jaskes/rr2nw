@@ -48,7 +48,7 @@ struct GroundBakeReport {
   std::uint32_t radiusCells=0,heightCells=0,climbCells=0,borderCells=0;
   std::uint32_t nativeReferenceBytes=0;
   std::size_t scratchPeakBytes=0,residentBytes=0;
-  double milliseconds=0;
+  double milliseconds=0,sourceMilliseconds=0;
   bool fullWorldCoverage=false;
 };
 struct GroundMemoryUsage {

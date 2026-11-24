@@ -123,8 +123,8 @@ const GroundNavMesh& LegacyPeopleMovement::RouteMesh(const BodyDefinition& body,
   }
   meshes_.push_front(BakeGroundNavigation(level_,body,area,settings,{},&archive_,&session_.World()));
   const auto& report=meshes_.front().Report();
-  echo("Movement navigation profile %u tiles %u loaded %u bytes %u time_ms %.1f",body.profile,
-      report.tiles,report.loadedTiles,unsigned(report.residentBytes),report.milliseconds);
+  echo("Movement navigation profile %u tiles %u loaded %u bytes %u time_ms %.1f source_ms %.1f",body.profile,
+      report.tiles,report.loadedTiles,unsigned(report.residentBytes),report.milliseconds,report.sourceMilliseconds);
   return meshes_.front();
 }
 

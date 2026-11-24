@@ -425,12 +425,24 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
     placementBounds=static_cast<Bounds*>(boundStorage.get());
     std::uint64_t vertexVisits=0;
     std::uint64_t validatedTriangles=0;
+    const double border=report.borderCells*settings.cellSize;
+    const Bounds sector{{mesh->coverage.minimum.x-border,0,mesh->coverage.minimum.z-border},
+        {bounds.minimum.x+(tiles.x+tiles.width)*settings.tileSize+border,0,
+         bounds.minimum.z+(tiles.z+tiles.height)*settings.tileSize+border}};
+    Reservation reachStorage(scratch,scene.models.size()*sizeof(double));
+    std::vector<double> modelReach;
+    modelReach.reserve(scene.models.size());
     for (const auto& model:scene.models) {
+      double largestCoordinate=0;
       for (const auto& vertex:model.mesh.vertices) {
         Require(++vertexVisits<=10000000,GroundReason::TriangleBudget,"source vertex validation budget exhausted");
         Require(Finite(vertex)&&std::abs(vertex.x)<=1e7&&std::abs(vertex.y)<=1e7&&std::abs(vertex.z)<=1e7,
             GroundReason::InvalidInput,"nonfinite/out-of-range source vertex");
+        largestCoordinate=std::max({largestCoordinate,std::abs(vertex.x),std::abs(vertex.y),std::abs(vertex.z)});
       }
+      // A validated rigid rotation preserves length to 1e-5. Twice the
+      // largest component bounds all three coordinates after rotation.
+      modelReach.push_back(2*largestCoordinate);
       for (const auto& t:model.mesh.triangles) {
         Require(++validatedTriangles<=settings.maximumTriangleVisits,GroundReason::TriangleBudget,"source triangle validation budget exhausted");
         Require(t.a<model.mesh.vertices.size()&&t.b<model.mesh.vertices.size()&&t.c<model.mesh.vertices.size(),
@@ -445,14 +457,21 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
       new (placementBounds+i) Bounds(EmptyBounds());
       if (placement.kinematic) continue; // Carved at its current native pose below.
       const auto& source=scene.models[placement.model].mesh;
+      report.sourceTriangles+=source.triangles.size();
+      vertexVisits+=source.vertices.size();
+      Require(vertexVisits<=10000000,GroundReason::TriangleBudget,"placement bounds vertex budget exhausted");
+      const double reach=modelReach[placement.model];
+      const auto& m=placement.transform;
+      const Point3 origin{m[0][3],m[1][3],m[2][3]};
+      const Bounds coarse{{origin.x-reach,0,origin.z-reach},{origin.x+reach,0,origin.z+reach}};
+      if (!Overlap(coarse,sector) && std::max({std::abs(origin.x),std::abs(origin.y),std::abs(origin.z)})+reach<=1e7)
+        continue;
       for (auto vertex:source.vertices) {
-        Require(++vertexVisits<=10000000,GroundReason::TriangleBudget,"placement bounds vertex budget exhausted");
         vertex=TransformPoint(placement,vertex);
         Require(Finite(vertex)&&std::abs(vertex.x)<=1e7&&std::abs(vertex.y)<=1e7&&std::abs(vertex.z)<=1e7,
             GroundReason::InvalidInput,"out-of-range placed vertex");
         Include(placementBounds[i],vertex);
       }
-      report.sourceTriangles+=source.triangles.size();
     }
     if (!terrain.samples.empty()) {
       double ignored=0;
@@ -516,7 +535,12 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
         continue;
       }
     }
-    if (!prepared) { prepareSource(); prepared=true; }
+    if (!prepared) {
+      const auto start=std::chrono::steady_clock::now();
+      prepareSource();
+      report.sourceMilliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+      prepared=true;
+    }
     const auto visitsBeforeTile=report.triangleVisits;
     const auto rasterizedBeforeTile=report.rasterizedTriangles;
     std::unique_ptr<Reservation> terrainStorage;
