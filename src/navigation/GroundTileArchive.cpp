@@ -1,4 +1,5 @@
 #include "GroundTileArchive.h"
+#include "PhysicsFingerprint.h"
 #include <DetourAlloc.h>
 #include <DetourNavMesh.h>
 #include <atomic>
@@ -16,27 +17,6 @@ constexpr unsigned maxTileBytes=8*1024*1024;
 void Hash(std::uint64_t& h,const void* p,std::size_t n) {
   const auto* bytes=static_cast<const unsigned char*>(p);
   for (std::size_t i=0;i<n;++i) { h^=bytes[i]; h*=1099511628211ull; }
-}
-template<class T> void Field(std::uint64_t& h,const T& value) { Hash(h,&value,sizeof(value)); }
-template<class T> void Array(std::uint64_t& h,const std::vector<T>& values) {
-  Field(h,std::uint64_t(values.size()));
-  Hash(h,values.data(),values.size()*sizeof(T));
-}
-std::uint64_t WorldSignature(const WorldDefinition& world) {
-  static_assert(sizeof(Point3)==3*sizeof(double) && sizeof(Triangle)==3*sizeof(std::uint32_t));
-  std::uint64_t h=offset;
-  Field(h,world.bounds.minimum); Field(h,world.bounds.maximum);
-  const auto& t=world.terrain;
-  Field(h,t.width); Field(h,t.height); Field(h,t.cellSize); Field(h,t.heightRatio); Array(h,t.samples);
-  Field(h,world.scene.waterHeight.has_value());
-  if (world.scene.waterHeight) Field(h,*world.scene.waterHeight);
-  Field(h,std::uint64_t(world.scene.models.size()));
-  for (const auto& model:world.scene.models) { Array(h,model.mesh.vertices); Array(h,model.mesh.triangles); }
-  Field(h,std::uint64_t(world.scene.placements.size()));
-  for (const auto& placement:world.scene.placements) {
-    Field(h,placement.model); Field(h,placement.transform); Field(h,placement.kinematic);
-  }
-  return h;
 }
 // Header is fixed-width and zero-initialized; native payloads are specific
 // to our pinned little-endian Detour build with 64-bit polygon references.
@@ -127,7 +107,7 @@ std::filesystem::path GroundTileArchive::UserDirectory() {
 GroundTileArchive::GroundTileArchive(std::shared_ptr<const WorldDefinition> definition,std::filesystem::path directory)
     :definition_(std::move(definition)) {
   if (!definition_ || directory.empty()) return;
-  signature_=WorldSignature(*definition_);
+  signature_=GroundGeometryFingerprint(*definition_);
   std::error_code ec;
   directory_=std::filesystem::absolute(directory,ec);
   if (ec) { directory_.clear(); return; }

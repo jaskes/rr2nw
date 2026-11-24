@@ -6,7 +6,7 @@
 class CViewScene;
 class SimulationContext;
 namespace rr2nw::physics { struct BodyHandle; struct BodyState; struct BoatTrim; struct BodyContacts; }
-namespace rr2nw::physics { struct LegacyRouteObservation; }
+namespace rr2nw::physics { struct LegacyRouteObservation; class LegacyPhysicsSession; }
 
 // Created after seance/Vehicle initialization, before the first simulation
 // tick. Destroy before clearing the Arena or releasing the drawable scene.
@@ -15,6 +15,7 @@ public:
     LegacyLevelMovement(CViewScene& scene,SimulationContext& context,const char* level,double initialTime);
     ~LegacyLevelMovement() override;
     void Tick(double time);
+    const rr2nw::physics::LegacyPhysicsSession& PhysicsSession() const;
     bool Owns(const KR_ObjectID &object) const override;
     bool WeaponSight(const KR_ObjectID &shooter,const KR_ObjectID &target,const CFVector3 &cannonOffset,
         const CFVector3 &aim,CFVector3 &muzzle,CFVector3 &forward) const override;

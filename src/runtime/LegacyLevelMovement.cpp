@@ -103,6 +103,7 @@ LegacyLevelMovement::LegacyLevelMovement(CViewScene& scene,SimulationContext& co
   context.movement=this;
 }
 LegacyLevelMovement::~LegacyLevelMovement() { impl_->context.movement=nullptr; }
+const LegacyPhysicsSession& LegacyLevelMovement::PhysicsSession() const { return impl_->session; }
 bool LegacyLevelMovement::Owns(const KR_ObjectID& object) const {
   const auto* owner=impl_->session.Binding(object.id);
   return owner && owner->slot==object.getCachePos();

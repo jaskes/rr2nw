@@ -1,4 +1,5 @@
 #include "PhysicsWorld.h"
+#include "PhysicsArchiveFiles.h"
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -288,6 +289,58 @@ SpawnRequest Chassis(UnitId id,MotionKind kind,double x=0,double z=-8) {
   request.body.chassis.axles={{{0.85,-0.3,-1.5},0.3,0.2},{{0.85,-0.3,1.5},0.3,0.2}};
   return request;
 }
+constexpr std::uint64_t archiveBuild=0x5252324e574c4142ull;
+SpawnRequest ArchiveUnit(UnitId id) {
+  auto r=id==22 ? Person(id,-7) : id==23 ? Chassis(id,MotionKind::Tracked,3) : Ground(id,8,8);
+  r.body.profile=std::uint32_t(id);
+  return r;
+}
+void StartArchiveWorld(PhysicsWorld& world) {
+  const auto removed=world.Spawn(Ground(8,-10));
+  Require(removed.status==SpawnStatus::Created && world.Remove(removed.body),"archive slot reuse failed");
+  for (UnitId id:{23,21,22}) Require(world.Spawn(ArchiveUnit(id)).status==SpawnStatus::Created,"archive spawn failed");
+  Require(world.MoveCharacter(world.Find(22),{1,0,0}) && world.Drive(world.Find(23),1.5,.1),"archive input failed");
+  for (unsigned i=0;i<17;++i) world.Tick();
+}
+std::optional<BodyDefinition> ArchiveProfile(std::uint32_t profile,std::uint64_t) {
+  if (profile<21 || profile>23) return {};
+  return ArchiveUnit(profile).body;
+}
+void VerifyArchive(const std::vector<std::uint8_t>& saved,const std::vector<std::uint8_t>& expected) {
+  PhysicsWorld fresh(Scene());
+  const auto old=fresh.Spawn(Ground(88,-10));
+  const auto before=fresh.Capture();
+  auto damaged=saved;
+  damaged[damaged.size()/2]^=1;
+  Require(!fresh.RestoreArchive(damaged,archiveBuild,ArchiveProfile) &&
+      !fresh.RestoreArchive(saved,archiveBuild+1,ArchiveProfile),"accepted corrupt or incompatible archive");
+  Require(!fresh.RestoreArchive(saved,archiveBuild,[](std::uint32_t profile,std::uint64_t fingerprint) {
+    auto body=ArchiveProfile(profile,fingerprint);
+    if (body) body->mass+=1;
+    return body;
+  }) && fresh.SamePhysicalState(before),"incompatible template changed destination");
+  auto altered=Scene(); altered->scene.placements[1].transform[1][3]=.5;
+  PhysicsWorld wrong(altered);
+  Require(!wrong.RestoreArchive(saved,archiveBuild,ArchiveProfile),"changed bridge accepted archived contacts");
+  Require(fresh.RestoreArchive(saved,archiveBuild,ArchiveProfile) && !fresh.Find(old.body.unit).unit &&
+      fresh.CaptureArchive(archiveBuild)==saved,"fresh world failed exact archive round trip");
+  for (unsigned i=0;i<80;++i) fresh.Tick();
+  Require(fresh.CaptureArchive(archiveBuild)==expected,"fresh world diverged after archive restore");
+  std::cout<<"physics archive PASS ticks=17+80 roster=3 bytes="<<saved.size()<<'\n';
+}
+void ArchiveTest(const char* mode=nullptr,const std::string& path={}) {
+  using namespace rr2nw::lab;
+  if (mode && std::string(mode)=="--read-archive") {
+    VerifyArchive(ReadArchiveFile(path),ReadArchiveFile(path+".expected")); return;
+  }
+  PhysicsWorld source(Scene()); StartArchiveWorld(source);
+  const auto saved=source.CaptureArchive(archiveBuild);
+  for (unsigned i=0;i<80;++i) source.Tick();
+  const auto expected=source.CaptureArchive(archiveBuild);
+  if (!mode) { VerifyArchive(saved,expected); return; }
+  Require(std::string(mode)=="--write-archive","unknown physics archive mode");
+  WriteArchiveFile(path,saved); WriteArchiveFile(path+".expected",expected);
+}
 void ChassisMotionTest() {
   for (const auto kind : {MotionKind::Wheeled,MotionKind::Tracked}) {
     PhysicsWorld world(Scene());
@@ -457,7 +510,10 @@ void CheckPlacementPoses();
 void CheckCharacterVelocities();
 void CheckCylinderOccupancyDepth();
 void CheckCharacterSupportReadback();
-int main() {
-  try { CheckPlacementPoses(); CheckCharacterVelocities(); CheckCharacterSupportReadback(); CheckCylinderOccupancyDepth(); CheckChassisGroundFit(); CheckPerAxleChassis(); SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); CharacterSlopeLanding(); Characters(); CharacterSteps(); CharacterUnitSupport(); ChassisMotionTest(); ChassisPlacement(); ChassisSlopeAndPivot(); ChassisNeighboursAndRestore(); CheckChassisUnitContacts(); return 0; }
+int main(int argc,char** argv) {
+  try {
+    if (argc==3) { ArchiveTest(argv[1],argv[2]); return 0; }
+    Require(argc==1,"expected --write-archive or --read-archive followed by a path");
+    ArchiveTest(); CheckPlacementPoses(); CheckCharacterVelocities(); CheckCharacterSupportReadback(); CheckCylinderOccupancyDepth(); CheckChassisGroundFit(); CheckPerAxleChassis(); SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); CharacterSlopeLanding(); Characters(); CharacterSteps(); CharacterUnitSupport(); ChassisMotionTest(); ChassisPlacement(); ChassisSlopeAndPivot(); ChassisNeighboursAndRestore(); CheckChassisUnitContacts(); return 0; }
   catch (const std::exception& error) { std::cerr << "physics-owner FAIL " << error.what() << '\n'; return 1; }
 }

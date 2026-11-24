@@ -1,6 +1,7 @@
 #pragma once
 #include "LegacyTerrain.h"
 #include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -368,7 +369,14 @@ class PhysicsWorld {
   std::size_t UnitCount() const;
   // Bind a derived navigation/query dataset to this exact immutable world.
   bool UsesDefinition(const std::shared_ptr<const WorldDefinition>& definition) const;
+  std::shared_ptr<const WorldDefinition> Definition() const;
   WorldSnapshot Capture() const;
+  // A disk checkpoint resolves the level's immutable body templates again
+  // in the receiving process. Unit IDs and slot generations belong to the
+  // saved world. The caller supplies the compatible game build identity.
+  using BodyProfileLookup=std::function<std::optional<BodyDefinition>(std::uint32_t,std::uint64_t)>;
+  std::vector<std::uint8_t> CaptureArchive(std::uint64_t buildIdentity) const;
+  bool RestoreArchive(const std::vector<std::uint8_t>& bytes,std::uint64_t buildIdentity,const BodyProfileLookup& lookup);
   // Builds and validates a replacement before committing. Invalidates handles;
   // stable UnitIds remain and adapters must resolve them through Find().
   bool Restore(const WorldSnapshot& snapshot);

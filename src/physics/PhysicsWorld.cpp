@@ -1,4 +1,5 @@
 #include "PhysicsWorld.h"
+#include "PhysicsSnapshot.h"
 #include "VehicleHull.h"
 #include "DrumMotion.h"
 #include "ChassisMotion.h"
@@ -71,11 +72,6 @@ JPH::RefConst<JPH::Shape> SurfaceBox(Point3 half) {
   if (half.x==0 || half.y==0 || half.z==0) return new JPH::EmptyShape;
   return new JPH::BoxShape(V(half),0);
 }
-struct BoxSurfaceState {
-  Point3 halfExtents;
-  std::optional<std::uint64_t> updatedAt;
-};
-
 void InitializeBackend() {
   struct Lifetime {
     Lifetime() {
@@ -245,19 +241,6 @@ std::uint64_t NextHandleGeneration() {
   Check(result!=0,"physics handle generation exhausted");
   return result;
 }
-struct UnitRecord {
-  BodyDefinition definition; JPH::BodyID body;
-  std::uint64_t generation,poseResetTick;
-  FlightIntent flight; BoatIntent boat; SwimIntent swim;
-  bool swimming=false;
-  float boatBuoyancy=0;
-  double drumSpeed=0,drumSteer=0;
-  double permittedSpeed=0,permittedSteer=0; // Recomputed before every native substep.
-  std::array<DrumSupport,2> drumSupports{};
-  std::array<double,2> drumRotation{};
-  std::array<double,2> drumAngleStep{};
-  std::array<JPH::Vec3,2> drumNormals{JPH::Vec3::sZero(),JPH::Vec3::sZero()}; // Substep scratch.
-};
 struct DrumContacts final:JPH::ContactListener {
   DrumContacts(std::map<UnitId,UnitRecord>& records,const std::vector<JPH::BodyID>& surfaces)
       :units(records),statics(surfaces) {}
@@ -302,9 +285,6 @@ struct CharacterRecord {
   Point3 measuredVelocity{0,0,0};
   Point3 tickStart{0,0,0}; // Scratch; overwritten before every tick, not saved.
 };
-struct SavedCharacter { UnitId unit; Point3 desired,measuredVelocity; std::string state; };
-struct SavedChassis { UnitId unit; double speed,steering,sideSpeed; };
-
 // Reuse the inner bodies already indexed by Jolt instead of maintaining a
 // second spatial tree or doing N*N character scans. Exact collision remains
 // upstream CharacterVsCharacterCollisionSimple on the small candidate set.
@@ -365,19 +345,6 @@ Pose PoseForPlacement(const StaticPlacement& placement) {
   ValidatePlacement(placement);
   return {TransformPoint(placement,{0,0,0}),Rotation(placement)};
 }
-
-struct WorldSnapshot::Data {
-  std::shared_ptr<const WorldDefinition> definition;
-  WorldLimits limits;
-  std::vector<UnitRecord> units;
-  std::vector<std::uint8_t> sequences;
-  std::vector<SavedCharacter> characters;
-  std::vector<SavedChassis> chassis;
-  std::map<SurfaceId,std::optional<Pose>> surfaceTargets;
-  std::map<SurfaceId,BoxSurfaceState> boxSurfaces;
-  std::string backend;
-  std::uint64_t tick=0;
-};
 
 struct PhysicsWorld::Impl {
   std::shared_ptr<const WorldDefinition> definition;
@@ -2121,6 +2088,7 @@ std::size_t PhysicsWorld::UnitCount() const { return impl_->units.size(); }
 bool PhysicsWorld::UsesDefinition(const std::shared_ptr<const WorldDefinition>& definition) const {
   return definition && definition==impl_->definition;
 }
+std::shared_ptr<const WorldDefinition> PhysicsWorld::Definition() const { return impl_->definition; }
 WorldSnapshot PhysicsWorld::Capture() const {
   Check(!impl_->failed,"cannot save failed physics state");
   auto data=std::make_shared<WorldSnapshot::Data>();
@@ -2133,6 +2101,23 @@ WorldSnapshot PhysicsWorld::Capture() const {
   data->boxSurfaces=impl_->boxSurfaces;
   data->backend=impl_->State();
   WorldSnapshot snapshot; snapshot.data_=std::move(data); return snapshot;
+}
+std::vector<std::uint8_t> PhysicsWorld::CaptureArchive(std::uint64_t buildIdentity) const {
+  if (!buildIdentity) throw std::invalid_argument("missing physics build identity");
+  return Capture().data_->Encode(buildIdentity);
+}
+bool PhysicsWorld::RestoreArchive(const std::vector<std::uint8_t>& bytes,std::uint64_t buildIdentity,
+    const BodyProfileLookup& lookup) {
+  if (!buildIdentity || !lookup) return false;
+  auto data=std::make_shared<WorldSnapshot::Data>();
+  data->definition=impl_->definition; data->limits=impl_->limits;
+  data->surfaceTargets=impl_->surfaceTargets;
+  data->boxSurfaces=impl_->boxSurfaces;
+  data->sequences.resize(impl_->sequences.size());
+  if (!data->Decode(bytes,buildIdentity,lookup)) return false;
+  for (const auto& unit:data->units) if (!Valid(unit.definition)) return false;
+  WorldSnapshot snapshot; snapshot.data_=std::move(data);
+  return Restore(snapshot);
 }
 bool PhysicsWorld::Restore(const WorldSnapshot& snapshot) {
   if (!snapshot.data_ || snapshot.data_->definition!=impl_->definition) return false;
@@ -2186,7 +2171,8 @@ bool PhysicsWorld::Restore(const WorldSnapshot& snapshot) {
 }
 bool PhysicsWorld::SamePhysicalState(const WorldSnapshot& snapshot) const {
   if (!snapshot.data_ || impl_->failed || snapshot.data_->definition!=impl_->definition ||
-      snapshot.data_->tick!=impl_->tick || snapshot.data_->units.size()!=impl_->units.size()) return false;
+      snapshot.data_->tick!=impl_->tick || snapshot.data_->units.size()!=impl_->units.size() ||
+      snapshot.data_->sequences!=impl_->sequences) return false;
   if (snapshot.data_->boxSurfaces.size()!=impl_->boxSurfaces.size()) return false;
   for (const auto& box : impl_->boxSurfaces) {
     const auto found=snapshot.data_->boxSurfaces.find(box.first);
@@ -2223,7 +2209,8 @@ bool PhysicsWorld::SamePhysicalState(const WorldSnapshot& snapshot) const {
       if (fa.powered!=fb.powered || fa.velocity.x!=fb.velocity.x || fa.velocity.y!=fb.velocity.y || fa.velocity.z!=fb.velocity.z ||
           fa.attitude.x!=fb.attitude.x || fa.attitude.y!=fb.attitude.y || fa.attitude.z!=fb.attitude.z || fa.attitude.w!=fb.attitude.w) return false;
     }
-    if (a.motion==MotionKind::Boat && (!SameBoat(a.boat,b.boat) || found->second.boat.speed!=expected.boat.speed ||
+    if (a.motion==MotionKind::Boat && (!SameBoat(a.boat,b.boat) || found->second.boatBuoyancy!=expected.boatBuoyancy ||
+        found->second.boat.speed!=expected.boat.speed ||
         found->second.boat.steering!=expected.boat.steering || found->second.boat.immersion!=expected.boat.immersion)) return false;
     if (!SameSwim(a.swim,b.swim) || found->second.swimming!=expected.swimming) return false;
     if (a.swim.enabled) {

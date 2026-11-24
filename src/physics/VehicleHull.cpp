@@ -1,4 +1,5 @@
 #include "VehicleHull.h"
+#include "PhysicsFingerprint.h"
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Geometry/ConvexHullBuilder.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
@@ -160,6 +161,7 @@ std::shared_ptr<const VehicleHull> BuildVehicleHull(const std::vector<std::vecto
   const auto compound=parts.Create();
   Check(!compound.HasError(),"failed to build compound vehicle hull");
   auto result=std::make_shared<VehicleHull>();
+  result->geometryFingerprint=HullGeometryFingerprint(hulls,drums,unsigned(landing),groundBearingPart);
   result->shape=new JPH::OffsetCenterOfMassShape(compound.Get(),-compound.Get()->GetCenterOfMass());
   result->drums=drums;
   if (drums) {

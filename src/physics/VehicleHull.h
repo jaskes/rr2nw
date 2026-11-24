@@ -10,6 +10,7 @@ struct FixedFootprint {
   std::array<double,2> z,halfWidth;
 };
 struct VehicleHull {
+  std::uint64_t geometryFingerprint=0;
   JPH::RefConst<JPH::Shape> shape;
   std::optional<std::array<SupportDrum,2>> drums;
   std::optional<FixedFootprint> footprint;

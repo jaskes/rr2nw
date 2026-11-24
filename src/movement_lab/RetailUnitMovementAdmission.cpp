@@ -5,6 +5,7 @@
 #include "LegacyLevelMovement.h"
 #include "LegacyPeopleMovement.h"
 #include "LegacyPhysicsSession.h"
+#include "PhysicsArchiveFiles.h"
 #include "RetailVehicleAdmission.h"
 #include "RetailGuidewayBake.h"
 #include "RetailAmphibians.h"
@@ -53,6 +54,34 @@ constexpr double kFlatTolerance=.03;
 
 void Require(bool condition,const std::string& message) {
   if (!condition) throw std::runtime_error(message);
+}
+void CheckRetailPhysicsArchive(const std::filesystem::path& path,bool write,const LegacyPhysicsSession& session) {
+  using namespace rr2nw::lab;
+  constexpr std::uint64_t buildIdentity=0x5252325245544c31ull;
+  const auto& live=session.World();
+  PhysicsWorld world(live.Definition());
+  auto expectedPath=path;
+  expectedPath+=".expected";
+  if (write) {
+    for (unsigned tick=0;tick<40;++tick)
+      if (!RecoveredGameServices_RunScheduledPresentation(kTick)) throw std::runtime_error(RecoveredGameServices_LastFrameFailure());
+    Require(live.TickNumber()==40 && live.UnitCount()>1,"scheduled game did not populate the archive course");
+    WriteArchiveFile(path,live.CaptureArchive(buildIdentity));
+    // Keep the renderer, routes and game clock in their live session. The
+    // reference branch advances the last accepted physical commands alone.
+    Require(world.Restore(live.Capture()),"could not branch the populated reference world");
+  } else {
+    const auto saved=ReadArchiveFile(path);
+    Require(world.RestoreArchive(saved,buildIdentity,session.ProfilesForRestore()),"retail physics restore failed");
+    Require(world.TickNumber()==40 && world.CaptureArchive(buildIdentity)==saved,
+        "restored retail physics checkpoint differs from disk");
+  }
+  for (unsigned tick=0;tick<80;++tick) world.Tick();
+  auto expected=world.CaptureArchive(buildIdentity);
+  if (write) WriteArchiveFile(expectedPath,expected);
+  else Require(expected==ReadArchiveFile(expectedPath),"retail physics diverged after 80 more ticks");
+  std::cout<<"retail physics archive "<<(write ? "written" : "PASS")<<" roster="<<world.UnitCount()
+      <<" tick="<<world.TickNumber()<<" checkpoint_bytes="<<std::filesystem::file_size(path)<<std::endl;
 }
 Point3 Add(Point3 a,Point3 b) { return {a.x+b.x,a.y+b.y,a.z+b.z}; }
 Point3 Sub(Point3 a,Point3 b) { return {a.x-b.x,a.y-b.y,a.z-b.z}; }
@@ -1091,6 +1120,9 @@ constexpr FootingCourse footingCourses[]={
 int main(int argc,char** argv) {
   const std::string mode=argc>=3 ? argv[2] : "";
   const bool population=mode=="--population-s22" || mode=="--population-s25";
+  const std::string archiveWritePrefix="--physics-archive-write=",archiveReadPrefix="--physics-archive-read=";
+  const bool archiveWrite=mode.rfind(archiveWritePrefix,0)==0;
+  const bool physicsArchive=archiveWrite || mode.rfind(archiveReadPrefix,0)==0;
   const bool parkedDetour=mode=="--runtime-patrol-s25-parked";
   const bool longPatrol=mode=="--runtime-patrol-s22" || mode=="--runtime-patrol-s25" || parkedDetour;
   const bool soldierDetour=mode=="--runtime-detour-soldier";
@@ -1126,18 +1158,19 @@ int main(int argc,char** argv) {
   const bool board=mode=="--runtime-board-boat" || mode=="--runtime-board-jeep" || mode=="--runtime-board-tower-jeep" || mountedJump || mode=="--runtime-board-tank" || mode=="--runtime-board-damaged-tank" ||
       mode=="--runtime-board-roller" || mode=="--runtime-board-hover" || mode=="--runtime-eject-jeep" ||
       mode=="--runtime-eject-hover" || mode=="--runtime-bail-hover";
-  const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || death || levelStart || sharedStart || nativePatrol || routeAudit;
+  const bool runtime=physicsArchive || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || death || levelStart || sharedStart || nativePatrol || routeAudit;
   const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--ground-templates";
   const bool missionFooting=mode=="--mission-footing";
   const std::string fitPrefix="--walker-route-fit=";
   const bool walkerRouteFit=mode.rfind(fitPrefix,0)==0 && mode.size()>fitPrefix.size();
   const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || templates || missionFooting || walkerRouteFit || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) && std::string(argv[3])=="--mod-dir";
   const int previewArg=withPack ? 5 : 3;
-  const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && !routeAudit && std::string(argv[previewArg])=="--preview";
+  const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && !routeAudit && !physicsArchive && std::string(argv[previewArg])=="--preview";
   if (argc!=3 && !(argc==5 && withPack) && !preview) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path]\n"
               << "  --raw-parking-refusal, --player-start, --{walker,robot-third,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-{placement,course,course-from,trace-from,leg,sweep,overlaps,drive,bake,bake-leg,cook-poses,plan-leg}, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
+              << "  --physics-archive-{write,read}=file [--mod-dir path]\n"
               << "  --people-templates, --taxi-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,lorry,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-robot-third-patrol, --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
@@ -1162,6 +1195,12 @@ int main(int argc,char** argv) {
     // Resolve caller paths first so diagnostics never land in retail assets.
     const auto directory=std::filesystem::absolute(argv[1]);
     const auto previewFile=preview ? std::filesystem::absolute(argv[previewArg+1]) : std::filesystem::path{};
+    std::filesystem::path archivePath;
+    if (physicsArchive) {
+      const auto name=mode.substr((archiveWrite ? archiveWritePrefix : archiveReadPrefix).size());
+      Require(!name.empty(),"physics archive requires a file path");
+      archivePath=std::filesystem::absolute(name);
+    }
     if (withPack && !RecoveredModRuntime_Configure(directory.parent_path().string().c_str(),
         std::filesystem::absolute(argv[4]).string().c_str()))
       throw std::runtime_error(std::string("could not mount placement data pack: ")+RecoveredModRuntime_LastError());
@@ -1181,6 +1220,11 @@ int main(int argc,char** argv) {
     Require(RecoveredGameServices_IsReady() && g_super.m_context,
         std::string("services not ready: ")+RecoveredGameServices_LastFrameFailure());
     if (templates) {
+    if (physicsArchive) {
+      const auto& movement=dynamic_cast<const LegacyLevelMovement&>(*g_super.m_context->movement);
+      CheckRetailPhysicsArchive(archivePath,archiveWrite,movement.PhysicsSession());
+      return 0;
+    }
       auto& context=*g_super.m_context;
       const auto people=BuildLegacyPeopleArchetypes(context),taxis=BuildLegacyTaxiArchetypes(context);
       const auto profiles=BuildLegacyBodyTemplates(context,people,taxis);

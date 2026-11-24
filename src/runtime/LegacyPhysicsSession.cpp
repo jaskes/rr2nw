@@ -1,4 +1,5 @@
 #include "LegacyPhysicsSession.h"
+#include "PhysicsFingerprint.h"
 #include <algorithm>
 #include <cmath>
 #include <sstream>
@@ -88,6 +89,20 @@ LegacyPhysicsSession::LegacyPhysicsSession(std::shared_ptr<const WorldDefinition
   for (const auto& source:BuildLegacyUnitProfiles(context)) {
     if (!source.dead && !source.notCreated) Activate(source);
   }
+}
+
+PhysicsWorld::BodyProfileLookup LegacyPhysicsSession::ProfilesForRestore() const {
+  std::map<std::pair<std::uint32_t,std::uint64_t>,BodyDefinition> profiles;
+  const auto add=[&](const BodyDefinition& body) {
+    profiles.try_emplace(std::make_pair(body.profile,BodyProfileFingerprint(body)),body);
+  };
+  add(walkingBody_);
+  for (const auto& [attribute,model]:templates_) add(model.movement.body);
+  return [profiles=std::move(profiles)](std::uint32_t profile,std::uint64_t fingerprint)->std::optional<BodyDefinition> {
+    const auto it=profiles.find({profile,fingerprint});
+    if (it==profiles.end()) return {};
+    return it->second;
+  };
 }
 
 bool LegacyPhysicsSession::Activate(const LegacyUnitProfile& source,bool waitForActor) {

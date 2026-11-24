@@ -50,6 +50,8 @@ public:
   LegacyPhysicsSession(std::shared_ptr<const WorldDefinition> definition,SimulationContext& context);
   ~LegacyPhysicsSession();
   PhysicsWorld& World() { return world_; }
+  const PhysicsWorld& World() const { return world_; }
+  PhysicsWorld::BodyProfileLookup ProfilesForRestore() const;
   // Apply one accepted spawn/despawn at the event boundary. Later spawns
   // reuse the immutable rest geometry captured when the level opened.
   bool Activate(const LegacyUnitProfile& source,bool waitForActor=false);
