@@ -148,6 +148,37 @@ VehicleFollowStatus GroundVehicleFollower::Stop(VehicleFollowStatus status) {
   world_.Drive(vehicle_,0,0);
   return cursor_.status=status;
 }
+double GroundVehicleFollower::SupportedStepDistance(Point3 tangent,double distance) {
+  BodyState state;
+  if (!world_.Read(vehicle_,state) || !world_.ReadWheels(vehicle_,wheels_)) return 0;
+  const auto direction=RotateVector(state.pose.rotation,tangent);
+  const auto& point=(*path_)[cursor_.next];
+  // Sweep the body first, then check the height of the deck beneath each
+  // loaded foot along the braking distance. Adjacent terrain tiles can differ.
+  const double grade=std::tan(slopeRadians_);
+  std::array<bool,2> supported{};
+  for (std::size_t i=0;i<wheels_.size();++i) {
+    const auto& foot=wheels_[i];
+    if (!foot.bearing) continue;
+    if (!foot.surface) return 0;
+    const double x=state.pose.position.x+foot.forceArm.x,z=state.pose.position.z+foot.forceArm.z;
+    double floor=foot.contactY;
+    for (double d=0;d<distance;) {
+      const double next=std::min(d+1.,distance);
+      const double band=chassis_.suspensionMaximum+(next-d)*grade;
+      SurfaceId surface=0;
+      if (!world_.SampleDriveSurface(x+next*direction.x,z+next*direction.z,floor-band,floor+band,floor,&surface) ||
+          (point.requiredSurface && point.requiredSurface!=surface) ||
+          (point.terrainOnly && !world_.IsTerrainSurface(surface))) {
+        distance=d;
+        break;
+      }
+      d=next;
+    }
+    supported[i%2]=true;
+  }
+  return supported[0] && supported[1] ? distance : 0;
+}
 VehicleFollowStatus GroundVehicleFollower::Drive(double target,double steering,double speed,double sideTarget) {
   // Probe at least a reaction interval plus braking distance at the current
   // speed. Keep a small hull-to-wall gap even when starting from rest.
@@ -155,12 +186,39 @@ VehicleFollowStatus GroundVehicleFollower::Drive(double target,double steering,d
   const double reserve=.35+PhysicsWorld::TickSeconds*speed;
   const double horizon=std::min(100.,reserve+.5+speed*speed/(2*deceleration));
   double clearance=0;
-  const double requested=std::hypot(target,sideTarget);
+  double requested=std::hypot(target,sideTarget);
   const auto sweep=sideTarget==0 ? Point3{0,0,std::copysign(horizon,target)} :
       Point3{horizon*sideTarget/requested,0,horizon*target/requested};
   VehicleObstruction obstacle;
-  if (!world_.ChassisHullClearance(vehicle_,sweep,slopeRadians_,clearance,&obstacle.unit,&obstacle.surface))
+  Point3 normal{};
+  if (!world_.ChassisHullClearance(vehicle_,sweep,slopeRadians_,clearance,&obstacle.unit,&obstacle.surface,
+      chassis_.articulatedPads ? &normal : nullptr))
     return Stop(VehicleFollowStatus::Invalid);
+  // A walking chassis can keep its heading and step along a wall. Use only
+  // the component of the requested velocity tangent to the contacted face.
+  const double horizontalNormal=normal.x*normal.x+normal.z*normal.z;
+  const auto use=(*path_)[cursor_.next].use;
+  if (requested>0 && obstacle.surface && horizontalNormal>.01 && clearance<horizon &&
+      use!=VehiclePathUse::Retreat && use!=VehiclePathUse::PullForward &&
+      !world_.IsTerrainSurface(obstacle.surface)) {
+    const double inward=(sideTarget*normal.x+target*normal.z)/horizontalNormal;
+    const double side=sideTarget-inward*normal.x,forward=target-inward*normal.z;
+    const double along=std::hypot(side,forward);
+    if (inward<0 && along>.1*requested) {
+      const Point3 tangent{side/along,0,forward/along};
+      VehicleObstruction next;
+      double room=0;
+      if (world_.ChassisHullClearance(vehicle_,{horizon*tangent.x,0,horizon*tangent.z},slopeRadians_,
+          room,&next.unit,&next.surface) && room>clearance+.05) {
+        const double supported=SupportedStepDistance(tangent,room);
+        if (supported>clearance+.05) {
+          sideTarget=side; target=forward; requested=along; steering=0;
+          obstacle=supported==room ? next : VehicleObstruction{};
+          clearance=supported;
+        }
+      }
+    }
+  }
   obstacle.behind=target<0;
   cursor_.obstacle=requested && clearance<=reserve+.05 ? obstacle : VehicleObstruction{};
   if (clearance<horizon) {

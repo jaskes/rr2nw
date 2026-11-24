@@ -81,6 +81,7 @@ class GroundVehicleFollower {
   double halfWidth_=0;
   Cursor cursor_;
   VehicleFollowStatus Stop(VehicleFollowStatus status);
+  double SupportedStepDistance(physics::Point3 tangent,double distance);
   VehicleFollowStatus Drive(double target,double steering,double speed,double sideTarget=0);
   bool Supported(const VehiclePathPoint& point,const physics::BodyState& state);
 };

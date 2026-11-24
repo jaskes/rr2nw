@@ -8,7 +8,7 @@ from build_03n_placement_pack import placement_03n, write_pack
 
 
 def build(retail: Path, destination: Path, submarine_shoal: bool = False, damaged_garage: bool = False,
-          encounter_s22: str | None = None) -> None:
+          encounter_s22: str | None = None, four_legged_corner: bool = False) -> None:
     manifest, files = placement_03n(retail)
     manifest.update(id="rr2nw.campaign-placement", version="1.4.3")
 
@@ -144,6 +144,19 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
                 ((b"Init=4411.000 123.050 -3178.690", b"Init=551.271 111.250 -1928.815"),),
                 "maps/01N/LEVEL.CFG")
         manifest["id"] = "rr2nw.test-damaged-garage"
+    if four_legged_corner:
+        target = "Level.03N/Route/DEF/rb45.rt"
+        data = (retail / target).read_bytes()
+        if hashlib.sha256(data).hexdigest() != "d2241efad6707f2b2b1bfb8c81c7316c45824fb8ec4687880aff66f42c7b9dee":
+            raise ValueError(f"unrecognized patrol in {target}")
+        name, count, *points = data.splitlines()
+        segment = points[22:28]
+        if count != b"38" or len(segment) != 6:
+            raise ValueError("missing four-legged patrol corner")
+        source = "maps/03N/rb45.rt"
+        files[source] = b"\r\n".join([name, b"6", *segment, b""])
+        manifest["files"].append({"source": source, "target": target})
+        manifest["id"] = "rr2nw.test-four-legged-corner"
     if encounter_s22:
         overlay("Level.03N/LEVEL.CFG",
                 "088348ed0487ecf4e22f6d6fd36078ce4176cb9fda430c7a04ee78506e6cb52d",
@@ -168,5 +181,7 @@ if __name__ == "__main__":
     fixture.add_argument("--damaged-garage", action="store_true", help="start the 01N player beside the damaged mission tank")
     fixture.add_argument("--encounter-s22", choices=("entry", "open", "covered"),
                          help="stage a walk into the original 03N centre or an encounter at its scripted exit")
+    fixture.add_argument("--four-legged-corner", action="store_true", help="start the 03N patrol at retail nodes 22 through 27")
     arguments = parser.parse_args()
-    build(arguments.retail, arguments.destination, arguments.submarine_shoal, arguments.damaged_garage, arguments.encounter_s22)
+    build(arguments.retail, arguments.destination, arguments.submarine_shoal, arguments.damaged_garage,
+          arguments.encounter_s22, arguments.four_legged_corner)

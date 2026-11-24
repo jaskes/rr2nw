@@ -91,7 +91,7 @@ struct ChassisProfile {
   double gravity=9.81;
   double steeringRadians=0.5235987755982988;
   double trackLateralFriction=0.5;
-  bool articulatedPads=false; // End sections of a segmented drive can follow the turn sideways.
+  bool articulatedPads=false; // Loaded feet or articulated tread sections apply traction at their contacts.
   std::optional<double> strafeSpeed; // Articulated feet may have a separate lateral speed.
   double pivotTurnRate=1;
   double slopeRadians=.6108652381980153;
@@ -280,8 +280,9 @@ class PhysicsWorld {
   // Tyres, turn curvature and continuation of the support layer are separate.
   bool ChassisHullClearance(BodyHandle handle,double travel,double maximumSlopeRadians,double& distance,
       UnitId* blockingUnit=nullptr,SurfaceId* blockingSurface=nullptr) const;
+  // When requested, return the opposing contact normal in chassis axes, or zero on a clear sweep.
   bool ChassisHullClearance(BodyHandle handle,Point3 localTravel,double maximumSlopeRadians,double& distance,
-      UnitId* blockingUnit=nullptr,SurfaceId* blockingSurface=nullptr) const;
+      UnitId* blockingUnit=nullptr,SurfaceId* blockingSurface=nullptr,Point3* localNormal=nullptr) const;
   bool ReadWheels(BodyHandle handle,std::vector<WheelState>& wheels) const;
   bool ReadDrumSupports(BodyHandle handle,std::array<DrumSupport,2>& rearAndFront) const;
   // Unwrapped angles about chassis-local +X, rear then front. Measured

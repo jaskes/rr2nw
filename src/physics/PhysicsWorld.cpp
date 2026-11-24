@@ -1567,9 +1567,10 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,double travel,double s
   return ChassisHullClearance(handle,Point3{0,0,travel},slope,distance,blockingUnit,blockingSurface);
 }
 bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,double slope,double& distance,
-    UnitId* blockingUnit,SurfaceId* blockingSurface) const {
+    UnitId* blockingUnit,SurfaceId* blockingSurface,Point3* localNormal) const {
   if (blockingUnit) *blockingUnit=0;
   if (blockingSurface) *blockingSurface=0;
+  if (localNormal) *localNormal={};
   const auto* record=impl_->Resolve(handle);
   const double reach=std::hypot(localTravel.x,localTravel.z);
   if (!record || (!IsChassis(record->definition.motion) && record->definition.motion!=MotionKind::Drum) || localTravel.y!=0 ||
@@ -1606,6 +1607,7 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,dou
     double walkable;
     float fraction=1;
     JPH::BodyID hitBody;
+    JPH::Vec3 hitNormal=JPH::Vec3::sZero();
     Blocker(const std::vector<JPH::BodyID>& ids,const JPH::PhysicsSystem& native,const UnitRecord& vehicle,
         JPH::RVec3Arg base,JPH::Vec3Arg localUp,JPH::Vec3Arg delta,double y,double wheelHeight,SurfaceId terrain)
         :surfaces(ids),system(native),drums(vehicle.definition.motion==MotionKind::Drum ? vehicle.definition.vehicleHull.get() : nullptr),
@@ -1641,6 +1643,7 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,dou
       }
       fraction=hit.mFraction;
       hitBody=hit.mBodyID2;
+      hitNormal=n;
       if (fraction==0) ForceEarlyOut(); else UpdateEarlyOutFraction(fraction);
     }
   } hits(impl_->statics,system,*record,
@@ -1648,6 +1651,10 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,dou
   system.GetNarrowPhaseQuery().CastShape(cast,settings,transform.GetTranslation(),hits,{}, {},
       JPH::IgnoreSingleBodyFilter(record->body));
   distance*=hits.fraction;
+  if (localNormal) {
+    const auto n=transform.Multiply3x3Transposed(hits.hitNormal);
+    *localNormal={n.GetX(),n.GetY(),n.GetZ()};
+  }
   if (!hits.hitBody.IsInvalid() && (blockingUnit || blockingSurface)) {
     const auto surface=RegisteredSurface(impl_->statics,hits.hitBody);
     if (blockingSurface) *blockingSurface=surface;

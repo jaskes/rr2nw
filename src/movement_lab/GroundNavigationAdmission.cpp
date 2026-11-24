@@ -244,6 +244,38 @@ void ChassisWallDetour(MotionKind kind,bool parkedVehicle=false) {
   std::cout<<"PASS chassis detour parked="<<parkedVehicle<<" motion="<<int(kind)<<" corners="<<path.corners.size()<<" ticks="<<tick<<'\n';
 }
 
+void WalkerWallStep(bool ledge) {
+  auto scene=Scene("walker-wall-step");
+  Floor(*scene,0,32,-16,ledge ? -9. : 0.);
+  Box(*scene,{10,0,-16},{22,5,-8});
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Tracked);
+  body.chassis.articulatedPads=true;
+  const Point3 start{5,0,-14},goal{18,0,-5};
+  auto request=Request(body,start);
+  const double yaw=std::atan2(goal.x-start.x,goal.z-start.z);
+  request.pose.rotation={0,std::sin(yaw/2),0,std::cos(yaw/2)};
+  const auto spawn=world.Spawn(request);
+  BodyState state;
+  Require(spawn.status==SpawnStatus::Created && world.Read(spawn.body,state),"wall-step spawn failed");
+  const double y=state.pose.position.y;
+  GroundVehicleFollower follower(world,spawn.body,{{{goal.x,y,goal.z},.5,.3,spawn.surface}},4);
+  VehicleFollowStatus status=VehicleFollowStatus::Driving;
+  for (unsigned i=0;i<1200 && (status=follower.Update())==VehicleFollowStatus::Driving;++i) {
+    world.Tick();
+    Require(world.Read(spawn.body,state) && state.pose.position.y>y-.3,"walker lost its footing at wall");
+    const auto p=state.pose.position;
+    Require(p.x<10 || p.z>-8,"walker crossed the wall");
+  }
+  if (ledge) {
+    Require(status==VehicleFollowStatus::Stalled && state.pose.position.x<10 && state.pose.position.z<-9,
+        "walker failed to stop between the unsupported edge and the wall");
+  } else {
+    Require(status==VehicleFollowStatus::Arrived,"walker did not complete the grounded side step");
+  }
+  std::cout<<"PASS walker wall step ledge="<<ledge<<'\n';
+}
+
 void ChassisPassage(MotionKind kind) {
   auto body=Chassis(kind);
   body.chassis.slopeRadians=0;
@@ -759,6 +791,7 @@ int main(int argc,char** argv) {
     PhysicalFollowerCases(); EmptyMemory();
     ChassisWallDetour(MotionKind::Wheeled); ChassisWallDetour(MotionKind::Tracked); EmptyMemory();
     ChassisWallDetour(MotionKind::Wheeled,true); ChassisWallDetour(MotionKind::Tracked,true); EmptyMemory();
+    WalkerWallStep(false); WalkerWallStep(true);
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();
     CookedTileCases(); EmptyMemory();
     for (const auto body:{Soldier(),Walker()}) for (const bool fits:{false,true}) {
