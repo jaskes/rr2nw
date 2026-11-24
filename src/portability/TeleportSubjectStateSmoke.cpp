@@ -163,6 +163,15 @@ int main() {
       TeleportSubjectState_Fingerprint(&context) == 0)
     return Fail("active route was not admitted");
 
+  // The source sits on the edge of an Arena row. A player two metres
+  // north is in the adjacent row and already inside the trigger radius.
+  ct_SubjectFindData nearby;
+  const auto source=context.searchObject("Teleport");
+  ct_Arena::findFirstSubject(nearby,100.,-98.,100.,-98.);
+  bool found=false;
+  for (int index=0;index<nearby.getCount();++index) found|=nearby[index]==source;
+  if (!found) return Fail("nearby query missed the teleport across a Z cell boundary");
+
   TeleportLifecycleProbeSummary probe = {};
   const bool probeAccepted = TeleportSubjectState_ProbeLifecycle(
       &context, Session::m_moment, &probe);

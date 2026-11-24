@@ -425,7 +425,8 @@ KR_ObjectID ct_Arena::findFirstSubject(
     int    cx0, cz0, cx1, cz1;
     int    t;
     int    deltax = (int)(ct_MAX_OBJECT_WIDTH * m_sceneWidth_D) + 1;
-    int    deltaz = (int)(ct_MAX_OBJECT_WIDTH * m_sceneDepth_D) + 1;
+    // World Z runs south along negative coordinates. The search margin is a distance.
+    int    deltaz = (int)(ct_MAX_OBJECT_WIDTH * -m_sceneDepth_D) + 1;
 
 
     cx0 = (int) (x0 * m_sceneWidth_D);
