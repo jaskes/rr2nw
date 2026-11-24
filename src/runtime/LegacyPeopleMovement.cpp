@@ -555,9 +555,13 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       margin=(std::max)(8.,2*reach)*r.detourAttempts;
     }
     std::optional<GroundNavMesh> bypass;
-    const bool wallAtFeet=body.chassis.articulatedPads && r.bumper.surface && !world.IsTerrainSurface(r.bumper.surface);
-    const auto retreat=(avoid || wallAtFeet) ? FindVehicleRetreat(world,handle,body,state,
-        avoidUnit ? VehicleObstruction{r.blocker.unit,0,r.bumper.behind} : r.bumper,binding.terrainOnly) : std::nullopt;
+    // A vehicle detouring around another unit can back up against a building.
+    // Keep the unit in the navigation mesh, but pull away from the actual bumper contact.
+    const bool againstWall=(body.chassis.articulatedPads || body.motion==MotionKind::Wheeled) &&
+        r.bumper.surface && !world.IsTerrainSurface(r.bumper.surface);
+    const auto obstruction=r.bumper.unit || r.bumper.surface ? r.bumper : VehicleObstruction{r.blocker.unit,0,false};
+    const auto retreat=(avoid || againstWall) ?
+        FindVehicleRetreat(world,handle,body,state,obstruction,binding.terrainOnly) : std::nullopt;
     if (avoid) {
       auto local=bake;
       for (const auto& [id,footprint]:r.blockedBy) local.obstacles.push_back(footprint);

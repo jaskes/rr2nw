@@ -292,14 +292,15 @@ class PhysicsWorld {
   bool Drive(BodyHandle handle, double speed, double steering,double sideSpeed=0);
   // The drive refuses a stationary pivot if another unit occupies its turning circle.
   bool CanPivotInTraffic(BodyHandle handle) const;
-  // Linear cast of the oriented chassis hull at its current pitch and yaw.
+  // Linear cast of the oriented chassis hull and, for a wheeled drive, its tyres.
   // Returns the distance to an opposing wall/unit, or abs(travel) if clear.
-  // Tyres, turn curvature and continuation of the support layer are separate.
+  // Turn curvature and continuation of the support layer are checked separately.
   bool ChassisHullClearance(BodyHandle handle,double travel,double maximumSlopeRadians,double& distance,
       UnitId* blockingUnit=nullptr,SurfaceId* blockingSurface=nullptr) const;
-  // When requested, return the opposing contact normal in chassis axes, or zero on a clear sweep.
+  // A planner may probe a fitted pose using the same shapes and clearance rules as the driver.
   bool ChassisHullClearance(BodyHandle handle,Point3 localTravel,double maximumSlopeRadians,double& distance,
-      UnitId* blockingUnit=nullptr,SurfaceId* blockingSurface=nullptr,Point3* localNormal=nullptr) const;
+      UnitId* blockingUnit=nullptr,SurfaceId* blockingSurface=nullptr,Point3* localNormal=nullptr,
+      const Pose* from=nullptr,double margin=0) const;
   // Sweep the solid body between fitted poses. Walking support is checked separately.
   bool ClearHullMotion(BodyHandle handle,const Pose& from,const Pose& to,double clearance=0) const;
   bool ReadWheels(BodyHandle handle,std::vector<WheelState>& wheels) const;

@@ -271,7 +271,7 @@ VehicleFollowStatus GroundVehicleFollower::Drive(double target,double steering,d
     const double supported=SupportedStepDistance({sideTarget/requested,0,target/requested},clearance);
     if (supported<clearance) { clearance=supported; obstacle={}; }
   }
-  cursor_.obstacle=requested && clearance<=reserve+.05 ? obstacle : VehicleObstruction{};
+  cursor_.obstacle=requested && clearance<horizon ? obstacle : VehicleObstruction{};
   if (chassis_.articulatedPads && point.marker && !plannedStep && speed<.15 && clearance<=reserve &&
       cursor_.obstacle.surface && !world_.IsTerrainSurface(cursor_.obstacle.surface))
     return Stop(VehicleFollowStatus::Stalled);

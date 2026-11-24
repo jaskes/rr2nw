@@ -1572,24 +1572,27 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,double travel,double s
   return ChassisHullClearance(handle,Point3{0,0,travel},slope,distance,blockingUnit,blockingSurface);
 }
 bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,double slope,double& distance,
-    UnitId* blockingUnit,SurfaceId* blockingSurface,Point3* localNormal) const {
+    UnitId* blockingUnit,SurfaceId* blockingSurface,Point3* localNormal,const Pose* from,double margin) const {
   if (blockingUnit) *blockingUnit=0;
   if (blockingSurface) *blockingSurface=0;
   if (localNormal) *localNormal={};
   const auto* record=impl_->Resolve(handle);
   const double reach=std::hypot(localTravel.x,localTravel.z);
-  if (!record || (!IsChassis(record->definition.motion) && record->definition.motion!=MotionKind::Drum) || localTravel.y!=0 ||
-      !std::isfinite(reach) || reach>100 || !std::isfinite(slope) || slope<0 || slope>1.4) return false;
+  if (!record || (from && (!Finite(from->position) || !Valid(from->rotation))) ||
+      (!IsChassis(record->definition.motion) && record->definition.motion!=MotionKind::Drum) || localTravel.y!=0 ||
+      !std::isfinite(reach) || reach>100 || !std::isfinite(slope) || slope<0 || slope>1.4 || !Finite(margin) || margin<0) return false;
   distance=reach;
   if (!reach) return true;
   const auto& system=impl_->physics;
-  const auto transform=system.GetBodyInterface().GetCenterOfMassTransform(record->body);
+  const auto current=system.GetBodyInterface().GetCenterOfMassTransform(record->body);
+  const auto transform=from ? RigidTransform(Q(from->rotation),R(from->position)) : current;
   const auto direction=transform.Multiply3x3(V(localTravel));
   const auto shape=record->definition.motion==MotionKind::Drum ? record->definition.vehicleHull->shape.GetPtr() :
       impl_->chassis.at(handle.unit)->Hull();
   const JPH::RShapeCast cast(shape,JPH::Vec3::sOne(),transform,direction);
   JPH::ShapeCastSettings settings;
   settings.mReturnDeepestPoint=true;
+  settings.mExtraConvexRadius=float(margin);
   const auto up=transform.Multiply3x3(JPH::Vec3::sAxisY());
   const double walkable=std::cos(slope);
   double loadedWheelTop=-std::numeric_limits<double>::infinity();
@@ -1610,6 +1613,7 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,dou
     JPH::Vec3 up;
     JPH::Vec3 direction;
     double walkable;
+    double rollOverHeight=-std::numeric_limits<double>::infinity();
     float fraction=1;
     JPH::BodyID hitBody;
     JPH::Vec3 hitNormal=JPH::Vec3::sZero();
@@ -1623,6 +1627,7 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,dou
       if (n.Dot(direction)>=-1e-6f) return;
       if (const auto surface=RegisteredSurface(surfaces,hit.mBodyID2)) {
         if (n.GetY()>=walkable) return;
+        if (origin.GetY()+hit.mContactPointOn2.GetY()-hit.mFraction*direction.GetY()<=rollOverHeight) return;
         // A terrain seam below the loaded suspension can report a sideways
         // separation axis. The triangle itself must still be drivable.
         if (firstTerrain && surface>=firstTerrain && up.Dot(hit.mContactPointOn2-hit.mFraction*direction)<wheelTop) {
@@ -1655,6 +1660,22 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,dou
       transform.GetTranslation(),up,direction,walkable,loadedWheelTop,impl_->firstTerrainSurface);
   system.GetNarrowPhaseQuery().CastShape(cast,settings,transform.GetTranslation(),hits,{}, {},
       JPH::IgnoreSingleBodyFilter(record->body));
+  if (record->definition.motion==MotionKind::Wheeled) {
+    const auto& suspension=impl_->chassis.at(handle.unit)->Constraint();
+    for (unsigned i=0;i<suspension.GetWheels().size() && hits.fraction>0;++i) {
+      const auto* wheel=suspension.GetWheel(i);
+      const auto* geometry=wheel->GetSettings();
+      const JPH::CylinderShape tyre(.5f*geometry->mWidth,geometry->mRadius,0);
+      auto pose=suspension.GetWheelWorldTransform(i,JPH::Vec3::sAxisY(),JPH::Vec3::sAxisX());
+      if (from) pose=transform*(current.InversedRotationTranslation()*pose);
+      const JPH::RShapeCast travel(&tyre,JPH::Vec3::sOne(),pose,direction);
+      // A tyre can roll over a small edge while the line from its centre
+      // to the corner still makes a drivable contact angle.
+      hits.rollOverHeight=pose.GetTranslation().GetY()-geometry->mRadius*walkable;
+      system.GetNarrowPhaseQuery().CastShape(travel,settings,transform.GetTranslation(),hits,{}, {},
+          JPH::IgnoreSingleBodyFilter(record->body));
+    }
+  }
   distance*=hits.fraction;
   if (localNormal) {
     const auto n=transform.Multiply3x3Transposed(hits.hitNormal);

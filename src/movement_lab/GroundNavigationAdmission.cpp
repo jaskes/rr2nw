@@ -477,6 +477,24 @@ void WheeledNoseMarker() {
   for (unsigned i=0;i<1600 && (status=follower.Update())==VehicleFollowStatus::Driving;++i) world.Tick();
   Require(status==VehicleFollowStatus::Arrived,"offset nose failed to reach the near reverse marker");
 }
+void WheelLaneKerb() {
+  for (double height:{.025,.8}) {
+    auto scene=Scene("kerb-in-wheel-lane");
+    Floor(*scene);
+    Box(*scene,{16.86,0,-7},{18,height,-5});
+    PhysicsWorld world(scene);
+    auto truck=Chassis(MotionKind::Wheeled);
+    const auto car=world.Spawn(Request(truck,{16,0,-12}));
+    Require(car.status==SpawnStatus::Created,"kerb fixture failed to spawn");
+    for (unsigned i=0;i<40;++i) world.Tick();
+    double gap=0;
+    SurfaceId obstacle=0;
+    Require(world.ChassisHullClearance(car.body,7,truck.chassis.slopeRadians,gap,nullptr,&obstacle),
+        "wheel lane sweep failed");
+    Require(height<.1 ? gap==7 && !obstacle : gap>3 && gap<4.5 && obstacle,
+        "wheel lane did not distinguish a low lip from a raised kerb");
+  }
+}
 void WalkerTurnPastPost() {
   auto scene=Scene("walker-turn-past-post");
   Floor(*scene);
@@ -1147,6 +1165,7 @@ int main(int argc,char** argv) {
     WalkerTurnPastPost();
     ReversedMarkerOnGrade();
     WheeledNoseMarker();
+    WheelLaneKerb();
     PedestrianPassingPlace();
     WalkerPassingPlace();
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();
