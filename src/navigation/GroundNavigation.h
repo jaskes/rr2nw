@@ -92,7 +92,7 @@ class GroundNavMesh {
   ~GroundNavMesh();
   GroundNavMesh(const GroundNavMesh&)=delete;
   const GroundBakeReport& Report() const;
-  bool Covers(const physics::BodyDefinition& profile,GroundTileRect area,
+  bool Covers(const physics::BodyDefinition& profile,GroundTileRect area,const GroundBakeSettings& settings,
       const physics::PhysicsWorld* liveWorld=nullptr) const;
  private:
   explicit GroundNavMesh(std::shared_ptr<Impl> impl);

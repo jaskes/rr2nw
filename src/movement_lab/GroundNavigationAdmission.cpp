@@ -175,8 +175,11 @@ void ChassisWallDetour(MotionKind kind,bool parkedVehicle=false) {
   auto request=Request(body,start);
   auto changed=request;
   changed.body.chassis.axles.back().attachment.x+=.3;
-  Require(mesh.Covers(body,{1,1,2,3}) && !mesh.Covers(body,{5,5,2,2}) &&
-      !mesh.Covers(changed.body,{1,1,1,1}),"sector cache reused incompatible coverage");
+  auto differentGrid=settings;
+  differentGrid.tileSize*=.5;
+  Require(mesh.Covers(body,{1,1,2,3},settings) && !mesh.Covers(body,{5,5,2,2},settings) &&
+      !mesh.Covers(body,{1,1,2,3},differentGrid) && !mesh.Covers(changed.body,{1,1,1,1},settings),
+      "sector cache reused incompatible coverage");
   Require(ResolveGroundEndpoint(mesh,world,changed).reason==GroundReason::InvalidProfile,
       "mesh accepted a different steering footprint");
   changed=request;
@@ -1009,7 +1012,7 @@ void CookedTileCases() {
   blocked.obstacles={barrier};
   const auto temporary=BakeGroundNavigation(scene,body,all,blocked,{},&archive);
   Require(Route(temporary,world,body,{4,0,-8},{20,0,-8}).status==GroundPathStatus::Partial &&
-      temporary.Report().loadedTiles>0 && temporary.Report().loadedTiles<8 && !temporary.Covers(body,all),
+      temporary.Report().loadedTiles>0 && temporary.Report().loadedTiles<8 && !temporary.Covers(body,all,settings),
       "local obstruction affected the wrong tiles or left an open route");
   auto north=barrier,south=barrier;
   north.base[0].z=north.base[3].z=-7.8;
@@ -1292,15 +1295,15 @@ void FailureAndLifetimeCases() {
     const auto bake=[&]{return BakeGroundNavigation(dock,body,area,settings,{},nullptr,&physics);};
     const auto path=[&](const GroundNavMesh& m){return Route(m,physics,body,{4,0,-8},{28,0,-8}).status;};
     const auto blocked=bake();
-    Require(path(blocked)==GroundPathStatus::Partial && blocked.Covers(body,area,&physics),
+    Require(path(blocked)==GroundPathStatus::Partial && blocked.Covers(body,area,settings,&physics),
         "closed native door admitted a path");
     Require(physics.TryResizeSurfaces({{physics.SurfaceForBox(0),pose,{0,1.5,7.9}}}),"gate could not retract");
     physics.Tick();
-    Require(!blocked.Covers(body,area,&physics),"closed gate cache survived opening");
+    Require(!blocked.Covers(body,area,settings,&physics),"closed gate cache survived opening");
     const auto opened=bake();
-    Require(path(opened)==GroundPathStatus::Full && opened.Covers(body,area,&physics),
+    Require(path(opened)==GroundPathStatus::Full && opened.Covers(body,area,settings,&physics),
         "open native door blocked the floor");
-    Require(physics.Restore(closed) && !opened.Covers(body,area,&physics) && blocked.Covers(body,area,&physics),
+    Require(physics.Restore(closed) && !opened.Covers(body,area,settings,&physics) && blocked.Covers(body,area,settings,&physics),
         "restored gate did not invalidate the open corridor");
   }
   EmptyMemory();

@@ -47,6 +47,16 @@ GroundTileRect RouteTiles(const WorldDefinition& level,const std::vector<Vehicle
   x1=(std::min)(columns-1,x1); z1=(std::min)(rows-1,z1);
   return {unsigned(x0),unsigned(z0),unsigned(x1-x0+1),unsigned(z1-z0+1)};
 }
+GroundBakeSettings CharacterGrid(double cellSize) {
+  GroundBakeSettings grid;
+  grid.cellSize=cellSize; grid.cellHeight=.05;
+  // Keep the original 256 m square work area and voxel precision. A
+  // 128-column tile keeps dense building interiors within Detour capacity.
+  grid.tileSize=128*cellSize;
+  const auto side=static_cast<unsigned>(256/grid.tileSize);
+  grid.maximumTiles=side*side;
+  return grid;
+}
 }
 
 GuidewayFileSource LevelGuidewayFiles(const std::filesystem::path& level) {
@@ -160,12 +170,11 @@ std::vector<LegacyRouteObservation> LegacyPeopleMovement::ObserveRoutes() const 
 const GroundNavMesh& LegacyPeopleMovement::RouteMesh(const BodyDefinition& body,GroundTileRect area,
     const GroundBakeSettings& settings) {
   for (auto it=meshes_.begin();it!=meshes_.end();++it) {
-    if (it->Covers(body,area,&session_.World())) {
+    if (it->Covers(body,area,settings,&session_.World())) {
       meshes_.splice(meshes_.begin(),meshes_,it);
       return meshes_.front();
     }
   }
-  // Every entry uses this level's immutable geometry and the same resolution.
   // Reserve at least half the resident pool for the next bake.
   std::size_t retained=0;
   for (const auto& mesh:meshes_) retained+=mesh.Report().residentBytes;
@@ -187,8 +196,7 @@ std::vector<Point3> LegacyPeopleMovement::WalkingApproach(BodyHandle walker,Poin
   CharacterSupport foot;
   if (!world.ReadDefinition(walker,request.body) || request.body.motion!=MotionKind::Character ||
       !world.Read(walker,state) || !world.ReadCharacterSupport(walker,foot) || !foot.grounded) return {};
-  GroundBakeSettings settings;
-  settings.tileSize=32; settings.cellSize=.125; settings.cellHeight=.05;
+  auto settings=CharacterGrid(.125);
   const std::vector<VehiclePathPoint> span{{state.pose.position},{destination}};
   auto tiles=RouteTiles(*level_,span,2,settings.tileSize,radius+12);
   std::optional<GroundNavMesh> detour;
@@ -569,8 +577,11 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       SurfaceId support=0;
       if (!SampleTerrainHeight(level_->terrain,x,z,land))
         throw GroundNavigationError(GroundReason::NoSupport,"route node has no support");
+      // A walking marker can sit below an awning. Only a surface within the
+      // character's step height above the marker is a possible footfall.
+      const double step=body.motion==MotionKind::Character ? body.character.stepUp : 2.;
       if (binding.terrainOnly) floor=land;
-      else if (!world.SampleDriveSurface(x,z,land-.1,(std::max)(land+.1,marker.y+2),floor,&support))
+      else if (!world.SampleDriveSurface(x,z,land-.1,(std::max)(land+.1,marker.y+step),floor,&support))
         throw GroundNavigationError(GroundReason::NoSupport,"route node has no support");
       const bool terrain=binding.terrainOnly || world.IsTerrainSurface(support);
       r.path.push_back({{x,floor+rideHeight,z},body.motion==MotionKind::Character ? .35 : r.arrivalRadius,.8,
@@ -605,10 +616,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
   } else if (body.motion==MotionKind::Drum || r.detourAttempts) {
     GroundBakeSettings bake;
     bake.cellSize=.25; bake.cellHeight=.1;
-    if (body.motion==MotionKind::Character) {
-      bake.cellSize=body.dimensions.x<1 ? .125 : .25;
-      bake.cellHeight=.05; bake.tileSize=32;
-    }
+    if (body.motion==MotionKind::Character) bake=CharacterGrid(body.dimensions.x<1 ? .125 : .25);
     // Keep the authored rolling course through terrain creases. A stopped
     // suspension vehicle needs a bypass only to its next mission node.
     const bool wholeCourse=body.motion==MotionKind::Drum;
@@ -671,8 +679,12 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       SpawnRequest request;
       request.body=body;
       request.pose.position=point.center;
-      request.supportMinimumY=point.center.y-rideHeight-3.5;
-      request.supportMaximumY=point.center.y-rideHeight+3.5;
+      // Allow the change in foot height across the walking footprint on a
+      // grade. A broad band can select a second storey in the same mesh.
+      const double band=body.motion==MotionKind::Character
+          ? body.dimensions.x*std::tan(body.character.slopeRadians)+.1 : 3.5;
+      request.supportMinimumY=point.center.y-rideHeight-band;
+      request.supportMaximumY=point.center.y-rideHeight+band;
       request.requiredSurface=point.requiredSurface;
       if ((point.terrainOnly || (!i && binding.terrainOnly)) && !world.SelectGroundLayer(request,true))
         throw GroundNavigationError(GroundReason::NoSupport,"route endpoint outside terrain");
@@ -680,9 +692,10 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
         CharacterSupport contact;
         SurfaceId under=0;
         double y=0;
-        if (!retreat && world.ReadCharacterSupport(handle,contact) && contact.grounded)
+        if (!retreat && world.ReadCharacterSupport(handle,contact) && contact.grounded) {
           under=contact.surface;
-        else
+          SetCharacterDepartureBand(request,contact);
+        } else
           world.SampleDriveSurface(point.center.x,point.center.z,request.supportMinimumY,request.supportMaximumY,y,&under);
         if (under) {
           request.terrainOnly=world.IsTerrainSurface(under);

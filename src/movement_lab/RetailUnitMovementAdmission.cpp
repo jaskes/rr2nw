@@ -1064,6 +1064,11 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
     const auto delta=Sub(route.nodes[last],p);
     const double miss=course.air ? Length(delta) : Horizontal(delta);
     std::cout<<course.label<<" patrol node="<<last<<" tick="<<tick<<" miss_m="<<miss<<" altitude="<<p.y;
+    if (profile.body.motion==MotionKind::Character) {
+      CharacterSupport foot;
+      Require(world.ReadCharacterSupport(body,foot) && foot.grounded,"walking patrol reported arrival without ground contact");
+      std::cout<<" foot_surface="<<foot.surface;
+    }
     if (profile.fixedGuideway) PrintGuidewayPose(state);
     std::cout<<std::endl;
     const double allowed=profile.fixedGuideway ? .55 : course.air ? .8 : profile.body.chassis.articulatedPads ? 1.001 : 1.5;
@@ -1088,6 +1093,25 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
   const auto delta=Sub(stopped.subjectOrigin,route.nodes.at(next));
   throw std::runtime_error(std::string(course.label)+" patrol stopped after node "+std::to_string(last)+
       " horizontal miss_m="+std::to_string(Horizontal(delta)));
+}
+void CheckNamedGroundPatrol(SimulationContext& context,const std::string& name,const std::filesystem::path& directory,
+    const std::filesystem::path& previewFile,bool movementOnly) {
+  for (const auto& actor:BuildLegacyUnitProfiles(context)) {
+    if (actor.key.family!=LegacyUnitFamily::People || actor.dead) continue;
+    const KR_ObjectID id(actor.liveOwner,actor.liveSlot);
+    auto* person=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(id,IUnknownIID)));
+    const auto* routeName=person ? context.searchObject(person->m_routeID) : nullptr;
+    if (!routeName || name!=routeName) continue;
+    const auto route=ReadLegacyPeopleRoute(context,actor.key);
+    Require(actor.motionSource=="People.ON_OBJ" || actor.motionSource=="People.ON_LAND","expected a ground patrol");
+    std::cout<<"observing "<<actor.key.name<<" occurrence="<<actor.key.occurrence<<" attribute="<<actor.attribute<<" route="<<name<<std::endl;
+    PatrolCourse course{nullptr,name.c_str(),actor.key.name.c_str(),actor.motionSource.c_str(),
+        route.nodes.size(),160000,false,actor.key.occurrence};
+    course.closeLoop=route.repeatFrom==0u;
+    CheckPatrol(context,course,directory,previewFile,movementOnly);
+    return;
+  }
+  throw std::runtime_error("no ground patrol on route "+name);
 }
 void CheckGroundTemplates(const LegacyBodyTemplates& profiles) {
   auto floor=std::make_shared<WorldDefinition>();
@@ -1255,7 +1279,9 @@ int main(int argc,char** argv) {
   const auto patrolMode=movementOnly ? "--runtime-"+mode.substr(motionPrefix.size()) : mode;
   const auto course=std::find_if(patrolCourses.begin(),patrolCourses.end(),
       [&](const PatrolCourse& patrol) { return patrolMode==patrol.mode; });
-  const bool nativePatrol=course!=patrolCourses.end();
+  const std::string groundPatrolPrefix="--runtime-ground-patrol=";
+  const bool namedPatrol=patrolMode.rfind(groundPatrolPrefix,0)==0 && patrolMode.size()>groundPatrolPrefix.size();
+  const bool nativePatrol=course!=patrolCourses.end() || namedPatrol;
   const bool infantryFooting=mode=="--infantry-footing";
   const bool shipCourse=mode=="--ship-course";
   const bool aircraftFooting=mode=="--aircraft-footing";
@@ -1290,6 +1316,7 @@ int main(int argc,char** argv) {
   if ((movementOnly && !nativePatrol && !actek) || (argc!=3 && !(argc==5 && withPack) && !preview && !atTick)) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path]\n"
+              << "  --runtime-ground-patrol=<route name> follows the first ground actor on that route through every marker\n"
               << "  --runtime-actek-escort [--mod-dir path] includes the mission's combat and scheduler\n"
               << "  --runtime-actek-departure [--mod-dir path] walks to the original 04D briefing and boards its steam vehicle\n"
               << "  --runtime-actek-cannon-{open,covered}, --movement-actek-shot-archive-write=file verify group gunnery\n"
@@ -1431,7 +1458,8 @@ int main(int argc,char** argv) {
       return 0;
     }
     if (nativePatrol) {
-      CheckPatrol(*g_super.m_context,*course,directory,previewFile,movementOnly);
+      if (namedPatrol) CheckNamedGroundPatrol(*g_super.m_context,patrolMode.substr(groundPatrolPrefix.size()),directory,previewFile,movementOnly);
+      else CheckPatrol(*g_super.m_context,*course,directory,previewFile,movementOnly);
       return 0;
     }
     if (routeAudit) {

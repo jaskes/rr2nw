@@ -7,6 +7,15 @@ transition has run in the game. See [level continuation](../../LevelContinuation
 
 ## Route markers and ground contact
 
+For a walking actor the route importer casts down from the mission marker
+plus the character's step height. A low canopy over a sidewalk therefore
+leaves the sidewalk available as a destination. A grounded departure uses
+the native foot contact and its slope-dependent height band. Small characters
+use 16 m tiles at 0.125 m resolution. The 128 columns along each side keep
+dense building geometry inside the per-tile polygon limit. Cache lookup
+checks the horizontal and vertical cell sizes and the tile width before
+interpreting tile coordinates. [04D pedestrian patrol](LegacyIntegration.md#пеший-патруль-под-навесом-на-04d)
+
 The ground follower checkpoints its original departure, path, active waypoint,
 braking and reversing state, and detected obstruction. On load it resolves the
 stable body ID in the staged world and rebuilds corner speeds from the original
