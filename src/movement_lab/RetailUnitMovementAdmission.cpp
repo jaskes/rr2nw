@@ -973,7 +973,7 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
       std::cout<<" up="; PrintPoint(up);
       std::cout<<" velocity="; PrintPoint(state.linearVelocity);
       for (const auto& foot:feet)
-        std::cout<<" foot="<<foot.surface<<','<<foot.bearing<<','<<foot.contactY<<','<<foot.suspensionLength;
+        std::cout<<" foot="<<foot.surface<<','<<foot.bearing<<','<<foot.contactY<<','<<foot.suspensionLength<<','<<foot.steering;
       std::cout<<'\n';
     }
     const auto v=actor->getPosition();
@@ -1082,6 +1082,22 @@ void CheckGroundTemplates(const LegacyBodyTemplates& profiles) {
     std::cout<<"ground-template "<<attribute<<" drift_m="<<drift<<" forward_m="<<forward<<" up_y="<<up<<'\n';
     const bool heldOrAdvanced=mobile ? forward>=2 : Length(Sub(end.pose.position,start.pose.position))<=.15;
     if (drift>.15 || up<.95 || !heldOrAdvanced) ++failed;
+    if (body.chassis.trailingSupportAxles) {
+      Require(world.Drive(placed.body,4.,1.),"template steering rejected");
+      const auto heading=RotateVector(end.pose.rotation,{0,0,1});
+      for (unsigned i=0;i<120;++i) world.Tick();
+      BodyState turn;
+      Require(world.Read(placed.body,turn),"lost steering template pose");
+      const auto turned=RotateVector(turn.pose.rotation,{0,0,1});
+      std::vector<WheelState> wheels;
+      Require(world.ReadWheels(placed.body,wheels),"lost steering contacts");
+      const double yaw=std::atan2(turned.x*heading.z-turned.z*heading.x,turned.x*heading.x+turned.z*heading.z);
+      const double travel=Length(Sub(turn.pose.position,end.pose.position));
+      const double radius=body.chassis.SteeringWheelbase()/std::tan(body.chassis.steeringRadians);
+      if (travel<2 || yaw<.5*travel/radius ||
+          !std::all_of(wheels.begin(),wheels.end(),[](const WheelState& w){return w.bearing;})) ++failed;
+      std::cout<<"ground-steering "<<attribute<<" yaw_rad="<<yaw<<" travel_m="<<travel<<" radius_m="<<radius<<'\n';
+    }
     Require(world.Remove(placed.body),"could not release template");
     ++checked;
   }

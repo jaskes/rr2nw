@@ -87,6 +87,11 @@ struct ChassisProfile {
   // Two to six distinct axles, rear to front. Individual height/radius/width;
   // wheels may extend beyond the hull. Placement proves effective COM support.
   std::vector<ChassisAxle> axles;
+  // Articulated trailing soles carry weight without acting as fixed tyres.
+  unsigned trailingSupportAxles=0;
+  double SteeringWheelbase() const {
+    return axles.back().attachment.z-axles.at(trailingSupportAxles).attachment.z;
+  }
   double suspensionMinimum=0.15, suspensionMaximum=0.45, restCompression=0.15;
   double speed=8, reverseSpeed=5, acceleration=8, brakeAcceleration=20;
   double gravity=9.81;

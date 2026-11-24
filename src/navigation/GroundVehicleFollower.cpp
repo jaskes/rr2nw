@@ -29,7 +29,7 @@ double ApproachLimit(const VehiclePathPoint& point,const VehiclePathPoint& next,
 // pass around the loop. The first traversal can enter at a different angle.
 void PlanSpeeds(const std::vector<VehiclePathPoint>& path,Point3 start,VehiclePathTraversal traversal,
     const ChassisProfile& chassis,double cruise,std::vector<double>& first,std::vector<double>& repeat) {
-  const double wheelbase=chassis.axles.back().attachment.z-chassis.axles.front().attachment.z;
+  const double wheelbase=chassis.SteeringWheelbase();
   const double radius=wheelbase/std::tan(chassis.steeringRadians),cap=std::min(cruise,chassis.speed);
   const auto last=path.size()-1;
   first.resize(path.size());
@@ -70,7 +70,7 @@ std::optional<VehiclePathPoint> FindVehicleRetreat(const PhysicsWorld& world,Bod
   const double slope=drum ? body.drum.slopeRadians : body.chassis.slopeRadians;
   double room=std::max(-bounds->minimum.z,bounds->maximum.z);
   if (body.motion==MotionKind::Wheeled)
-    room=std::max(room,(body.chassis.axles.back().attachment.z-body.chassis.axles.front().attachment.z)/std::tan(body.chassis.steeringRadians));
+    room=std::max(room,body.chassis.SteeringWheelbase()/std::tan(body.chassis.steeringRadians));
   room=std::min(room,12.);
   const double sign=blocker.behind ? -1. : 1.;
   UnitId ahead=0; SurfaceId surface=0; double gap=0,back=0;
@@ -458,7 +458,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   const auto segmentStart=cursor_.previous ? (*path_)[*cursor_.previous].center : start_;
   const double sx=goal.x-segmentStart.x,sz=goal.z-segmentStart.z;
   const double length=std::hypot(sx,sz);
-  const double wheelbase=chassis_.axles.back().attachment.z-chassis_.axles.front().attachment.z;
+  const double wheelbase=chassis_.SteeringWheelbase();
   Point3 aim=goal;
   if (length>.001) {
     const double along=((p.x-segmentStart.x)*sx+(p.z-segmentStart.z)*sz)/length;

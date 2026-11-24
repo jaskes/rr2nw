@@ -382,11 +382,10 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
   // passage and prefer a wider approach when the surrounding space permits.
   unsigned turnCells=0;
   if (IsChassis(profile.motion)) {
-    const auto& axles=profile.chassis.axles;
     const double length=std::max(-vehicle->minimum.z,vehicle->maximum.z);
     double extra=std::hypot(mesh->radius,length)-mesh->radius;
     if (profile.motion==MotionKind::Wheeled)
-      extra=std::max(extra,(axles.back().attachment.z-axles.front().attachment.z)/std::tan(profile.chassis.steeringRadians));
+      extra=std::max(extra,profile.chassis.SteeringWheelbase()/std::tan(profile.chassis.steeringRadians));
     turnCells=static_cast<unsigned>(std::min(127.,std::ceil(extra/settings.cellSize)));
   }
   report.borderCells=report.radiusCells+turnCells+3;

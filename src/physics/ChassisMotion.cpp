@@ -65,6 +65,7 @@ bool ValidChassis(const BodyDefinition& body) {
   if (p.uprightOnFeet && (!p.articulatedPads || p.stanceLeanRadians)) return false;
   if (p.strafeSpeed && (!p.articulatedPads || !within(*p.strafeSpeed,0.1,100))) return false;
   if ((body.shape!=ShapeKind::Box && body.shape!=ShapeKind::VehicleHull) || p.axles.size()<2 || p.axles.size()>6 ||
+      p.trailingSupportAxles>p.axles.size()-2 || (p.trailingSupportAxles && body.motion!=MotionKind::Wheeled) ||
       !within(p.suspensionMinimum,0.01,10) || !within(p.suspensionMaximum,p.suspensionMinimum+0.02,12) ||
       !within(p.restCompression,0.01,p.suspensionMaximum-p.suspensionMinimum-0.01) ||
       !within(p.speed,0.1,100) || !within(p.reverseSpeed,0,100) || !within(p.acceleration,0.1,200) ||
@@ -93,7 +94,7 @@ bool SameChassis(const ChassisProfile& a,const ChassisProfile& b) {
       a.gravity!=b.gravity || a.steeringRadians!=b.steeringRadians || a.trackLateralFriction!=b.trackLateralFriction ||
       a.pivotTurnRate!=b.pivotTurnRate || a.slopeRadians!=b.slopeRadians ||
       a.stanceLeanRadians!=b.stanceLeanRadians || a.articulatedPads!=b.articulatedPads || a.uprightOnFeet!=b.uprightOnFeet ||
-      a.strafeSpeed!=b.strafeSpeed || a.axles.size()!=b.axles.size()) return false;
+      a.strafeSpeed!=b.strafeSpeed || a.trailingSupportAxles!=b.trailingSupportAxles || a.axles.size()!=b.axles.size()) return false;
   for (std::size_t i=0; i<a.axles.size(); ++i) {
     const auto& aa=a.axles[i]; const auto& ba=b.axles[i];
     if (aa.single!=ba.single || aa.attachment.x!=ba.attachment.x || aa.attachment.y!=ba.attachment.y ||
@@ -107,8 +108,11 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
     : hull_(hull),physics(world),profile(definition) {
   const auto& p=profile.chassis;
   const bool tracked=profile.motion==MotionKind::Tracked;
-  unsigned count=0;
-  for (const auto& axle:p.axles) count+=axle.WheelCount();
+  unsigned count=0,drivenWheels=0;
+  for (std::size_t i=0;i<p.axles.size();++i) {
+    count+=p.axles[i].WheelCount();
+    if (i>=p.trailingSupportAxles) drivenWheels+=p.axles[i].WheelCount();
+  }
   const double referenceRadius=p.axles.back().radius;
   JPH::VehicleConstraintSettings settings;
   settings.mUserData=profile.unit;
@@ -149,7 +153,12 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
       else {
         auto* tire=static_cast<JPH::WheelSettingsWV*>(wheel);
         tire->mMaxSteerAngle=axle+1==p.axles.size() ? float(p.steeringRadians) : 0;
-        tire->mMaxBrakeTorque=float(profile.mass*p.brakeAcceleration*geometry.radius/count);
+        tire->mMaxBrakeTorque=float(profile.mass*p.brakeAcceleration*geometry.radius/drivenWheels);
+        if (axle<p.trailingSupportAxles) {
+          tire->mLongitudinalFriction.Clear();
+          tire->mLateralFriction.Clear();
+          tire->mMaxBrakeTorque=0;
+        }
       }
       settings.mWheels.push_back(wheel);
     }
@@ -160,14 +169,19 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
       track.mMaxBrakeTorque=float(profile.mass*p.brakeAcceleration*referenceRadius*0.5);
     }
   } else {
-    wv->mDifferentials.resize(p.axles.size());
+    const auto drivenAxles=p.axles.size()-p.trailingSupportAxles;
+    wv->mDifferentials.resize(drivenAxles);
     int wheel=0;
     for (unsigned axle=0; axle<p.axles.size(); ++axle) {
-      auto& differential=wv->mDifferentials[axle];
+      if (axle<p.trailingSupportAxles) {
+        wheel+=p.axles[axle].WheelCount();
+        continue;
+      }
+      auto& differential=wv->mDifferentials[axle-p.trailingSupportAxles];
       differential.mLeftWheel=wheel++;
       differential.mRightWheel=p.axles[axle].single ? -1 : wheel++;
       differential.mDifferentialRatio=float(p.axles[axle].radius/referenceRadius);
-      differential.mEngineTorqueRatio=1.0f/float(p.axles.size());
+      differential.mEngineTorqueRatio=1.0f/float(drivenAxles);
     }
   }
   {

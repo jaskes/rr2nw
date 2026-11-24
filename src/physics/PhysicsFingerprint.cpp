@@ -58,6 +58,7 @@ std::uint64_t BodyProfileFingerprint(const BodyDefinition& b) {
       c.brakeAcceleration,c.gravity,c.steeringRadians,c.trackLateralFriction,c.articulatedPads,c.pivotTurnRate,
       c.slopeRadians,c.uprightOnFeet,std::uint64_t(c.axles.size()));
   h.Optional(c.strafeSpeed); h.Optional(c.stanceLeanRadians);
+  if (c.trailingSupportAxles) h.Field(c.trailingSupportAxles);
   for (const auto& axle:c.axles) h.Fields(axle.attachment,axle.radius,axle.width,axle.single);
   const auto& p=b.character;
   h.Fields(p.speed,p.acceleration,p.slopeRadians,p.stepUp,p.stepDown);

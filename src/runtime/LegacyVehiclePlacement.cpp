@@ -563,6 +563,7 @@ static LegacyMovementProfile Pusher(SimulationContext& context,const LegacyUnitP
   body.unit=unit; body.profile=2085; body.mass=4500;
   body.shape=ShapeKind::VehicleHull; body.motion=MotionKind::Wheeled;
   auto& c=body.chassis;
+  c.trailingSupportAxles=1;
   c.speed=LegacySourceValue(source,"m_speed"); c.reverseSpeed=.5*c.speed;
   c.pivotTurnRate=LegacySourceValue(source,"m_rollSpeed");
   const double neutral=c.suspensionMaximum-c.restCompression;

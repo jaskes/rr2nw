@@ -288,6 +288,9 @@ void ArticulatedPadTraction() {
 }
 void ProfileRefusals() {
   PhysicsWorld world(Scene()); const auto before=world.Capture();
+  auto soles=Mixed(MotionKind::Wheeled);
+  soles.body.chassis.trailingSupportAxles=1;
+  Require(world.Spawn(soles).status==SpawnStatus::Invalid,"accepted a supporting sole in place of the only fixed road axle");
   auto r=Mixed(MotionKind::Wheeled); r.body.chassis.axles[1].width=std::numeric_limits<double>::quiet_NaN();
   Require(world.Spawn(r).status==SpawnStatus::Invalid,"non-finite per-axle width accepted");
   r=Mixed(MotionKind::Wheeled); r.body.chassis.axles[1].attachment.x=.2;
