@@ -281,12 +281,19 @@ void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
                r.blocker.unit==neighbour.unit) {
       OfferPassingPlace(other,neighbour,r,handle);
       break;
-    } else if (((r.walkingChassis && other.walkingChassis) ||
-        (r.motion==MotionKind::Wheeled && other.motion==MotionKind::Wheeled)) && r.blocker.unit==neighbour.unit &&
+    } else if (r.bumper.unit==neighbour.unit && other.passing && other.trafficOwner==handle.unit &&
+               other.passingLeg==2 && other.walkingChassis) {
+      // A long vehicle can swing wider than its straight lane when pulling
+      // away. If the driver meets the parked walker again, clear its turn.
+      GroundObstacle footprint;
+      if (world.ReadObstacle(handle,footprint)) SelectPassingPlace(other,neighbour,r,footprint,true);
+      break;
+    } else if ((r.walkingChassis || r.motion==MotionKind::Wheeled) &&
+               (other.walkingChassis || other.motion==MotionKind::Wheeled) && r.blocker.unit==neighbour.unit &&
                other.blocker.unit==handle.unit && !r.passing && !other.passing) {
-      // Pick the same yielding driver regardless of which driver stops first.
-      // If only one side can reach a shoulder, use that side.
-      const bool giveWay=handle.unit>neighbour.unit;
+      // A walker can step sideways while a wheeled vehicle needs a turn.
+      // Within one class, break ties identically for both participants.
+      const bool giveWay=r.walkingChassis!=other.walkingChassis ? r.walkingChassis : handle.unit>neighbour.unit;
       if (giveWay ? OfferPassingPlace(r,handle,other,neighbour) : OfferPassingPlace(other,neighbour,r,handle)) break;
       if (giveWay ? OfferPassingPlace(other,neighbour,r,handle) : OfferPassingPlace(r,handle,other,neighbour)) break;
     }

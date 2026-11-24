@@ -1,6 +1,7 @@
 #include "RetailActekPlaythrough.h"
 #include "LegacyLevelMovement.h"
 #include "LegacyPhysicsSession.h"
+#include "LegacyPeopleMovement.h"
 #include "obase/Recrcen/RecruitCenterSubjectState.h"
 #include "obase/bullet/BulletSubjectState.h"
 #include "obase/people/People.h"
@@ -126,9 +127,10 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& adv
   const auto path=ReadLegacyPeopleRoute(context,{LegacyUnitFamily::People,"A.Unit.pm0",0});
   Check(path.nodes.size()==38,"missing authored G0 escort route");
   std::size_t next=3;
-  struct Target { std::string name; KR_ObjectID id; double radius; };
+  struct Target { std::string name; KR_ObjectID id; double radius; bool armoured; };
   std::vector<Target> enemies;
   constexpr std::size_t riverApproach=28;
+  unsigned lastReportNode=0;
   for (unsigned tick=0;tick<24000;++tick) {
     const auto driver=Inspect(context,player);
     BodyHandle own; BodyState pose;
@@ -151,7 +153,7 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& adv
         const auto hull=GroundVehicleBounds(body);
         const double radius=hull ? .4*(std::min)(hull->maximum.x-hull->minimum.x,hull->maximum.y-hull->minimum.y) :
             .8*body.dimensions.x;
-        enemies.push_back({context.searchObject(id),id,radius});
+        enemies.push_back({context.searchObject(id),id,radius,bool(hull)});
       }
     }
     const auto up=driver.direction.Row(1),forward=-driver.direction.Row(2),right=driver.direction.Row(0);
@@ -171,9 +173,10 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& adv
     const CFVector3 travel(waypoint.x-p.x,0,waypoint.z-p.z);
     CFVector3 delta=travel;
     const char* selected=nullptr;
+    bool armoured=false;
     double closest=225.;
     double angularTolerance=.035;
-    for (const auto& [name,id,radius]:enemies) {
+    for (const auto& [name,id,radius,hasHull]:enemies) {
       BodyHandle other; BodyState tank;
       if (!movement.ReadBody(id,other,tank)) continue;
       const auto at=tank.pose.position;
@@ -182,6 +185,7 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& adv
       if (distance>=closest || !world.ClearFireLine(own,other,{muzzle.x,muzzle.y,muzzle.z},at)) continue;
       closest=distance;
       selected=name.c_str();
+      armoured=hasHull;
       // At short range the centre may lie outside the steering deadband
       // while the crosshair still covers the target's hull.
       angularTolerance=(std::max)(.035,std::atan2(radius,distance));
@@ -198,7 +202,14 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& adv
     ApplyInput(context,TURN_RIGHT,parked && !selected ? 0. : std::clamp(3*yaw,-1.,1.));
     ApplyInput(context,LOOK_DOWN,selected ? std::clamp(3*pitch,-1.,1.) : 0.);
     const double travelScale=(std::max)(5.,Abs(travel));
-    const bool hold=parked || (selected && closest<35.);
+    // Stay within supporting distance on the road. At the river the walker
+    // can leave the lane and cover the bridge from the hill.
+    const auto convoy=protectedPose.pose.position;
+    const double separation=std::hypot(p.x-convoy.x,p.z-convoy.z);
+    const bool waitForEscort=!covering && next>=10 && separation>150.;
+    // Once the cannon is in an open firing lane, engage from range before
+    // driving the walker into the opposing vehicle.
+    const bool hold=parked || waitForEscort || (selected && closest<(armoured ? 145. : 35.));
     ApplyInput(context,MOVE_FORWARD,hold ? 0. : (travel*forward)/travelScale);
     ApplyInput(context,STRAFE_RIGHT,hold ? 0. : (travel*right)/travelScale);
     ApplyInput(context,FIRE_PRIMARY,fire ? 1. : 0.);
@@ -211,7 +222,39 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& adv
       log<<"escort player tick="<<tick<<" waypoint="<<next<<" x="<<p.x<<" y="<<p.y<<" z="<<p.z
           <<" threat="<<(selected ? selected : "-")<<" range="<<closest<<" yaw="<<yaw<<" pitch="<<pitch
           <<" shots="<<bullets.acceptedStarts<<" hits="<<bullets.dynamicImpacts<<" health="<<driver.damage
-          <<" escort_node="<<pusher->m_previousRouteNode<<" escort_health="<<pusher->m_damage<<std::endl;
+          <<" escort_node="<<pusher->m_previousRouteNode<<" separation="<<separation
+          <<" escort_health="<<pusher->m_damage<<std::endl;
+      if (tick%800==0 && static_cast<unsigned>(pusher->m_previousRouteNode)==lastReportNode) {
+        const auto routes=movement.ObserveRoutes();
+        const auto route=std::find_if(routes.begin(),routes.end(),[&](const auto& r){return r.unit==protectedBody.unit;});
+        if (route!=routes.end() && route->blocker) {
+          ct_SubjectFindData nearby;
+          g_arena.findFirstSubject(nearby,convoy.x-30,convoy.z-30,convoy.x+30,convoy.z+30);
+          for (int i=0;i<nearby.getCount();++i) {
+            const KR_ObjectID id=nearby[i];
+            BodyHandle other; BodyState state;
+            if (!movement.ReadBody(id,other,state) || other.unit!=route->blocker) continue;
+            const auto order=std::find_if(routes.begin(),routes.end(),[&](const auto& r){return r.unit==other.unit;});
+            auto* actor=static_cast<IUnit*>(context.queryInterface(id,IUnitIID));
+            const auto at=state.pose.position;
+            double front=0,rear=0;
+            UnitId frontUnit=0,rearUnit=0;
+            BodyDefinition chassis;
+            Check(world.ReadDefinition(protectedBody,chassis) &&
+                world.ChassisHullClearance(protectedBody,8.,chassis.chassis.slopeRadians,front,&frontUnit) &&
+                world.ChassisHullClearance(protectedBody,-8.,chassis.chassis.slopeRadians,rear,&rearUnit),
+                "escort lost clearance telemetry");
+            log<<"escort obstruction unit="<<other.unit<<" name="<<context.searchObject(id)
+                <<" x="<<at.x<<" y="<<at.y<<" z="<<at.z<<" health="<<(actor ? actor->getDamage() : 0.)
+                <<" friendly="<<(actor && g_vehicle->isFriend(actor->getCommander()))
+                <<" order="<<(order==routes.end() ? "-" : order->name)<<" waiting_for="<<(order==routes.end() ? 0 : order->blocker)
+                <<" yielding="<<(order!=routes.end() && order->yielding)<<" finished="<<(order!=routes.end() && order->finished)
+                <<" escort_unit="<<protectedBody.unit<<" escort_blocked="<<route->blocked
+                <<" front_m="<<front<<" front_unit="<<frontUnit<<" rear_m="<<rear<<" rear_unit="<<rearUnit<<std::endl;
+          }
+        }
+      }
+      if (tick%800==0) lastReportNode=pusher->m_previousRouteNode;
       RecruitCenterObjectiveStateSummary mission{};
       Check(RecruitCenterSubjectState_ObjectiveState(&context,&mission) && !mission.failedMissions,"G0 mission failed");
       if (mission.successMissions==1) {
