@@ -20,6 +20,15 @@ reached the goal on the same tick with the same physical state.
 A mission marker refers to the model origin. To steer the physical body to it,
 the follower rotates the local offset to the centre of mass by the current body
 orientation. Arrival is measured at the model origin on the requested layer.
+For terrain markers the follower samples the ground under the planned and
+actual centre positions. Their elevation difference carries the planned ride
+height over to the arriving heading. This matters when a long vehicle backs
+down a slope. Its centre can be several metres beyond the marker while its
+model origin is already inside the arrival radius.
+At the fifth target of the 04D Actek escort, the floor at the planned centre
+was 45.49 m high. The vehicle backed into the marker with the floor under its
+centre at 43.66 m. Sampling the arriving footprint allowed the ordinary route
+event to advance with a measured model-origin error of 0.98 m.
 During a pivot, a sustained reduction in heading error counts as progress.
 
 A walker checks each loaded foot along its braking distance. Each sample must

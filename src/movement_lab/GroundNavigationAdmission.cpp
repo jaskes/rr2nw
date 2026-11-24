@@ -392,6 +392,31 @@ void WalkerTurnNearWall() {
   std::cout<<"PASS walker turned and reached confined marker\n";
 }
 
+void ReversedMarkerOnGrade() {
+  auto scene=Scene("reversed-marker-on-grade");
+  scene->scene.placements.clear();
+  auto& t=scene->terrain;
+  t.width=8; t.height=4; t.cellSize=4; t.heightRatio=.25;
+  for (unsigned row=0;row<t.height;++row)
+    t.samples.insert(t.samples.end(),t.width,static_cast<unsigned char>(row));
+  PhysicsWorld world(scene);
+  const auto spawn=world.Spawn(Request(Chassis(MotionKind::Wheeled),{16,1.75,-7},1.));
+  BodyState state;
+  Require(spawn.status==SpawnStatus::Created && world.Read(spawn.body,state),"inclined marker fixture spawn failed");
+  const auto p=state.pose.position;
+  const Point3 offset{0,0,2.5};
+  const auto arm=RotateVector(state.pose.rotation,offset);
+  const Point3 marker{p.x-arm.x,p.y-arm.y,p.z-arm.z};
+  // The route was built for the opposite heading, with its mass centre
+  // further uphill. The model origin is already on the intended marker.
+  VehiclePathPoint point{{p.x,p.y+.5*arm.z,p.z-2*arm.z},.2,.15,0,true};
+  point.marker=VehicleRouteMarker{marker,offset};
+  GroundVehicleFollower arrived(world,spawn.body,{point},3);
+  Require(arrived.Update()==VehicleFollowStatus::Arrived,"reverse arrival used the opposite side of the slope");
+  point.center.y+=2;
+  GroundVehicleFollower wrongHeight(world,spawn.body,{point},3);
+  Require(wrongHeight.Update()==VehicleFollowStatus::Driving && !wrongHeight.Next(),"accepted a different arrival height");
+}
 void WalkerTurnPastPost() {
   auto scene=Scene("walker-turn-past-post");
   Floor(*scene);
@@ -1043,6 +1068,7 @@ int main(int argc,char** argv) {
     WalkerLeavesOccupiedTurningCircle();
     WalkerTurnNearWall();
     WalkerTurnPastPost();
+    ReversedMarkerOnGrade();
     PedestrianPassingPlace();
     WalkerPassingPlace();
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();

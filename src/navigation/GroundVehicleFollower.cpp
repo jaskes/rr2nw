@@ -352,7 +352,17 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     passedTurn=(p.x-goal.x)*(next.x-goal.x)+(p.z-goal.z)*(next.z-goal.z)>0;
   }
   if (distance<=point.radius || passedTurn) {
-    if (Supported(point,state) && std::abs(goal.y-p.y)<=point.verticalTolerance) {
+    double targetY=goal.y;
+    if (point.terrainOnly && point.marker && (goal.x!=point.center.x || goal.z!=point.center.z)) {
+      // The marker belongs to the model origin. In reverse the mass centre
+      // can arrive on the opposite side of the marker, further down a slope.
+      const auto& terrain=world_.Definition()->terrain;
+      double plannedFloor=0,arrivalFloor=0;
+      if (!SampleTerrainHeight(terrain,point.center.x,point.center.z,plannedFloor) ||
+          !SampleTerrainHeight(terrain,goal.x,goal.z,arrivalFloor)) return Stop(VehicleFollowStatus::Invalid);
+      targetY+=arrivalFloor-plannedFloor;
+    }
+    if (Supported(point,state) && std::abs(targetY-p.y)<=point.verticalTolerance) {
       if ((point.use==VehiclePathUse::Retreat || point.use==VehiclePathUse::PullForward || plannedStep ||
           (last && !traversal_.repeatFrom)) && speed>.15) {
         world_.Drive(vehicle_,0,0);
