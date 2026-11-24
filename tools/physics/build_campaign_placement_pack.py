@@ -29,7 +29,7 @@ def incline_01n_rail_frame(route: bytes) -> tuple[bytes, bytes]:
 def build(retail: Path, destination: Path, submarine_shoal: bool = False, damaged_garage: bool = False,
           encounter_s22: str | None = None, four_legged_corner: bool = False) -> None:
     manifest, files = placement_03n(retail)
-    manifest.update(id="rr2nw.campaign-placement", version="1.8.0")
+    manifest.update(id="rr2nw.campaign-placement", version="1.9.0")
 
     # Fixed guideway geometry is authored per Level. Each recording has been
     # physically driven by the movement lab against this retail route.
@@ -56,6 +56,11 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
         files[source] = data
         manifest["files"].append({"source": source, "target": target})
 
+    # The T05 cannot settle at the first A37 marker on the slope.
+    # The adjacent footprint half a metre south carries the loaded chassis.
+    overlay("Level.03N/Route/A37/erb04.rt", "587f17314fd2e6d79c74d232f43b6c8a39147b38fc0e20110cb1ed4d03b4f887",
+            ((b"[3605.670000,85.820000,-1667.670000]", b"[3605.670000,85.820000,-1668.170000]"),),
+            "maps/03N/A37/erb04.rt")
     overlay("Level.01N/1.sce", "1c72398e7c84ed6436d7da08ed3e70a66f804de84da1a4e504dcc598df8c4df4",
             (incline_01n_rail_frame(route_bytes),), "maps/01N/1.sce")
     # Mission-only parking. The four original city hulls intersect the level
