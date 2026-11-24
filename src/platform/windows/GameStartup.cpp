@@ -107,6 +107,7 @@ struct StartupOptions {
   bool missionCombatSmoke = false;
   bool missionNaturalCombatSmoke = false;
   std::wstring s22Encounter;
+  bool actekEscortSmoke=false;
   bool missionGuideRouteSmoke = false;
   bool missionCheckpointSmoke = false;
   bool missionReachedScriptSmoke = false;
@@ -379,6 +380,10 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
       options->runtimeSmoke = true;
       options->missionSmoke = true;
       options->missionCombatSmoke = true;
+    } else if (argument == L"--actek-escort-smoke") {
+      options->actekEscortSmoke=true;
+      options->newMovement=true;
+      options->runtimeSmoke=true;
     } else if (argument == L"--s22-encounter-smoke") {
       if (!ParseOptionValue(argc,argv,&index,L"--s22-encounter-smoke",&options->s22Encounter,failure)) return false;
       if (options->s22Encounter!=L"open" && options->s22Encounter!=L"covered" &&
@@ -2232,7 +2237,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                 L"           --mission-reached-script-smoke |\n"
                 L"           --mission-combat-smoke |\n"
                 L"           --mission-natural-combat-smoke |\n"
-                 L"           --s22-encounter-smoke open|covered|entry|exit |\n"
+                L"           --s22-encounter-smoke open|covered|entry|exit | --actek-escort-smoke |\n"
                 L"           --mission-guide-route-smoke |\n"
                 L"           --mission-continuation-smoke |\n"
                  L"           --mission-result-smoke |\n"
@@ -4570,24 +4575,36 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                PortalActiveWorldState_LastFailure());
     loopFailed = !portalTransitionCompleted;
   }
-  if (!loopFailed && !options.s22Encounter.empty()) {
+  if (!loopFailed && (options.actekEscortSmoke || !options.s22Encounter.empty())) {
+    const std::string key=options.actekEscortSmoke ? "actek_escort" : "s22_encounter";
     try {
-      const auto scenario=options.s22Encounter==L"open" ? S22Encounter::Open :
-          options.s22Encounter==L"covered" ? S22Encounter::Covered :
-          options.s22Encounter==L"entry" ? S22Encounter::Entry : S22Encounter::Exit;
-      const auto result=RunS22EncounterSmoke(*g_super.m_context,scenario,runCompleteFrame);
+      std::string result;
+      if (options.actekEscortSmoke) {
+        if (!options.s22Encounter.empty()) throw std::runtime_error("select one encounter on its retail level");
+        std::ofstream report(JoinPath(options.diagnosticsDirectory,L"actek-escort.log").c_str());
+        if (!report) throw std::runtime_error("could not open the escort report");
+        RunActekEscortSmoke(*g_super.m_context,runCompleteFrame,report);
+        report.close();
+        if (!report) throw std::runtime_error("could not write the escort report");
+        result="success project=ProjectG0";
+      } else {
+        const auto scenario=options.s22Encounter==L"open" ? S22Encounter::Open :
+            options.s22Encounter==L"covered" ? S22Encounter::Covered :
+            options.s22Encounter==L"entry" ? S22Encounter::Entry : S22Encounter::Exit;
+        result=RunS22EncounterSmoke(*g_super.m_context,scenario,runCompleteFrame);
+      }
       std::vector<std::uint8_t> png;
       SRecoveredFramePreviewSummary frame{};
       std::string failure;
       if (!RecoveredFramePreview_CapturePng(&png,&frame,&failure)) throw std::runtime_error(failure);
-      const auto image=JoinPath(options.diagnosticsDirectory,L"s22-encounter.png");
+      const auto image=JoinPath(options.diagnosticsDirectory,options.actekEscortSmoke ? L"actek-escort.png" : L"s22-encounter.png");
       std::ofstream output(image.c_str(),std::ios::binary);
       output.write(reinterpret_cast<const char*>(png.data()),static_cast<std::streamsize>(png.size()));
       output.close();
       if (!output) throw std::runtime_error("could not write the encounter frame");
-      log.Line("s22_encounter="+result);
+      log.Line(key+"="+result);
     } catch (const std::exception& error) {
-      log.Line(std::string("s22_encounter_failure=")+error.what());
+      log.Line(key+"_failure="+error.what());
       loopFailed=true;
     }
   }

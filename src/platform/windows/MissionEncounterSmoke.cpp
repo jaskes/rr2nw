@@ -1,4 +1,7 @@
 #include "MissionEncounterSmoke.h"
+#ifdef RR2NW_GAME_MOVEMENT
+#include "RetailActekPlaythrough.h"
+#endif
 #include "RecoveredGameServicesRuntime.h"
 #include "obase/people/People.h"
 #include "obase/people/PeopleSubjectState.h"
@@ -95,6 +98,17 @@ unsigned WalkIntoCenter(SimulationContext& context,KR_ObjectID player,bool retai
          <<end.x<<','<<end.y<<','<<end.z<<") nearest_m="<<nearest<<" trigger_radius_m="<<threshold;
   throw std::runtime_error(failure.str());
 }
+}
+
+void RunActekEscortSmoke(SimulationContext& context,const std::function<bool()>& runFrame,std::ostream& report) {
+#ifdef RR2NW_GAME_MOVEMENT
+  Require(context.movement!=nullptr,"G0 escort requires the physical movement owner");
+  const auto advance=[&]{AdvanceEncounterFrame(context,runFrame);};
+  PlayActekBoarding(context,advance,report);
+  PlayActekEscort(context,advance,report);
+#else
+  throw std::runtime_error("G0 escort requires a build with movement enabled");
+#endif
 }
 
 std::string RunS22EncounterSmoke(SimulationContext& context,S22Encounter scenario,const std::function<bool()>& runFrame) {

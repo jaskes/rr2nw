@@ -4509,6 +4509,10 @@ add_custom_target(rr2nw_build_revision
   VERBATIM
 )
 add_dependencies(rr2nw_game_startup rr2nw_build_revision)
+if(RR2NW_BUILD_MOVEMENT_LAB)
+  target_link_libraries(rr2nw_game_startup PRIVATE rr2nw_actek_playthrough)
+  target_compile_definitions(rr2nw_game_startup PRIVATE RR2NW_GAME_MOVEMENT)
+endif()
 target_include_directories(rr2nw_game_startup PUBLIC
   src/platform/windows
 )

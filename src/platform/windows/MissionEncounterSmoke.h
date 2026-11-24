@@ -1,5 +1,6 @@
 #pragma once
 #include <functional>
+#include <iosfwd>
 #include <string>
 #include <vector>
 
@@ -8,6 +9,7 @@ class KR_ObjectID;
 namespace rr2nw {
 enum class S22Encounter { Open,Covered,Entry,Exit };
 std::string RunS22EncounterSmoke(SimulationContext& context,S22Encounter scenario,const std::function<bool()>& runFrame);
+void RunActekEscortSmoke(SimulationContext& context,const std::function<bool()>& runFrame,std::ostream& report);
 std::string ObserveMissionGuideDeparture(SimulationContext& context,const std::vector<KR_ObjectID>& previousPeople,
     const std::string& project,const std::function<bool()>& runFrame);
 std::string ObserveMissionArrival(SimulationContext& context,KR_ObjectID actor,double x,double z,double radius,
