@@ -900,9 +900,10 @@ struct PatrolCourse {
   const char* project=nullptr;
   bool shallowSegment=false;
 };
-constexpr std::array<PatrolCourse,24> patrolCourses{{
+constexpr std::array<PatrolCourse,25> patrolCourses{{
     {"--runtime-deck-patrol","03N joined road slabs","r.unit.rb51.1","People.ON_OBJ",25,18000,false},
     {"--runtime-courtyard-patrol","03N courtyard","r.unit.rb50","People.ON_OBJ",11,16000,false},
+    {"--runtime-actek-escort","04D Actek escort","A.Unit.pm0","People.ON_OBJ",38,30000,false,0,"A.Recr0","ProjectG0"},
     {"--runtime-biped-slope-patrol","03N biped hillside","r.unit.rb07","People.ON_OBJ",14,7000,false},
     {"--runtime-rubble-patrol","03N rubble passage","r.unit.rb21","People.ON_OBJ",15,10000,false},
     {"--runtime-robot-third-patrol","03N two-legged robot","r.unit.rb24","People.ON_OBJ",24,16000,false},
@@ -927,7 +928,7 @@ constexpr std::array<PatrolCourse,24> patrolCourses{{
     {"--runtime-ship-patrol","ship","k.unit.mdef.sh00","People.ON_WATER",50,40000,false}
 }};
 void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std::filesystem::path& directory,
-    const std::filesystem::path& previewFile) {
+    const std::filesystem::path& previewFile,bool movementOnly) {
   const auto profiles=BuildLegacyBodyTemplates(context,BuildLegacyPeopleArchetypes(context),BuildLegacyTaxiArchetypes(context));
   if (course.center) StageMission(course.center,course.project);
   const LegacyUnitKey key{LegacyUnitFamily::People,course.actor,course.occurrence};
@@ -935,7 +936,7 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
   const auto route=ReadLegacyPeopleRoute(context,key);
   Require(source.motionSource==course.motionSource && route.nodes.size()==course.nodes && route.previous==0,"expected the original patrol");
   const KR_ObjectID id(source.liveOwner,source.liveSlot);
-  const auto& movement=dynamic_cast<const LegacyLevelMovement&>(*context.movement);
+  auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
   Point3 previous=source.subjectOrigin;
   int last=0;
   bool observed=false;
@@ -954,8 +955,18 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
     CaptureGuideView(ExtractLegacyUnitProfile(context,key),previewFile,false,&terrain);
   };
   for (unsigned tick=1;tick<=course.tickLimit;++tick) {
-    if (!RecoveredGameServices_RunScheduledPresentation(kTick)) throw std::runtime_error(RecoveredGameServices_LastFrameFailure());
-    if (!movement.Owns(id)) { Require(!observed,"patrol disappeared"); continue; }
+    if (movementOnly && last>0) movement.Tick(movement.NextTickTime());
+    else if (!RecoveredGameServices_RunScheduledPresentation(kTick)) throw std::runtime_error(RecoveredGameServices_LastFrameFailure());
+    if (!movement.Owns(id)) {
+      if (observed) {
+        const auto* person=dynamic_cast<const People*>(static_cast<KR_Object*>(context.queryInterface(id,IUnknownIID)));
+        std::ostringstream reason;
+        reason<<course.label<<" lost its body at tick "<<tick<<" after node "<<last;
+        if (person) reason<<" health="<<person->m_damage<<" kill_state="<<person->m_killed;
+        throw std::runtime_error(reason.str());
+      }
+      continue;
+    }
     auto* actor=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(id,IUnknownIID)));
     BodyHandle body; BodyState state;
     Require(actor && movement.ReadBody(id,body,state),"patrol lost its native body");
@@ -973,8 +984,9 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
       std::cout<<"foot-trace tick="<<tick<<" previous="<<last<<" center="; PrintPoint(state.pose.position);
       std::cout<<" up="; PrintPoint(up);
       std::cout<<" velocity="; PrintPoint(state.linearVelocity);
+      std::cout<<" health="<<actor->m_damage;
       for (const auto& foot:feet)
-        std::cout<<" foot="<<foot.surface<<','<<foot.bearing<<','<<foot.contactY<<','<<foot.suspensionLength<<','<<foot.steering;
+        std::cout<<" foot="<<foot.surface<<','<<foot.bearing<<','<<foot.contactY<<','<<foot.suspensionLength<<','<<foot.steering<<','<<foot.angularVelocity;
       std::cout<<'\n';
     }
     const auto v=actor->getPosition();
@@ -1024,6 +1036,7 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
     if (actor->m_previousRouteNode==last) continue;
     Require(actor->m_previousRouteNode==last+1,"patrol skipped an authored node");
     ++last;
+    if (movementOnly && last==1) std::cout<<"switching to movement-only ticks after the first marker at tick "<<tick<<'\n';
     const auto delta=Sub(route.nodes[last],p);
     const double miss=course.air ? Length(delta) : Horizontal(delta);
     std::cout<<course.label<<" patrol node="<<last<<" tick="<<tick<<" miss_m="<<miss<<" altitude="<<p.y;
@@ -1039,7 +1052,7 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
         std::cout<<"submarine deepest_m="<<deepest<<'\n';
       }
       if (!course.air) preview();
-      std::cout<<"game-"<<course.label<<"-patrol PASS legs="<<last<<" ticks="<<tick<<'\n';
+      std::cout<<(movementOnly ? "movement-only-" : "game-")<<course.label<<"-patrol PASS legs="<<last<<" ticks="<<tick<<'\n';
       return;
     }
   }
@@ -1187,8 +1200,11 @@ int main(int argc,char** argv) {
   const std::string auditPrefix="--runtime-route-audit";
   const bool routeAudit=mode==auditPrefix || mode.rfind(auditPrefix+"=",0)==0;
   const bool sharedStart=mode=="--runtime-shared-start";
+  const std::string motionPrefix="--movement-only-";
+  const bool movementOnly=mode.rfind(motionPrefix,0)==0;
+  const auto patrolMode=movementOnly ? "--runtime-"+mode.substr(motionPrefix.size()) : mode;
   const auto course=std::find_if(patrolCourses.begin(),patrolCourses.end(),
-      [&](const PatrolCourse& patrol) { return mode==patrol.mode; });
+      [&](const PatrolCourse& patrol) { return patrolMode==patrol.mode; });
   const bool nativePatrol=course!=patrolCourses.end();
   const bool infantryFooting=mode=="--infantry-footing";
   const bool shipCourse=mode=="--ship-course";
@@ -1221,9 +1237,11 @@ int main(int argc,char** argv) {
   const int previewArg=withPack ? 5 : 3;
   const bool atTick=saveMovement && !readMovement && argc==previewArg+2 && std::string(argv[previewArg])=="--at-tick";
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && !routeAudit && !physicsArchive && !saveOwners && std::string(argv[previewArg])=="--preview";
-  if (argc!=3 && !(argc==5 && withPack) && !preview && !atTick) {
+  if ((movementOnly && !nativePatrol) || (argc!=3 && !(argc==5 && withPack) && !preview && !atTick)) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path]\n"
+              << "  --runtime-actek-escort [--mod-dir path] includes the mission's combat and scheduler\n"
+              << "  --movement-only-<patrol> runs the physical population after the first marker, e.g. --movement-only-actek-escort\n"
               << "  --raw-parking-refusal, --player-start, --{walker,robot-third,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-{placement,course,course-from,trace-from,leg,sweep,overlaps,drive,bake,bake-leg,cook-poses,plan-leg}, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --physics-archive-{write,read}=file, --owner-archive-{write,read}=file, --{driver,s22}-archive-write=file [--mod-dir path]\n"
               << "  --movement-archive-{write,read}=file, --movement-s22-archive-write=file [--mod-dir path] [--at-tick N for writers]\n"
@@ -1324,7 +1342,7 @@ int main(int argc,char** argv) {
       return missing ? 1 : 0;
     }
     if (nativePatrol) {
-      CheckPatrol(*g_super.m_context,*course,directory,previewFile);
+      CheckPatrol(*g_super.m_context,*course,directory,previewFile,movementOnly);
       return 0;
     }
     if (routeAudit) {

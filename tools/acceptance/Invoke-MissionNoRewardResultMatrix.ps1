@@ -3,7 +3,9 @@ param(
     [Parameter(Mandatory = $true)][string]$DataRoot,
     [ValidateSet("Debug", "Release", "RelWithDebInfo")]
     [string[]]$Configuration = @("Debug"),
-    [ValidateRange(10, 300)][int]$TimeoutSeconds = 120,
+    [switch]$NewMovement,
+    [string]$ModDirectory,
+    [ValidateRange(10, 1800)][int]$TimeoutSeconds = 120,
     [string]$OutputRoot
 )
 
@@ -12,6 +14,7 @@ $ErrorActionPreference = "Stop"
 
 $repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
 $DataRoot = [IO.Path]::GetFullPath($DataRoot)
+if ($ModDirectory) { $ModDirectory = (Resolve-Path -LiteralPath $ModDirectory).Path }
 if (-not (Test-Path -LiteralPath (Join-Path $DataRoot "game.cfg") -PathType Leaf)) {
     throw "game.cfg not found under retail data root: $DataRoot"
 }
@@ -79,6 +82,8 @@ foreach ($configurationName in $Configuration) {
             "--diagnostics-dir", ('"' + $caseRoot + '"'),
             "--save-dir", ('"' + $saveRoot + '"')
         )
+        if ($NewMovement) { $arguments += "--new-movement" }
+        if ($ModDirectory) { $arguments += @("--mod-dir", ('"' + $ModDirectory + '"')) }
 
         Write-Host "[$configurationName][$($case.level)][$($case.center)] $($case.project)"
         $started = [DateTime]::UtcNow
@@ -121,6 +126,10 @@ foreach ($configurationName in $Configuration) {
             "mission_no_reward_reached=$($case.reached)/1")
         if ($startup -notmatch $expectedReached) {
             $issues.Add("reached/failure-guard proof missing")
+        }
+        if ($NewMovement -and $case.reached -and
+            $startup -notmatch '(?m)^mission_physical_arrival=\S+ ticks=[1-9]\d* start_m=[\d.]+ distance_m=[\d.]+ radius_m=[\d.]+') {
+            $issues.Add("physical arrival proof missing")
         }
         if ($startup -notmatch
             'mission_no_reward_commit=1/1/0/1/1/1/1/1') {

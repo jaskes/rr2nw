@@ -10,4 +10,6 @@ enum class S22Encounter { Open,Covered,Entry,Exit };
 std::string RunS22EncounterSmoke(SimulationContext& context,S22Encounter scenario,const std::function<bool()>& runFrame);
 std::string ObserveMissionGuideDeparture(SimulationContext& context,const std::vector<KR_ObjectID>& previousPeople,
     const std::string& project,const std::function<bool()>& runFrame);
+std::string ObserveMissionArrival(SimulationContext& context,KR_ObjectID actor,double x,double z,double radius,
+    const std::function<bool()>& runFrame);
 }

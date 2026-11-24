@@ -3543,7 +3543,8 @@ bool RecruitCenterSubjectState_ResultPresentationHandoffProbeForCenter(
 
 bool RecruitCenterSubjectState_CompleteNoRewardMissionProbeForCenter(
     SimulationContext *context, double timeStamp, const char *centerName,
-    RecruitCenterMissionNoRewardResultProbeSummary *summary)
+    RecruitCenterMissionNoRewardResultProbeSummary *summary,
+    const std::function<bool(const KR_ObjectID &, double, double, double)> &observeArrival)
 {
     g_lastError[0] = 0;
     if (summary == NULL || context == NULL || centerName == NULL ||
@@ -3625,6 +3626,26 @@ bool RecruitCenterSubjectState_CompleteNoRewardMissionProbeForCenter(
     for (int reachedIndex = 0; reachedIndex < successReachedCount;
          ++reachedIndex)
     {
+        if (context->movement)
+        {
+            const auto &position = mission.success_reachedPos[reachedIndex];
+            if (!observeArrival || !observeArrival(mission.success_needReached[reachedIndex],
+                    position.x, position.y, mission.success_reachedRadius[reachedIndex]))
+            {
+                SetError("physical mission actor did not reach its objective");
+                return false;
+            }
+            timeStamp = (std::max)(timeStamp, Session::m_moment + 0.1);
+            summary->failureGuardPreserved =
+                !EvaluateConditions(&mission, context, false) ? 1 : 0;
+            if (!summary->failureGuardPreserved)
+            {
+                SetError("physical arrival also met the mission failure condition");
+                return false;
+            }
+            ++summary->reachedConditions;
+            continue;
+        }
         SPeopleMissionReachedStageSummary reached = {};
         STankMissionReachedStageSummary tankReached = {};
         const bool peopleStaged =
@@ -3695,10 +3716,14 @@ bool RecruitCenterSubjectState_CompleteNoRewardMissionProbeForCenter(
         SetError(message);
         return false;
     }
-    KR_Event check(rc_CHECK_MISSION, timeStamp,
-                   g_vehicle->getObjectID(), center->getObjectID());
-    check.data.open(EDO_WRITE).putInt(missionIndex).close();
-    context->sendEventNow(check);
+    // The ordinary scheduler can process the check on the arrival tick.
+    if (mission.m_status == MISSION_INPROCESS)
+    {
+        KR_Event check(rc_CHECK_MISSION, timeStamp,
+                       g_vehicle->getObjectID(), center->getObjectID());
+        check.data.open(EDO_WRITE).putInt(missionIndex).close();
+        context->sendEventNow(check);
+    }
     if (player.m_mission[missionIndex].m_status != MISSION_SUCCESS)
     {
         char message[192] = {};

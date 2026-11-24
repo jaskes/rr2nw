@@ -221,6 +221,45 @@ std::string RunS22EncounterSmoke(SimulationContext& context,S22Encounter scenari
       " total_launches="+std::to_string(launches)+" background_ticks="+std::to_string(backgroundTicks);
 }
 
+std::string ObserveMissionArrival(SimulationContext& context,KR_ObjectID actor,double x,double z,double radius,
+    const std::function<bool()>& runFrame) {
+  const char* registered=context.searchObject(actor);
+  Require(registered && context.movement,"missing physical mission actor");
+  const std::string name=registered;
+  double initial=-1,distance=0,health=-1;
+  int lastNode=-1;
+  constexpr unsigned limit=24000;
+  for (unsigned tick=0;tick<=limit;++tick) {
+    if (context.movement->Owns(actor)) {
+      auto* subject=static_cast<IDynamicObject*>(context.queryInterface(actor,IDynamicObjectIID));
+      Require(subject!=nullptr,"physical mission actor lost its gameplay position");
+      const auto center=subject->getPos();
+      if (const auto* person=dynamic_cast<const People*>(subject)) {
+        health=person->m_damage;
+        lastNode=person->m_previousRouteNode;
+      }
+      distance=std::hypot(center.x-x,center.z-z);
+      Require(std::isfinite(distance),"physical mission position is not finite");
+      if (initial<0) {
+        Require(distance>radius,"physical mission actor already inside its objective");
+        initial=distance;
+      }
+      if (distance<=radius) return name+" ticks="+std::to_string(tick)+" start_m="+std::to_string(initial)+
+          " distance_m="+std::to_string(distance)+" radius_m="+std::to_string(radius);
+    } else if (initial>=0 || !context.isExist(actor)) {
+      const auto* person=dynamic_cast<const People*>(static_cast<KR_Object*>(context.queryInterface(actor,IUnknownIID)));
+      std::ostringstream failure;
+      failure<<name<<" lost its physical body at tick "<<tick<<" after node "<<lastNode
+             <<" remaining_m="<<distance-radius<<" last_health="<<health;
+      if (person) failure<<" health="<<person->m_damage<<" kill_state="<<person->m_killed;
+      throw std::runtime_error(failure.str());
+    }
+    if (tick<limit) AdvanceEncounterFrame(context,runFrame);
+  }
+  if (initial<0) throw std::runtime_error(name+" never acquired a physical body");
+  throw std::runtime_error(name+" did not enter the mission radius, remaining_m="+std::to_string(distance-radius));
+}
+
 std::string ObserveMissionGuideDeparture(SimulationContext& context,const std::vector<KR_ObjectID>& previousPeople,
     const std::string& project,const std::function<bool()>& runFrame) {
   std::vector<KR_ObjectID> people;

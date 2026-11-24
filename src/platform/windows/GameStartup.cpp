@@ -4839,51 +4839,50 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                std::to_string(guide.elapsed) + "/" +
                std::to_string(guide.displacement));
       loopFailed = loopFailed || !guideReady;
-    }
-    SPeopleDynamicObstacleProbeSummary guideObstacle = {};
-    const bool guideObstacleReady =
-        PeopleSubjectState_ProbeDynamicObstacleCollision(
-            g_super.m_context, &guideObstacle);
-    log.Line(std::string("mission_smoke_guide_obstacle=") +
-             (guideObstacle.actor[0] == 0 ? "<none>" :
-                                            guideObstacle.actor) + "/" +
-             (guideObstacle.obstacle[0] == 0 ? "<none>" :
-                                               guideObstacle.obstacle) + "/" +
-             std::to_string(guideObstacle.available) + "/" +
-             std::to_string(guideObstacle.collisionHit) + "/" +
-             std::to_string(guideObstacle.ownerExact) + "/" +
-             std::to_string(guideObstacle.contactCode) + "/" +
-             std::to_string(guideObstacle.approachingAvoided) + "/" +
-             std::to_string(guideObstacle.aheadIgnored) + "/" +
-             std::to_string(guideObstacle.rollbackExact) + "/" +
-             std::to_string(guideObstacle.collisionTime));
-    loopFailed = loopFailed || !guideObstacleReady;
-    SPeopleOccupiedVehicleObstacleProbeSummary guideVehicleObstacle = {};
-    const bool guideVehicleObstacleReady =
-        PeopleSubjectState_ProbeOccupiedVehicleObstacleCollision(
-            g_super.m_context, &guideVehicleObstacle);
-    log.Line(std::string("mission_smoke_guide_vehicle_obstacle=") +
-             (guideVehicleObstacle.actor[0] == 0 ? "<none>" :
-                                                   guideVehicleObstacle.actor) +
-             "/" +
-             (guideVehicleObstacle.vehicle[0] == 0 ? "<none>" :
-                                                     guideVehicleObstacle.vehicle) +
-             "/" + std::to_string(guideVehicleObstacle.available) +
-             "/" + std::to_string(guideVehicleObstacle.playerBound) +
-             "/" + std::to_string(guideVehicleObstacle.collisionHit) +
-             "/" + std::to_string(guideVehicleObstacle.ownerExact) +
-             "/" + std::to_string(guideVehicleObstacle.contactCode) +
-             "/" + std::to_string(
-                 guideVehicleObstacle.approachingAvoided) +
-             "/" + std::to_string(guideVehicleObstacle.aheadIgnored) +
-             "/" + std::to_string(
-                 guideVehicleObstacle.vehicleStateRestored) +
-             "/" + std::to_string(
-                 guideVehicleObstacle.playerBindingRestored) +
-             "/" + std::to_string(guideVehicleObstacle.rollbackExact) +
-             "/" + std::to_string(guideVehicleObstacle.collisionTime));
-    loopFailed = loopFailed || !guideVehicleObstacleReady;
-    if (!loopFailed && g_super.m_context->movement) {
+      SPeopleDynamicObstacleProbeSummary guideObstacle = {};
+      const bool guideObstacleReady =
+          PeopleSubjectState_ProbeDynamicObstacleCollision(
+              g_super.m_context, &guideObstacle);
+      log.Line(std::string("mission_smoke_guide_obstacle=") +
+               (guideObstacle.actor[0] == 0 ? "<none>" :
+                                              guideObstacle.actor) + "/" +
+               (guideObstacle.obstacle[0] == 0 ? "<none>" :
+                                                 guideObstacle.obstacle) + "/" +
+               std::to_string(guideObstacle.available) + "/" +
+               std::to_string(guideObstacle.collisionHit) + "/" +
+               std::to_string(guideObstacle.ownerExact) + "/" +
+               std::to_string(guideObstacle.contactCode) + "/" +
+               std::to_string(guideObstacle.approachingAvoided) + "/" +
+               std::to_string(guideObstacle.aheadIgnored) + "/" +
+               std::to_string(guideObstacle.rollbackExact) + "/" +
+               std::to_string(guideObstacle.collisionTime));
+      loopFailed = loopFailed || !guideObstacleReady;
+      SPeopleOccupiedVehicleObstacleProbeSummary guideVehicleObstacle = {};
+      const bool guideVehicleObstacleReady =
+          PeopleSubjectState_ProbeOccupiedVehicleObstacleCollision(
+              g_super.m_context, &guideVehicleObstacle);
+      log.Line(std::string("mission_smoke_guide_vehicle_obstacle=") +
+               (guideVehicleObstacle.actor[0] == 0 ? "<none>" :
+                                                     guideVehicleObstacle.actor) +
+               "/" +
+               (guideVehicleObstacle.vehicle[0] == 0 ? "<none>" :
+                                                       guideVehicleObstacle.vehicle) +
+               "/" + std::to_string(guideVehicleObstacle.available) +
+               "/" + std::to_string(guideVehicleObstacle.playerBound) +
+               "/" + std::to_string(guideVehicleObstacle.collisionHit) +
+               "/" + std::to_string(guideVehicleObstacle.ownerExact) +
+               "/" + std::to_string(guideVehicleObstacle.contactCode) +
+               "/" + std::to_string(
+                   guideVehicleObstacle.approachingAvoided) +
+               "/" + std::to_string(guideVehicleObstacle.aheadIgnored) +
+               "/" + std::to_string(
+                   guideVehicleObstacle.vehicleStateRestored) +
+               "/" + std::to_string(
+                   guideVehicleObstacle.playerBindingRestored) +
+               "/" + std::to_string(guideVehicleObstacle.rollbackExact) +
+               "/" + std::to_string(guideVehicleObstacle.collisionTime));
+      loopFailed = loopFailed || !guideVehicleObstacleReady;
+    } else if (!loopFailed) {
       try {
         if (!preMissionPeopleReady) throw std::runtime_error("missing pre-mission actor roster");
         log.Line("mission_smoke_physical_guide="+ObserveMissionGuideDeparture(
@@ -6544,7 +6543,17 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                : RecruitCenterSubjectState_CompleteNoRewardMissionProbeForCenter(
                          g_super.m_context,
                          (std::max)(0.1, Session::m_moment + 0.1),
-                         mission.centerName, &noReward));
+                         mission.centerName, &noReward,
+                         [&](const KR_ObjectID& actor,double x,double z,double radius) {
+                           try {
+                             log.Line("mission_physical_arrival="+ObserveMissionArrival(*g_super.m_context,actor,x,z,radius,
+                                 [&] {return runScheduledPresentation(0.025);}));
+                             return true;
+                           } catch (const std::exception& e) {
+                             log.Line(std::string("mission_physical_arrival_error=")+e.what());
+                             return false;
+                           }
+                         }));
       RecruitCenterObjectiveStateSummary noRewardAfter = {};
       const bool noRewardAfterReady = noRewardResultReady &&
           RecruitCenterSubjectState_ObjectiveState(

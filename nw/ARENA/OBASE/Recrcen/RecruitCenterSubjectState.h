@@ -2,9 +2,11 @@
 #define RR2NW_RECRUIT_CENTER_SUBJECT_STATE_H
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 class SimulationContext;
+class KR_ObjectID;
 
 struct RecruitCenterMissionProbeSummary
 {
@@ -327,7 +329,8 @@ bool RecruitCenterSubjectState_ResultPresentationHandoffProbeForCenter(
     RecruitCenterMissionResultPresentationProbeSummary *summary);
 bool RecruitCenterSubjectState_CompleteNoRewardMissionProbeForCenter(
     SimulationContext *context, double timeStamp, const char *centerName,
-    RecruitCenterMissionNoRewardResultProbeSummary *summary);
+    RecruitCenterMissionNoRewardResultProbeSummary *summary,
+    const std::function<bool(const KR_ObjectID &, double, double, double)> &observeArrival);
 bool RecruitCenterSubjectState_CompleteTerminalNoRewardMissionProbeForCenter(
     SimulationContext *context, double timeStamp, const char *centerName,
     RecruitCenterMissionNoRewardResultProbeSummary *summary);
