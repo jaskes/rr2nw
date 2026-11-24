@@ -3760,6 +3760,7 @@ add_library(rr2nw_recovered_game_services_runtime STATIC
   src/runtime/IndexedPng.h
   src/runtime/LevelContinuation.cpp
   src/runtime/LevelEventOrder.cpp
+  src/runtime/LevelInputRoutes.cpp
   src/runtime/LevelContinuation.h
   src/runtime/LevelSaveSlot.cpp
   src/runtime/LevelSaveSlot.h

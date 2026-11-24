@@ -899,11 +899,11 @@ int KR_Hardware::receiveEvent(KR_Event &event){
 	                      .getObjectID(id)
                       .close();
 			for(i = 0; i < MAX_RECIVERS; ++i)
-				if(m_reciver[i].id == id){
+				if(m_reciver[i].type != NOT_USED && m_reciver[i].id == id){
 					m_reciver[i].type = NOT_USED;
 					break;
 				}
-			m_reciversNum--;
+			if(i < MAX_RECIVERS) m_reciversNum--;
 			s_ASSERT(i < MAX_RECIVERS && m_reciversNum >= 0, "");
 			break;
 		case CTRL_SET_CONTROL:

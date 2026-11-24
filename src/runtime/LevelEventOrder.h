@@ -10,12 +10,34 @@ struct SLevelStorageTimer {
   std::uint32_t ordinal=0;
 };
 
+struct SInputListener {
+  std::uint32_t slot=0, mode=0;
+  std::string owner;
+};
+struct SInputSubscriptionEvent {
+  std::uint32_t label=0, mode=0;
+  double time=0;
+  std::string sender, listener;
+};
+struct SLevelInputRoutes {
+  static constexpr std::uint32_t maximumListeners=15;
+  static constexpr std::uint32_t maximumEvents=8192;
+  bool present=false;
+  std::string exclusiveOwner;
+  std::vector<SInputListener> listeners;
+  std::vector<SInputSubscriptionEvent> pending;
+};
+bool LevelInputRoutes_Valid(const SLevelInputRoutes& routes);
+SLevelInputRoutes LevelInputRoutes_Capture(SimulationContext& context);
+bool LevelInputRoutes_Restore(SimulationContext& context,const SLevelInputRoutes& routes);
+
 // Arena owner records reconstruct the pending events. This records which
 // one the original scheduler would dispatch first when timestamps coincide.
 struct SLevelEventOrder {
   std::uint64_t identity = 14695981039346656037ull;
   std::vector<std::uint32_t> ranks;
   std::vector<SLevelStorageTimer> removals;
+  SLevelInputRoutes input;
 };
 
 SLevelEventOrder LevelEventOrder_Capture(SimulationContext& context);

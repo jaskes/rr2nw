@@ -711,6 +711,34 @@ namespace {
 const unsigned long long kTankGroupHashOffset = 14695981039346656037ull;
 const unsigned long long kTankGroupHashPrime = 1099511628211ull;
 
+struct GroupTimer {
+    unsigned label;
+    double time, previous;
+    bool operator==(const GroupTimer& other) const {
+        return label==other.label && time==other.time && previous==other.previous;
+    }
+};
+
+bool ReadGroupTimers(SimulationContext& context,KR_ObjectID owner,std::vector<GroupTimer>& timers) {
+    for (int label : {tg_EVC_FIND_ENEMY,tg_EVC_MOVING,tg_EV_REACHED}) {
+        const int count=context.copyEventsTo(label,owner,NULL,0);
+        if (count<0 || timers.size()+count>256) return false;
+        std::vector<KR_Event> events(count);
+        if (context.copyEventsTo(label,owner,events.data(),count)!=count) return false;
+        for (auto& event:events) {
+            if (event.source!=owner || !std::isfinite(event.timeStamp) || event.timeStamp<.1) return false;
+            GroupTimer timer={unsigned(label),event.timeStamp,0.};
+            if (label==tg_EVC_MOVING) {
+                if (event.data.size()!=sizeof(double)) return false;
+                event.data.open(EDO_READ).getDouble(timer.previous).close();
+                if (!std::isfinite(timer.previous)) return false;
+            }
+            timers.push_back(timer);
+        }
+    }
+    return true;
+}
+
 struct StableTankGroupRecord
 {
     std::string name;
@@ -719,6 +747,10 @@ struct StableTankGroupRecord
     std::vector<std::string> members;
     CFVector3 position;
     CFVector3 destination;
+    std::vector<std::string> targets;
+    std::vector<GroupTimer> timers;
+    std::uint32_t state=0;
+    bool extended=true;
 
     bool operator==(const StableTankGroupRecord &other) const
     {
@@ -729,7 +761,8 @@ struct StableTankGroupRecord
                position.z == other.position.z &&
                destination.x == other.destination.x &&
                destination.y == other.destination.y &&
-               destination.z == other.destination.z;
+               destination.z == other.destination.z &&
+               state==other.state && targets==other.targets && timers==other.timers;
     }
 };
 
@@ -787,6 +820,15 @@ bool CollectStableTankGroup(const KR_ObjectID object, void *user)
         record.members.push_back(member);
     }
     std::sort(record.members.begin(), record.members.end());
+    record.state=group->m_currentState;
+    for (int i=0;i<group->m_lockedTarget.getCount();++i) {
+        const auto id=group->m_lockedTarget[i];
+        if (!roster->context->isExist(id)) continue;
+        const auto name=TankGroupSymbolicName(roster->context,id);
+        if (name.empty() || roster->context->searchObject(name.c_str())!=id) { roster->valid=false; return false; }
+        record.targets.push_back(name);
+    }
+    if (!ReadGroupTimers(*roster->context,object,record.timers)) { roster->valid=false; return false; }
     roster->records.push_back(record);
     return true;
 }
@@ -920,7 +962,7 @@ bool EncodeStableTankGroups(
         return false;
     bytes->clear();
     PutTankGroupU32(bytes, 0x50524754u); // TGRP, little endian
-    PutTankGroupU32(bytes, 1u);
+    PutTankGroupU32(bytes, 2u);
     PutTankGroupU32(bytes, static_cast<std::uint32_t>(records.size()));
     for (size_t index = 0; index < records.size(); ++index)
     {
@@ -937,6 +979,15 @@ bool EncodeStableTankGroups(
                 return false;
         PutTankGroupVector(bytes, record.position);
         PutTankGroupVector(bytes, record.destination);
+        PutTankGroupU32(bytes,record.state);
+        PutTankGroupU32(bytes,static_cast<std::uint32_t>(record.targets.size()));
+        for (const auto& target:record.targets) if (!PutTankGroupString(bytes,target)) return false;
+        PutTankGroupU32(bytes,static_cast<std::uint32_t>(record.timers.size()));
+        for (const auto& timer:record.timers) {
+            PutTankGroupU32(bytes,timer.label);
+            PutTankGroupDouble(bytes,timer.time);
+            if (timer.label==tg_EVC_MOVING) PutTankGroupDouble(bytes,timer.previous);
+        }
     }
     return true;
 }
@@ -949,7 +1000,7 @@ bool DecodeStableTankGroups(const std::vector<unsigned char> &bytes,
     if (records == NULL || !GetTankGroupU32(bytes, &offset, &magic) ||
         !GetTankGroupU32(bytes, &offset, &version) ||
         !GetTankGroupU32(bytes, &offset, &count) ||
-        magic != 0x50524754u || version != 1u || count > 512)
+        magic != 0x50524754u || (version != 1u && version != 2u) || count > 512)
         return false;
     records->clear();
     for (std::uint32_t index = 0; index < count; ++index)
@@ -972,6 +1023,24 @@ bool DecodeStableTankGroups(const std::vector<unsigned char> &bytes,
         if (!GetTankGroupVector(bytes, &offset, &record.position) ||
             !GetTankGroupVector(bytes, &offset, &record.destination))
             return false;
+        record.extended=version>=2;
+        if (record.extended) {
+            std::uint32_t count=0;
+            if (!GetTankGroupU32(bytes,&offset,&record.state) || record.state>1 ||
+                !GetTankGroupU32(bytes,&offset,&count) || count>KR_SetOfID::MAX_ID_CNT) return false;
+            record.targets.resize(count);
+            for (auto& target:record.targets)
+                if (!GetTankGroupString(bytes,&offset,&target) || target.empty() || target.find('\0')!=std::string::npos) return false;
+            if (!GetTankGroupU32(bytes,&offset,&count) || count>256) return false;
+            record.timers.resize(count);
+            for (auto& timer:record.timers) {
+                if (!GetTankGroupU32(bytes,&offset,&timer.label) ||
+                    (timer.label!=tg_EVC_FIND_ENEMY && timer.label!=tg_EVC_MOVING && timer.label!=tg_EV_REACHED) ||
+                    !GetTankGroupDouble(bytes,&offset,&timer.time) || !std::isfinite(timer.time) || timer.time<.1) return false;
+                if (timer.label==tg_EVC_MOVING && (!GetTankGroupDouble(bytes,&offset,&timer.previous) ||
+                    !std::isfinite(timer.previous))) return false;
+            }
+        }
         records->push_back(record);
     }
     return offset == bytes.size();
@@ -1014,7 +1083,7 @@ struct ResolvedTankGroupRecord
     KR_ObjectID commander;
     KR_ObjectID attribute;
     AttributeTankGroup *attributeObject;
-    std::vector<KR_ObjectID> members;
+    std::vector<KR_ObjectID> members,targets;
 };
 
 void RemoveGroupRestoreEvents(SimulationContext *context,
@@ -1133,9 +1202,12 @@ bool TankGroupState_MatchesStable(
     SimulationContext *context, const std::vector<unsigned char> &bytes)
 {
     std::vector<StableTankGroupRecord> current, expected;
-    return CollectStableTankGroups(context, &current) &&
-           DecodeStableTankGroups(bytes, &expected) &&
-           ValidateStableTankGroups(expected) && current == expected;
+    if (!CollectStableTankGroups(context,&current) || !DecodeStableTankGroups(bytes,&expected) ||
+        !ValidateStableTankGroups(expected) || current.size()!=expected.size()) return false;
+    for (std::size_t i=0;i<expected.size();++i) if (!expected[i].extended) {
+        current[i].state=0; current[i].targets.clear(); current[i].timers.clear();
+    }
+    return current==expected;
 }
 
 bool TankGroupState_CreateStableOwners(
@@ -1215,6 +1287,10 @@ bool TankGroupState_ApplyStableReferences(
             if (resolved[index].attributeObject == NULL)
                 return false;
         }
+        for (const auto& target:record.targets) {
+            if (!context->isExist(target.c_str())) return false;
+            resolved[index].targets.push_back(context->searchObject(target.c_str()));
+        }
         for (size_t member = 0; member < record.members.size(); ++member)
         {
             if (!context->isExist(record.members[member].c_str()))
@@ -1223,6 +1299,18 @@ bool TankGroupState_ApplyStableReferences(
                 context->searchObject(record.members[member].c_str()));
         }
     }
+    int available = context->eventFreeCount();
+    std::size_t required = 0;
+    for (size_t index = 0; index < records.size(); ++index) {
+        if (!records[index].extended) continue;
+        const auto owner = resolved[index].group->getObjectID();
+        for (int label : {tg_EVC_FIND_ENEMY, tg_EVC_MOVING, tg_EV_REACHED})
+            available += context->copyEvents(label, owner, NULL, 0);
+        required += records[index].timers.size();
+    }
+    if (required > static_cast<std::size_t>(available)) return false;
+    for (size_t index = 0; index < records.size(); ++index)
+        if (records[index].extended) RemoveGroupRestoreEvents(context, resolved[index].group->getObjectID());
     for (size_t index = 0; index < records.size(); ++index)
     {
         TankGroup *group = resolved[index].group;
@@ -1236,6 +1324,18 @@ bool TankGroupState_ApplyStableReferences(
         group->m_position = records[index].position;
         group->setPosition(records[index].position);
         group->d_mov.m_crd = records[index].destination;
+        const auto& record=records[index];
+        if (record.extended) {
+            group->m_currentState=int(record.state);
+            group->m_lockedTarget.clr();
+            for (const auto& id:resolved[index].targets) group->m_lockedTarget.add(id);
+            const auto owner=group->getObjectID();
+            for (auto it=record.timers.rbegin();it!=record.timers.rend();++it) {
+                KR_Event event(it->label,it->time,owner,owner);
+                if (it->label==tg_EVC_MOVING) event.data.open(EDO_WRITE).putDouble(it->previous).close();
+                context->addEvent(event);
+            }
+        }
     }
     return TankGroupState_MatchesStable(context, bytes);
 }

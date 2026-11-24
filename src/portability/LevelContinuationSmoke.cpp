@@ -3,6 +3,7 @@
 #include "SimulationRandom.h"
 #include "TimeRuntimeState.h"
 #include "hardware.h"
+#include "message/hardmsg.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -106,6 +107,20 @@ int main() {
       return Fail("damaged movement continuation replaced the decode destination");
   }
   std::vector<std::uint8_t> corrupt = encoded;
+  auto& input=physical.eventOrder.input;
+  input.present=true;
+  input.exclusiveOwner="DebugMap";
+  input.listeners={{0,NORMAL,"Briefing"},{3,EXCLUSIVE,"DebugMap"}};
+  input.pending={{CTRL_UNSUBSCRIBE,0,.1,"GameConsole","GameConsole"},
+                 {CTRL_SET_NORMAL,0,.25,"DebugMap",""}};
+  std::vector<std::uint8_t> canonical;
+  if (!LevelContinuation_Encode(physical,&movementBytes) || movementBytes[4]!=3 ||
+      !LevelContinuation_Decode(movementBytes,&loaded) || !loaded.eventOrder.input.present ||
+      !LevelContinuation_Encode(loaded,&canonical) || canonical!=movementBytes)
+    return Fail("input owners, pending events or sparse listener slots changed in transit");
+  input.listeners.back().slot=0;
+  if (LevelContinuation_Encode(physical,&canonical))
+    return Fail("duplicated input listener slot was accepted");
   corrupt[corrupt.size() / 2u] ^= 0x40u;
   if (LevelContinuation_Decode(corrupt, &decoded) ||
       decoded.fingerprint != decodedFingerprint)

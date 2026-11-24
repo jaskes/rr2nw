@@ -37,9 +37,11 @@ both must identify the same simulation RNG algorithm. Restore additionally
 requires the current Level identity and retail content fingerprint to match
 the snapshot before any world mutation.
 
-## Physical campaign sessions (version 2)
+<a id="physical-campaign-sessions-version-2"></a>
 
-With `--new-movement`, the same slot UI writes `LCN1` version 2. The header
+## Physical campaign sessions (versions 2 and 3)
+
+With `--new-movement`, the same slot UI writes `LCN1` version 3 when the Level owns the Hardware service. The reader also accepts physical version 2 and legacy version 1. The header
 adds the byte count for `MOV1` after the two existing counts. After the world
 and controls come the movement bytes, the Arena scheduler data and the final
 container fingerprint. The originating and receiving processes use the same
@@ -52,6 +54,9 @@ the Level is altered.
 | Arena bindings | Body-to-instance identity, last published pose, occupied vehicle and roller axle angles |
 | Route controllers | Patrol markers, waypoint cursor, retry and yield state, obstacle observations, water steering and hover passage search |
 | Arena scheduler | Dispatch order of simultaneous live events and delayed removals. Removal targets use the class, symbolic name and instance ordinal |
+| Input routing (v3) | Active subscriber slots in delivery order, their normal or exclusive modes, the exclusive owner, and pending subscription and mode changes. Owner names resolve against the newly constructed Level. |
+| Tank groups (TGRP v2) | Current AI state, locked targets and pending search, move and arrival events. A move timer includes its previous time argument. |
+
 
 The game rebuilds the Arena, reconnects its pending events, validates the
 physical world and controllers together, then resumes the fixed 40 Hz clock.
@@ -69,13 +74,19 @@ in separate launches. The native dialog saved a second slot, and the 04D
 Portal advanced to 01D. Campaign completion and compatibility across different
 physics builds remain separate acceptance work.
 
+The 02N campaign test completes Project2G02, admits ProjectA19, and saves the reward. An invalid destination exercises the rollback before the real portal opens 05D. A second process loads the 05D slot and compares its world fingerprint. The same test passed on 03N for ProjectS22 and ProjectA39 with the saved destination on 02D. Fresh Level entry initializes every vessel profile from its defaults before reading that Level's partial `vessels.cfg`. The 05D turtle then has the same physical suspension travel (0.65 m maximum) when reached by portal as on a cold start.
+
+```powershell
+& ./tools/acceptance/Invoke-CampaignQuestChainSmoke.ps1 -Configuration RelWithDebInfo -DataRoot 'E:/Games/The Next Worlds' -Level Level.02N -Center Magician.Recruit.0 -Project Project2G02 -ExpectedNextProject ProjectA19 -NewMovement -ModDirectory build/physics-admission/distribution/rr2nw.campaign-placement-1.9.0 -TimeoutSeconds 300
+```
+
 Run both commands against the same binary and placement pack. The S22 writer
 activates the mission before recording. Use `--movement-archive-write` for
 an ordinary Level start.
 
 ```powershell
 $lab = 'build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
-$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.8.0'
+$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.9.0'
 $level = 'E:/Games/The Next Worlds/Level.03N'
 & $lab $level '--movement-s22-archive-write=build/physics-admission/s22-branch.bin' --mod-dir $pack
 & $lab $level '--movement-archive-read=build/physics-admission/s22-branch.bin' --mod-dir $pack

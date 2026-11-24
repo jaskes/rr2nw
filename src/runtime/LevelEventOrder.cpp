@@ -157,10 +157,13 @@ QueueOrder Inspect(SimulationContext& context) {
 }
 
 SLevelEventOrder LevelEventOrder_Capture(SimulationContext& context) {
-  return Inspect(context).saved;
+  auto order=Inspect(context).saved;
+  order.input=LevelInputRoutes_Capture(context);
+  return order;
 }
 
 bool LevelEventOrder_Restore(SimulationContext& context,const SLevelEventOrder& saved) {
+  if (!LevelInputRoutes_Restore(context,saved.input)) return false;
   if (!RestoreRemovals(context,saved.removals)) return false;
   const auto order=Inspect(context);
   if (saved.identity!=order.saved.identity || saved.ranks.size()!=order.slots.size()) return false;

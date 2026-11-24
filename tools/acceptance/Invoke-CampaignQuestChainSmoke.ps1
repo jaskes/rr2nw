@@ -7,6 +7,8 @@ param(
     [string]$Center = "Inhabitants.Recruit.0",
     [string]$Project = "",
     [string]$ExpectedNextProject = "",
+    [switch]$NewMovement,
+    [string]$ModDirectory,
     [ValidateRange(10, 300)][int]$TimeoutSeconds = 120,
     [string]$BuildRoot,
     [string]$OutputRoot
@@ -17,6 +19,7 @@ $ErrorActionPreference = "Stop"
 
 $repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
 $DataRoot = [IO.Path]::GetFullPath($DataRoot)
+if ($ModDirectory) { $ModDirectory = (Resolve-Path -LiteralPath $ModDirectory).Path }
 if ([string]::IsNullOrWhiteSpace($BuildRoot)) {
     $BuildRoot = Join-Path $repositoryRoot "build\windows-msvc-x86"
 } elseif (-not [IO.Path]::IsPathRooted($BuildRoot)) {
@@ -70,6 +73,8 @@ function Invoke-Rr2nwProcess {
     New-Item -ItemType Directory -Force -Path $CaseRoot | Out-Null
     $stdoutPath = Join-Path $CaseRoot "stdout.log"
     $stderrPath = Join-Path $CaseRoot "stderr.log"
+    if ($NewMovement) { $Arguments += "--new-movement" }
+    if ($ModDirectory) { $Arguments += @("--mod-dir", ('"' + $ModDirectory + '"')) }
     $started = [DateTime]::UtcNow
     $process = Start-Process -FilePath $Executable -ArgumentList $Arguments `
         -WorkingDirectory $repositoryRoot -WindowStyle Hidden `
