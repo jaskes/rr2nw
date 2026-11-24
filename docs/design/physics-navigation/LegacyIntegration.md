@@ -487,7 +487,7 @@ python tools/physics/build_03n_placement_pack.py $retail $pack
 $data = 'E:/Games/The Next Worlds'
 $out = [IO.Path]::GetFullPath('build/physics-admission')
 $lab = './build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
-$pack = Join-Path $out 'distribution/rr2nw.campaign-placement-1.5.0'
+$pack = Join-Path $out 'distribution/rr2nw.campaign-placement-1.6.1'
 python tools/physics/build_campaign_placement_pack.py $data $pack
 python tools/physics/build_campaign_placement_pack.py $data "$out/03n-four-legged-corner" --four-legged-corner
 & $lab "$data/Level.03N" --runtime-four-legged-corner --mod-dir "$out/03n-four-legged-corner" --preview "$out/corner.png"
@@ -690,7 +690,7 @@ Windows хранит построенные тайлы в `%LOCALAPPDATA%\RR2NW\
 
 ```powershell
 $lab = './build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
-$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.6.0'
+$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.6.1'
 & $lab 'E:/Games/The Next Worlds/Level.03N' --runtime-route-audit=2400 --mod-dir $pack
 ```
 
@@ -736,7 +736,7 @@ $pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.6.0'
 
 ```powershell
 $data = 'E:/Games/The Next Worlds'
-$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.5.0'
+$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.6.1'
 python tools/physics/build_campaign_placement_pack.py $data $pack
 $lab = './build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
 foreach ($level in '01D','01N') {
@@ -764,7 +764,15 @@ $start100 | & $lab "$data/Level.01N" --guideway-leg --mod-dir $pack
 
 ```
 
-Пакет 1.5.0 поставляет для 01N три рассчитанных манёвра. Они нужны на спуске к точке 32, между двумя рамами около точки 100 и на длинном спуске к точке 106. Для каждого исходный файл содержит номер штатной метки, начальную позу и промежуточные остановки. При подготовке инструмент фактически проводит корпус от остановки до остановки и проверяет прибытие к исходной метке. При игре контроллер читает запись через обычный механизм модов, проверяет исходную позу и каждую часть траектории в действующем физическом мире. Движение остаётся под управлением тяги. Дополнительные остановки существуют только внутри одного отрезка миссии.
+Пакет 1.6.1 содержит десять манёвров для семи узлов 01N. Узлы 106, 110 и 111 имеют по два захода с разным курсом. При отдельном воспроизведении с пустым кэшем время проезда в тиках составило 651 для узла 32, 434 для 100, 581 и 691 для 106, 716 для 107, 703 и 808 для 110, 1016 и 1062 для 111, 142 для 126. В одиночном непрерывном рейсе со станции вагон достиг узла 126 из 156 на тике 51 037 и остановился перед 127. Наиболее дорогой вызов контроллера занял 3,71 с перед узлом 26. Это препятствует плавной игре на этом участке.
+
+При подготовке карты стенд ищет позу внутри допуска исходного маркера и проверяет, может ли корпус пройти между рамами. В тесном месте поиск использует высоту, курс, продольный наклон и крен. Предыдущий проезд даёт проверяемый кандидат для движения назад. Каждый кандидат исполняет штатный привод. Запись публикуется только после физического прибытия у маркера. Во время игры контроль корпуса остаётся активным на всём пути. [Подготовка прохода](../../../src/movement_lab/RetailGuidewayBake.cpp)
+
+Следующая команда готовит данные в отдельном кэше. При остановке она использует последнюю достигнутую позу. Успешное завершение требует непрерывного проезда с исходной точки. Для частичного рейса можно передать `--from-pose` с одной строкой `next_node com_x com_y com_z qx qy qz qw`. Журнал сообщает первый участок, для которого не удалось провести корпус.
+
+```powershell
+python tools/physics/cook_guideway.py --lab $lab --level "$data/Level.01N" --mod-dir $pack --cache build/physics-admission/course-cook
+```
 
 Воспроизведение из зафиксированной позы у точки 105 требует только пакета и оригинального уровня. Для проверки происхождения данных можно указать пустой каталог кэша. В отдельном прогоне вагон достиг точки 106 за 581 тик с отклонением 0,450 м. Максимальное время вызова пилота на этом отрезке составило 7,52 мс на проверенном ПК. При загрузке города вместе со всеми его участниками измеряется также очередность штатных событий маршрута.
 
@@ -804,7 +812,7 @@ Get-Content tools/physics/fixtures/01N-wagon-long-descent.poses | & $lab "$data/
 
 ```powershell
 $data = 'E:/Games/The Next Worlds'
-$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.5.0'
+$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.6.1'
 python tools/physics/build_campaign_placement_pack.py $data $pack
 $lab = './build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
 foreach ($level in '02D','02N') {
@@ -839,7 +847,7 @@ foreach ($level in '02D','02N') {
 
 ```powershell
 $data = 'E:/Games/The Next Worlds'
-$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.5.0'
+$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.6.1'
 $lab = './build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
 python tools/physics/build_campaign_placement_pack.py $data $pack
 foreach ($level in '04D','05D') {
