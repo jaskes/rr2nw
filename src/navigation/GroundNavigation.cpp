@@ -703,6 +703,7 @@ GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& owner,const PhysicsWor
         request.supportMinimumY>=request.supportMaximumY) return result;
   } else {
     const auto original=world.CheckPlacement(request);
+    result.blockingUnit=original.blockingUnit;
     result.reason=PlacementReason(original.status); if (result.reason!=GroundReason::None) return result;
   }
   Budget budget{Pool::Query,1*kMiB}; AllocationScope allocation(budget,budget);

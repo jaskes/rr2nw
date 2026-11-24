@@ -908,7 +908,8 @@ struct PhysicsWorld::Impl {
     return false;
   }
   bool Occupied(const JPH::Shape& shape,const Pose& pose,UnitId ignore=0,
-                const JPH::ObjectLayerFilter& layerFilter={},float margin=0,std::vector<HullOverlap>* contacts=nullptr) const {
+                const JPH::ObjectLayerFilter& layerFilter={},float margin=0,std::vector<HullOverlap>* contacts=nullptr,
+                UnitId* blockingUnit=nullptr) const {
     JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
     JPH::CollideShapeSettings settings;
     settings.mMaxSeparationDistance=margin;
@@ -919,17 +920,21 @@ struct PhysicsWorld::Impl {
     const JPH::IgnoreSingleBodyFilter self(found==units.end() ? JPH::BodyID() : found->second.body);
     physics.GetNarrowPhaseQuery().CollideShape(&shape,JPH::Vec3::sReplicate(1),
         RigidTransform(Q(pose.rotation),R(pose.position)),settings,R(pose.position),hits,{},layerFilter,self);
+    bool occupied=false;
+    if (blockingUnit) *blockingUnit=0;
     for (const auto& hit : hits.mHits) {
       const float depth=cylinder && margin==0 ? ContactNormalPenetration(hit,physics.GetPhysicsSettings(),R(pose.position))
                                  : hit.mPenetrationDepth;
       if (margin>0 ? depth>=-margin : depth>0.0005f) {
-        if (!contacts) return true;
+        occupied=true;
+        if (!contacts && !blockingUnit) return true;
         const auto surface=Surface(hit.mBodyID2);
-        contacts->push_back({surface,surface ? 0 : physics.GetBodyInterface().GetUserData(hit.mBodyID2),
-            P(R(pose.position)+hit.mContactPointOn2),depth});
+        const auto unit=surface ? 0 : physics.GetBodyInterface().GetUserData(hit.mBodyID2);
+        if (contacts) contacts->push_back({surface,unit,P(R(pose.position)+hit.mContactPointOn2),depth});
+        if (blockingUnit && unit && (!*blockingUnit || unit<*blockingUnit)) *blockingUnit=unit;
       }
     }
-    return contacts && !contacts->empty();
+    return occupied;
   }
   SpawnStatus Water(const SpawnRequest& request,const JPH::Shape& shape,Pose& pose,const JPH::ObjectLayerFilter& occupancy,
       double immersion=0) const {
@@ -1138,7 +1143,9 @@ PlacementResult PhysicsWorld::PlacementIgnoring(const SpawnRequest& request,Unit
     if (result.status!=SpawnStatus::Created) return result;
   }
   if (!world.Fits(*shape,pose)) { result.status=SpawnStatus::OutOfBounds; return result; }
-  if (world.Occupied(*shape,pose,ignore,occupancy)) { result.status=SpawnStatus::Occupied; return result; }
+  if (world.Occupied(*shape,pose,ignore,occupancy,0,nullptr,&result.blockingUnit)) {
+    result.status=SpawnStatus::Occupied; return result;
+  }
   if (request.mode==SpawnMode::Airborne && IsChassis(request.body.motion)) {
     result.status=world.CheckWheels(request.body,pose,request.body.chassis.suspensionMaximum,occupancy);
     if (result.status!=SpawnStatus::Created) return result;
@@ -1146,7 +1153,7 @@ PlacementResult PhysicsWorld::PlacementIgnoring(const SpawnRequest& request,Unit
   if (IsChassis(request.body.motion)) {
     const auto collision=BuildChassisCollisionShape(request.body,shape);
     if (!world.Fits(*collision,pose)) { result.status=SpawnStatus::OutOfBounds; return result; }
-    if (!levelOnly && world.Occupied(*collision,pose,ignore,UnitsOnly{})) {
+    if (!levelOnly && world.Occupied(*collision,pose,ignore,UnitsOnly{},0,nullptr,&result.blockingUnit)) {
       result.status=SpawnStatus::Occupied; return result;
     }
   }
@@ -1419,6 +1426,12 @@ bool PhysicsWorld::ReadCharacterSupport(BodyHandle handle,CharacterSupport& supp
   }
   return true;
 }
+bool PhysicsWorld::ClearCharacterSweep(BodyHandle handle,Point3 from,Point3 to) const {
+  const auto* record=impl_->Resolve(handle);
+  if (!record || record->definition.motion!=MotionKind::Character || !Finite(from) || !Finite(to)) return false;
+  return impl_->ClearUprightSweep(impl_->characters.at(handle.unit).character->GetShape(),R(from),R(to),
+      JPH::IgnoreSingleBodyFilter(record->body));
+}
 bool PhysicsWorld::CanReachCabin(BodyHandle passenger,BodyHandle vehicle,Point3 passengerCenterAtSeat,double activationDistance) const {
   const auto* person=impl_->Resolve(passenger);
   const auto* car=impl_->Resolve(vehicle);
@@ -1687,9 +1700,14 @@ bool PhysicsWorld::SteerHover(BodyHandle handle,Point3 velocity,Quaternion attit
 }
 bool PhysicsWorld::ClearHoverMotion(BodyHandle handle,const Pose& from,const Pose& to,double clearance) const {
   const auto* record=impl_->Resolve(handle);
-  if (!record || record->definition.motion!=MotionKind::Hover || !Finite(from.position) || !Valid(from.rotation) ||
+  return record && record->definition.motion==MotionKind::Hover && ClearHullMotion(handle,from,to,clearance);
+}
+bool PhysicsWorld::ClearHullMotion(BodyHandle handle,const Pose& from,const Pose& to,double clearance) const {
+  const auto* record=impl_->Resolve(handle);
+  if (!record || record->body.IsInvalid() || !Finite(from.position) || !Valid(from.rotation) ||
       !Finite(to.position) || !Valid(to.rotation) || !Finite(clearance) || clearance<0) return false;
-  const auto hull=impl_->physics.GetBodyInterface().GetShape(record->body);
+  const auto hull=IsChassis(record->definition.motion) ? impl_->chassis.at(handle.unit)->Hull() :
+      impl_->physics.GetBodyInterface().GetShape(record->body).GetPtr();
   const auto box=hull->GetLocalBounds();
   const double radius=JPH::Vec3::sMax(box.mMin.Abs(),box.mMax.Abs()).Length();
   const JPH::IgnoreSingleBodyFilter self(record->body);
@@ -1803,12 +1821,12 @@ bool PhysicsWorld::SetBoatImmersion(BodyHandle handle,double depth) {
   impl_->units.at(handle.unit).boat.immersion=depth;
   return true;
 }
-bool PhysicsWorld::ReadContacts(BodyHandle handle,BodyContacts& contacts) const {
+bool PhysicsWorld::ReadContacts(BodyHandle handle,BodyContacts& contacts,bool includeSurfaces) const {
   contacts={};
   const auto* record=impl_->Resolve(handle);
   if (!record || record->body.IsInvalid()) return false;
   if (record->poseResetTick==impl_->tick) return true;
-  for (std::size_t i=0;i<impl_->statics.size();++i)
+  if (includeSurfaces) for (std::size_t i=0;i<impl_->statics.size();++i)
     if (impl_->physics.WereBodiesInContact(record->body,impl_->statics[i])) contacts.surfaces.push_back(SurfaceId(i+1));
   for (const auto& [id,other]:impl_->units)
     if (id!=handle.unit && other.poseResetTick!=impl_->tick && !other.body.IsInvalid() &&

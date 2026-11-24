@@ -843,7 +843,9 @@ struct PatrolCourse {
   const char* project=nullptr;
   bool shallowSegment=false;
 };
-constexpr std::array<PatrolCourse,16> patrolCourses{{
+constexpr std::array<PatrolCourse,18> patrolCourses{{
+    {"--runtime-four-legged-wall","03N confined robot","r.unit.rb37.1","People.ON_OBJ",56,32000,false},
+    {"--runtime-oncoming-patrol","03N oncoming robot","r.unit.rb38.1","People.ON_OBJ",62,32000,false},
     {"--runtime-four-legged-corner","03N robot corner","r.unit.rb45.1","People.ON_OBJ",6,3000,false},
     {"--runtime-four-legged-patrol","03N four-legged robot","r.unit.rb45.1","People.ON_OBJ",38,24000,false},
     {"--runtime-king-patrol","king","k.unit.ma20.00","People.ON_OBJ",15,16000,false,0,"Magician.Recruit.0","ProjectDSCM"},
@@ -943,7 +945,8 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
     std::cout<<course.label<<" patrol node="<<last<<" tick="<<tick<<" miss_m="<<miss<<" altitude="<<p.y;
     if (profile.fixedGuideway) PrintGuidewayPose(state);
     std::cout<<std::endl;
-    Require(miss<(profile.fixedGuideway ? .55 : course.air ? .8 : 1.5),"patrol advanced away from authored node");
+    const double allowed=profile.fixedGuideway ? .55 : course.air ? .8 : profile.body.chassis.articulatedPads ? 1.001 : 1.5;
+    Require(miss<allowed,"patrol advanced away from authored node");
     if (course.air && last==3) preview();
     if (last+1==int(route.nodes.size())) {
       if (profile.body.boat.submersible && !course.shallowSegment) {
@@ -1002,6 +1005,37 @@ void CheckGroundTemplates(const LegacyBodyTemplates& profiles) {
   std::cout<<"ground-templates checked="<<checked<<" failed="<<failed<<std::endl;
   Require(!failed,"ground template did not hold its stance or move under power");
 }
+void InspectWalkerRoute(const std::shared_ptr<const WorldDefinition>& definition,SimulationContext& context,const std::string& name) {
+  const LegacyUnitKey key{LegacyUnitFamily::People,name,0};
+  const auto source=ExtractLegacyUnitProfile(context,key);
+  const auto profile=PrepareLegacyWalkerPlacement(context,source,1);
+  const auto route=ReadLegacyPeopleRoute(context,key);
+  PhysicsWorld world(definition);
+  Require(route.nodes.size()>1,"walker has no patrol");
+  auto candidate=source;
+  for (std::size_t node=0;node<route.nodes.size();++node) {
+    const auto marker=route.nodes[node];
+    bool found=false;
+    for (double miss:{0.,.25,.5,.75,.95,1.}) {
+      const int offsets=miss ? 16 : 1;
+      for (int i=0;i<offsets && !found;++i) {
+        const double angle=2*3.141592653589793*i/offsets;
+        for (int j=0;j<32 && !found;++j) {
+          const double yaw=2*3.141592653589793*j/32;
+          candidate.modelOrigin={marker.x+miss*std::cos(angle),marker.y,marker.z+miss*std::sin(angle)};
+          candidate.forward={std::sin(yaw),0,std::cos(yaw)};
+          const auto request=GroundSpawnAtLegacyMarker(world,candidate,profile);
+          if (!request || world.CheckPlacement(*request).status!=SpawnStatus::Created) continue;
+          std::cout<<"route-fit node="<<node<<" miss_m="<<miss<<" yaw_deg="<<360.*j/32<<" x="<<candidate.modelOrigin.x
+              <<" z="<<candidate.modelOrigin.z<<'\n';
+          found=true;
+        }
+      }
+      if (found) break;
+    }
+    if (!found) std::cout<<"route-fit node="<<node<<" no sampled placement within 1 m\n";
+  }
+}
 struct FootingCourse {
   const char* mode;
   const char* firstAttribute;
@@ -1059,14 +1093,16 @@ int main(int argc,char** argv) {
   const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || death || levelStart || sharedStart || nativePatrol;
   const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--ground-templates";
   const bool missionFooting=mode=="--mission-footing";
-  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || templates || missionFooting || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) && std::string(argv[3])=="--mod-dir";
+  const std::string fitPrefix="--walker-route-fit=";
+  const bool walkerRouteFit=mode.rfind(fitPrefix,0)==0 && mode.size()>fitPrefix.size();
+  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || templates || missionFooting || walkerRouteFit || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) && std::string(argv[3])=="--mod-dir";
   const int previewArg=withPack ? 5 : 3;
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && std::string(argv[previewArg])=="--preview";
   if (argc!=3 && !(argc==5 && withPack) && !preview) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-{placement,course,leg,sweep,overlaps,drive,bake,bake-leg}, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --people-templates, --taxi-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,lorry,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
-              << "  --runtime-four-legged-corner, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat},\n"
+              << "  --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;
   }
@@ -1414,6 +1450,7 @@ int main(int argc,char** argv) {
     definition->identity=directory.string()+"/real-unit-lab-frozen-authored-pose";
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
+    if (walkerRouteFit) { InspectWalkerRoute(definition,*g_super.m_context,mode.substr(fitPrefix.size())); return 0; }
     if (missionFooting) { CheckMissionFooting(definition); return 0; }
     if (shore) {
       std::vector<BodyDefinition> profiles;

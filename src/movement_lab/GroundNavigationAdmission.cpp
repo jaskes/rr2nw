@@ -276,6 +276,115 @@ void WalkerWallStep(bool ledge) {
   std::cout<<"PASS walker wall step ledge="<<ledge<<'\n';
 }
 
+void WalkerSideStepAtEdge() {
+  auto scene=Scene("walker-side-step-at-edge");
+  Floor(*scene,0,13.1);
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Tracked);
+  body.chassis.articulatedPads=true;
+  const auto spawn=world.Spawn(Request(body,{11.8,0,-8}));
+  BodyState state;
+  Require(spawn.status==SpawnStatus::Created && world.Read(spawn.body,state),"side-step ledge spawn failed");
+  const Point3 goal{13.5,state.pose.position.y,-8};
+  VehiclePathPoint point{goal,.25,.3,spawn.surface};
+  point.marker=VehicleRouteMarker{goal,{}};
+  GroundVehicleFollower follower(world,spawn.body,{point},3);
+  VehicleFollowStatus status=VehicleFollowStatus::Driving;
+  for (unsigned i=0;i<600 && (status=follower.Update())==VehicleFollowStatus::Driving;++i) {
+    world.Tick();
+    Require(world.Read(spawn.body,state) && state.pose.position.x+.9<=13.1 &&
+        state.pose.position.y>goal.y-.25,"walker stepped off the edge while tracking a nearby marker");
+  }
+  Require(status==VehicleFollowStatus::Stalled,"walker accepted an unsupported lateral marker");
+  std::cout<<"PASS ordinary lateral step stopped on supported feet\n";
+}
+
+void WalkerTurnNearWall() {
+  auto scene=Scene("walker-turn-at-wall");
+  Floor(*scene);
+  Box(*scene,{2,0,-16},{30,5,-12});
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Tracked);
+  body.chassis.articulatedPads=true;
+  body.dimensions={2.5,.45,.95};
+  body.chassis.axles={{{2,-.25,-.55},.35,.2},{{2,-.25,.55},.35,.2}};
+  auto request=Request(body,{14,0,-9.4});
+  request.pose.rotation={0,std::sin(kPi/4),0,std::cos(kPi/4)};
+  const auto spawn=world.Spawn(request);
+  BodyState state;
+  Require(spawn.status==SpawnStatus::Created && world.Read(spawn.body,state),"confined marker spawn failed");
+  const Point3 marker{14,state.pose.position.y,-11.6};
+  VehiclePathPoint point{marker,.95,.3,spawn.surface};
+  point.marker=VehicleRouteMarker{marker,{}};
+  const auto approach=FindWalkerWallApproach(world,spawn.body,body,state,point);
+  Require(bool(approach),"no orientation-aware approach to confined marker");
+  point.step=approach->arrival;
+  GroundVehicleFollower follower(world,spawn.body,{approach->turnSite,point},4);
+  VehicleFollowStatus status=VehicleFollowStatus::Driving;
+  for (unsigned i=0;i<1200 && (status=follower.Update())==VehicleFollowStatus::Driving;++i) {
+    world.Tick();
+    Require(world.Read(spawn.body,state) && state.pose.position.z>-12 && state.pose.position.y>marker.y-.3,
+        "walker left its support during confined approach");
+  }
+  const auto p=state.pose.position;
+  Require(status==VehicleFollowStatus::Arrived && std::hypot(p.x-marker.x,p.z-marker.z)<=point.radius,
+      "walker failed to reach the original confined marker");
+  std::cout<<"PASS walker turned and reached confined marker\n";
+}
+
+void WalkerTurnPastPost() {
+  auto scene=Scene("walker-turn-past-post");
+  Floor(*scene);
+  const Point3 start{15,0,-8};
+  const double angle=kPi/24;
+  const Point3 post{start.x+3.6*std::sin(angle),0,start.z+3.6*std::cos(angle)};
+  Box(*scene,{post.x-.03,0,post.z-.03},{post.x+.03,3,post.z+.03});
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Tracked);
+  body.chassis.articulatedPads=true;
+  body.dimensions={.10,.45,4.0};
+  const auto spawn=world.Spawn(Request(body,start));
+  BodyState state;
+  Require(spawn.status==SpawnStatus::Created && world.Read(spawn.body,state),"thin post fixture spawn failed");
+  const auto at=[&](double yaw) { return Pose{state.pose.position,{0,std::sin(yaw/2),0,std::cos(yaw/2)}}; };
+  Require(world.ClearHullMotion(spawn.body,at(0),at(0)) &&
+      world.ClearHullMotion(spawn.body,at(2*angle),at(2*angle)),"endpoint of thin post turn was obstructed");
+  Require(!world.ClearHullMotion(spawn.body,at(0),at(2*angle)),"walker swept a thin post between clear headings");
+  Require(world.ClearHullMotion(spawn.body,at(0),at(-2*angle)),"walker refused the free opposite turn");
+  std::cout<<"PASS walker turn catches a thin post between clear headings\n";
+}
+
+void PedestrianPassingPlace() {
+  const auto person=Soldier();
+  for (bool shoulder:{false,true}) {
+    auto scene=Scene("passing-on-a-deck");
+    Floor(*scene,shoulder ? 5 : 9,11,-16,0);
+    PhysicsWorld world(scene);
+    const auto truck=world.Spawn(Request(Chassis(MotionKind::Tracked),{10,0,-10}));
+    const auto walker=world.Spawn(Request(person,{10,0,-7}));
+    Require(truck.status==SpawnStatus::Created && walker.status==SpawnStatus::Created,
+        "passing place fixture spawn failed");
+    for (unsigned i=0;i<4;++i) world.Tick();
+    GroundObstacle obstacle;
+    Require(world.ReadObstacle(truck.body,obstacle),"passing vehicle lost its footprint");
+    const auto place=FindCharacterPassingPlace(world,walker.body,obstacle,{0,0,1});
+    Require(bool(place)==shoulder,"passing place must fit a grounded pedestrian outside the vehicle lane");
+    if (!place) continue;
+    BodyState state;
+    for (unsigned i=0;i<100;++i) {
+      world.Read(walker.body,state);
+      const auto p=state.pose.position,t=place->destination;
+      Require(world.MoveCharacter(walker.body,{2*(t.x-p.x),0,2*(t.z-p.z)}),"passing command refused");
+      world.Tick();
+    }
+    CharacterSupport ground;
+    Require(world.Read(walker.body,state) && world.ReadCharacterSupport(walker.body,ground) && ground.grounded &&
+        state.pose.position.x+person.dimensions.x<obstacle.Envelope().minimum.x,
+        "pedestrian did not reach the grounded shoulder clear of traffic");
+  }
+  std::cout<<"PASS pedestrian yields on a shoulder and declines an unsupported step\n";
+}
+
 void ChassisPassage(MotionKind kind) {
   auto body=Chassis(kind);
   body.chassis.slopeRadians=0;
@@ -615,7 +724,17 @@ void FailureAndLifetimeCases() {
     const auto wall=ResolveGroundEndpoint(mesh,physics,Request(body,{11.9,0,-8}));
     if (wall.reason!=GroundReason::Occupied)
       std::cerr << "wall-side endpoint reason=" << GroundReasonName(wall.reason) << '\n';
-    Require(wall.reason==GroundReason::Occupied,"wall-intersecting endpoint silently projected beyond solid wall");
+    Require(wall.reason==GroundReason::Occupied && !wall.blockingUnit,"wall-intersecting endpoint lost its static obstruction");
+    auto neighbour=body;
+    ++neighbour.unit;
+    const Point3 shared{5,0,-8};
+    const auto parked=physics.Spawn(Request(neighbour,shared));
+    Require(parked.status==SpawnStatus::Created,"occupied endpoint fixture spawn failed");
+    const auto waiting=ResolveGroundEndpoint(mesh,physics,Request(body,shared));
+    Require(waiting.reason==GroundReason::Occupied && waiting.blockingUnit==neighbour.unit,
+        "a waiting patrol could not identify the unit occupying its destination");
+    Require(physics.Remove(parked.body) && ResolveGroundEndpoint(mesh,physics,Request(body,shared)).reason==GroundReason::None,
+        "destination remained occupied after the neighbour left");
   }
   EmptyMemory();
 }
@@ -792,6 +911,10 @@ int main(int argc,char** argv) {
     ChassisWallDetour(MotionKind::Wheeled); ChassisWallDetour(MotionKind::Tracked); EmptyMemory();
     ChassisWallDetour(MotionKind::Wheeled,true); ChassisWallDetour(MotionKind::Tracked,true); EmptyMemory();
     WalkerWallStep(false); WalkerWallStep(true);
+    WalkerSideStepAtEdge();
+    WalkerTurnNearWall();
+    WalkerTurnPastPost();
+    PedestrianPassingPlace();
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();
     CookedTileCases(); EmptyMemory();
     for (const auto body:{Soldier(),Walker()}) for (const bool fits:{false,true}) {

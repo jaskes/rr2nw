@@ -9,6 +9,12 @@ struct GroundDestination {
 };
 enum class FollowStatus { Idle, Planning, Moving, Arrived, Stalled, Blocked, Partial, Rejected };
 
+struct CharacterPassingPlace {
+  Point3 via,destination,trafficDirection;
+};
+std::optional<CharacterPassingPlace> FindCharacterPassingPlace(const physics::PhysicsWorld& world,
+    physics::BodyHandle pedestrian,const physics::GroundObstacle& vehicle,Point3 direction,bool turning=false);
+
 // One controller per controlled body. The world and supplied meshes must outlive it.
 // An optional prebuilt local mesh may resolve an omitted narrow passage.
 // Tick the world externally and call Update at each simulation boundary.

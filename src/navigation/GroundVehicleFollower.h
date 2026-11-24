@@ -6,6 +6,7 @@ enum class VehiclePathUse { Destination, Transit, Retreat, PullForward };
 struct VehicleRouteMarker {
   physics::Point3 position,localOffsetToCenter;
 };
+struct WalkerStep { physics::Point3 center; double heading; };
 struct VehiclePathPoint {
   physics::Point3 center;
   double radius,verticalTolerance;
@@ -13,6 +14,7 @@ struct VehiclePathPoint {
   bool terrainOnly=false; // A terrain layer can span multiple native tile bodies.
   VehiclePathUse use=VehiclePathUse::Destination;
   std::optional<VehicleRouteMarker> marker; // Horizontal destination of the model origin.
+  std::optional<WalkerStep> step; // Recovery pose for this traversal; the marker still owns arrival.
   physics::Point3 CenterAt(physics::Quaternion orientation) const;
 };
 struct VehicleObstruction {
@@ -22,6 +24,10 @@ struct VehicleObstruction {
 };
 std::optional<VehiclePathPoint> FindVehicleRetreat(const physics::PhysicsWorld& world,physics::BodyHandle handle,
     const physics::BodyDefinition& body,const physics::BodyState& state,VehicleObstruction blocker);
+// A walker can back into a confined marker after turning on a supported patch.
+struct WalkerWallApproach { VehiclePathPoint turnSite; WalkerStep arrival; };
+std::optional<WalkerWallApproach> FindWalkerWallApproach(const physics::PhysicsWorld& world,physics::BodyHandle handle,
+    const physics::BodyDefinition& body,const physics::BodyState& state,const VehiclePathPoint& point);
 struct VehiclePathTraversal {
   std::size_t firstTarget=0;
   // After the last point, repeat this suffix. A period needs at least two
@@ -79,6 +85,7 @@ class GroundVehicleFollower {
   physics::Point3 start_{};
   double cruise_=0;
   double halfWidth_=0;
+  double turnClearance_=0;
   Cursor cursor_;
   VehicleFollowStatus Stop(VehicleFollowStatus status);
   double SupportedStepDistance(physics::Point3 tangent,double distance);

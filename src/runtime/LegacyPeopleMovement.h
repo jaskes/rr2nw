@@ -1,6 +1,7 @@
 #pragma once
 #include "LegacyPhysicsSession.h"
 #include "GroundVehicleFollower.h"
+#include "GroundCharacterFollower.h"
 #include "HoverFollower.h"
 #include "WaterFollower.h"
 #include "GroundNavigation.h"
@@ -29,6 +30,10 @@ private:
     BodyHandle blocker;
     navigation::VehicleObstruction bumper;
     std::optional<GroundObstacle> waitingFor;
+    std::optional<navigation::CharacterPassingPlace> passing;
+    std::int32_t trafficOwner=-1;
+    int trafficNode=-1;
+    unsigned passingLeg=0;
     Bounds waitingRegion{};
     std::vector<Bounds> waitingObstacles;
     MotionKind motion=MotionKind::Rigid;
@@ -42,6 +47,8 @@ private:
   void Prepare(Route& route,const LegacyBodyBinding& binding,BodyHandle handle);
   void Retry(Route& route,BodyHandle handle);
   void WaitForPassage(Route& route,BodyHandle handle);
+  void SelectPassingPlace(Route& route,BodyHandle handle,const Route& driver,const GroundObstacle& footprint,bool turning);
+  bool YieldToVehicle(Route& route,BodyHandle handle);
   const navigation::GroundNavMesh& RouteMesh(const BodyDefinition& body,navigation::GroundTileRect area,
       const navigation::GroundBakeSettings& settings);
   std::shared_ptr<const WorldDefinition> level_;

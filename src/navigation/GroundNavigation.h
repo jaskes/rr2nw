@@ -61,6 +61,7 @@ struct GroundEndpoint {
   Point3 point{0,0,0}; // Navigation support point, never the capsule COM.
   physics::SurfaceId surface=0;
   std::uint64_t meshIdentity=0,polygon=0;
+  physics::UnitId blockingUnit=0;
 };
 // SurfaceTransit resolves a passing vehicle's target on the requested native
 // surface, or on terrain if no ID is supplied. Arrival requires real contacts.

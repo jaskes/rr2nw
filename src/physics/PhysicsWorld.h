@@ -179,7 +179,12 @@ struct SpawnRequest {
   std::optional<double> centerSupportY; // Selected road level at the centre of the footprint.
 };
 struct SpawnResult { SpawnStatus status=SpawnStatus::Invalid; BodyHandle body; SurfaceId surface=0; };
-struct PlacementResult { SpawnStatus status=SpawnStatus::Invalid; Pose pose; SurfaceId surface=0; };
+struct PlacementResult {
+  SpawnStatus status=SpawnStatus::Invalid;
+  Pose pose;
+  SurfaceId surface=0;
+  UnitId blockingUnit=0; // A live unit occupying the fitted hull, when identified.
+};
 // Rigid velocities are instantaneous native values. Character linearVelocity
 // is observed world displacement / TickSeconds for the last completed tick,
 // zero before its first tick; impulses do not rewrite this historical sample.
@@ -270,6 +275,7 @@ class PhysicsWorld {
   // World-space velocity intent; the character controller owns acceleration,
   // gravity and accepted position. Unsupported motion kinds reject the command.
   bool MoveCharacter(BodyHandle handle, Point3 desiredVelocity);
+  bool ClearCharacterSweep(BodyHandle handle,Point3 from,Point3 to) const;
   // All character collision shapes are upright and rotationally symmetric.
   bool SetCharacterHeading(BodyHandle handle,double yaw);
   // Signed local forward speed; steering [-1,1], positive yaw turns +Z to +X.
@@ -283,6 +289,8 @@ class PhysicsWorld {
   // When requested, return the opposing contact normal in chassis axes, or zero on a clear sweep.
   bool ChassisHullClearance(BodyHandle handle,Point3 localTravel,double maximumSlopeRadians,double& distance,
       UnitId* blockingUnit=nullptr,SurfaceId* blockingSurface=nullptr,Point3* localNormal=nullptr) const;
+  // Sweep the solid body between fitted poses. Walking support is checked separately.
+  bool ClearHullMotion(BodyHandle handle,const Pose& from,const Pose& to,double clearance=0) const;
   bool ReadWheels(BodyHandle handle,std::vector<WheelState>& wheels) const;
   bool ReadDrumSupports(BodyHandle handle,std::array<DrumSupport,2>& rearAndFront) const;
   // Unwrapped angles about chassis-local +X, rear then front. Measured
@@ -305,7 +313,7 @@ class PhysicsWorld {
       std::optional<double> arrivalImmersion={}) const;
   bool ReadBoatTrim(BodyHandle handle,BoatTrim& trim) const;
   // Last completed native contact step. Intended for inspection on a failure.
-  bool ReadContacts(BodyHandle handle,BodyContacts& contacts) const;
+  bool ReadContacts(BodyHandle handle,BodyContacts& contacts,bool includeSurfaces=true) const;
   // Inspect a proposed pose using the same solid-body test as hover navigation.
   bool InspectHullOverlaps(BodyHandle handle,const Pose& pose,std::vector<HullOverlap>& contacts) const;
   bool SetBoatImmersion(BodyHandle handle,double depth);

@@ -115,14 +115,18 @@ GroundVehicleFollower::GroundVehicleFollower(PhysicsWorld& world,BodyHandle vehi
   if (motion_!=MotionKind::Wheeled && motion_!=MotionKind::Tracked && motion_!=MotionKind::Drum) return;
   if (traversal.firstTarget>=path_->size() ||
       (traversal.repeatFrom && *traversal.repeatFrom>=path_->size()-1) || !std::isfinite(cruise_) || cruise_<=0 ||
-      std::any_of(path_->begin(),path_->end(),[](const VehiclePathPoint& point) {
+      std::any_of(path_->begin(),path_->end(),[&](const VehiclePathPoint& point) {
         const auto finite=[](Point3 p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); };
         return !std::isfinite(point.radius) || point.radius<=0 || !std::isfinite(point.verticalTolerance) ||
             point.verticalTolerance<0 || !finite(point.center) ||
+            (point.step && (!profile.chassis.articulatedPads || !std::isfinite(point.step->heading) || !finite(point.step->center))) ||
             (point.marker && (!finite(point.marker->position) || !finite(point.marker->localOffsetToCenter)));
       })) { world_.Drive(vehicle_,0,0); return; }
   chassis_=profile.chassis;
-  if (const auto bounds=GroundVehicleBounds(profile)) halfWidth_=std::max(-bounds->minimum.x,bounds->maximum.x);
+  if (const auto bounds=GroundVehicleBounds(profile)) {
+    halfWidth_=std::max(-bounds->minimum.x,bounds->maximum.x);
+    turnClearance_=std::hypot(halfWidth_,std::max(-bounds->minimum.z,bounds->maximum.z));
+  }
   slopeRadians_=motion_==MotionKind::Drum ? profile.drum.slopeRadians : chassis_.slopeRadians;
   start_=state.pose.position;
   brakeAcceleration_=chassis_.brakeAcceleration;
@@ -183,7 +187,9 @@ VehicleFollowStatus GroundVehicleFollower::Drive(double target,double steering,d
   // Probe at least a reaction interval plus braking distance at the current
   // speed. Keep a small hull-to-wall gap even when starting from rest.
   const double deceleration=std::min(3.,brakeAcceleration_);
-  const double reserve=.35+PhysicsWorld::TickSeconds*speed;
+  const auto& point=(*path_)[cursor_.next];
+  const bool plannedStep=point.step && !cursor_.repeating;
+  const double reserve=(plannedStep ? .05 : .35)+PhysicsWorld::TickSeconds*speed;
   const double horizon=std::min(100.,reserve+.5+speed*speed/(2*deceleration));
   double clearance=0;
   double requested=std::hypot(target,sideTarget);
@@ -197,8 +203,9 @@ VehicleFollowStatus GroundVehicleFollower::Drive(double target,double steering,d
   // A walking chassis can keep its heading and step along a wall. Use only
   // the component of the requested velocity tangent to the contacted face.
   const double horizontalNormal=normal.x*normal.x+normal.z*normal.z;
-  const auto use=(*path_)[cursor_.next].use;
-  if (requested>0 && obstacle.surface && horizontalNormal>.01 && clearance<horizon &&
+  const auto use=point.use;
+  bool supportChecked=false;
+  if (!plannedStep && requested>0 && obstacle.surface && horizontalNormal>.01 && clearance<horizon &&
       use!=VehiclePathUse::Retreat && use!=VehiclePathUse::PullForward &&
       !world_.IsTerrainSurface(obstacle.surface)) {
     const double inward=(sideTarget*normal.x+target*normal.z)/horizontalNormal;
@@ -215,12 +222,20 @@ VehicleFollowStatus GroundVehicleFollower::Drive(double target,double steering,d
           sideTarget=side; target=forward; requested=along; steering=0;
           obstacle=supported==room ? next : VehicleObstruction{};
           clearance=supported;
+          supportChecked=true;
         }
       }
     }
   }
   obstacle.behind=target<0;
+  if (requested && !supportChecked && (plannedStep || (chassis_.articulatedPads && sideTarget!=0))) {
+    const double supported=SupportedStepDistance({sideTarget/requested,0,target/requested},clearance);
+    if (supported<clearance) { clearance=supported; obstacle={}; }
+  }
   cursor_.obstacle=requested && clearance<=reserve+.05 ? obstacle : VehicleObstruction{};
+  if (chassis_.articulatedPads && point.marker && !plannedStep && speed<.15 && clearance<=reserve &&
+      cursor_.obstacle.surface && !world_.IsTerrainSurface(cursor_.obstacle.surface))
+    return Stop(VehicleFollowStatus::Stalled);
   if (clearance<horizon) {
     const double permitted=std::sqrt(2*deceleration*std::max(0.,clearance-reserve));
     if (sideTarget==0) target=std::copysign(std::min(std::abs(target),permitted),target);
@@ -297,6 +312,7 @@ VehicleFollowStatus GroundVehicleFollower::Update() {
   if (!world_.Read(vehicle_,state)) return Stop(VehicleFollowStatus::Invalid);
   const auto p=state.pose.position;
   const auto& point=(*path_)[cursor_.next];
+  const bool plannedStep=point.step && !cursor_.repeating;
   const auto goal=point.CenterAt(state.pose.rotation);
   const double distance=std::hypot(goal.x-p.x,goal.z-p.z);
   const auto now=world_.TickNumber();
@@ -321,7 +337,8 @@ VehicleFollowStatus GroundVehicleFollower::Update() {
   }
   if (distance<=point.radius || passedTurn) {
     if (Supported(point,state) && std::abs(goal.y-p.y)<=point.verticalTolerance) {
-      if ((point.use==VehiclePathUse::Retreat || point.use==VehiclePathUse::PullForward || (last && !traversal_.repeatFrom)) && speed>.15) {
+      if ((point.use==VehiclePathUse::Retreat || point.use==VehiclePathUse::PullForward || plannedStep ||
+          (last && !traversal_.repeatFrom)) && speed>.15) {
         world_.Drive(vehicle_,0,0);
         return cursor_.status;
       }
@@ -347,16 +364,31 @@ VehicleFollowStatus GroundVehicleFollower::Update() {
   if (horizontal<.1) return Stop(VehicleFollowStatus::Stalled);
   const double gx=goal.x-p.x,gz=goal.z-p.z;
   const double side=(gx*fz-gz*fx)/horizontal,ahead=(gx*fx+gz*fz)/horizontal;
+  if (plannedStep) {
+    const double error=std::remainder(point.step->heading-std::atan2(fx,fz),2*3.141592653589793);
+    Point3 stepTarget=point.step->center;
+    double steering=0;
+    if (std::abs(error)>.04) {
+      if (std::abs(error)+.04<cursor_.bestPivotError) {
+        cursor_.bestPivotError=std::abs(error); cursor_.progressTick=now;
+      }
+      stepTarget=cursor_.previous ? (*path_)[*cursor_.previous].center : start_;
+      steering=std::clamp(2*error/turnRate_,-1.,1.);
+    }
+    const double x=stepTarget.x-p.x,z=stepTarget.z-p.z,span=std::hypot(x,z);
+    const double gain=span>cruise_ ? cruise_/span : 1.;
+    return Drive(gain*(x*fx+z*fz)/horizontal,steering,speed,gain*(x*fz-z*fx)/horizontal);
+  }
   if (point.use==VehiclePathUse::Retreat || point.use==VehiclePathUse::PullForward) {
     const double limit=std::min(2.,std::sqrt(2*approachDeceleration*(distance-.5*point.radius)));
     return Drive(point.use==VehiclePathUse::Retreat ? -limit : limit,0,speed);
   }
   if (turnRate_) {
     if (chassis_.articulatedPads && point.marker) {
-      // Close to the marker a turn can swing the origin farther than the
-      // remaining distance. Centre it with the same grounded pad forces.
-      const auto offset=point.marker->localOffsetToCenter;
-      if (distance<=point.radius+std::hypot(offset.x,offset.y,offset.z)) {
+      // For a step within the turning footprint keep the current heading.
+      // Turning a long chassis at every closely spaced marker sweeps its
+      // nose or rear into the adjacent wall even on a straight sidewalk.
+      if (distance<=point.radius+turnClearance_) {
         const double gain=std::min(1.,cruise_/distance);
         return Drive(gain*ahead,0,speed,gain*side);
       }

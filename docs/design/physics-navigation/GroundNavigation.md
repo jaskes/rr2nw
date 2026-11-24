@@ -75,6 +75,30 @@ the chassis and its active contact normals, scaled by drum radius. It reads
 the existing solver callbacks on each fixed tick. A sweep below a drum axle
 checks the actual road face before classifying a triangle edge as a wall.
 
+### Articulated walkers and oncoming traffic
+
+A short step inside a walker's turning footprint can use forward and lateral
+traction together. The walker holds its heading and checks the deck beneath
+each loaded foot over the braking distance. If the hull encounters a
+wall before an authored marker, the local planner checks the current heading
+and sixteen orientations relative to the wall. It can place an intermediate
+turn site away from the wall. For each candidate the physics owner fits the
+feet on the requested layer and sweeps the solid hull between the fitted
+poses. Foot samples are at most half a metre apart along the planned movement.
+The follower drives to the site, turns with traction from the loaded pads,
+and steps into the original marker disk. Only physical arrival advances the
+mission cursor.
+
+A pedestrian whose destination is occupied can identify the blocking unit.
+When that unit is following a chassis route, the pedestrian can move to the
+side and wait for it to pass. The local search uses the current chassis
+footprint and direction of travel. If the vehicle takes a new heading
+before it clears the pedestrian and encounters it again, the pedestrian
+checks for a new passing place with turn clearance. Candidate walking
+segments use the pedestrian's full capsule, support height, slope, and
+current deck. A passing place has its own
+temporary progress and leaves the mission's next waypoint pending.
+
 | Setting | Soldier | Walker |
 |---|---:|---:|
 | Source radius / full height | .35 / 2.10 m | 1.95 / 6.00 m |
