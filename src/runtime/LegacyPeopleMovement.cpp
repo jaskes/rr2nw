@@ -581,6 +581,11 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       // character's step height above the marker is a possible footfall.
       const double step=body.motion==MotionKind::Character ? body.character.stepUp : 2.;
       if (binding.terrainOnly) floor=land;
+      else if (body.motion==MotionKind::Character) {
+        if (!world.SampleWalkingFloor(x,z,land-.1,(std::max)(land+.1,marker.y+step),
+            body.character.slopeRadians,floor,&support))
+          throw GroundNavigationError(GroundReason::NoSupport,"walking marker has no walkable floor");
+      }
       else if (!world.SampleDriveSurface(x,z,land-.1,(std::max)(land+.1,marker.y+step),floor,&support))
         throw GroundNavigationError(GroundReason::NoSupport,"route node has no support");
       const bool terrain=binding.terrainOnly || world.IsTerrainSurface(support);

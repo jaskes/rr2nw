@@ -1342,6 +1342,19 @@ void FailureAndLifetimeCases() {
 void PhysicalFollowerCases() {
   const auto body=Soldier();
   {
+    auto porch=Scene("walking-floor-inside-roof");
+    Floor(*porch);
+    Box(*porch,{4,2.5,-12},{12,3.1,-4});
+    PhysicsWorld world(porch);
+    auto placement=Request(body,{8,0,-8});
+    placement.supportMaximumY=2.9;
+    double floor=0;
+    Require(world.SampleWalkingFloor(8,-8,-1,2.9,body.character.slopeRadians,floor) && std::abs(floor)<.001,
+        "marker inside a roof selected its underside as a walking floor");
+    Require(world.SelectGroundLayer(placement,false) && world.Spawn(placement).status==SpawnStatus::Created,
+        "pedestrian could not spawn on the floor under the canopy");
+  }
+  {
     auto quay=Scene("walking-braking-distance");
     Floor(*quay,0,8,-16,0,1);
     Floor(*quay,8,32,-16,0,-2);

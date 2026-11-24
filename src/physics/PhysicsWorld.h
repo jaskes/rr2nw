@@ -344,6 +344,8 @@ class PhysicsWorld {
   // Unit bodies are excluded. A positive minimumUp rejects steep top faces.
   bool SampleDriveSurface(double x,double z,double minimumY,double maximumY,double& height,SurfaceId* surface=nullptr,
       SurfaceId requiredSurface=0,bool terrainOnly=false,double minimumUp=0,double* surfaceUp=nullptr) const;
+  bool SampleWalkingFloor(double x,double z,double minimumY,double maximumY,double slopeRadians,
+      double& height,SurfaceId* surface=nullptr) const;
   SurfaceId SurfaceForBox(std::size_t box) const;
   bool ReadSurface(SurfaceId surface,BodyState& state) const;
   bool ReadSurfaceBox(SurfaceId surface,Point3& halfExtents) const;

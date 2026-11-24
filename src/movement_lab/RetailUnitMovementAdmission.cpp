@@ -1019,10 +1019,10 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
       Require(world.ReadCharacterSupport(body,foot) && foot.grounded,"walking patrol started without physical support");
       std::cout<<course.label<<" spawn foot_y="<<foot.point.y<<" surface="<<foot.surface
           <<" marker_y="<<route.nodes.front().y<<std::endl;
-      const auto p=state.pose.position;
+      const auto center=state.pose.position;
       double ground=0;
-      if (source.motionSource=="People.ON_OBJ" && world.SampleDriveSurface(p.x,p.z,world.WorldBounds().minimum.y,
-          route.nodes.front().y+profile.body.character.stepUp,ground)) {
+      if (source.motionSource=="People.ON_OBJ" && world.SampleWalkingFloor(center.x,center.z,world.WorldBounds().minimum.y,
+          route.nodes.front().y+profile.body.character.stepUp,profile.body.character.slopeRadians,ground)) {
         const double acrossFoot=profile.body.dimensions.x*std::tan(profile.body.character.slopeRadians);
         Require(std::abs(foot.point.y-ground)<=acrossFoot+.05,"walking patrol spawned on a different floor from its first marker");
       }

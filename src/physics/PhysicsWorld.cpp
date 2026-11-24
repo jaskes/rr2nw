@@ -1903,6 +1903,9 @@ bool PhysicsWorld::SelectGroundLayer(SpawnRequest& request,bool terrainOnly) con
   double floor=0;
   if (terrainOnly) {
     if (!SampleTerrainHeight(impl_->definition->terrain,p.x,p.z,floor)) return false;
+  } else if (request.body.motion==MotionKind::Character) {
+    if (!SampleWalkingFloor(p.x,p.z,impl_->definition->bounds.minimum.y,request.supportMaximumY,
+        request.body.character.slopeRadians,floor)) return false;
   } else if (!SampleDriveSurface(p.x,p.z,impl_->definition->bounds.minimum.y,request.supportMaximumY,floor)) return false;
   const auto& body=request.body;
   double reach=body.dimensions.x,slope=body.character.slopeRadians;
@@ -1926,6 +1929,34 @@ bool PhysicsWorld::SelectGroundLayer(SpawnRequest& request,bool terrainOnly) con
   return true;
 }
 const Bounds& PhysicsWorld::WorldBounds() const { return impl_->definition->bounds; }
+bool PhysicsWorld::SampleWalkingFloor(double x,double z,double low,double high,double slope,double& height,SurfaceId* surface) const {
+  if (!Finite(x) || !Finite(z) || !Finite(low) || !Finite(high) || high<=low || !(slope>=0 && slope<=1.4)) return false;
+  // A marker inside a canopy can see its underside before the road below.
+  // Select the highest upward face that can actually support the character.
+  const JPH::RRayCast ray({x,high,z},JPH::Vec3(0,float(low-high),0));
+  const auto& system=impl_->physics;
+  struct Floor final:JPH::CastRayCollector {
+    const JPH::PhysicsSystem& system;
+    const JPH::RRayCast& ray;
+    double minUp;
+    JPH::RayCastResult hit;
+    Floor(const JPH::PhysicsSystem& system,const JPH::RRayCast& ray,double up):system(system),ray(ray),minUp(up) {}
+    void AddHit(const JPH::RayCastResult& result) override {
+      if (result.mFraction>=hit.mFraction) return;
+      JPH::BodyLockRead lock(system.GetBodyLockInterface(),result.mBodyID);
+      if (!lock.Succeeded() || lock.GetBody().GetWorldSpaceSurfaceNormal(result.mSubShapeID2,ray.GetPointOnRay(result.mFraction)).GetY()<minUp) return;
+      hit=result;
+      UpdateEarlyOutFraction(result.mFraction);
+    }
+  } floor(system,ray,std::cos(slope));
+  JPH::RayCastSettings settings;
+  settings.mTreatConvexAsSolid=false;
+  system.GetNarrowPhaseQuery().CastRay(ray,settings,floor,{},StaticOnly{});
+  if (floor.hit.mBodyID.IsInvalid()) return false;
+  height=ray.GetPointOnRay(floor.hit.mFraction).GetY();
+  if (surface) *surface=impl_->Surface(floor.hit.mBodyID);
+  return true;
+}
 bool PhysicsWorld::SampleDriveSurface(double x,double z,double low,double high,double& height,SurfaceId* surface,
     SurfaceId requiredSurface,bool terrainOnly,double minimumUp,double* surfaceUp) const {
   if (!Finite(x) || !Finite(z) || !Finite(low) || !Finite(high) || high<=low ||
