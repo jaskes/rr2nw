@@ -734,6 +734,16 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
   throw GroundNavigationError(GroundReason::AllocationCapacity,"navigation adapter allocation failed");
 }
 
+void SetCharacterDepartureBand(SpawnRequest& request,const CharacterSupport& support) {
+  // On an incline the round foot touches uphill of the centre ray. Bound
+  // their height difference by the radius and the steepest walkable grade.
+  const double cosine=std::cos(request.body.character.slopeRadians);
+  const double rise=request.body.dimensions.x*(1/cosine-cosine);
+  request.maximumSlopeRadians=request.body.character.slopeRadians;
+  request.supportMinimumY=support.point.y-rise-.025;
+  request.supportMaximumY=support.point.y+.025;
+}
+
 GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& owner,const PhysicsWorld& world,
     const SpawnRequest& request,double snap,GroundEndpointUse use) try {
   GroundEndpoint result;

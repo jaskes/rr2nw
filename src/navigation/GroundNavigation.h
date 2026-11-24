@@ -124,6 +124,7 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const physics::WorldDefinitio
     const physics::BodyDefinition& profile,GroundTileRect tiles,const GroundBakeSettings& settings={},
     const std::function<void(const GroundBakeReport&)>& progress={},GroundTileArchive* archive=nullptr,
     const physics::PhysicsWorld* liveWorld=nullptr);
+void SetCharacterDepartureBand(physics::SpawnRequest& request,const physics::CharacterSupport& support);
 GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& mesh,const physics::PhysicsWorld& world,
     const physics::SpawnRequest& request,double maximumHorizontalSnap=.125,
     GroundEndpointUse use=GroundEndpointUse::Placement);

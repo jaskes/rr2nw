@@ -71,13 +71,8 @@ GroundReason GroundCharacterFollower::SearchOn(const GroundNavMesh& mesh) {
   if (!support.grounded) return GroundReason::NoSupport;
   SpawnRequest request;
   request.body=profile_;
-  request.maximumSlopeRadians=profile_.character.slopeRadians;
   request.pose=state.pose;
-  // The center ray may be below a sphere's actual contact on a slope.
-  const double cosine=std::cos(request.maximumSlopeRadians);
-  const double rise=profile_.dimensions.x*(1/cosine-cosine);
-  request.supportMinimumY=support.point.y-rise-.025;
-  request.supportMaximumY=support.point.y+.025;
+  SetCharacterDepartureBand(request,support);
   const auto start=ResolveGroundEndpoint(mesh,world_,request);
   if (start.reason!=GroundReason::None) return start.reason;
   request.pose.position.x=destination_.x;

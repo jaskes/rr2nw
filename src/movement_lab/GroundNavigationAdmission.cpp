@@ -863,6 +863,19 @@ void GeometryCases(const BodyDefinition& body) {
       Require(start.reason==GroundReason::None&&end.reason==GroundReason::None,"endpoint on inclined support rejected or projected to another level");
       auto search=BeginGroundPath(mesh,start,end);
       Require(Run(search).status==GroundPathStatus::Full,"inclined endpoints did not connect on the same ramp");
+      const auto walker=physics.Spawn(slopeRequest(12));
+      Require(walker.status==SpawnStatus::Created,"could not stand the walker on the ramp");
+      for (unsigned i=0;i<8;++i) physics.Tick();
+      CharacterSupport foot;
+      BodyState resting;
+      Require(physics.ReadCharacterSupport(walker.body,foot) && foot.grounded && physics.Read(walker.body,resting),
+          "walker lost the ramp under its feet");
+      auto departure=slopeRequest(12);
+      departure.pose=resting.pose;
+      departure.requiredSurface=foot.surface;
+      SetCharacterDepartureBand(departure,foot);
+      Require(ResolveGroundEndpoint(mesh,physics,departure).reason==GroundReason::None,
+          "on-foot navigation could not depart from a measured incline");
     }
   }
   if (body.profile==1002) {

@@ -161,9 +161,7 @@ std::vector<Point3> LegacyPeopleMovement::WalkingApproach(BodyHandle walker,Poin
   }
   const auto& mesh=detour ? *detour : RouteMesh(request.body,tiles,settings);
   request.pose=state.pose;
-  request.maximumSlopeRadians=request.body.character.slopeRadians;
-  request.supportMinimumY=foot.point.y-.3;
-  request.supportMaximumY=foot.point.y+.3;
+  SetCharacterDepartureBand(request,foot);
   request.terrainOnly=world.IsTerrainSurface(foot.surface);
   request.requiredSurface=request.terrainOnly ? 0 : foot.surface;
   const auto start=ResolveGroundEndpoint(mesh,world,request,1.);
