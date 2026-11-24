@@ -12,7 +12,7 @@
 #include <Jolt/Jolt.h>
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
-#include <Jolt/Core/JobSystemSingleThreaded.h>
+#include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
@@ -31,6 +31,9 @@
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
 #include <algorithm>
+#include <mutex>
+#include <tuple>
+#include <thread>
 #include <atomic>
 #include <cmath>
 #include <map>
@@ -246,6 +249,7 @@ struct DrumContacts final:JPH::ContactListener {
       :units(records),statics(surfaces) {}
   std::map<UnitId,UnitRecord>& units;
   const std::vector<JPH::BodyID>& statics;
+  mutable std::mutex contactsMutex;
   void Apply(const JPH::Body& a,const JPH::Body& b,const JPH::ContactManifold& manifold,JPH::ContactSettings& settings) const {
     const bool first=a.GetObjectLayer()==kUnit;
     const auto& body=first ? a : b;
@@ -258,10 +262,12 @@ struct DrumContacts final:JPH::ContactListener {
         body,support,first,manifold,settings);
     if (index) {
       const auto id=RegisteredSurface(statics,support.GetID());
+      std::lock_guard<std::mutex> lock(contactsMutex);
       auto& contact=record.drumSupports[*index];
       const auto normal=first ? -manifold.mWorldSpaceNormal : manifold.mWorldSpaceNormal;
+      const auto priority=[](JPH::Vec3Arg n){ return std::make_tuple(n.GetY(),n.GetX(),n.GetZ()); };
       if (!contact.lowestId || id<contact.lowestId ||
-          (id==contact.lowestId && normal.GetY()>record.drumNormals[*index].GetY())) {
+          (id==contact.lowestId && priority(normal)>priority(record.drumNormals[*index]))) {
         contact.lowestId=id;
         record.drumNormals[*index]=normal;
       }
@@ -354,7 +360,7 @@ struct PhysicsWorld::Impl {
   PairFilter pairs;
   ChassisSimulationFilter chassisContacts{kStatic};
   JPH::TempAllocatorImpl allocator{16*1024*1024};
-  JPH::JobSystemSingleThreaded jobs{JPH::cMaxPhysicsJobs};
+  std::optional<JPH::JobSystemThreadPool> jobs;
   JPH::PhysicsSystem physics;
   // Registry must outlive every CharacterVirtual registered in it.
   CharacterContactPolicy characterContacts;
@@ -488,13 +494,18 @@ struct PhysicsWorld::Impl {
     return distance;
   }
   JPH::EPhysicsUpdateError StepNative(float drumReach) {
+    // Geometry-only worlds never step. Create workers only for a running simulation.
+    if (!jobs) {
+      const unsigned lanes=std::clamp(std::thread::hardware_concurrency(),1u,4u);
+      jobs.emplace(JPH::cMaxPhysicsJobs,JPH::cMaxPhysicsBarriers,int(lanes)-1);
+    }
     // For a CCD pair Jolt casts only the lower body ID. Its own sweep need
     // not reach the incoming body. Include the pair's relative motion in
     // speculative contacts for this substep; external placement queries
     // always observe the world's ordinary settings at a tick boundary.
     const auto original=physics.GetPhysicsSettings();
     const float distance=PairContactDistance(std::max(original.mSpeculativeContactDistance,drumReach));
-    if (distance==original.mSpeculativeContactDistance) return physics.Update(kSubstep,1,&allocator,&jobs);
+    if (distance==original.mSpeculativeContactDistance) return physics.Update(kSubstep,1,&allocator,&*jobs);
     auto expanded=original;
     expanded.mSpeculativeContactDistance=distance;
     physics.SetPhysicsSettings(expanded);
@@ -503,7 +514,7 @@ struct PhysicsWorld::Impl {
       const JPH::PhysicsSettings& settings;
       ~Reset() { world.SetPhysicsSettings(settings); }
     } reset{physics,original};
-    return physics.Update(kSubstep,1,&allocator,&jobs);
+    return physics.Update(kSubstep,1,&allocator,&*jobs);
   }
   void YieldDrumsToUnits(UnitRecord& unit) const {
     unit.permittedSpeed=unit.drumSpeed;

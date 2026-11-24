@@ -10,7 +10,11 @@
 
 Параметры допуска: Win32, MSVC 2022, DLL CRT как в основном проекте, C++17
 только на новых targets, SSE2 без AVX/SSE4 extensions, double world position,
-deterministic FP policy, один поток. GPU compute, upstream examples/editor,
+deterministic FP policy. Первый физический шаг создаёт штатный JobSystemThreadPool
+Jolt. Вызывающий поток участвует в расчёте вместе с максимум тремя рабочими
+потоками. Число участников ограничено числом логических процессоров. При
+неизвестной топологии используется только вызывающий поток. Мир, открытый
+для запросов геометрии, работников не создаёт. GPU compute, upstream examples/editor,
 object stream и встроенный debug renderer/profiler выключены. Runtime diagnostics
 будут принадлежать игре. Параметры библиотеки не меняют глобальные флаги legacy.
 
