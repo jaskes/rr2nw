@@ -36,7 +36,7 @@ void ReportTickTimes(const char* name,std::vector<double>& samples) {
 void AuditRetailRoutes(SimulationContext& context,unsigned ticks) {
   const auto& movement=dynamic_cast<const LegacyLevelMovement&>(*context.movement);
   std::map<std::pair<UnitId,std::string>,Patrol> patrols;
-  std::array<std::vector<double>,4> timings;
+  std::array<std::vector<double>,6> timings;
   constexpr unsigned interval=10;
   for (unsigned tick=1;tick<=ticks;++tick) {
     const auto start=std::chrono::steady_clock::now();
@@ -48,6 +48,9 @@ void AuditRetailRoutes(SimulationContext& context,unsigned ticks) {
     timings[1].push_back(movementTimes.physicsMs);
     timings[2].push_back(movementTimes.totalMs);
     timings[3].push_back(std::chrono::duration<double,std::milli>(elapsed).count());
+    timings[4].push_back(movementTimes.mechanismsMs);
+    // Includes player commands and combat targeting alongside route control.
+    timings[5].push_back(movementTimes.controlsMs-movementTimes.mechanismsMs+movementTimes.physicsMs);
     if (tick!=1 && tick!=ticks && tick%interval) continue;
     for (const auto& r:movement.ObserveRoutes()) {
       auto& patrol=patrols[{r.unit,r.name}];
@@ -78,7 +81,7 @@ void AuditRetailRoutes(SimulationContext& context,unsigned ticks) {
         <<" since_marker_ticks="<<p.lastSeen-p.lastMarker<<" stationary_ticks="<<p.lastSeen-p.lastMotion
         <<" last_seen="<<p.lastSeen<<" blocker="<<p.blocker<<" surface="<<p.surface<<'\n';
   }
-  const std::array<const char*,4> names{{"controls","physics","movement","scheduled"}};
+  const std::array<const char*,6> names{{"controls","physics","movement","scheduled","mechanisms","physics_and_controls"}};
   for (std::size_t i=0;i<names.size();++i) ReportTickTimes(names[i],timings[i]);
   std::cout<<"route-audit observed="<<patrols.size()<<" ticks="<<ticks<<" sample_ticks="<<interval<<std::endl;
 }

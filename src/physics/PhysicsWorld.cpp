@@ -527,10 +527,7 @@ struct PhysicsWorld::Impl {
       JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> found;
       physics.GetNarrowPhaseQuery().CollideShape(&shape,JPH::Vec3::sOne(),where,{},where.GetTranslation(),found,
           {},UnitsOnly{},JPH::IgnoreSingleBodyFilter(unit.body));
-      if (found.HadHit()) return true;
-      for (const auto& other:chassis)
-        if (other.second->OverlapsWheels(shape,where,units.at(other.first).poseResetTick==tick)) return true;
-      return false;
+      return found.HadHit() || WheelsOccupied(shape,where);
     };
     if (unit.drumSpeed) {
       const auto forward=transform.Multiply3x3(JPH::Vec3::sAxisZ());
@@ -828,7 +825,7 @@ struct PhysicsWorld::Impl {
       if (hullBounds.mMin.GetY()<current.mMax.GetY()-2*float(kSkin)) return false;
     }
     const JPH::BoxShape sweptShape(JPH::Vec3::sMax(swept.GetExtent(),JPH::Vec3::sReplicate(0.00001f)),0);
-    if (WheelsOccupied(sweptShape,{P(JPH::RVec3(swept.GetCenter())),{}})) return false;
+    if (WheelsOccupied(sweptShape,JPH::RMat44::sTranslation(JPH::RVec3(swept.GetCenter())))) return false;
     return true;
   }
   bool CanMoveSurface(SurfaceId surface,const Pose& target,SurfaceAnimationFailure* failure) const {
@@ -879,10 +876,21 @@ struct PhysicsWorld::Impl {
     physics.GetNarrowPhaseQuery().CastShape(cast,settings,start,hits,{}, {},ignore);
     return !hits.blocked;
   }
-  bool WheelsOccupied(const JPH::Shape& shape,const Pose& pose,UnitId ignore=0) const {
-    const auto transform=RigidTransform(Q(pose.rotation),R(pose.position));
-    for (const auto& entry:chassis) if (entry.first!=ignore &&
-        entry.second->OverlapsWheels(shape,transform,units.at(entry.first).poseResetTick==tick)) return true;
+  bool WheelsOccupied(const JPH::Shape& shape,JPH::RMat44Arg transform,UnitId ignore=0) const {
+    // Every chassis compound bounds the full steering and suspension travel.
+    // Its broadphase box selects candidates; only live tyre cylinders can veto.
+    auto bounds=shape.GetWorldSpaceBounds(transform,JPH::Vec3::sOne());
+    bounds.ExpandBy(JPH::Vec3::sReplicate(float(kSkin)));
+    JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> nearby;
+    physics.GetBroadPhaseQuery().CollideAABox(bounds,nearby,
+        JPH::SpecifiedBroadPhaseLayerFilter(layers.GetBroadPhaseLayer(kUnit)),UnitsOnly{});
+    for (const auto id:nearby.mHits) {
+      const auto unit=physics.GetBodyInterface().GetUserData(id);
+      if (unit==ignore) continue;
+      const auto found=chassis.find(unit);
+      if (found!=chassis.end() && found->second->OverlapsWheels(shape,transform,
+          units.at(unit).poseResetTick==tick)) return true;
+    }
     return false;
   }
   bool Occupied(const JPH::Shape& shape,const Pose& pose,UnitId ignore=0,
@@ -1288,7 +1296,7 @@ SpawnStatus PhysicsWorld::PlaceAtExit(BodyHandle handle,Point3 center,double sup
   const auto placement=CheckPlacement(request);
   if (placement.status!=SpawnStatus::Created) return placement.status;
   const auto& p=placement.pose;
-  if (impl_->WheelsOccupied(*Shape(unit.definition),p,handle.unit)) return SpawnStatus::Occupied;
+  if (impl_->WheelsOccupied(*Shape(unit.definition),RigidTransform(Q(p.rotation),R(p.position)),handle.unit)) return SpawnStatus::Occupied;
   // A vehicle constraint caches its last road, suspension and transmission.
   // Recreate it at this discrete transition, preserving the visible axle phase.
   if (IsChassis(kind)) {
@@ -1999,10 +2007,8 @@ bool PhysicsWorld::TryAnimateSurfaces(const std::vector<RigidSurfaceUpdate>& rig
     }
     // Mechanisms interact with actual tyres, not the larger constant guards
     // used for Unit contacts. Keep clear space below a loaded wheel available.
-    if (!removesOnly)
-      for (const auto& chassis : impl_->chassis)
-        if (chassis.second->OverlapsWheels(swept,RigidTransform(rotation,center),
-              impl_->units.at(chassis.first).poseResetTick==impl_->tick)) return RefuseSurface(failure,Reason::Occupied,update.surface);
+    if (!removesOnly && impl_->WheelsOccupied(swept,RigidTransform(rotation,center)))
+      return RefuseSurface(failure,Reason::Occupied,update.surface);
     prepared.push_back({accepted,shape});
   }
   // All validation and allocations precede the first mutation. SetShape also

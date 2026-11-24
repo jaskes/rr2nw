@@ -274,6 +274,7 @@ void LegacyLevelMovement::Tick(double time) {
     using Milliseconds=std::chrono::duration<double,std::milli>;
     const auto startTick=Clock::now();
     impl_->mechanisms.PrepareTick();
+    const auto endMechanisms=Clock::now();
     auto& world=impl_->session.World();
     const auto* binding=impl_->session.Binding(impl_->player.id);
     auto* object=static_cast<KR_Object*>(impl_->context.queryInterface(impl_->player,IUnknownIID));
@@ -302,7 +303,7 @@ void LegacyLevelMovement::Tick(double time) {
     if (!vehicle->m_dead) impl_->NotifyPlayerContact(start,*vehicle,time);
     impl_->lastTime=time;
     impl_->timings={Milliseconds(startPhysics-startTick).count(),Milliseconds(endPhysics-startPhysics).count(),
-        Milliseconds(Clock::now()-startTick).count()};
+        Milliseconds(Clock::now()-startTick).count(),Milliseconds(endMechanisms-startTick).count()};
   } catch (...) {
     impl_->mechanisms.FailTick();
     throw;

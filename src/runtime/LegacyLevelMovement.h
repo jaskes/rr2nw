@@ -15,7 +15,7 @@ namespace rr2nw::physics { struct LegacyRouteObservation; class LegacyPhysicsSes
 class LegacyLevelMovement final : public ArenaMovement {
 public:
     struct TickTimes {
-        double controlsMs=0,physicsMs=0,totalMs=0;
+        double controlsMs=0,physicsMs=0,totalMs=0,mechanismsMs=0;
     };
     LegacyLevelMovement(CViewScene& scene,SimulationContext& context,const char* level,double initialTime);
     ~LegacyLevelMovement() override;
