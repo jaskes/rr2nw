@@ -1607,7 +1607,6 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,dou
     const JPH::PhysicsSystem& system;
     const VehicleHull* drums;
     double wheelTop;
-    SurfaceId firstTerrain;
     const std::array<DrumSupport,2>& supports;
     JPH::RVec3 origin;
     JPH::Vec3 up;
@@ -1618,9 +1617,9 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,dou
     JPH::BodyID hitBody;
     JPH::Vec3 hitNormal=JPH::Vec3::sZero();
     Blocker(const std::vector<JPH::BodyID>& ids,const JPH::PhysicsSystem& native,const UnitRecord& vehicle,
-        JPH::RVec3Arg base,JPH::Vec3Arg localUp,JPH::Vec3Arg delta,double y,double wheelHeight,SurfaceId terrain)
+        JPH::RVec3Arg base,JPH::Vec3Arg localUp,JPH::Vec3Arg delta,double y,double wheelHeight)
         :surfaces(ids),system(native),drums(vehicle.definition.motion==MotionKind::Drum ? vehicle.definition.vehicleHull.get() : nullptr),
-        wheelTop(wheelHeight),firstTerrain(terrain),supports(vehicle.drumSupports),origin(base),up(localUp),direction(delta),walkable(y) {}
+        wheelTop(wheelHeight),supports(vehicle.drumSupports),origin(base),up(localUp),direction(delta),walkable(y) {}
     void AddHit(const JPH::ShapeCastResult& hit) override {
       if (hit.mFraction>=fraction) return;
       const auto n=-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
@@ -1628,9 +1627,10 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,dou
       if (const auto surface=RegisteredSurface(surfaces,hit.mBodyID2)) {
         if (n.GetY()>=walkable) return;
         if (origin.GetY()+hit.mContactPointOn2.GetY()-hit.mFraction*direction.GetY()<=rollOverHeight) return;
-        // A terrain seam below the loaded suspension can report a sideways
-        // separation axis. The triangle itself must still be drivable.
-        if (firstTerrain && surface>=firstTerrain && up.Dot(hit.mContactPointOn2-hit.mFraction*direction)<wheelTop) {
+        // Adjoining drivable faces can produce a sideways separation axis on
+        // their shared edge, including the transition from a ramp to a deck.
+        // Keep vertical faces and contacts above the loaded suspension.
+        if (up.Dot(hit.mContactPointOn2-hit.mFraction*direction)<wheelTop) {
           const auto* ground=system.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
           if (ground->GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,origin+hit.mContactPointOn2).GetY()>=walkable) return;
         }
@@ -1657,7 +1657,7 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,dou
       if (fraction==0) ForceEarlyOut(); else UpdateEarlyOutFraction(fraction);
     }
   } hits(impl_->statics,system,*record,
-      transform.GetTranslation(),up,direction,walkable,loadedWheelTop,impl_->firstTerrainSurface);
+      transform.GetTranslation(),up,direction,walkable,loadedWheelTop);
   system.GetNarrowPhaseQuery().CastShape(cast,settings,transform.GetTranslation(),hits,{}, {},
       JPH::IgnoreSingleBodyFilter(record->body));
   if (record->definition.motion==MotionKind::Wheeled) {

@@ -480,7 +480,7 @@ void WheeledNoseMarker() {
   Require(status==VehicleFollowStatus::Arrived,"offset nose failed to reach the near reverse marker");
 }
 void WheelLaneKerb() {
-  for (double height:{.025,.8}) {
+  for (double height:{.025,.25,.8}) {
     auto scene=Scene("kerb-in-wheel-lane");
     Floor(*scene);
     Box(*scene,{16.86,0,-7},{18,height,-5});
@@ -496,6 +496,42 @@ void WheelLaneKerb() {
     Require(height<.1 ? gap==7 && !obstacle : gap>3 && gap<4.5 && obstacle,
         "wheel lane did not distinguish a low lip from a raised kerb");
   }
+}
+void RampOntoBridge() {
+  auto scene=Scene("ramp-to-bridge-deck");
+  scene->bounds={{0,-5,-60},{32,16,0}};
+  Floor(*scene,0,32,-60,-40);
+  scene->scene.models.resize(3);
+  for (unsigned model:{1u,2u}) {
+    auto piece=Identity();
+    piece.model=model;
+    scene->scene.placements.push_back(piece);
+  }
+  auto& ramp=scene->scene.models[1].mesh;
+  Quad(ramp,{8,0,-40},{8,2.5,-31},{24,2.5,-31},{24,0,-40});
+  Quad(ramp,{8,2.5,-31},{8,2.5,-30},{24,2.5,-30},{24,2.5,-31});
+  Quad(ramp,{8,0,-30},{24,0,-30},{24,2.5,-30},{8,2.5,-30});
+  Quad(scene->scene.models[2].mesh,{8,2.5,-30},{8,2.5,0},{24,2.5,0},{24,2.5,-30});
+  PhysicsWorld world(scene);
+  const auto truck=Chassis(MotionKind::Wheeled);
+  const auto car=world.Spawn(Request(truck,{16,0,-48}));
+  Require(car.status==SpawnStatus::Created,"bridge approach spawn failed");
+  for (int i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(car.body,state),"missing vehicle at foot of bridge");
+  GroundVehicleFollower follow(world,car.body,{{{16,2.5+state.pose.position.y,-16},.5,.35}},4.);
+  auto status=VehicleFollowStatus::Driving;
+  for (int i=0;i<1200 && (status=follow.Update())==VehicleFollowStatus::Driving;++i) world.Tick();
+  Require(world.Read(car.body,state),"lost vehicle on bridge");
+  if (status!=VehicleFollowStatus::Arrived) {
+    SurfaceId obstacle=0;
+    double gap=0;
+    world.ChassisHullClearance(car.body,5,truck.chassis.slopeRadians,gap,nullptr,&obstacle);
+    std::cerr<<"bridge status="<<int(status)<<" y="<<state.pose.position.y<<" z="<<state.pose.position.z
+        <<" forward_gap="<<gap<<" surface="<<obstacle<<'\n';
+  }
+  Require(status==VehicleFollowStatus::Arrived && state.pose.position.z>-17,
+      "vehicle stopped at a flush ramp-to-deck joint");
 }
 void OncomingWheeledTraffic() {
   auto scene=Scene("oncoming-wheeled-traffic");
@@ -1271,6 +1307,7 @@ int main(int argc,char** argv) {
     ReversedMarkerOnGrade();
     WheeledNoseMarker();
     WheelLaneKerb();
+    RampOntoBridge();
     OncomingWheeledTraffic();
     WheeledApproachPastWall();
     PedestrianPassingPlace();
