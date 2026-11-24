@@ -128,6 +128,50 @@ const GroundNavMesh& LegacyPeopleMovement::RouteMesh(const BodyDefinition& body,
   return meshes_.front();
 }
 
+std::vector<Point3> LegacyPeopleMovement::WalkingApproach(BodyHandle walker,Point3 destination,double radius) {
+  auto& world=session_.World();
+  SpawnRequest request;
+  BodyState state;
+  CharacterSupport foot;
+  if (!world.ReadDefinition(walker,request.body) || request.body.motion!=MotionKind::Character ||
+      !world.Read(walker,state) || !world.ReadCharacterSupport(walker,foot) || !foot.grounded) return {};
+  GroundBakeSettings settings;
+  settings.tileSize=32; settings.cellSize=.125; settings.cellHeight=.05;
+  const std::vector<VehiclePathPoint> span{{state.pose.position},{destination}};
+  auto tiles=RouteTiles(*level_,span,2,settings.tileSize,radius+12);
+  const auto& mesh=RouteMesh(request.body,tiles,settings);
+  request.pose=state.pose;
+  request.maximumSlopeRadians=request.body.character.slopeRadians;
+  request.supportMinimumY=foot.point.y-.3;
+  request.supportMaximumY=foot.point.y+.3;
+  request.terrainOnly=world.IsTerrainSurface(foot.surface);
+  request.requiredSurface=request.terrainOnly ? 0 : foot.surface;
+  const auto start=ResolveGroundEndpoint(mesh,world,request,1.);
+  if (start.reason!=GroundReason::None)
+    throw GroundNavigationError(start.reason,(std::string("approach departure: ")+GroundReasonName(start.reason)).c_str());
+  const double bearing=std::atan2(state.pose.position.z-destination.z,state.pose.position.x-destination.x);
+  request.terrainOnly=false; request.requiredSurface=0;
+  request.supportMinimumY=destination.y-5; request.supportMaximumY=destination.y+2;
+  GroundReason lastReason=GroundReason::NoSupport;
+  bool partial=false;
+  for (int sector:{0,1,-1,2,-2,3,-3,4}) {
+    const double angle=bearing+sector*.7853981633974483;
+    request.pose.position={destination.x+radius*std::cos(angle),destination.y,destination.z+radius*std::sin(angle)};
+    auto endpoint=request;
+    if (!world.SelectGroundLayer(endpoint,false)) continue;
+    const auto goal=ResolveGroundEndpoint(mesh,world,endpoint,1.);
+    if (goal.reason!=GroundReason::None) { lastReason=goal.reason; continue; }
+    auto search=BeginGroundPath(mesh,start,goal);
+    const GroundPathResult* path;
+    do { path=&AdvanceGroundPath(search,256); } while (path->status==GroundPathStatus::Pending);
+    if (path->status==GroundPathStatus::Full) return path->corners;
+    partial|=path->status==GroundPathStatus::Partial;
+    lastReason=path->reason;
+  }
+  throw GroundNavigationError(lastReason,(std::string(partial ? "partial approach: " : "approach destination: ")+
+      GroundReasonName(lastReason)).c_str());
+}
+
 void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
   auto& world=session_.World();
   r.blocked=true;

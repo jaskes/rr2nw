@@ -255,6 +255,15 @@ bool LegacyLevelMovement::PlaceAtExit(Vehicle& player,const CFVector3& viewpoint
   return impl_->session.PlaceAtExit(player,{viewpoint.x,viewpoint.y,viewpoint.z});
 }
 void LegacyLevelMovement::StopRoute(People& actor) { impl_->people.Stop(actor.getObjectID().id); }
+std::vector<CFVector3> LegacyLevelMovement::WalkingApproach(const KR_ObjectID& walker,const CFVector3& destination,double radius) {
+  const auto* binding=impl_->session.Binding(walker.id);
+  if (!binding || binding->slot!=walker.getCachePos()) return {};
+  const auto handle=impl_->session.World().Find(binding->unit);
+  std::vector<CFVector3> result;
+  for (const auto& p:impl_->people.WalkingApproach(handle,{destination.x,destination.y,destination.z},radius))
+    result.emplace_back(p.x,p.y,p.z);
+  return result;
+}
 LegacyLevelMovement::TickTimes LegacyLevelMovement::LastTickTimes() const { return impl_->timings; }
 void LegacyLevelMovement::Tick(double time) {
   if (!std::isfinite(time) || std::abs(time-impl_->lastTime-PhysicsWorld::TickSeconds)>1e-7)

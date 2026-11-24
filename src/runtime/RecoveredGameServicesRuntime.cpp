@@ -48,6 +48,7 @@
 #include "LevelContinuation.h"
 #include "LevelSaveSlot.h"
 #include "LegacyImport.h"
+#include "kernel/h/ArenaMovement.h"
 #include "MissionActiveWorldState.h"
 #include "RecoveredArenaSeanceRuntime.h"
 #include "RecoveredDrawableSceneRuntime.h"
@@ -6477,6 +6478,60 @@ bool RecoveredGameServices_RestoreLevelContinuation(
   return false;
 }
 
+namespace {
+bool WalkToMissionTaxi(SimulationContext& context,Vehicle& player,const KR_ObjectID& taxi,std::string& failure) {
+  const auto walkStart=player.getPos();
+  auto lastProgress=walkStart;
+  unsigned stalled=0;
+  bool reached=false;
+  std::vector<CFVector3> corners;
+  std::size_t next=0;
+  std::string pathFailure;
+  for (unsigned tick=0;tick<2400 && stalled<100;++tick) {
+    if (context.movement->CanBoard(player,taxi)) { reached=true; break; }
+    auto* target=static_cast<IDynamicObject*>(context.queryInterface(taxi,IDynamicObjectIID));
+    SRecoveredVehicleRuntimeState foot{};
+    if (!target || !VehicleRuntimeState_Inspect(&context,player.getObjectID(),&foot) || foot.dead) break;
+    auto destination=target->getPos();
+#ifdef RR2NW_GAME_MOVEMENT
+    if (!tick && std::hypot(destination.x-foot.position.x,destination.z-foot.position.z)>25.) {
+      try { corners=g_levelMovement->WalkingApproach(player.getObjectID(),destination,8.); }
+      catch (const std::exception& e) { pathFailure=e.what(); }
+    }
+#endif
+    while (next<corners.size() && std::hypot(corners[next].x-foot.position.x,corners[next].z-foot.position.z)<.3) ++next;
+    if (next<corners.size()) destination=corners[next];
+    const double dx=destination.x-foot.position.x,dz=destination.z-foot.position.z;
+    const double length=std::hypot(dx,dz);
+    if (length<.01) break;
+    const auto right=foot.direction.Row(0),back=foot.direction.Row(2);
+    const double scale=(std::max)(1.5,length);
+    if (!VehicleRuntimeState_ApplyControl(&context,STRAFE_RIGHT,(dx*right.x+dz*right.z)/scale) ||
+        !VehicleRuntimeState_ApplyControl(&context,MOVE_FORWARD,-(dx*back.x+dz*back.z)/scale) ||
+        !RecoveredGameServices_RunScheduledPresentation(.025)) break;
+    if (g_super.m_context!=&context || !context.movement) {
+      failure="mission Taxi approach left the active level";
+      return false;
+    }
+    if (Abs(player.getPos()-lastProgress)>.4) { lastProgress=player.getPos(); stalled=0; }
+    else ++stalled;
+  }
+  const bool releasedSide=VehicleRuntimeState_ApplyControl(&context,STRAFE_RIGHT,0);
+  const bool releasedForward=VehicleRuntimeState_ApplyControl(&context,MOVE_FORWARD,0);
+  if (reached && releasedSide && releasedForward) return true;
+  const auto p=player.getPos();
+  auto* target=static_cast<IDynamicObject*>(context.queryInterface(taxi,IDynamicObjectIID));
+  std::ostringstream reason;
+  reason<<"mission Taxi approach from "<<walkStart.x<<','<<walkStart.z<<" stopped at "<<p.x<<','<<p.y<<','<<p.z;
+  if (target) {const auto t=target->getPos(); reason<<" toward "<<t.x<<','<<t.y<<','<<t.z;}
+  reason<<" path_corner="<<next<<'/'<<corners.size();
+  if (next<corners.size()) reason<<" at "<<corners[next].x<<','<<corners[next].z;
+  if (!pathFailure.empty()) reason<<" ("<<pathFailure<<')';
+  failure=reason.str();
+  return false;
+}
+}
+
 bool RecoveredGameServices_ProbeMissionTaxiForwardTravel(
     const char* taxiObjectName,
     const std::vector<KR_ObjectID>& preMissionTaxis,
@@ -6546,6 +6601,7 @@ bool RecoveredGameServices_ProbeMissionTaxiForwardTravel(
     SRecoveredVehicleRuntimeState driven = {};
     std::string transitionFailure;
     bool movementReady = !taxiID.isNUL() && context->isExist(taxiID) &&
+        (!context->movement || WalkToMissionTaxi(*context,*vehicle,taxiID,transitionFailure)) &&
         VehicleRuntimeState_Inspect(context, vehicleID, &before);
     const double transitionTime = movementReady
         ? (std::max)(0.1, before.lastTime)
@@ -6554,7 +6610,7 @@ bool RecoveredGameServices_ProbeMissionTaxiForwardTravel(
         TaxiSubjectState_DebugTakeVehicle(
             context, vehicleID, taxiID, transitionTime,
             &transitionFailure) &&
-        VehicleRuntimeState_RebaseRestoredOwner(context) &&
+        (context->movement || VehicleRuntimeState_RebaseRestoredOwner(context)) &&
         VehicleRuntimeState_Inspect(context, vehicleID, &entered) &&
         entered.attribute != before.attribute && !entered.dead &&
         !entered.takingTaxi && !vehicle->taxiChangeEnabled() &&
@@ -6594,7 +6650,8 @@ bool RecoveredGameServices_ProbeMissionTaxiForwardTravel(
     for (unsigned int frame = 0u;
          movementReady && frame < kMovementFrames; ++frame) {
       currentTime += 0.025;
-      movementReady = VehicleRuntimeState_Advance(context, currentTime);
+      movementReady = context->movement ? RecoveredGameServices_RunScheduledPresentation(.025)!=0 :
+          VehicleRuntimeState_Advance(context, currentTime);
       if (movementReady) ++summary->movementFrames;
     }
     if (throttleApplied) {
