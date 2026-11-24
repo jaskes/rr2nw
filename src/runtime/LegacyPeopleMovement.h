@@ -41,8 +41,8 @@ private:
     BodyHandle blocker;
     navigation::VehicleObstruction bumper;
     std::map<UnitId,GroundObstacle> blockedBy;
-    std::optional<navigation::CharacterPassingPlace> passing;
-    std::int32_t trafficOwner=-1;
+    std::optional<navigation::GroundPassingPlace> passing;
+    UnitId trafficOwner=0;
     int trafficNode=-1;
     unsigned passingLeg=0;
     Bounds waitingRegion{};
@@ -56,6 +56,7 @@ private:
     std::uint64_t retryTick=0,progressTick=0;
     double bestDistance=0;
   };
+  using Routes=std::map<UnitId,Route>;
   void Prepare(Route& route,const LegacyBodyBinding& binding,BodyHandle handle);
   void Retry(Route& route,BodyHandle handle);
   void WaitForPassage(Route& route,BodyHandle handle);
@@ -67,7 +68,9 @@ private:
   std::shared_ptr<const WorldDefinition> level_;
   navigation::GroundTileArchive archive_;
   LegacyPhysicsSession& session_;
-  std::map<std::int32_t,Route> routes_;
+  // The Arena reallocates object IDs on load. UnitId also defines the
+  // evaluation order for interacting drivers before and after a checkpoint.
+  Routes routes_;
   std::list<navigation::GroundNavMesh> meshes_;
 };
 }

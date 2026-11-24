@@ -5,18 +5,14 @@
 
 namespace rr2nw::navigation {
 using namespace physics;
-std::optional<CharacterPassingPlace> FindCharacterPassingPlace(const PhysicsWorld& world,
-    BodyHandle pedestrian,const GroundObstacle& vehicle,Point3 direction,bool turning) {
-  BodyState state;
-  BodyDefinition body;
-  CharacterSupport support;
-  if (!world.Read(pedestrian,state) || !world.ReadDefinition(pedestrian,body) ||
-      !world.ReadCharacterSupport(pedestrian,support) || !support.grounded) return {};
+namespace {
+template<class Extents,class Walk,class CanPark>
+std::optional<GroundPassingPlace> FindPlace(Point3 start,const GroundObstacle& vehicle,Point3 direction,
+    bool turning,const Extents& ownExtents,const Walk& walk,const CanPark& canPark) {
   const double length=std::hypot(direction.x,direction.z);
   if (!std::isfinite(length) || length<.01) return {};
   const Point3 forward{direction.x/length,0,direction.z/length};
   const Point3 side{forward.z,0,-forward.x};
-  const auto start=state.pose.position;
   const auto project=[&](Point3 p,Point3 axis) { return (p.x-start.x)*axis.x+(p.z-start.z)*axis.z; };
   double left=project(vehicle.base[0],side),right=left,front=project(vehicle.base[0],forward),back=front;
   for (auto corner:vehicle.base) {
@@ -28,10 +24,44 @@ std::optional<CharacterPassingPlace> FindCharacterPassingPlace(const PhysicsWorl
     const double radius=.5*std::hypot(right-left,front-back);
     left=center-radius; right=center+radius;
   }
-  const double radius=body.dimensions.x,margin=radius+.35;
-  if (left>=margin || right<=-margin) return {};
-  std::array<double,2> offsets{left-margin,right+margin};
+
+  const auto margin=ownExtents(side);
+  std::array<double,2> offsets{left-margin.second-.35,right-margin.first+.35};
+  if (offsets[0]>=0 || offsets[1]<=0) return {};
   if (std::abs(offsets[0])>std::abs(offsets[1])) std::swap(offsets[0],offsets[1]);
+  const auto longitudinal=ownExtents(forward);
+  const double reachBehind=std::max(front-back,longitudinal.second-longitudinal.first);
+  if (back>longitudinal.second+.35 || front+reachBehind<longitudinal.first) return {};
+  const double rearClearance=longitudinal.second+.35;
+  // If there is no room directly beside the meeting point, walk back in
+  // the direction of oncoming traffic and check both sides of that lane.
+  const double stride=std::max(1.,margin.second-margin.first);
+  const double reach=front-back+margin.second-margin.first+.7;
+  for (double along=0;along<=reach;along+=stride) {
+    const Point3 via{start.x+along*forward.x,start.y,start.z+along*forward.z};
+    const auto corner=along>0 ? walk(start,via) : std::nullopt;
+    for (double offset:offsets) {
+      const Point3 target{via.x+offset*side.x,via.y,via.z+offset*side.z};
+      if (!canPark(target)) continue;
+      if (const auto end=walk(start,target)) return GroundPassingPlace{start,*end,forward,rearClearance};
+      if (corner) {
+        if (const auto end=walk(*corner,target)) return GroundPassingPlace{*corner,*end,forward,rearClearance};
+      }
+    }
+  }
+  return {};
+}
+}
+
+std::optional<GroundPassingPlace> FindCharacterPassingPlace(const PhysicsWorld& world,
+    BodyHandle pedestrian,const GroundObstacle& vehicle,Point3 direction,bool turning) {
+  BodyState state;
+  BodyDefinition body;
+  CharacterSupport support;
+  if (!world.Read(pedestrian,state) || !world.ReadDefinition(pedestrian,body) ||
+      !world.ReadCharacterSupport(pedestrian,support) || !support.grounded) return {};
+  const auto start=state.pose.position;
+  const double radius=body.dimensions.x;
   SpawnRequest request;
   request.body=body;
   request.maximumSlopeRadians=body.character.slopeRadians;
@@ -56,20 +86,85 @@ std::optional<CharacterPassingPlace> FindCharacterPassingPlace(const PhysicsWorl
     }
     return last;
   };
-  // If there is no room directly beside the meeting point, walk back in
-  // the direction of oncoming traffic and check both sides of that lane.
-  const double stride=std::max(1.,2*radius),reach=front-back+2*margin;
-  for (double along=0;along<=reach;along+=stride) {
-    const Point3 via{start.x+along*forward.x,start.y,start.z+along*forward.z};
-    const auto corner=along>0 ? walk(start,via) : std::nullopt;
-    for (double offset:offsets) {
-      const Point3 target{via.x+offset*side.x,via.y,via.z+offset*side.z};
-      if (const auto end=walk(start,target)) return CharacterPassingPlace{start,*end,forward};
-      if (corner) {
-        if (const auto end=walk(*corner,target)) return CharacterPassingPlace{*corner,*end,forward};
-      }
+  return FindPlace(start,vehicle,direction,turning,[&](Point3) { return std::make_pair(-radius,radius); },walk,
+      [](Point3) { return true; });
+}
+
+std::optional<GroundPassingPlace> FindWalkerPassingPlace(const PhysicsWorld& world,BodyHandle walker,
+    const GroundObstacle& vehicle,Point3 direction,bool turning,const std::vector<Point3>& priorityCourse) {
+  BodyState state;
+  BodyDefinition body;
+  GroundObstacle own;
+  std::vector<WheelState> feet;
+  if (!world.Read(walker,state) || !world.ReadDefinition(walker,body) || !body.chassis.articulatedPads ||
+      !world.ReadObstacle(walker,own) || !world.ReadWheels(walker,feet)) return {};
+  const auto support=std::find_if(feet.begin(),feet.end(),[](const auto& foot){return foot.bearing && foot.surface;});
+  if (support==feet.end()) return {};
+  if (own.top<=vehicle.base[0].y || vehicle.top<=own.base[0].y) return {};
+  const auto start=state.pose.position;
+  const auto forward=RotateVector(state.pose.rotation,{0,0,1});
+  const double yaw=std::atan2(forward.x,forward.z);
+  const Quaternion heading{0,std::sin(yaw/2),0,std::cos(yaw/2)};
+  const bool terrainOnly=std::all_of(feet.begin(),feet.end(),[&](const auto& foot) {
+    return !foot.bearing || world.IsTerrainSurface(foot.surface);
+  });
+  const auto extents=[&](Point3 axis) {
+    std::pair<double,double> span{0,0};
+    for (const auto& corner:own.base) {
+      const double d=(corner.x-start.x)*axis.x+(corner.z-start.z)*axis.z;
+      span.first=std::min(span.first,d); span.second=std::max(span.second,d);
     }
-  }
-  return {};
+    return span;
+  };
+  // Hold the actual heading while stepping aside. Fit both feet and sweep
+  // the chassis between successive fitted poses, including changes of grade.
+  const auto walk=[&](Point3 from,Point3 to)->std::optional<Point3> {
+    const double length=std::hypot(to.x-from.x,to.z-from.z);
+    const unsigned steps=std::max(1u,unsigned(std::ceil(length/.5)));
+    Pose last=state.pose;
+    const double rise=.5*std::tan(body.chassis.slopeRadians)+body.chassis.suspensionMaximum;
+    SpawnRequest request;
+    request.body=body;
+    if (from.x!=start.x || from.z!=start.z) {
+      request.pose={from,heading};
+      request.supportMaximumY=from.y;
+      if (!world.SelectGroundLayer(request,terrainOnly)) return {};
+      const auto corner=world.CheckPlacement(request);
+      if (corner.status!=SpawnStatus::Created || std::abs(corner.pose.position.y-from.y)>.01) return {};
+      last=corner.pose;
+    }
+    for (unsigned i=1;i<=steps;++i) {
+      const double t=double(i)/steps;
+      request.pose={{from.x+t*(to.x-from.x),last.position.y,from.z+t*(to.z-from.z)},heading};
+      request.supportMaximumY=last.position.y;
+      if (!world.SelectGroundLayer(request,terrainOnly)) return {};
+      const auto fit=world.CheckPlacement(request);
+      if (fit.status!=SpawnStatus::Created || std::abs(fit.pose.position.y-last.position.y)>rise ||
+          !world.ClearHullMotion(walker,last,fit.pose)) return {};
+      last=fit.pose;
+    }
+    return last.position;
+  };
+  const auto length=[](Point3 a,Point3 b){return std::hypot(a.x-b.x,a.z-b.z);};
+  const double halfWidth=.5*length(vehicle.base[1],vehicle.base[2]);
+  const double halfLength=.5*length(vehicle.base[0],vehicle.base[1]);
+  const auto outsideCourse=[&](Point3 target) {
+    for (std::size_t i=1;i<priorityCourse.size();++i) {
+      const auto a=priorityCourse[i-1],b=priorityCourse[i];
+      const double span=length(a,b);
+      if (span<.01) continue;
+      const Point3 forward{(b.x-a.x)/span,0,(b.z-a.z)/span},side{forward.z,0,-forward.x};
+      const auto overlaps=[&](Point3 axis,double low,double high) {
+        const double d=(target.x-a.x)*axis.x+(target.z-a.z)*axis.z;
+        const auto ends=extents(axis);
+        return d+ends.second>low-.15 && d+ends.first<high+.15;
+      };
+      // A shoulder on the incoming straight may be in the middle of the
+      // outgoing lane. Keep the stationary body clear through the bend.
+      if (overlaps(forward,-halfLength,span+halfLength) && overlaps(side,-halfWidth,halfWidth)) return false;
+    }
+    return true;
+  };
+  return FindPlace(start,vehicle,direction,turning,extents,walk,outsideCourse);
 }
 }

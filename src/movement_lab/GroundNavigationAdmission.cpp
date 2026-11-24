@@ -447,6 +447,42 @@ void ChassisPassage(MotionKind kind) {
   }
 }
 
+void WalkerPassingPlace() {
+  for (bool shoulder:{false,true}) {
+    auto scene=Scene("passing-with-articulated-feet");
+    Floor(*scene,shoulder ? 3 : 8.8,11.2,-16,0);
+    PhysicsWorld world(scene);
+    auto body=Chassis(MotionKind::Tracked);
+    body.chassis.articulatedPads=true;
+    const auto first=world.Spawn(Request(body,{10,0,-12}));
+    body.unit++;
+    const auto second=world.Spawn(Request(body,{10,0,-7}));
+    Require(first.status==SpawnStatus::Created && second.status==SpawnStatus::Created,"two walkers failed to spawn");
+    for (unsigned i=0;i<8;++i) world.Tick();
+    GroundObstacle traffic;
+    Require(world.ReadObstacle(first.body,traffic),"missing priority walker's footprint");
+    const auto plan=FindWalkerPassingPlace(world,second.body,traffic,{0,0,1});
+    Require(bool(plan)==shoulder,"walker passing place ignored the supported width of the deck");
+    if (!plan) continue;
+    const auto bend=plan->destination;
+    const auto alternate=FindWalkerPassingPlace(world,second.body,traffic,{0,0,1},false,
+        {{10,bend.y,-12},{10,bend.y,bend.z},bend});
+    Require(!alternate || std::hypot(alternate->destination.x-bend.x,alternate->destination.z-bend.z)>2,
+        "walker parked on the priority vehicle's next turn");
+    VehiclePathPoint target{plan->destination,.2,.6};
+    target.step=WalkerStep{plan->destination,0};
+    GroundVehicleFollower yield(world,second.body,{target},3.);
+    auto status=yield.Update();
+    for (unsigned i=0;i<500 && status==VehicleFollowStatus::Driving;++i) {
+      world.Tick();
+      status=yield.Update();
+    }
+    GroundObstacle parked;
+    Require(status==VehicleFollowStatus::Arrived && world.ReadObstacle(second.body,parked) &&
+        parked.Envelope().maximum.x<traffic.Envelope().minimum.x,"yielding walker still occupied the lane");
+  }
+}
+
 void CookedTileCases() {
   const auto root=std::filesystem::temp_directory_path()/("rr2nw-ground-admission-"+
       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -978,6 +1014,7 @@ int main(int argc,char** argv) {
     WalkerTurnNearWall();
     WalkerTurnPastPost();
     PedestrianPassingPlace();
+    WalkerPassingPlace();
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();
     CookedTileCases(); EmptyMemory();
     for (const auto body:{Soldier(),Walker()}) for (const bool fits:{false,true}) {

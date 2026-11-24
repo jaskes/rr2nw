@@ -109,6 +109,16 @@ segments use the pedestrian's full capsule, support height, slope, and
 current deck. A passing place has its own
 temporary progress and leaves the mission's next waypoint pending.
 
+Two walkers that identify each other as blockers agree which chassis will
+step aside. The planner projects both footprints onto the incoming lane and
+checks the next original segments through the intersection. On 03N the first
+straight leads directly to a right-angle turn. A berth that clears the
+straight can cover the next marker. Each proposed side step keeps the
+walker's heading, fits its feet to the deck, and sweeps its hull. The priority
+walker waits during the step. The yielding walker can resume when the other
+body has passed or its new course leads away. Unit IDs give the drivers a
+stable evaluation order across a level reload.
+
 | Setting | Soldier | Walker |
 |---|---:|---:|
 | Source radius / full height | .35 / 2.10 m | 1.95 / 6.00 m |

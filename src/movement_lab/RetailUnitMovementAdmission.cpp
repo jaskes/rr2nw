@@ -941,6 +941,7 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
   const auto& profile=profiles.at(source.attribute).movement;
   const auto com=profile.modelCOM;
   const bool traceFeet=std::getenv("RR2NW_FOOT_TRACE")!=nullptr;
+  const bool traceTraffic=std::getenv("RR2NW_TRAFFIC_TRACE")!=nullptr;
   std::vector<WheelState> feet;
   const double subjectOffset=source.modelOrigin.y-source.subjectOrigin.y;
   Point3 lastMovingPosition=previous;
@@ -956,6 +957,15 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
     auto* actor=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(id,IUnknownIID)));
     BodyHandle body; BodyState state;
     Require(actor && movement.ReadBody(id,body,state),"patrol lost its native body");
+    if (traceTraffic && tick%400==0) {
+      for (const auto& other:movement.ObserveRoutes()) {
+        if (Length(Sub(other.center,state.pose.position))>30) continue;
+        std::cout<<"patrol-traffic tick="<<tick<<" actor="<<context.searchObject(other.owner)<<" unit="<<other.unit
+            <<" node="<<other.next<<" position=";
+        PrintPoint(other.center);
+        std::cout<<" blocked="<<other.blocked<<" by="<<other.blocker<<" yielding="<<other.yielding<<'\n';
+      }
+    }
     if (traceFeet && tick%5==0 && movement.PhysicsSession().World().ReadWheels(body,feet)) {
       const auto up=RotateVector(state.pose.rotation,{0,1,0});
       std::cout<<"foot-trace tick="<<tick<<" previous="<<last<<" center="; PrintPoint(state.pose.position);
