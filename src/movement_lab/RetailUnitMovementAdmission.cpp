@@ -900,7 +900,8 @@ struct PatrolCourse {
   const char* project=nullptr;
   bool shallowSegment=false;
 };
-constexpr std::array<PatrolCourse,22> patrolCourses{{
+constexpr std::array<PatrolCourse,23> patrolCourses{{
+    {"--runtime-deck-patrol","03N joined road slabs","r.unit.rb51.1","People.ON_OBJ",25,18000,false},
     {"--runtime-biped-slope-patrol","03N biped hillside","r.unit.rb07","People.ON_OBJ",14,7000,false},
     {"--runtime-rubble-patrol","03N rubble passage","r.unit.rb21","People.ON_OBJ",15,10000,false},
     {"--runtime-robot-third-patrol","03N two-legged robot","r.unit.rb24","People.ON_OBJ",24,16000,false},

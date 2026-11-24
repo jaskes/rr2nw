@@ -167,7 +167,6 @@ double GroundVehicleFollower::SupportedStepDistance(Point3 tangent,double distan
   BodyState state;
   if (!world_.Read(vehicle_,state) || !world_.ReadWheels(vehicle_,wheels_)) return 0;
   const auto direction=RotateVector(state.pose.rotation,tangent);
-  const auto& point=(*path_)[cursor_.next];
   // Sweep the body first, then check the height of the deck beneath each
   // loaded foot along the braking distance. Adjacent terrain tiles can differ.
   const double grade=std::tan(slopeRadians_);
@@ -181,10 +180,10 @@ double GroundVehicleFollower::SupportedStepDistance(Point3 tangent,double distan
     for (double d=0;d<distance;) {
       const double next=std::min(d+1.,distance);
       const double band=chassis_.suspensionMaximum+(next-d)*grade;
-      SurfaceId surface=0;
-      if (!world_.SampleDriveSurface(x+next*direction.x,z+next*direction.z,floor-band,floor+band,floor,&surface) ||
-          (point.requiredSurface && point.requiredSurface!=surface) ||
-          (point.terrainOnly && !world_.IsTerrainSurface(surface))) {
+      // A road may be built from separate slabs. Follow the loaded foot's
+      // height band across their joints and onto adjoining terrain.
+      // Supported() checks the requested layer at the destination.
+      if (!world_.SampleDriveSurface(x+next*direction.x,z+next*direction.z,floor-band,floor+band,floor)) {
         distance=d;
         break;
       }

@@ -325,9 +325,15 @@ void WalkerLeavesOccupiedTurningCircle() {
   }
   Require(status==VehicleFollowStatus::Arrived,"walker waited forever for a stationary neighbour behind its shoulder");
 }
-void WalkerSideStepAtEdge() {
+void WalkerSideStepAtEdge(bool connected) {
   auto scene=Scene("walker-side-step-at-edge");
   Floor(*scene,0,13.1);
+  const double elevation=connected ? 0. : -3.;
+  auto& adjacent=scene->scene.models.emplace_back();
+  Quad(adjacent.mesh,{13.1,elevation,-16},{13.1,elevation,0},{32,elevation,0},{32,elevation,-16});
+  auto tile=Identity();
+  tile.model=1;
+  scene->scene.placements.push_back(tile);
   PhysicsWorld world(scene);
   auto body=Chassis(MotionKind::Tracked);
   body.chassis.articulatedPads=true;
@@ -335,17 +341,22 @@ void WalkerSideStepAtEdge() {
   BodyState state;
   Require(spawn.status==SpawnStatus::Created && world.Read(spawn.body,state),"side-step ledge spawn failed");
   const Point3 goal{13.5,state.pose.position.y,-8};
-  VehiclePathPoint point{goal,.25,.3,spawn.surface};
+  SurfaceId destination;
+  double floor;
+  Require(world.SampleDriveSurface(goal.x,goal.z,elevation-.1,elevation+.1,floor,&destination) &&
+      destination!=spawn.surface,"adjacent deck did not get a separate physical surface");
+  VehiclePathPoint point{goal,.25,.3,destination};
   point.marker=VehicleRouteMarker{goal,{}};
   GroundVehicleFollower follower(world,spawn.body,{point},3);
   VehicleFollowStatus status=VehicleFollowStatus::Driving;
   for (unsigned i=0;i<600 && (status=follower.Update())==VehicleFollowStatus::Driving;++i) {
     world.Tick();
-    Require(world.Read(spawn.body,state) && state.pose.position.x+.9<=13.1 &&
+    Require(world.Read(spawn.body,state) && (connected || state.pose.position.x+.9<=13.1) &&
         state.pose.position.y>goal.y-.25,"walker stepped off the edge while tracking a nearby marker");
   }
-  Require(status==VehicleFollowStatus::Stalled,"walker accepted an unsupported lateral marker");
-  std::cout<<"PASS ordinary lateral step stopped on supported feet\n";
+  Require(status==(connected ? VehicleFollowStatus::Arrived : VehicleFollowStatus::Stalled),
+      "walker did not distinguish a road joint from a drop");
+  std::cout<<"PASS lateral step across two surfaces connected="<<connected<<'\n';
 }
 
 void WalkerTurnNearWall() {
@@ -1009,7 +1020,7 @@ int main(int argc,char** argv) {
     ChassisWallDetour(MotionKind::Wheeled); ChassisWallDetour(MotionKind::Tracked); EmptyMemory();
     ChassisWallDetour(MotionKind::Wheeled,true); ChassisWallDetour(MotionKind::Tracked,true); EmptyMemory();
     WalkerChecksDeparture(); WalkerWallStep(false); WalkerWallStep(true);
-    WalkerSideStepAtEdge();
+    WalkerSideStepAtEdge(false); WalkerSideStepAtEdge(true);
     WalkerLeavesOccupiedTurningCircle();
     WalkerTurnNearWall();
     WalkerTurnPastPost();

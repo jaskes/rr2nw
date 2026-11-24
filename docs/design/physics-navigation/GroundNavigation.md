@@ -2,8 +2,8 @@
 
 The experimental campaign runtime follows ground routes with physical characters
 and vehicles. The 03N guides and two original 06N ground patrols have completed
-their scripted routes. Routing across animated obstacles and persistence through
-campaign saves and Portals are pending.
+their scripted routes. Campaign slots retain active routes. A 04D to 01D Portal
+transition has run in the game. See [level continuation](../../LevelContinuation.md).
 
 ## Route markers and ground contact
 
@@ -21,6 +21,16 @@ A mission marker refers to the model origin. To steer the physical body to it,
 the follower rotates the local offset to the centre of mass by the current body
 orientation. Arrival is measured at the model origin on the requested layer.
 During a pivot, a sustained reduction in heading error counts as progress.
+
+A walker checks each loaded foot along its braking distance. Each sample must
+lie within suspension travel and the allowed grade of the previous sample.
+This lets a foot cross a joint between road meshes or leave a slab for terrain.
+At arrival the requested layer must bear weight. If other feet stand on a
+different surface, the centre must also lie over the requested layer at foot
+height. A test crosses two level slabs and stops at the same joint when the
+second slab is 3 m lower. On populated 03N the `--runtime-deck-patrol` check
+follows `r.unit.rb51.1` from its original start through all 24 legs in 7,556
+ticks. The greatest measured horizontal miss at a marker is 0.957 m.
 
 Sprung feet on a biped brace the body according to the measured support normal
 and the distance from its centre of mass to the edge of its stance. For the
