@@ -206,7 +206,7 @@ void ChassisWallDetour(MotionKind kind,bool parkedVehicle=false) {
     Require(world.ChassisHullClearance(spawn.body,4,body.chassis.slopeRadians,direct,&blocker) && blocker==parked.unit,
         "failed to identify the parked vehicle ahead");
     Require(Route(mesh,world,body,stopped,goal).corners.size()==2,"static floor unexpectedly included parked vehicle");
-    settings.obstacle=parkedShape;
+    settings.obstacles={parkedShape};
     detour=BakeGroundNavigation(scene,body,{0,0,6,6},settings);
   }
   const auto path=Route(detour ? *detour : mesh,world,body,stopped,goal);
@@ -244,6 +244,29 @@ void ChassisWallDetour(MotionKind kind,bool parkedVehicle=false) {
   std::cout<<"PASS chassis detour parked="<<parkedVehicle<<" motion="<<int(kind)<<" corners="<<path.corners.size()<<" ticks="<<tick<<'\n';
 }
 
+void WalkerChecksDeparture() {
+  auto scene=Scene("walker-departure");
+  Floor(*scene);
+  Box(*scene,{8,0,-8},{14,5,-7});
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Tracked);
+  body.chassis.articulatedPads=true;
+  const auto spawn=world.Spawn(Request(body,{11,0,-14}));
+  BodyState state;
+  Require(spawn.status==SpawnStatus::Created && world.Read(spawn.body,state),"departure fixture spawn failed");
+  VehiclePathPoint point{{11,state.pose.position.y,-3},.4,.3,spawn.surface};
+  point.marker=VehicleRouteMarker{point.center,{}};
+  const auto update=[&] {
+    GroundVehicleFollower follower(world,spawn.body,{point},3);
+    return follower.Update();
+  };
+  Require(update()==VehicleFollowStatus::Stalled,"walked into the eroded strip in front of a wall");
+  point.use=VehiclePathUse::PlannedDestination;
+  Require(update()==VehicleFollowStatus::Driving,"rejected the same planner-approved leg before attempting it");
+  point.use=VehiclePathUse::Destination;
+  point.center.y+=2;
+  Require(update()==VehicleFollowStatus::Driving,"used a horizontal cast to reject a grade change");
+}
 void WalkerWallStep(bool ledge) {
   auto scene=Scene("walker-wall-step");
   Floor(*scene,0,32,-16,ledge ? -9. : 0.);
@@ -476,14 +499,27 @@ void CookedTileCases() {
   GroundObstacle barrier;
   barrier.base={Point3{16,0,-16},Point3{16,0,0},Point3{18,0,0},Point3{18,0,-16}};
   barrier.top=4;
-  blocked.obstacle=barrier;
+  blocked.obstacles={barrier};
   const auto temporary=BakeGroundNavigation(scene,body,all,blocked,{},&archive);
   Require(Route(temporary,world,body,{4,0,-8},{20,0,-8}).status==GroundPathStatus::Partial &&
       temporary.Report().loadedTiles>0 && temporary.Report().loadedTiles<8 && !temporary.Covers(body,all),
       "local obstruction affected the wrong tiles or left an open route");
+  auto north=barrier,south=barrier;
+  north.base[0].z=north.base[3].z=-7.8;
+  south.base[1].z=south.base[2].z=-8.2;
+  for (const auto& one:{north,south}) {
+    blocked.obstacles={one};
+    auto side=BakeGroundNavigation(scene,body,all,blocked,{},&archive);
+    Require(Route(side,world,body,{4,0,-8},{20,0,-8}).status==GroundPathStatus::Full,
+        "single parked body unexpectedly closed both sides");
+  }
+  blocked.obstacles={north,south};
+  auto both=BakeGroundNavigation(scene,body,all,blocked,{},&archive);
+  Require(Route(both,world,body,{4,0,-8},{20,0,-8}).status==GroundPathStatus::Partial,
+      "planned through the gap between two parked bodies");
   for (auto& p:barrier.base) p.y=9;
   barrier.top=11;
-  blocked.obstacle=barrier;
+  blocked.obstacles={barrier};
   const auto overhead=BakeGroundNavigation(scene,body,all,blocked,{},&archive);
   Require(overhead.Report().contentHash==cold.report.contentHash,"overhead vehicle closed the lower floor");
   const auto clear=run(scene,all);
@@ -936,7 +972,7 @@ int main(int argc,char** argv) {
     PhysicalFollowerCases(); EmptyMemory();
     ChassisWallDetour(MotionKind::Wheeled); ChassisWallDetour(MotionKind::Tracked); EmptyMemory();
     ChassisWallDetour(MotionKind::Wheeled,true); ChassisWallDetour(MotionKind::Tracked,true); EmptyMemory();
-    WalkerWallStep(false); WalkerWallStep(true);
+    WalkerChecksDeparture(); WalkerWallStep(false); WalkerWallStep(true);
     WalkerSideStepAtEdge();
     WalkerLeavesOccupiedTurningCircle();
     WalkerTurnNearWall();

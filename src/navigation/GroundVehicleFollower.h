@@ -2,7 +2,7 @@
 #include "PhysicsWorld.h"
 
 namespace rr2nw::navigation {
-enum class VehiclePathUse { Destination, Transit, Retreat, PullForward };
+enum class VehiclePathUse { Destination, Transit, Retreat, PullForward, PlannedDestination };
 struct VehicleRouteMarker {
   physics::Point3 position,localOffsetToCenter;
 };
@@ -51,6 +51,7 @@ class GroundVehicleFollower {
     physics::Point3 shuntPosition{};
     std::uint64_t shuntTick=0;
     bool alternateShunt=false;
+    bool checkDeparture=true;
     bool reverse=false,chooseGear=true,shunting=false,repeating=false;
     VehicleObstruction obstacle;
     VehicleFollowStatus status=VehicleFollowStatus::Invalid;

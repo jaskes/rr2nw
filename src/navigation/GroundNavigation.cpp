@@ -246,7 +246,7 @@ const GroundBakeReport& GroundNavMesh::Report() const {
   Require(bool(impl_),GroundReason::InvalidInput,"moved-from navigation mesh"); return impl_->report;
 }
 bool GroundNavMesh::Covers(const BodyDefinition& profile,GroundTileRect area,const PhysicsWorld* liveWorld) const {
-  if (!impl_ || impl_->settings.obstacle || !area.width || !area.height || !SameProfile(impl_->profile,profile)) return false;
+  if (!impl_ || !impl_->settings.obstacles.empty() || !area.width || !area.height || !SameProfile(impl_->profile,profile)) return false;
   const auto& tiles=impl_->tiles;
   if (area.x<tiles.x || area.z<tiles.z || std::uint64_t(area.x)+area.width>std::uint64_t(tiles.x)+tiles.width ||
       std::uint64_t(area.z)+area.height>std::uint64_t(tiles.z)+tiles.height) return false;
@@ -313,32 +313,34 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
   mesh->slope=drum ? profile.drum.slopeRadians : vehicle ? profile.chassis.slopeRadians : profile.character.slopeRadians;
   if (vehicle) mesh->vehicleSupportRise=std::hypot(mesh->radius,std::max(-vehicle->minimum.z,vehicle->maximum.z))*std::tan(mesh->slope);
   const double height=vehicle ? vehicle->maximum.y-vehicle->minimum.y : 2*(profile.dimensions.x+profile.dimensions.y);
-  Bounds obstacleBounds{};
-  float footprint[12]{};
-  if (const auto& obstacle=settings.obstacle) {
+  struct Carve { Bounds bounds; std::array<float,12> footprint{}; };
+  std::vector<Carve> footprints;
+  footprints.reserve(settings.obstacles.size());
+  for (const auto& obstacle:settings.obstacles) {
     // Recast's convex-area test samples cell centers. Include every cell
     // touched by the rectangle, including a narrow corner between centers.
     const auto padAxis=[&](Point3 end) {
-      const double dx=end.x-obstacle->base[0].x,dz=end.z-obstacle->base[0].z;
+      const double dx=end.x-obstacle.base[0].x,dz=end.z-obstacle.base[0].z;
       const double lengthSquared=dx*dx+dz*dz;
       Require(Finite(lengthSquared) && lengthSquared>1e-12,GroundReason::InvalidInput,"empty obstacle edge");
       const double scale=.5*settings.cellSize*(std::abs(dx)+std::abs(dz))/lengthSquared;
       return Point3{dx*scale,0,dz*scale};
     };
-    const auto a=padAxis(obstacle->base[1]),b=padAxis(obstacle->base[3]);
-    auto paddedObstacle=*obstacle;
+    const auto a=padAxis(obstacle.base[1]),b=padAxis(obstacle.base[3]);
+    auto paddedObstacle=obstacle;
+    auto& carve=footprints.emplace_back();
     for (unsigned i=0;i<4;++i) {
-      const auto p=obstacle->base[i];
-      Require(Finite(p) && std::abs(p.x)<=1e7 && std::abs(p.z)<=1e7 && p.y==obstacle->base[0].y &&
-          Finite(obstacle->top) && p.y<obstacle->top,GroundReason::InvalidInput,"invalid obstacle footprint");
+      const auto p=obstacle.base[i];
+      Require(Finite(p) && std::abs(p.x)<=1e7 && std::abs(p.z)<=1e7 && p.y==obstacle.base[0].y &&
+          Finite(obstacle.top) && p.y<obstacle.top,GroundReason::InvalidInput,"invalid obstacle footprint");
       const double sa=i==1 || i==2 ? 1 : -1,sb=i>=2 ? 1 : -1;
       auto& q=paddedObstacle.base[i];
       q.x+=sa*a.x+sb*b.x; q.z+=sa*a.z+sb*b.z;
-      footprint[3*i]=float(q.x); footprint[3*i+2]=float(q.z);
+      carve.footprint[3*i]=float(q.x); carve.footprint[3*i+2]=float(q.z);
     }
-    obstacleBounds=paddedObstacle.Envelope();
-    obstacleBounds.minimum.y-=height+kPadding+settings.cellHeight;
-    obstacleBounds.maximum.y+=kPadding+settings.cellHeight;
+    carve.bounds=paddedObstacle.Envelope();
+    carve.bounds.minimum.y-=height+kPadding+settings.cellHeight;
+    carve.bounds.maximum.y+=kPadding+settings.cellHeight;
   }
   report.radiusCells=static_cast<unsigned>(std::ceil((mesh->radius+kPadding)/settings.cellSize));
   // rcErodeWalkableArea compares an 8-bit distance with uint8_t(2 * radius).
@@ -466,7 +468,7 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
     const double border=report.borderCells*settings.cellSize;
     Bounds tile{{bounds.minimum.x+x*settings.tileSize-border,0,bounds.minimum.z+z*settings.tileSize-border},
         {bounds.minimum.x+(x+1)*settings.tileSize+border,0,bounds.minimum.z+(z+1)*settings.tileSize+border}};
-    const bool carve=settings.obstacle && Overlap(tile,obstacleBounds);
+    const bool carve=std::any_of(footprints.begin(),footprints.end(),[&](const Carve& f){return Overlap(tile,f.bounds);});
     // Store only tiles derived entirely from permanent geometry on disk.
     const double padding=settings.cellSize*.5;
     auto paddedTile=tile;
@@ -582,12 +584,13 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
     field.reset();
     if (scene.waterHeight) for (int i=0;i<compact->spanCount;++i)
       if (config.bmin[1]+compact->spans[i].y*double(config.ch)<=*scene.waterHeight+kPadding) compact->areas[i]=RC_NULL_AREA;
-    if (carve && obstacleBounds.minimum.y<=compact->bmax[1] && obstacleBounds.maximum.y>=compact->bmin[1]) {
+    if (carve) for (const auto& f:footprints) {
+      if (!Overlap(tile,f.bounds)) continue;
       // Remove floors from which this body would overlap the blocker in Y.
       // Ordinary erosion below supplies the horizontal clearance exactly once.
-      const auto bottom=float(std::max(obstacleBounds.minimum.y,double(compact->bmin[1])));
-      const auto top=float(std::min(obstacleBounds.maximum.y,double(compact->bmax[1])));
-      rcMarkConvexPolyArea(&context,footprint,4,bottom,top,RC_NULL_AREA,*compact);
+      const auto bottom=float(std::max(f.bounds.minimum.y,double(compact->bmin[1])));
+      const auto top=float(std::min(f.bounds.maximum.y,double(compact->bmax[1])));
+      if (bottom<=top) rcMarkConvexPolyArea(&context,f.footprint.data(),4,bottom,top,RC_NULL_AREA,*compact);
     }
     if (hasMover) for (const auto& b:mesh->mechanismBounds) {
       if (!Overlap(b,paddedTile)) continue;

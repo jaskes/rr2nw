@@ -357,7 +357,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
         cursor_.next=*traversal_.repeatFrom;
         cursor_.repeating=true;
       }
-      cursor_.chooseGear=true; cursor_.shunting=false;
+      cursor_.chooseGear=true; cursor_.shunting=false; cursor_.checkDeparture=true;
       cursor_.bestDistance=std::numeric_limits<double>::infinity();
       cursor_.progressTick=now;
       return cursor_.status;
@@ -373,6 +373,33 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   if (horizontal<.1) return Stop(VehicleFollowStatus::Stalled);
   const double gx=goal.x-p.x,gz=goal.z-p.z;
   const double side=(gx*fz-gz*fx)/horizontal,ahead=(gx*fx+gz*fz)/horizontal;
+  if (cursor_.checkDeparture && chassis_.articulatedPads) {
+    const auto departure=cursor_.previous ? (*path_)[*cursor_.previous].CenterAt(q) : start_;
+    if (std::hypot(p.x-departure.x,p.z-departure.z)>turnClearance_+point.radius)
+      cursor_.checkDeparture=false;
+  }
+  if (cursor_.checkDeparture && chassis_.articulatedPads && point.marker && point.use==VehiclePathUse::Destination && !plannedStep &&
+      distance>turnClearance_+point.radius && distance<=100. && ahead>0 && std::abs(std::atan2(side,ahead))<.15) {
+    // The sweep holds the current chassis attitude. A far obstacle is only
+    // evidence on a leg that stays in that plane within suspension travel.
+    // A grade change is evaluated by the short loaded-footprint probes.
+    cursor_.checkDeparture=false;
+    const auto local=RotateVector({-q.x,-q.y,-q.z,q.w},{gx,goal.y-p.y,gz});
+    const double scale=1-point.radius/distance;
+    const Point3 sweep{local.x*scale,0,local.z*scale};
+    const double travel=std::hypot(sweep.x,sweep.z);
+    const double reserve=std::min(chassis_.restCompression,chassis_.suspensionMaximum-chassis_.suspensionMinimum-chassis_.restCompression);
+    if (std::abs(local.y)<=reserve && travel<=100.) {
+      double clear=0;
+      VehicleObstruction obstruction;
+      if (!world_.ChassisHullClearance(vehicle_,sweep,slopeRadians_,clear,&obstruction.unit,&obstruction.surface))
+        return Stop(VehicleFollowStatus::Invalid);
+      if (obstruction.surface && !world_.IsTerrainSurface(obstruction.surface) && clear<travel-.05) {
+        cursor_.obstacle=obstruction;
+        return Stop(VehicleFollowStatus::Stalled);
+      }
+    }
+  }
   if (plannedStep) {
     const double error=std::remainder(point.step->heading-std::atan2(fx,fz),2*3.141592653589793);
     Point3 stepTarget=point.step->center;

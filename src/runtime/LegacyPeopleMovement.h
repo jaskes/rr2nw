@@ -40,7 +40,7 @@ private:
     navigation::WaterFollower ship;
     BodyHandle blocker;
     navigation::VehicleObstruction bumper;
-    std::optional<GroundObstacle> waitingFor;
+    std::map<UnitId,GroundObstacle> blockedBy;
     std::optional<navigation::CharacterPassingPlace> passing;
     std::int32_t trafficOwner=-1;
     int trafficNode=-1;

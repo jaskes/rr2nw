@@ -129,7 +129,7 @@ void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
   auto& world=session_.World();
   r.blocked=true;
   GroundObstacle vehicle;
-  if (r.blocker.unit && world.ReadObstacle(r.blocker,vehicle)) r.waitingFor=vehicle;
+  if (r.blocker.unit && world.ReadObstacle(r.blocker,vehicle)) r.blockedBy[r.blocker.unit]=vehicle;
   BodyState state;
   BodyDefinition body;
   if (!world.Read(handle,state) || !world.ReadDefinition(handle,body))
@@ -167,7 +167,7 @@ bool LegacyPeopleMovement::OfferPassingPlace(Route& pedestrian,BodyHandle walker
   if (!pedestrian.passing) return false;
   pedestrian.trafficOwner=driver.actor->getObjectID().id;
   pedestrian.blocker=vehicle;
-  pedestrian.waitingFor=footprint;
+  pedestrian.blockedBy[vehicle.unit]=footprint;
   return true;
 }
 
@@ -398,7 +398,14 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       const double length=bounds->maximum.z-bounds->minimum.z;
       avoidSurface=box.maximum.x-box.minimum.x<=length && box.maximum.z-box.minimum.z<=length;
     }
-    const bool avoid=avoidUnit || avoidSurface;
+    if (avoidUnit) r.blockedBy[r.blocker.unit]=blockerBounds;
+    // A second collision on the same leg doesn't free the first vehicle's
+    // lane. Resolve every observed participant at its current physical pose.
+    for (auto it=r.blockedBy.begin();it!=r.blockedBy.end();) {
+      if (world.ReadObstacle(world.Find(it->first),it->second)) ++it;
+      else it=r.blockedBy.erase(it);
+    }
+    const bool avoid=!r.blockedBy.empty() || avoidSurface;
     if (!wholeCourse || avoid) {
       double reach=body.dimensions.x;
       if (bounds) {
@@ -414,7 +421,8 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
         avoidUnit ? VehicleObstruction{r.blocker.unit,0,r.bumper.behind} : r.bumper,binding.terrainOnly) : std::nullopt;
     if (avoid) {
       auto local=bake;
-      local.obstacle=blockerBounds;
+      for (const auto& [id,footprint]:r.blockedBy) local.obstacles.push_back(footprint);
+      if (avoidSurface) local.obstacles.push_back(blockerBounds);
       bypass=BakeGroundNavigation(level_,body,RouteTiles(*level_,r.path,2,bake.tileSize,margin),local,{},&archive_,&world);
     }
     const auto& mesh=bypass && !wholeCourse ? *bypass :
@@ -491,6 +499,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       if (!wrap) {
         if (repeat && i==*repeat) r.repeat=r.path.size();
         r.path.push_back(goals[i]); r.nodes.push_back(nodes[i]);
+        r.path.back().use=VehiclePathUse::PlannedDestination;
       }
     }
     for (std::size_t i=count;i<goals.size();++i) {
@@ -556,15 +565,20 @@ void LegacyPeopleMovement::Update() {
         r.passing.reset();
         echo("Movement route %s resuming its route after yielding",r.source.name.c_str());
       }
-      if (!r.waitingFor && r.waitingObstacles.empty()) continue;
-      GroundObstacle current;
+      if (r.blockedBy.empty() && r.waitingObstacles.empty()) continue;
       const auto nearby=[](Point3 a,Point3 b){ return std::hypot(a.x-b.x,a.y-b.y,a.z-b.z)<.5; };
-      const bool carMoved=r.waitingFor && (!world.ReadObstacle(r.blocker,current) ||
-          !std::equal(current.base.begin(),current.base.end(),r.waitingFor->base.begin(),nearby));
+      bool carMoved=false;
+      for (auto it=r.blockedBy.begin();it!=r.blockedBy.end();) {
+        GroundObstacle current;
+        if (world.ReadObstacle(world.Find(it->first),current) &&
+            std::equal(current.base.begin(),current.base.end(),it->second.base.begin(),nearby)) { ++it; continue; }
+        it=r.blockedBy.erase(it);
+        carMoved=true;
+      }
       const bool obstacleMoved=!r.waitingObstacles.empty() &&
           r.waitingObstacles!=world.PassageObstacleBounds(r.waitingRegion,r.motion==MotionKind::Boat ? binding->unit : 0);
       if (!wasYielding && !carMoved && !obstacleMoved) { r.retryTick=world.TickNumber()+40; continue; }
-      r.waitingFor.reset(); r.waitingObstacles.clear();
+      r.waitingObstacles.clear();
       r.blocked=false; r.prepared=false; r.detourAttempts=(carMoved || wasYielding || r.motion==MotionKind::Boat) ? 0 : 1;
       if (carMoved || wasYielding) { r.blocker={}; r.bumper={}; }
       r.source.previous=r.actor->m_previousRouteNode;
@@ -675,6 +689,7 @@ void LegacyPeopleMovement::Update() {
         if (r.blocker.unit) echo("Movement route %s reached node %d after obstruction by unit %llu",
             r.source.name.c_str(),r.actor->m_previousRouteNode,static_cast<unsigned long long>(r.blocker.unit));
         r.detourAttempts=0;
+        r.blockedBy.clear();
         r.blocker={};
         r.bumper={};
       }
