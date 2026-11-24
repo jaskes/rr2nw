@@ -104,7 +104,7 @@ class GroundVehicleFollower {
   double turnClearance_=0;
   Cursor cursor_;
   VehicleFollowStatus Stop(VehicleFollowStatus status);
-  bool CheckDepartureRoad(const physics::BodyState& state,physics::Point3 goal,double radius);
+  bool CheckDepartureRoad(const physics::BodyState& state,const VehiclePathPoint& point);
   double SupportedStepDistance(const physics::BodyState& state,physics::Point3 tangent,double distance);
   VehicleFollowStatus Drive(const physics::BodyState& state,double target,double steering,double speed,double sideTarget=0);
   bool Supported(const VehiclePathPoint& point,const physics::BodyState& state);

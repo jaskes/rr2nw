@@ -633,6 +633,17 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     // suspension vehicle needs a bypass only to its next mission node.
     const bool wholeCourse=body.motion==MotionKind::Drum;
     const std::size_t count=wholeCourse ? r.path.size() : 2;
+    std::optional<WheeledArrival> arrival;
+    if (body.motion==MotionKind::Wheeled) {
+      std::optional<Point3> after;
+      if (r.path.size()>2) after=r.path[2].marker->position;
+      arrival=FindWheeledArrival(world,handle,body,state.pose.position,r.path[1],after,binding.terrainOnly);
+      if (arrival) {
+        r.path[1]=arrival->entry;
+        if (r.trace) echo("Movement route %s entering fitted arrival to node %d at %.2f %.2f",
+            r.source.name.c_str(),r.Next(),r.path[1].center.x,r.path[1].center.z);
+      }
+    }
     double margin=bake.tileSize;
     GroundObstacle blockerBounds;
     const auto bounds=GroundVehicleBounds(body);
@@ -659,9 +670,24 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       if (bounds) {
         reach=std::hypot((std::max)(-bounds->minimum.x,bounds->maximum.x),
             (std::max)(-bounds->minimum.z,bounds->maximum.z));
-        if (!wholeCourse) { bake.cellSize=reach>=4 ? .5 : .25; bake.tileSize=32; }
       }
       margin=(std::max)(8.,2*reach)*r.detourAttempts;
+      if (!wholeCourse && bounds) {
+        bake.cellSize=reach>=4 ? .5 : .25;
+        bake.tileSize=32;
+        const auto& goal=r.path[1].center;
+        const double leg=std::hypot(goal.x-state.pose.position.x,goal.z-state.pose.position.z);
+        // A long road may run around a ridge far outside the straight strip.
+        // Search at the next coarser scale once the local bypass has failed.
+        if (r.detourAttempts>=2 && leg>4*bake.tileSize &&
+            bounds->maximum.x-bounds->minimum.x>=6*bake.cellSize) {
+          bake.cellSize*=2; bake.tileSize*=2;
+          margin=(std::max)(margin,leg*.25);
+        }
+        // Bound every resolution by the same number of interior columns.
+        const auto side=static_cast<unsigned>(1024*bake.cellSize/bake.tileSize);
+        bake.maximumTiles=side*side;
+      }
     }
     std::optional<GroundNavMesh> bypass;
     // A vehicle detouring around another unit can back up against a building.
@@ -757,8 +783,15 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       }
       if (!wrap) {
         if (repeat && i==*repeat) r.repeat=r.path.size();
-        r.path.push_back(goals[i]); r.nodes.push_back(nodes[i]);
-        r.path.back().use=VehiclePathUse::PlannedDestination;
+        if (i==1 && arrival) {
+          r.path.push_back(arrival->entry); r.nodes.push_back({});
+          r.path.push_back(arrival->turnStart); r.nodes.push_back({});
+          r.path.push_back(arrival->turnEnd); r.nodes.push_back({});
+          r.path.push_back(arrival->arrival); r.nodes.push_back(nodes[i]);
+        } else {
+          r.path.push_back(goals[i]); r.nodes.push_back(nodes[i]);
+          r.path.back().use=VehiclePathUse::PlannedDestination;
+        }
       }
     }
     for (std::size_t i=count;i<goals.size();++i) {
@@ -795,6 +828,7 @@ void LegacyPeopleMovement::BeginSteeringSearch(Route& r,BodyHandle handle) {
   std::size_t via=0;
   double walked=0;
   for (std::size_t i=r.target;i<r.path.size();++i) {
+    if (r.path[i].arc) break; // Keep the fitted entry pose of the following arc.
     const auto b=r.path[i].center;
     walked+=std::hypot(b.x-previous.x,b.z-previous.z);
     if (walked>3*radius) break;

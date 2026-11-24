@@ -7,6 +7,14 @@ namespace rr2nw::navigation {
 std::optional<VehiclePathPoint> FindWheeledPassingPlace(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
     const physics::GroundObstacle& traffic,const std::vector<physics::Point3>& course,bool forward,bool terrainOnly);
 
+struct WheeledArrival {
+  VehiclePathPoint entry,turnStart,turnEnd,arrival;
+};
+// Find a supported entry lane for a marker which cannot be driven into head-on.
+std::optional<WheeledArrival> FindWheeledArrival(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
+    const physics::BodyDefinition& body,physics::Point3 from,const VehiclePathPoint& goal,
+    std::optional<physics::Point3> next,bool terrainOnly);
+
 class WheeledApproachSearch {
  public:
   WheeledApproachSearch(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,

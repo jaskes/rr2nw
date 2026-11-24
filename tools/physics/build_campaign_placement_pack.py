@@ -29,7 +29,7 @@ def incline_01n_rail_frame(route: bytes) -> tuple[bytes, bytes]:
 def build(retail: Path, destination: Path, submarine_shoal: bool = False, damaged_garage: bool = False,
           encounter_s22: str | None = None, four_legged_corner: bool = False) -> None:
     manifest, files = placement_03n(retail)
-    manifest.update(id="rr2nw.campaign-placement", version="1.11.0")
+    manifest.update(id="rr2nw.campaign-placement", version="1.12.0")
 
     # Fixed guideway geometry is authored per Level. Each recording has been
     # physically driven by the movement lab against this retail route.
@@ -142,11 +142,13 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
              b"[1098.990000,83.390000,-3118.450000]", b"[1098.990000,83.390000,-3118.200000]"),
         ):
             overlay(f"Level.{level}/Route/{name}.rt", expected, ((before, after),), f"maps/{level}/{name}.rt")
-    # Keep the parked helicopter clear of static geometry. At the two road
-    # edges use the first full footprint along the original departure leg.
+    # Keep the helicopter clear of the scenery and the two parked steam
+    # vehicles clear of the lorry's quay and city arrival lanes.
     overlay("Level.04D/SCINC/SET_TAXI.SCI",
             "c6583ebdd346371f933a497df12bbc5f0e4a37b5bc0f7292a9e708fb4fd9e967",
-            ((b"[768,2589,105]", b"[769.75,2589,105]"),), "scripts/04D/SET_TAXI.SCI")
+            ((b"[768,2589,105]", b"[769.75,2589,105]"),
+             (b"[4327,3391,42.5]", b"[4324,3385,42.5]"),
+             (b"[4206,3011,42.5]", b"[4205,3016,42.5]")), "scripts/04D/SET_TAXI.SCI")
     overlay("Level.04D/Route/man37.RT",
             "3b971560bad7182c661d287018f31c2038359364b42d365d88dc52f61f66cfc2",
             ((b"[4130.600000,44.800000,-2989.740000]", b"[4131.670000,44.800000,-2990.791000]"),),

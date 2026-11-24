@@ -272,7 +272,7 @@ VehicleFollowStatus GroundVehicleFollower::Stop(VehicleFollowStatus status) {
   world_.Drive(vehicle_,0,0);
   return cursor_.status=status;
 }
-bool GroundVehicleFollower::CheckDepartureRoad(const BodyState& state,Point3 goal,double radius) {
+bool GroundVehicleFollower::CheckDepartureRoad(const BodyState& state,const VehiclePathPoint& point) {
   // Request a detour while still on the road. The far edge of a riverbank
   // can be outside every drivable polygon even if the car brakes there.
   if (!world_.ReadWheels(vehicle_,wheels_)) return false;
@@ -280,17 +280,32 @@ bool GroundVehicleFollower::CheckDepartureRoad(const BodyState& state,Point3 goa
   if (loaded==wheels_.end()) return true; // Try again when the suspension has taken the load.
   cursor_.checkDeparture=false;
   const auto p=state.pose.position;
+  const auto goal=point.CenterAt(state.pose.rotation);
   const auto definition=world_.Definition();
   const double grade=std::tan(slopeRadians_),up=std::cos(slopeRadians_);
   double floor=loaded->contactPoint.y;
   const double reach=std::hypot(loaded->contactPoint.x-p.x,loaded->contactPoint.z-p.z)*grade+chassis_.suspensionMaximum;
   if (!world_.SampleDriveSurface(p.x,p.z,floor-reach,floor+reach,floor)) return true;
   const double dx=goal.x-p.x,dz=goal.z-p.z,distance=std::hypot(dx,dz);
-  for (double d=0;d<distance-radius;) {
-    const double next=std::min(d+1.,distance-radius);
+  for (double d=0;d<distance-point.radius;) {
+    const double next=std::min(d+1.,distance-point.radius);
     if (!AdvanceRoadSurface(world_,*definition,false,p.x+dx*next/distance,p.z+dz*next/distance,
         chassis_.suspensionMaximum+(next-d)*grade,floor,up)) return false;
     d=next;
+  }
+  if (motion_==MotionKind::Wheeled && distance>2*chassis_.SteeringWheelbase() && point.marker) {
+    // The centreline can end on dry road while the front wheels point
+    // over an edge. Request an entry lane before driving to the last metre.
+    const double yaw=std::atan2(point.marker->position.x-p.x,point.marker->position.z-p.z);
+    const Quaternion facing{0,std::sin(.5*yaw),0,std::cos(.5*yaw)};
+    const auto center=point.CenterAt(facing);
+    for (const auto& axle:chassis_.axles) for (unsigned i=0;i<axle.WheelCount();++i) {
+      const auto arm=RotateVector(facing,{axle.WheelX(i!=0),0,axle.attachment.z});
+      const double x=center.x+arm.x,z=center.z+arm.z;
+      const double band=chassis_.suspensionMaximum+(point.radius+std::hypot(x-goal.x,z-goal.z))*grade;
+      double y=floor;
+      if (!AdvanceRoadSurface(world_,*definition,false,x,z,band,y,up)) return false;
+    }
   }
   return true;
 }
@@ -555,7 +570,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   const double gx=goal.x-p.x,gz=goal.z-p.z;
   const double side=(gx*fz-gz*fx)/horizontal,ahead=(gx*fx+gz*fz)/horizontal;
   if (cursor_.checkDeparture && IsChassis(motion_) && !chassis_.articulatedPads && !amphibious_ &&
-      point.marker && point.use==VehiclePathUse::Destination && !CheckDepartureRoad(state,goal,point.radius))
+      point.marker && point.use==VehiclePathUse::Destination && !CheckDepartureRoad(state,point))
     return Stop(VehicleFollowStatus::Stalled);
   if (cursor_.checkDeparture && chassis_.articulatedPads) {
     const auto departure=cursor_.previous ? (*path_)[*cursor_.previous].CenterAt(q) : start_;

@@ -980,6 +980,15 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
     auto* actor=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(id,IUnknownIID)));
     BodyHandle body; BodyState state;
     Require(actor && movement.ReadBody(id,body,state),"patrol lost its native body");
+    if (traceTraffic && !observed) {
+      for (const auto& unit:BuildLegacyUnitProfiles(context)) {
+        BodyHandle bound; BodyState at;
+        if (!movement.ReadBody(KR_ObjectID(unit.liveOwner,unit.liveSlot),bound,at)) continue;
+        std::cout<<"traffic-body unit="<<bound.unit<<" actor="<<unit.key.name<<" attribute="<<unit.attribute<<" position=";
+        PrintPoint(at.pose.position);
+        std::cout<<'\n';
+      }
+    }
     if (traceTraffic && tick%400==0) {
       for (const auto& other:movement.ObserveRoutes()) {
         if (Length(Sub(other.center,state.pose.position))>30) continue;
@@ -1107,24 +1116,26 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
   throw std::runtime_error(std::string(course.label)+" patrol stopped after node "+std::to_string(last)+
       " horizontal miss_m="+std::to_string(Horizontal(delta)));
 }
-void CheckNamedGroundPatrol(SimulationContext& context,const std::string& name,const std::filesystem::path& directory,
-    const std::filesystem::path& previewFile,bool movementOnly) {
-  for (const auto& actor:BuildLegacyUnitProfiles(context)) {
+LegacyUnitProfile GroundPatrolActor(SimulationContext& context,const std::vector<LegacyUnitProfile>& actors,const std::string& name) {
+  for (const auto& actor:actors) {
     if (actor.key.family!=LegacyUnitFamily::People || actor.dead) continue;
     const KR_ObjectID id(actor.liveOwner,actor.liveSlot);
     auto* person=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(id,IUnknownIID)));
     const auto* routeName=person ? context.searchObject(person->m_routeID) : nullptr;
     if (!routeName || name!=routeName) continue;
-    const auto route=ReadLegacyPeopleRoute(context,actor.key);
     Require(actor.motionSource=="People.ON_OBJ" || actor.motionSource=="People.ON_LAND","expected a ground patrol");
-    std::cout<<"observing "<<actor.key.name<<" occurrence="<<actor.key.occurrence<<" attribute="<<actor.attribute<<" route="<<name<<std::endl;
-    PatrolCourse course{nullptr,name.c_str(),actor.key.name.c_str(),actor.motionSource.c_str(),
-        route.nodes.size(),160000,false,actor.key.occurrence};
-    course.closeLoop=route.repeatFrom==0u;
-    CheckPatrol(context,course,directory,previewFile,movementOnly);
-    return;
+    return actor;
   }
   throw std::runtime_error("no ground patrol on route "+name);
+}
+void CheckNamedGroundPatrol(SimulationContext& context,const std::string& name,const std::filesystem::path& directory,
+    const std::filesystem::path& previewFile,bool movementOnly) {
+  const auto actor=GroundPatrolActor(context,BuildLegacyUnitProfiles(context),name);
+  const auto route=ReadLegacyPeopleRoute(context,actor.key);
+  std::cout<<"observing "<<actor.key.name<<" occurrence="<<actor.key.occurrence<<" attribute="<<actor.attribute<<" route="<<name<<std::endl;
+  PatrolCourse course{nullptr,name.c_str(),actor.key.name.c_str(),actor.motionSource.c_str(),route.nodes.size(),160000,false,actor.key.occurrence};
+  course.closeLoop=route.repeatFrom==0u;
+  CheckPatrol(context,course,directory,previewFile,movementOnly);
 }
 void CheckGroundTemplates(const LegacyBodyTemplates& profiles) {
   auto floor=std::make_shared<WorldDefinition>();
@@ -1197,19 +1208,17 @@ void CheckGroundTemplates(const LegacyBodyTemplates& profiles) {
   std::cout<<"ground-templates checked="<<checked<<" failed="<<failed<<std::endl;
   Require(!failed,"ground template did not hold its stance or move under power");
 }
-void InspectWalkerRoute(const std::shared_ptr<const WorldDefinition>& definition,SimulationContext& context,const std::string& name) {
-  const LegacyUnitKey key{LegacyUnitFamily::People,name,0};
-  const auto source=ExtractLegacyUnitProfile(context,key);
-  const auto profile=PrepareLegacyWalkerPlacement(context,source,1);
-  const auto route=ReadLegacyPeopleRoute(context,key);
-  PhysicsWorld world(definition);
-  Require(route.nodes.size()>1,"walker has no patrol");
+void InspectGroundRoute(const PhysicsWorld& world,SimulationContext& context,const LegacyUnitProfile& source,
+    const LegacyMovementProfile& profile) {
+  const auto route=ReadLegacyPeopleRoute(context,source.key);
+  Require(route.nodes.size()>1,"ground actor has no patrol");
   auto candidate=source;
   std::vector<double> radii{0.,.25,.5,.75,.95,1.};
   for (double d=1.25;d<=8.;d+=.25) radii.push_back(d);
   for (std::size_t node=0;node<route.nodes.size();++node) {
     const auto marker=route.nodes[node];
     bool found=false;
+    std::set<UnitId> blockers;
     // Beyond the arrival tolerance report the nearest sampled fit for map
     // authors. The live patrol still has to visit every accepted marker.
     for (const double miss:radii) {
@@ -1219,9 +1228,15 @@ void InspectWalkerRoute(const std::shared_ptr<const WorldDefinition>& definition
         for (int j=0;j<32 && !found;++j) {
           const double yaw=2*3.141592653589793*j/32;
           candidate.modelOrigin={marker.x+miss*std::cos(angle),marker.y,marker.z+miss*std::sin(angle)};
+          candidate.subjectOrigin={candidate.modelOrigin.x,marker.y,candidate.modelOrigin.z};
           candidate.forward={std::sin(yaw),0,std::cos(yaw)};
           const auto request=GroundSpawnAtLegacyMarker(world,candidate,profile);
-          if (!request || world.CheckPlacement(*request).status!=SpawnStatus::Created) continue;
+          if (!request) continue;
+          const auto placement=world.CheckPlacement(*request);
+          if (placement.status!=SpawnStatus::Created) {
+            if (miss<=1. && placement.blockingUnit) blockers.insert(placement.blockingUnit);
+            continue;
+          }
           std::cout<<(miss>1. ? "route-fit outside tolerance node=" : "route-fit node=")
               <<node<<" miss_m="<<miss<<" yaw_deg="<<360.*j/32<<" x="<<candidate.modelOrigin.x
               <<" z="<<candidate.modelOrigin.z<<'\n';
@@ -1231,6 +1246,11 @@ void InspectWalkerRoute(const std::shared_ptr<const WorldDefinition>& definition
       if (found) break;
     }
     if (!found) std::cout<<"route-fit node="<<node<<" no sampled placement within 8 m\n";
+    if (!blockers.empty()) {
+      std::cout<<"route-fit occupancy node="<<node<<" units";
+      for (auto id:blockers) std::cout<<' '<<id;
+      std::cout<<'\n';
+    }
   }
 }
 struct FootingCourse {
@@ -1317,12 +1337,17 @@ int main(int argc,char** argv) {
   const bool board=mode=="--runtime-board-boat" || mode=="--runtime-board-jeep" || mode=="--runtime-board-tower-jeep" || mountedJump || mode=="--runtime-board-tank" || mode=="--runtime-board-damaged-tank" ||
       mode=="--runtime-board-roller" || mode=="--runtime-board-hover" || mode=="--runtime-eject-jeep" ||
       mode=="--runtime-eject-hover" || mode=="--runtime-bail-hover";
-  const bool runtime=physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit;
+  const std::string occupiedFitPrefix="--runtime-ground-route-fit=";
+  const bool occupiedFit=mode.rfind(occupiedFitPrefix,0)==0 && mode.size()>occupiedFitPrefix.size();
+  const bool runtime=physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || occupiedFit;
   const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--tank-templates" || mode=="--ground-templates";
   const bool missionFooting=mode=="--mission-footing";
   const std::string fitPrefix="--walker-route-fit=";
   const bool walkerRouteFit=mode.rfind(fitPrefix,0)==0 && mode.size()>fitPrefix.size();
-  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || templates || missionFooting || walkerRouteFit || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) && std::string(argv[3])=="--mod-dir";
+  const std::string groundFitPrefix="--ground-route-fit=";
+  const bool groundRouteFit=mode.rfind(groundFitPrefix,0)==0 && mode.size()>groundFitPrefix.size();
+  const bool columns=mode=="--ground-columns";
+  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || templates || missionFooting || walkerRouteFit || groundRouteFit || columns || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) && std::string(argv[3])=="--mod-dir";
   const int previewArg=withPack ? 5 : 3;
   const bool atTick=saveMovement && !readMovement && argc==previewArg+2 && std::string(argv[previewArg])=="--at-tick";
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && !routeAudit && !physicsArchive && !saveOwners && std::string(argv[previewArg])=="--preview";
@@ -1330,6 +1355,8 @@ int main(int argc,char** argv) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path]\n"
               << "  --runtime-ground-patrol=<route name> follows the first ground actor on that route through every marker\n"
+              << "  --[runtime-]ground-route-fit=<route name> inspects marker fit on the empty or occupied map\n"
+              << "  --ground-columns reads X Z minimumY maximumY rows and prints surface heights and normals\n"
               << "  --runtime-actek-escort [--mod-dir path] includes the mission's combat and scheduler\n"
               << "  --runtime-actek-departure [--mod-dir path] walks to the original 04D briefing and boards its steam vehicle\n"
               << "  --runtime-actek-cannon-{open,covered}, --movement-actek-shot-archive-write=file verify group gunnery\n"
@@ -1468,6 +1495,19 @@ int main(int argc,char** argv) {
       }
       CheckRetailActekDeparture(*g_super.m_context);
       if (mode=="--runtime-actek-support") CheckRetailActekSupport(*g_super.m_context);
+      return 0;
+    }
+    if (occupiedFit) {
+      auto& context=*g_super.m_context;
+      const auto source=GroundPatrolActor(context,BuildLegacyUnitProfiles(context),mode.substr(occupiedFitPrefix.size()));
+      const auto profiles=BuildLegacyBodyTemplates(context,BuildLegacyPeopleArchetypes(context),BuildLegacyTaxiArchetypes(context));
+      auto profile=profiles.at(source.attribute).movement;
+      AdvanceRetailTicks(40);
+      const auto& movement=dynamic_cast<const LegacyLevelMovement&>(*context.movement);
+      BodyHandle own; BodyState pose;
+      Require(movement.ReadBody(KR_ObjectID(source.liveOwner,source.liveSlot),own,pose),"route fit lost its physical owner");
+      profile.body.unit=own.unit;
+      InspectGroundRoute(movement.PhysicsSession().World(),context,source,profile);
       return 0;
     }
     if (nativePatrol) {
@@ -1770,7 +1810,34 @@ int main(int argc,char** argv) {
     definition->identity=directory.string()+"/real-unit-lab-frozen-authored-pose";
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
-    if (walkerRouteFit) { InspectWalkerRoute(definition,*g_super.m_context,mode.substr(fitPrefix.size())); return 0; }
+    if (columns) {
+      PhysicsWorld world(definition);
+      std::cin.tie(nullptr);
+      double x,z,low,high;
+      while (std::cin>>x) {
+        Require(bool(std::cin>>z>>low>>high) && std::isfinite(x) && std::isfinite(z) &&
+            std::isfinite(low) && std::isfinite(high) && low<high,"invalid ground column");
+        double y,up;
+        SurfaceId surface;
+        while (world.SampleDriveSurface(x,z,low,high,y,&surface)) {
+          double top=0;
+          if (world.SampleDriveSurface(x,z,low,high,top,nullptr,surface,false,0,&up))
+            std::cout<<"ground "<<x<<' '<<z<<' '<<y<<' '<<up<<' '<<surface<<'\n';
+          high=y-.01;
+        }
+      }
+      Require(std::cin.eof(),"invalid ground column input");
+      return 0;
+    }
+    if (walkerRouteFit || groundRouteFit) {
+      auto& context=*g_super.m_context;
+      const auto source=groundRouteFit ? GroundPatrolActor(context,sources,mode.substr(groundFitPrefix.size())) :
+          ExtractLegacyUnitProfile(context,{LegacyUnitFamily::People,mode.substr(fitPrefix.size()),0});
+      const PhysicsWorld empty(definition);
+      const auto profiles=BuildLegacyBodyTemplates(context,BuildLegacyPeopleArchetypes(context),BuildLegacyTaxiArchetypes(context));
+      InspectGroundRoute(empty,context,source,profiles.at(source.attribute).movement);
+      return 0;
+    }
     if (missionFooting) { CheckMissionFooting(definition); return 0; }
     if (shore) {
       std::vector<BodyDefinition> profiles;

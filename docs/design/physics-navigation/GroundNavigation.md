@@ -87,7 +87,8 @@ the kinematic search described by [Dolgov et al.](https://ai.stanford.edu/~ddolg
 
 An expansion tries a direct connection and up to six manoeuvres. The campaign
 shares three of these operations per tick among waiting vehicles. A local
-search can expand 64 poses. On level roads it can estimate ride height while
+search can expand 64 poses for a corridor corner or 256 for an original
+mission marker. On level roads it can estimate ride height while
 exploring. Before issuing controls it fits the suspension along the chosen
 path from the current vehicle pose at intervals of at most 0.5 m, sweeps the
 hull and checks the tyre lanes. If the bumper is touching a wall and the
@@ -104,6 +105,25 @@ fits a shorter arc ending inside the marker's arrival disc. The same
 horizontal tolerance, height and support layer govern the script event.
 The physics solver supplies every pose. The tracking geometry follows the
 pure pursuit method. [Coulter, CMU-RI-TR-92-01](https://www.ri.cmu.edu/publication_view.html?pub_id=278)
+
+A long vehicle can fit a quay marker side-on while its front wheels would
+overhang the quay on a straight approach. Before departure the driver checks
+support below each axle at the incoming heading. On a detour the planner
+tries arrival headings around the outgoing leg, keeping the original
+arrival disc, height and support. From a supported endpoint it traces a
+straight exit from the bend, a constant-radius bend and a tangent lead-in
+backwards. It fits all three forward from the resulting entry, including the
+tyre widths and tracking clearance. Recast supplies the road to the entry.
+Only arrival at the authored marker advances the mission. A local recovery
+turn stops at the first fitted arc to preserve its entry heading.
+
+For a long obstructed leg, the second sector search can double the cell and
+tile sizes together if the chassis is at least six original cells wide.
+Its margin covers one quarter of the leg on either side. The maximum number
+of tiles at each scale limits the interior raster to 1,048,576 columns.
+On 04D a 160-tile bypass around the ridge occupied 2.82 MB. Loading it
+from the tile archive took 35 ms in one run, already longer than the 25 ms
+simulation tick. Sector loading and baking remain part of the frame-budget work.
 
 A walker checks each loaded foot along its braking distance. Each sample must
 lie within suspension travel and the allowed grade of the previous sample.

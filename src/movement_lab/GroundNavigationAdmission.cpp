@@ -523,6 +523,66 @@ void FitArrivalBeforeWall() {
       "fitted arrival lost the mission radius or touched the wall");
 }
 
+void TurnAlongQuay() {
+  auto scene=Scene("lorry-turn-on-quay");
+  scene->bounds={{0,-10,-60},{64,30,0}};
+  Floor(*scene,0,64,-60,-10);
+  PhysicsWorld world(scene);
+  auto lorry=Chassis(MotionKind::Wheeled);
+  lorry.dimensions={1.4,.5,4.};
+  lorry.chassis.axles.front().attachment={1.25,-.25,-3.};
+  lorry.chassis.axles.back().attachment={1.25,-.25,3.};
+  auto request=Request(lorry,{31.46,0,-13.24});
+  const double yaw=.708;
+  request.pose.rotation={0,std::sin(yaw*.5),0,std::cos(yaw*.5)};
+  const auto unit=world.Spawn(request);
+  BodyState state;
+  Require(unit.status==SpawnStatus::Created,"quay approach setup failed");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  Require(world.Read(unit.body,state),"quay approach lost its vehicle");
+  const Point3 marker{32.713,0,-11.753};
+  VehiclePathPoint goal{{marker.x,state.pose.position.y,marker.z+1.1},1.,.8,unit.surface,false,VehiclePathUse::PlannedDestination};
+  goal.marker=VehicleRouteMarker{marker,{0,1,1.1}};
+  WheeledApproachSearch search(world,unit.body,state,1);
+  std::optional<std::vector<VehiclePathPoint>> path;
+  for (unsigned tick=0;tick<600 && !path;++tick) path=search.Advance(world,unit.body,lorry,goal,false,3);
+  Require(path && !path->empty(),"lorry could not fit a turn along the edge of the quay");
+  GroundVehicleFollower driver(world,unit.body,*path,3.);
+  auto status=VehicleFollowStatus::Driving;
+  for (unsigned i=0;i<2000 && status==VehicleFollowStatus::Driving;++i) {
+    status=driver.Update(); world.Tick();
+    Require(world.Read(unit.body,state) && state.pose.position.y>0,"lorry fell off quay");
+  }
+  const auto target=goal.CenterAt(state.pose.rotation);
+  Require(status==VehicleFollowStatus::Arrived &&
+      std::hypot(target.x-state.pose.position.x,target.z-state.pose.position.z)<=goal.radius,"lorry missed quay marker");
+  PhysicsWorld approachWorld(scene);
+  const auto approaching=approachWorld.Spawn(Request(lorry,{32,0,-53}));
+  Require(approaching.status==SpawnStatus::Created,"lorry entry approach did not spawn");
+  for (unsigned i=0;i<40;++i) approachWorld.Tick();
+  {
+    auto headOn=goal;
+    headOn.use=VehiclePathUse::Destination;
+    GroundVehicleFollower direct(approachWorld,approaching.body,{headOn},4.);
+    Require(direct.Update()==VehicleFollowStatus::Stalled,"lorry started towards a marker its front axle cannot reach head-on");
+  }
+  const auto arrival=FindWheeledArrival(approachWorld,approaching.body,lorry,{32,0,-53},goal,
+      Point3{41,0,-12.5},false);
+  Require(arrival && arrival->entry.center.z<-20,"lorry could not plan a supported arrival before the edge");
+  GroundVehicleFollower approach(approachWorld,approaching.body,{arrival->entry,arrival->turnStart,arrival->turnEnd,arrival->arrival},4.);
+  status=VehicleFollowStatus::Driving;
+  for (unsigned i=0;i<3000 && status==VehicleFollowStatus::Driving;++i) {
+    status=approach.Update(); approachWorld.Tick();
+    Require(approachWorld.Read(approaching.body,state) && state.pose.position.y>0,"lorry arrival left the quay");
+  }
+  if (status!=VehicleFollowStatus::Arrived)
+    std::cerr<<"quay status="<<int(status)<<" target="<<approach.Next()<<" at="<<state.pose.position.x<<','<<state.pose.position.z
+        <<" join="<<arrival->entry.center.x<<','<<arrival->entry.center.z
+        <<" turn="<<arrival->turnStart.center.x<<','<<arrival->turnStart.center.z
+        <<" yaw="<<arrival->turnStart.arc->heading<<" end_yaw="<<arrival->arrival.arc->heading<<'\n';
+  Require(status==VehicleFollowStatus::Arrived,"lorry could not follow its planned entry to the quay");
+}
+
 void WalkerLeavesOccupiedTurningCircle() {
   auto scene=Scene("walker-occupied-turning-circle");
   Floor(*scene);
@@ -1550,6 +1610,7 @@ int main(int argc,char** argv) {
     TurnAwayFromRearDrop();
     LeaveSteepContact();
     FitArrivalBeforeWall();
+    TurnAlongQuay();
     for (const auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) {
       VehicleCrossing(kind,false); VehicleCrossing(kind,true);
       VehicleCrossing(kind,false,true);
