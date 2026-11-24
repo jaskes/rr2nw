@@ -52,6 +52,11 @@ class LegacyAnimatedClock {
   LegacyAnimatedClockSnapshot Capture() const;
   bool Restore(const LegacyAnimatedClockSnapshot& snapshot);
   bool SameState(const LegacyAnimatedClockSnapshot& snapshot) const;
+  // Durable paired state. A fresh Level keeps its own renderer lease and
+  // accepts restored clocks only if the staged physical surfaces match them.
+  std::vector<std::uint8_t> CaptureArchive(std::uint64_t buildIdentity) const;
+  bool RestoreArchive(const std::vector<std::uint8_t>& bytes,std::uint64_t buildIdentity,
+      const PhysicsWorld::BodyProfileLookup& lookup);
 
  private:
   struct Impl;

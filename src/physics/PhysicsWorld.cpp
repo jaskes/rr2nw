@@ -2107,7 +2107,7 @@ std::vector<std::uint8_t> PhysicsWorld::CaptureArchive(std::uint64_t buildIdenti
   return Capture().data_->Encode(buildIdentity);
 }
 bool PhysicsWorld::RestoreArchive(const std::vector<std::uint8_t>& bytes,std::uint64_t buildIdentity,
-    const BodyProfileLookup& lookup) {
+    const BodyProfileLookup& lookup,const RestoreCheck& beforeCommit) {
   if (!buildIdentity || !lookup) return false;
   auto data=std::make_shared<WorldSnapshot::Data>();
   data->definition=impl_->definition; data->limits=impl_->limits;
@@ -2117,9 +2117,13 @@ bool PhysicsWorld::RestoreArchive(const std::vector<std::uint8_t>& bytes,std::ui
   if (!data->Decode(bytes,buildIdentity,lookup)) return false;
   for (const auto& unit:data->units) if (!Valid(unit.definition)) return false;
   WorldSnapshot snapshot; snapshot.data_=std::move(data);
-  return Restore(snapshot);
+  return Restore(snapshot,beforeCommit);
 }
 bool PhysicsWorld::Restore(const WorldSnapshot& snapshot) {
+  return Restore(snapshot,{});
+}
+PhysicsWorld::PhysicsWorld(std::unique_ptr<Impl> impl):impl_(std::move(impl)) {}
+bool PhysicsWorld::Restore(const WorldSnapshot& snapshot,const RestoreCheck& beforeCommit) {
   if (!snapshot.data_ || snapshot.data_->definition!=impl_->definition) return false;
   const auto& data=*snapshot.data_;
   // No mutation of the live world before this independent replacement passes.
@@ -2166,7 +2170,9 @@ bool PhysicsWorld::Restore(const WorldSnapshot& snapshot) {
   }
   replacement->tick=data.tick;
   if (replacement->State()!=data.backend) return false;
-  impl_.swap(replacement);
+  PhysicsWorld candidate(std::move(replacement));
+  if (beforeCommit && !beforeCommit(candidate)) return false;
+  impl_.swap(candidate.impl_);
   return true;
 }
 bool PhysicsWorld::SamePhysicalState(const WorldSnapshot& snapshot) const {

@@ -216,9 +216,32 @@ box над реальной крышкой WTR. Это проверка взаи
 игровая синхронизация остаются непроверенными. Отдельный benchmark нового
 coordinator пока не снят; timings выше относятся к предыдущему world admission.
 
+### Восстановление в новом процессе
+
+Файл `MCK1` объединяет [физический снимок PHW1](PhysicsOwner.md), начало шкалы
+времени и число принятых шагов каждого механизма на одном тике. При чтении
+координатор сверяет список механизмов, тик, размеры и позы их деталей с
+авторской фазой в отдельном физическом мире. Только после совпадения он
+заменяет живой мир и публикует фазы через текущего владельца сцены. Проверка
+согласованности отклоняет и файл с верной контрольной суммой, если фаза двери
+или водяного колеса расходится с коллизией.
+
+В двух отдельных процессах RelWithDebInfo дверь 01D и колесо 05D продолжили
+движение после загрузки и удаления блокирующего тела. Через 40 тиков физика
+и фазы побайтно совпали с непрерывным прогоном. Вершины из обратного вызова
+отрисовки совпали с геометрией принятой фазы. Повторить для каждой карты
+можно из корня репозитория.
+
 ```powershell
-& .\build\windows-msvc-x86\src\movement_lab\RelWithDebInfo\rr2nw_live_profile_admission.exe "E:\Games\The Next Worlds\Level.01D" --animation-clock
-& .\build\windows-msvc-x86\src\movement_lab\RelWithDebInfo\rr2nw_live_profile_admission.exe "E:\Games\The Next Worlds\Level.05D" --animation-clock
+$lab = 'build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_live_profile_admission.exe'
+foreach ($level in '01D', '05D') {
+    $map = "E:/Games/The Next Worlds/Level.$level"
+    $file = "build/physics-admission/$level-held.mck"
+    & $lab $map --animation-clock --write-archive $file
+    if ($LASTEXITCODE) { throw "Archive write failed for $level" }
+    & $lab $map --animation-clock --read-archive $file
+    if ($LASTEXITCODE) { throw "Archive restore failed for $level" }
+}
 ```
 
 Для backend достаточно стандартных Jolt shapes: rigid части и точный Box
@@ -226,8 +249,10 @@ coordinator пока не снят; timings выше относятся к пр�
 [BodyInterface::SetShape, закреплённый Jolt 5.7](https://github.com/jrouwe/JoltPhysics/blob/cf16769bb0ede9c45d57d06068ff0689e9702f5c/Jolt/Physics/Body/BodyInterface.h).
 Нулевой объём требует явного отсутствия solid shape: нулевой scale запрещён
 в [ScaledShape](https://github.com/jrouwe/JoltPhysics/blob/cf16769bb0ede9c45d57d06068ff0689e9702f5c/Jolt/Physics/Collision/Shape/ScaledShape.h).
-Проверку вновь занимаемого объёма выполняет physics owner. Clock adapter,
-удерживающий время всего механизма, пока не подключён к обычной игре.
+Проверку вновь занимаемого объёма выполняет physics owner. В игровом режиме
+`--new-movement` сеанс уровня запрашивает перемещение механизма перед
+физическим тиком и публикует принятую фазу после него.
+[Цикл уровня](../../../src/runtime/LegacyLevelMovement.cpp)
 Surface velocity из Jolt нельзя считать решением
 нормального движения крышки: она участвует в касательных friction constraints
 в [ContactConstraintManager](https://github.com/jrouwe/JoltPhysics/blob/cf16769bb0ede9c45d57d06068ff0689e9702f5c/Jolt/Physics/Constraints/ContactConstraintManager.cpp).

@@ -103,11 +103,17 @@ void Table(const char* name) {
 void PrintProfileBounds(CViewObjectModel* model) { Bounds(model); }
 
 int main(int argc, char** argv) {
-  if (argc<2 || argc>3 || (argc==3 && std::string(argv[2])!="--animations" && std::string(argv[2])!="--animation-clock")) {
-    std::fputs("expected retail level directory [--animations|--animation-clock]\n",stderr); return EXIT_FAILURE;
+  const std::string mode=argc>=3 ? argv[2] : "";
+  const bool clockOnly=mode=="--animation-clock";
+  const bool disk=argc==5 && clockOnly && (std::string(argv[3])=="--write-archive" || std::string(argv[3])=="--read-archive");
+  if (argc!=2 && !(argc==3 && (clockOnly || mode=="--animations")) && !disk) {
+    std::fputs("expected Level [--animations | --animation-clock [--write-archive|--read-archive file]]\n",stderr); return EXIT_FAILURE;
   }
   struct Lifetime { ~Lifetime() { ZAV_Deinit(); RecoveredModRuntime_Release(); } } lifetime;
   try {
+    ClockArchiveFile archive;
+    if (disk) archive={std::filesystem::absolute(argv[4]),std::string(argv[3])=="--write-archive"};
+    const auto directory=std::filesystem::absolute(argv[1]);
     RecoveredGameServices_UseRuntime();
     if (!ZAV_InitGraph(nullptr) || !ZAV_InitLevel(argv[1])) throw std::runtime_error("game Level initialization failed");
     PIN_InitEverything();
@@ -145,12 +151,10 @@ int main(int argc, char** argv) {
       if (count) std::cout << "static-animation\tname=" << std::quoted(declaration.Name()) << "\tcount=" << count << '\n';
       if (count && std::string(declaration.Name())=="pol_03") retractingDoors=true;
     }
-    const bool clockOnly=argc==3 && std::string(argv[2])=="--animation-clock";
     if (!clockOnly) InspectAnimatedGeometryDescriptors(scene);
-    if (argc==3) {
-      const auto directory=std::filesystem::path(argv[1]);
+    if (!mode.empty()) {
       const auto terrain=rr2nw::physics::LoadLegacyTerrain(directory/"1.sce",directory/"covh7.spr");
-      if (clockOnly) InspectAnimatedClock(scene,terrain,directory.string());
+      if (clockOnly) InspectAnimatedClock(scene,terrain,directory.string(),archive);
       else {
         InspectAnimatedWorld(scene,terrain,directory.string());
         if (retractingDoors) {

@@ -1,4 +1,5 @@
 #include "LegacyAnimatedClock.h"
+#include "PhysicsArchiveIO.h"
 #include "RecoveredStaticMechanismRuntime.h"
 
 #include <cmath>
@@ -12,6 +13,7 @@
 
 namespace rr2nw::physics {
 namespace {
+constexpr std::uint32_t clockArchiveMagic=0x314b434d; // MCK1
 bool SameLease(SRecoveredMechanismClockLease a,SRecoveredMechanismClockLease b) {
   return a.generation==b.generation && a.owner==b.owner;
 }
@@ -39,6 +41,17 @@ bool MatchesPose(const PhysicsWorld& world,SurfaceId surface,const Pose& expecte
   const auto& a=actual.pose.rotation; const auto& b=expected.rotation;
   const double orientation=std::abs(a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w);
   return x*x+y*y+z*z<=1e-8 && std::abs(orientation-1)<=1e-5;
+}
+bool MatchesMechanism(const PhysicsWorld& world,const LegacyAnimatedPlacementProposal& proposed) {
+  for (const auto& part:proposed.rigid)
+    if (!MatchesPose(world,world.SurfaceForPlacement(part.placement),part.pose)) return false;
+  for (const auto& part:proposed.boxes) {
+    const auto surface=world.SurfaceForBox(part.box);
+    Point3 half;
+    if (!MatchesPose(world,surface,part.pose) || !world.ReadSurfaceBox(surface,half) ||
+        half.x!=part.halfExtents.x || half.y!=part.halfExtents.y || half.z!=part.halfExtents.z) return false;
+  }
+  return true;
 }
 }
 
@@ -88,16 +101,8 @@ struct LegacyAnimatedClock::Impl {
       // The factory's initial phase must already match physical geometry;
       // reject a wrong time/mapping before taking any renderer clock ownership.
       const auto initial=ProposeLegacyAnimatedPlacement(geometry,mapping,placement,initialTime);
-      for (const auto& part:initial.rigid)
-        if (!MatchesPose(world,world.SurfaceForPlacement(part.placement),part.pose))
-          throw std::runtime_error("initial rigid surface does not match its authored clock");
-      for (const auto& part:initial.boxes) {
-        const auto surface=world.SurfaceForBox(part.box);
-        Point3 half;
-        if (!MatchesPose(world,surface,part.pose) || !world.ReadSurfaceBox(surface,half) ||
-            half.x!=part.halfExtents.x || half.y!=part.halfExtents.y || half.z!=part.halfExtents.z)
-          throw std::runtime_error("initial box surface does not match its authored clock");
-      }
+      if (!MatchesMechanism(world,initial))
+        throw std::runtime_error("initial mechanism geometry does not match its authored clock");
     }
     // Last potentially failing construction step: a successful lease must not
     // escape a partially constructed coordinator.
@@ -113,6 +118,15 @@ struct LegacyAnimatedClock::Impl {
     ValidateLease();
     if (phase!=Phase::Committed || committedTick!=world.TickNumber())
       throw std::logic_error("mechanism clock is not at a committed physics boundary");
+  }
+  void PublishRestored(std::vector<std::uint64_t>& counts,std::vector<double>& phases) {
+    if (!RecoveredStaticMechanism_PublishClock(lease,phases.data(),phases.size())) {
+      phase=Phase::Faulted;
+      throw std::logic_error("validated renderer clock restore publication failed");
+    }
+    steps.swap(counts); times.swap(phases);
+    committedTick=world.TickNumber();
+    phase=Phase::Committed;
   }
 };
 
@@ -222,14 +236,54 @@ bool LegacyAnimatedClock::Restore(const LegacyAnimatedClockSnapshot& snapshot) {
   // Restore performs no legacy callbacks, so the lease cannot expire between
   // this check and the no-fail publication in this single-threaded Level owner.
   if (!state.world.Restore(source.world)) return false;
-  if (!RecoveredStaticMechanism_PublishClock(state.lease,times.data(),times.size())) {
-    state.phase=Impl::Phase::Faulted;
-    throw std::logic_error("validated renderer clock restore publication failed");
-  }
-  state.steps.swap(steps); state.times.swap(times);
-  state.committedTick=source.worldTick;
-  state.phase=Impl::Phase::Committed;
+  state.PublishRestored(steps,times);
   return true;
+}
+
+std::vector<std::uint8_t> LegacyAnimatedClock::CaptureArchive(std::uint64_t buildIdentity) const {
+  const auto& s=*impl_;
+  s.ValidateCommitted();
+  archive::Writer out;
+  out(clockArchiveMagic,std::uint32_t(1),s.origin,s.committedTick);
+  out.Count(s.placements.size());
+  for (std::size_t i=0;i<s.placements.size();++i) out(s.placements[i],s.steps[i]);
+  out.Blob(s.world.CaptureArchive(buildIdentity));
+  return out.Seal();
+}
+
+bool LegacyAnimatedClock::RestoreArchive(const std::vector<std::uint8_t>& bytes,std::uint64_t buildIdentity,
+    const PhysicsWorld::BodyProfileLookup& lookup) {
+  auto& s=*impl_;
+  if (!RecoveredStaticMechanism_ClockValid(s.lease)) return false;
+  try {
+    auto in=archive::Reader::Open(bytes);
+    archive::Expect(in.Scalar<std::uint32_t>()==clockArchiveMagic && in.Scalar<std::uint32_t>()==1 &&
+        in.Scalar<double>()==s.origin);
+    const auto tick=in.Scalar<std::uint64_t>();
+    archive::Expect(in.Count(s.placements.size())==s.placements.size());
+    std::vector<std::uint64_t> steps;
+    std::vector<double> times;
+    for (const auto placement:s.placements) {
+      archive::Expect(in.Scalar<std::uint32_t>()==placement);
+      const auto n=in.Scalar<std::uint64_t>();
+      archive::Expect(n<=tick);
+      const double t=AuthoredTime(s.origin,n);
+      archive::Expect(t+PhysicsWorld::TickSeconds>t);
+      steps.push_back(n); times.push_back(t);
+    }
+    const auto physics=in.Bytes();
+    archive::Expect(in.pos==in.end);
+    if (!s.world.RestoreArchive(physics,buildIdentity,lookup,[&](const PhysicsWorld& candidate) {
+      if (candidate.TickNumber()!=tick) return false;
+      for (std::size_t i=0;i<s.placements.size();++i) {
+        const auto phase=ProposeLegacyAnimatedPlacement(s.geometry,s.mapping,s.placements[i],times[i]);
+        if (!MatchesMechanism(candidate,phase)) return false;
+      }
+      return true;
+    })) return false;
+    s.PublishRestored(steps,times);
+    return true;
+  } catch (const archive::BadArchive&) { return false; }
 }
 
 bool LegacyAnimatedClock::SameState(const LegacyAnimatedClockSnapshot& snapshot) const {

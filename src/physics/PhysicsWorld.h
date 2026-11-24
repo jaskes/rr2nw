@@ -375,8 +375,12 @@ class PhysicsWorld {
   // in the receiving process. Unit IDs and slot generations belong to the
   // saved world. The caller supplies the compatible game build identity.
   using BodyProfileLookup=std::function<std::optional<BodyDefinition>(std::uint32_t,std::uint64_t)>;
+  // Cross-component checks inspect the fully restored candidate before it
+  // replaces the live world. A rejected candidate invalidates no live handles.
+  using RestoreCheck=std::function<bool(const PhysicsWorld&)>;
   std::vector<std::uint8_t> CaptureArchive(std::uint64_t buildIdentity) const;
-  bool RestoreArchive(const std::vector<std::uint8_t>& bytes,std::uint64_t buildIdentity,const BodyProfileLookup& lookup);
+  bool RestoreArchive(const std::vector<std::uint8_t>& bytes,std::uint64_t buildIdentity,const BodyProfileLookup& lookup,
+      const RestoreCheck& beforeCommit={});
   // Builds and validates a replacement before committing. Invalidates handles;
   // stable UnitIds remain and adapters must resolve them through Find().
   bool Restore(const WorldSnapshot& snapshot);
@@ -386,6 +390,8 @@ class PhysicsWorld {
   PlacementResult PlacementIgnoring(const SpawnRequest& request,UnitId ignore,bool levelOnly=false) const;
   SpawnResult SpawnIgnoring(const SpawnRequest& request,UnitId ignore);
   struct Impl;
+  explicit PhysicsWorld(std::unique_ptr<Impl> impl);
+  bool Restore(const WorldSnapshot& snapshot,const RestoreCheck& beforeCommit);
   std::unique_ptr<Impl> impl_;
 };
 }

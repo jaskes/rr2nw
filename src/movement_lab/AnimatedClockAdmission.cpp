@@ -1,6 +1,8 @@
 #include "AnimatedClockAdmission.h"
 #include "AnimatedGeometryDescriptorAdmission.h"
 #include "LegacyAnimatedClock.h"
+#include "PhysicsArchiveIO.h"
+#include "PhysicsArchiveFiles.h"
 #include "RecoveredStaticMechanismRuntime.h"
 
 #include <cmath>
@@ -15,6 +17,7 @@
 
 namespace {
 using namespace rr2nw::physics;
+constexpr std::uint64_t archiveBuild=0x525232434c4f434bull;
 void Require(bool condition,const char* message) { if (!condition) throw std::runtime_error(message); }
 
 struct Fixture {
@@ -224,8 +227,27 @@ void ProtocolChecks(Fixture& fixture,std::uint32_t observed) {
   FaultChecks(fixture);
 }
 
-void HoldReleaseReplay(Fixture& fixture,std::uint32_t placement,BodyHandle blocker,unsigned holdingTicks,
-                       const char* label) {
+void HoldReleaseReplay(Fixture& fixture,std::uint32_t placement,const SpawnRequest& request,unsigned holdingTicks,
+                       const char* label,const ClockArchiveFile& disk) {
+  using namespace rr2nw::lab;
+  const auto lookup=[&](std::uint32_t,std::uint64_t){return std::optional<BodyDefinition>(request.body);};
+  auto expectedPath=disk.path; expectedPath+=".expected";
+  if (!disk.path.empty() && !disk.write) {
+    const auto held=ReadArchiveFile(disk.path);
+    Require(!fixture.world->UnitCount() && fixture.clock->RestoreArchive(held,archiveBuild,lookup) &&
+        fixture.clock->CaptureArchive(archiveBuild)==held,"fresh process failed to restore the held mechanism");
+    PhysicalPhase(fixture,placement); RenderParity(fixture);
+    Require(fixture.world->Remove(fixture.world->Find(request.body.unit)),"archived blocker not present");
+    for (unsigned i=0;i<40;++i) Step(fixture,placement);
+    Require(fixture.clock->CaptureArchive(archiveBuild)==ReadArchiveFile(expectedPath),"released mechanism diverged from disk reference");
+    RenderParity(fixture);
+    std::cout<<"mechanism archive PASS name="<<label<<" roster_after_release="<<fixture.world->UnitCount()
+        <<" tick="<<fixture.world->TickNumber()<<" bytes="<<held.size()<<'\n';
+    return;
+  }
+  const auto spawn=fixture.world->Spawn(request);
+  Require(spawn.status==SpawnStatus::Created,"mechanism did not admit the physical blocker");
+  const auto blocker=spawn.body;
   bool held=false;
   unsigned consecutive=0;
   LegacyAnimatedClockState heldState;
@@ -244,6 +266,7 @@ void HoldReleaseReplay(Fixture& fixture,std::uint32_t placement,BodyHandle block
   Require(held && consecutive>=10,"retail mechanism did not remain held by the spawned blocker");
   RenderParity(fixture); // Hidden placements advanced without any draw calls.
   const auto heldSnapshot=fixture.clock->Capture();
+  const auto heldArchive=fixture.clock->CaptureArchive(archiveBuild);
   const auto blockedTime=fixture.clock->Read(placement).authoredTime;
   Require(fixture.world->Remove(blocker),"could not remove retail animation blocker");
   for (unsigned tick=0; tick<40; ++tick) {
@@ -254,6 +277,10 @@ void HoldReleaseReplay(Fixture& fixture,std::uint32_t placement,BodyHandle block
   }
   RenderParity(fixture);
   const auto expected=fixture.clock->Capture();
+  if (disk.write) {
+    WriteArchiveFile(disk.path,heldArchive);
+    WriteArchiveFile(expectedPath,fixture.clock->CaptureArchive(archiveBuild));
+  }
   Require(fixture.clock->Restore(heldSnapshot) && fixture.clock->SameState(heldSnapshot),
           "held phase and physics did not restore together");
   Require(fixture.clock->Read(placement).authoredTime==blockedTime,"held renderer phase changed on restore");
@@ -262,6 +289,44 @@ void HoldReleaseReplay(Fixture& fixture,std::uint32_t placement,BodyHandle block
   for (unsigned tick=0; tick<40; ++tick) Step(fixture,placement);
   Require(fixture.clock->SameState(expected),"released mechanism continuation differs after combined restore");
   RenderParity(fixture);
+  // Change the clock boundary while retaining a valid outer checksum. The
+  // native state has the old tick, so even a fully parsed pair must be refused.
+  auto damaged=heldArchive;
+  constexpr std::size_t tickOffset=2*sizeof(std::uint32_t)+sizeof(double);
+  damaged[tickOffset]^=1;
+  const auto seal=[](std::vector<std::uint8_t>& bytes) {
+    const auto end=bytes.size()-sizeof(std::uint64_t);
+    const auto checksum=archive::Checksum(bytes,end);
+    std::memcpy(bytes.data()+end,&checksum,sizeof(checksum));
+  };
+  seal(damaged);
+  Require(!fixture.clock->RestoreArchive(damaged,archiveBuild,lookup) && fixture.clock->SameState(expected),
+      "inconsistent archived clocks changed the published world");
+  damaged=heldArchive;
+  auto in=archive::Reader::Open(damaged);
+  in.Take(tickOffset);
+  const auto tick=in.Scalar<std::uint64_t>();
+  const auto count=in.Count(fixture.geometry.PlacementIndices().size());
+  bool replaced=false;
+  for (unsigned i=0;i<count;++i) {
+    const auto id=in.Scalar<std::uint32_t>();
+    const auto offset=in.pos;
+    const auto steps=in.Scalar<std::uint64_t>();
+    if (id==placement && steps<tick) {
+      std::memcpy(damaged.data()+offset,&tick,sizeof(tick));
+      replaced=true;
+    }
+  }
+  seal(damaged);
+  Require(replaced && !fixture.clock->RestoreArchive(damaged,archiveBuild,lookup) && fixture.clock->SameState(expected),
+      "wrong authored phase at the right tick changed the published world");
+  RenderParity(fixture);
+  Require(fixture.clock->RestoreArchive(heldArchive,archiveBuild,lookup) &&
+      fixture.clock->CaptureArchive(archiveBuild)==heldArchive,"held phase failed exact disk restore");
+  RenderParity(fixture);
+  Require(fixture.world->Remove(fixture.world->Find(blocker.unit)),"archived blocker could not be removed");
+  for (unsigned tick=0;tick<40;++tick) Step(fixture,placement);
+  Require(fixture.clock->SameState(expected),"archived hold diverged on release");
   std::cout << "animation-clock PASS mechanism=" << label << " placement=" << placement
             << " held_ticks=" << consecutive << " held_time=" << blockedTime
             << " release_ticks=40 restore=exact renderer_parity=all session_clock_unchanged=1\n";
@@ -269,6 +334,7 @@ void HoldReleaseReplay(Fixture& fixture,std::uint32_t placement,BodyHandle block
 
 void LeaseAndResetChecks(Fixture& fixture,const std::string& identity,
                          const LegacyAnimatedClockSnapshot& initial,std::uint32_t observed) {
+  const auto portable=fixture.clock->CaptureArchive(archiveBuild);
   Require(fixture.clock->Restore(initial),"could not return to the initial phase for lease checks");
   const double time=fixture.clock->Read(observed).authoredTime;
   fixture.clock.reset();
@@ -337,18 +403,20 @@ void LeaseAndResetChecks(Fixture& fixture,const std::string& identity,
   Require(!oldClock->Restore(oldSnapshot),"old coordinator restored after rebinding the same references");
   oldClock.reset();
   Require(newClock.SameState(newSnapshot),"old coordinator destructor cleared the new renderer owner");
+  Require(newClock.RestoreArchive(portable,archiveBuild,[](std::uint32_t,std::uint64_t)->std::optional<BodyDefinition>{return {};}) &&
+      newClock.CaptureArchive(archiveBuild)==portable,"fresh renderer lease failed to resume the archived clocks");
   RenderParity(fixture.scene,newGeometry,[&](std::uint32_t placement) { return newClock.Read(placement).authoredTime; });
   std::cout << "animation-clock-protocol PASS late_fatal=restored failed_commit=restored invalid_publish=atomic"
                " stale_owner=refused binding_reset=expired old_destructor=new_owner_preserved\n";
 }
 
-void Door(CViewScene& scene,const LegacyTerrain& terrain,const std::string& identity) {
+void Door(CViewScene& scene,const LegacyTerrain& terrain,const std::string& identity,const ClockArchiveFile& disk) {
   Fixture fixture(scene,terrain,identity,39.5);
   const LegacyAnimatedPart* door=nullptr;
   for (const auto& part:fixture.geometry.Parts())
     if (part.mechanismName=="pol_03" && part.kind==LegacyAnimatedPartKind::ResizingBox) { door=&part; break; }
   Require(door!=nullptr,"retail door clock fixture is absent");
-  ProtocolChecks(fixture,door->key.placement);
+  if (disk.path.empty()) ProtocolChecks(fixture,door->key.placement);
   const auto initial=fixture.clock->Capture();
   const auto& floor=FindPart(fixture,door->key.placement,4);
   Require(floor.placement.has_value(),"door floor was omitted from collision");
@@ -358,19 +426,17 @@ void Door(CViewScene& scene,const LegacyTerrain& terrain,const std::string& iden
   request.pose.position=TransformPoint(door->placement,{0,8,1});
   request.supportMinimumY=ground.y-0.05; request.supportMaximumY=ground.y+0.05;
   request.requiredSurface=fixture.world->SurfaceForPlacement(*floor.placement);
-  const auto blocker=fixture.world->Spawn(request);
-  Require(blocker.status==SpawnStatus::Created,"real door aperture did not admit a grounded blocker");
-  HoldReleaseReplay(fixture,door->key.placement,blocker.body,60,"pol_03");
-  LeaseAndResetChecks(fixture,identity,initial,door->key.placement);
+  HoldReleaseReplay(fixture,door->key.placement,request,60,"pol_03",disk);
+  if (disk.path.empty()) LeaseAndResetChecks(fixture,identity,initial,door->key.placement);
 }
 
-void Waterwheel(CViewScene& scene,const LegacyTerrain& terrain,const std::string& identity) {
+void Waterwheel(CViewScene& scene,const LegacyTerrain& terrain,const std::string& identity,const ClockArchiveFile& disk) {
   Fixture fixture(scene,terrain,identity,0.1);
   const LegacyAnimatedPart* tube=nullptr;
   for (const auto& part:fixture.geometry.Parts())
     if (part.mechanismName=="wtr_f04" && part.key.baseSet==0 && part.key.body==2) { tube=&part; break; }
   Require(tube!=nullptr,"retail waterwheel clock fixture is absent");
-  ProtocolChecks(fixture,tube->key.placement);
+  if (disk.path.empty()) ProtocolChecks(fixture,tube->key.placement);
   const auto initial=fixture.clock->Capture();
   LegacyAnimatedBox box;
   bool found=false;
@@ -383,16 +449,15 @@ void Waterwheel(CViewScene& scene,const LegacyTerrain& terrain,const std::string
   request.body.unit=910002; request.body.dimensions={0.02,0.02,0.02}; request.body.mass=1;
   request.mode=SpawnMode::Airborne;
   request.pose.position=TransformPoint(tube->placement,{box.center.x,top+0.04,box.center.z});
-  const auto blocker=fixture.world->Spawn(request);
-  Require(blocker.status==SpawnStatus::Created,"real waterwheel cap did not admit the small blocker");
   const auto proposal=ProposeLegacyAnimatedPlacement(fixture.geometry,fixture.exported.mapping,tube->key.placement,0.125);
   Require(!proposal.rigid.empty() && !proposal.boxes.empty(),"waterwheel fixture is not a native mixed mechanism");
-  HoldReleaseReplay(fixture,tube->key.placement,blocker.body,30,"wtr_f04");
-  LeaseAndResetChecks(fixture,identity,initial,tube->key.placement);
+  HoldReleaseReplay(fixture,tube->key.placement,request,30,"wtr_f04",disk);
+  if (disk.path.empty()) LeaseAndResetChecks(fixture,identity,initial,tube->key.placement);
 }
 }
 
-void InspectAnimatedClock(CViewScene& scene,const rr2nw::physics::LegacyTerrain& terrain,const std::string& identity) {
+void InspectAnimatedClock(CViewScene& scene,const rr2nw::physics::LegacyTerrain& terrain,const std::string& identity,
+    const ClockArchiveFile& disk) {
   bool door=false,waterwheel=false;
   const double before=Session::m_viewTime;
   {
@@ -402,8 +467,9 @@ void InspectAnimatedClock(CViewScene& scene,const rr2nw::physics::LegacyTerrain&
       waterwheel=waterwheel || part.mechanismName=="wtr_f04";
     }
   }
-  if (door) Door(scene,terrain,identity);
-  if (waterwheel) Waterwheel(scene,terrain,identity);
+  Require(disk.path.empty() || door!=waterwheel,"archive fixture requires a Level with one supported mechanism test");
+  if (door) Door(scene,terrain,identity,disk);
+  if (waterwheel) Waterwheel(scene,terrain,identity,disk);
   // Destruction returns the same callbacks to their pre-lease Session clock.
   LegacyAnimatedGeometry geometry(scene);
   for (const auto placement:geometry.PlacementIndices()) {
