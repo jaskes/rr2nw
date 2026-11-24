@@ -3,6 +3,7 @@
 #include <filesystem>
 namespace rr2nw::physics { class LegacyPhysicsSession; }
 class People;
+void AdvanceRetailTicks(unsigned count);
 void AuditRetailRoutes(SimulationContext& context,unsigned ticks);
 enum class BindingArchiveMode { Read, Write, Driver, Guide };
 void CheckRetailMovementArchive(SimulationContext& context,const std::string& level,
@@ -10,6 +11,8 @@ void CheckRetailMovementArchive(SimulationContext& context,const std::string& le
 void CheckRetailBindingArchive(SimulationContext& context,const rr2nw::physics::LegacyPhysicsSession& session,
     const std::string& level,const std::filesystem::path& path,BindingArchiveMode mode);
 void CheckRetailBoarding(SimulationContext& context,const std::string& mode);
+void CheckRetailActekDeparture(SimulationContext& context);
+void CheckRetailActekSupport(SimulationContext& context);
 void CheckRetailRollerAnimation(rr2nw::physics::LegacyPhysicsSession& session,People& actor,double start);
 
 void CheckRetailHeavyWalker(rr2nw::physics::LegacyPhysicsSession& session,

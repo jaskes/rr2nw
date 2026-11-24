@@ -7,20 +7,27 @@
 #include "ActiveWorldRuntimeProbe.h"
 #include "ActiveWorldSave.h"
 #include "RecoveredGameServicesRuntime.h"
+#include "kernel/h/session.h"
 #include "obase/vehicle/VehicleRuntimeState.h"
 class CGRPanel;
 #include "h/vehicle.h"
 #include "hardware.h"
 #include <iostream>
 
+void AdvanceRetailTicks(unsigned count) {
+  for (unsigned i=0;i<count;++i) {
+    const auto before=Session::m_simulationTick;
+    // The first presentation after a blocking briefing can consume its
+    // discarded wall-time sample without advancing the simulation.
+    for (int frame=0;frame<2 && Session::m_simulationTick==before;++frame)
+      if (!RecoveredGameServices_RunScheduledPresentation(rr2nw::physics::PhysicsWorld::TickSeconds))
+        throw std::runtime_error(RecoveredGameServices_LastFrameFailure());
+    if (Session::m_simulationTick!=before+1) throw std::runtime_error("expected one retail simulation tick");
+  }
+}
 namespace {
 using namespace rr2nw::physics;
 void Require(bool ok,const char* reason) { if (!ok) throw std::runtime_error(reason); }
-void Frames(unsigned count) {
-  for (unsigned i=0;i<count;++i)
-    if (!RecoveredGameServices_RunScheduledPresentation(PhysicsWorld::TickSeconds))
-      throw std::runtime_error(RecoveredGameServices_LastFrameFailure());
-}
 struct MovementLease {
   SimulationContext& context;
   ArenaMovement* owner;
@@ -41,7 +48,7 @@ void CheckRetailBindingArchive(SimulationContext& context,const LegacyPhysicsSes
   std::string failure;
   if (mode!=BindingArchiveMode::Read) {
     const bool guide=mode==BindingArchiveMode::Guide;
-    Frames(guide ? 900 : 40);
+    AdvanceRetailTicks(guide ? 900 : 40);
     if (guide) {
       const auto id=context.searchObject("i.unit.ms22.rl00");
       const auto* binding=session.Binding(id.id);
@@ -54,9 +61,9 @@ void CheckRetailBindingArchive(SimulationContext& context,const LegacyPhysicsSes
       Require(VehicleRuntimeState_ApplyControl(&context,CHANGE_VEHICLE,1) &&
           VehicleRuntimeState_ApplyControl(&context,CHANGE_VEHICLE,0),"boarding input refused");
       const auto seated=[&] { const auto* b=session.Binding(id.id); return b && b->parkedAttribute.has_value(); };
-      for (unsigned i=0;i<240 && !seated();++i) Frames(1);
+      for (unsigned i=0;i<240 && !seated();++i) AdvanceRetailTicks(1);
       Require(seated(),"player could not board for save");
-      Frames(5);
+      AdvanceRetailTicks(5);
     }
     const auto before=live.Capture();
     std::vector<std::uint8_t> arena;
@@ -71,7 +78,7 @@ void CheckRetailBindingArchive(SimulationContext& context,const LegacyPhysicsSes
   }
 
   LegacyPhysicsSession receiver(live.Definition(),context);
-  Frames(7);
+  AdvanceRetailTicks(7);
   const auto data=ReadArchiveFile(path);
   auto in=archive::Reader::Open(data);
   const auto arena=in.Bytes(),physics=in.Bytes(),bindings=in.Bytes();
@@ -133,11 +140,11 @@ void CheckRetailMovementArchive(SimulationContext& context,const std::string& le
     return bytes;
   };
   if (mode!=BindingArchiveMode::Read) {
-    Frames(saveTick);
+    AdvanceRetailTicks(saveTick);
     archive::Writer out;
     out.Blob(capture());
     for (unsigned step=1;step<=replayTicks;++step) {
-      Frames(1);
+      AdvanceRetailTicks(1);
       const auto bytes=capture();
       out(summary.containerFingerprint);
       if (fullCheck(step)) out.Blob(bytes);
@@ -146,7 +153,7 @@ void CheckRetailMovementArchive(SimulationContext& context,const std::string& le
     std::cout<<"movement branch recorded through tick "<<summary.simulationTick<<'\n';
     return;
   }
-  Frames(7);
+  AdvanceRetailTicks(7);
   const auto file=ReadArchiveFile(path);
   auto in=archive::Reader::Open(file);
   const auto checkpoint=in.Bytes();
@@ -159,18 +166,25 @@ void CheckRetailMovementArchive(SimulationContext& context,const std::string& le
 
   // A well-formed container with a damaged movement member goes through the
   // production rollback, including rebuilding the previous Arena and controls.
+  const auto rejectDamaged=[&](SLevelContinuation& target) {
+    target.movement.back()^=1;
+    std::vector<std::uint8_t> damaged;
+    Require(LevelContinuation_Encode(target,&damaged),"could not encode the damaged fixture");
+    Require(!RecoveredGameServices_RestoreLevelContinuation(damaged,&summary),"damaged movement was adopted");
+  };
   const auto before=capture();
-  incoming.movement.back()^=1;
-  std::vector<std::uint8_t> damaged;
-  Require(LevelContinuation_Encode(incoming,&damaged),"could not encode the damaged fixture");
-  Require(!RecoveredGameServices_RestoreLevelContinuation(damaged,&summary),"damaged movement was adopted");
+  rejectDamaged(incoming);
   Require(capture()==before,"movement rejection did not restore the target session");
   if (!RecoveredGameServices_RestoreLevelContinuation(checkpoint,&summary))
     throw std::runtime_error(RecoveredGameServices_LastLevelContinuationError());
   Require(capture()==checkpoint,"loaded continuation differs before its first control tick");
+  SLevelContinuation earlier;
+  Require(LevelContinuation_Decode(before,&earlier) && !earlier.movement.empty(),"invalid starting session");
+  rejectDamaged(earlier);
+  Require(capture()==checkpoint,"failed load of earlier world changed the restored mission");
   const auto count=movement.ObserveRoutes().size();
   for (unsigned step=1;step<=replayTicks;++step) {
-    Frames(1);
+    AdvanceRetailTicks(1);
     const auto replay=capture();
     const auto fingerprint=in.Scalar<std::uint64_t>();
     if (!fullCheck(step)) {

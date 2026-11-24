@@ -1186,16 +1186,19 @@ int main(int argc,char** argv) {
   const std::string ownerWrite="--owner-archive-write=",ownerRead="--owner-archive-read=",driverWrite="--driver-archive-write=";
   const bool saveDriver=mode.rfind(driverWrite,0)==0;
   const bool saveGuide=mode.rfind("--s22-archive-write=",0)==0;
-  const bool readMovement=mode.rfind("--movement-archive-read=",0)==0;
+  const bool resumeEscort=mode.rfind("--runtime-actek-support-from=",0)==0;
+  const bool readMovement=resumeEscort || mode.rfind("--movement-archive-read=",0)==0;
+  const bool actekMovement=mode.rfind("--movement-actek-archive-write=",0)==0;
   const bool jeepMovement=mode.rfind("--movement-s25-archive-write=",0)==0;
   const bool guideMovement=jeepMovement || mode.rfind("--movement-s22-archive-write=",0)==0;
-  const bool saveMovement=readMovement || guideMovement || mode.rfind("--movement-archive-write=",0)==0;
+  const bool saveMovement=readMovement || guideMovement || actekMovement || mode.rfind("--movement-archive-write=",0)==0;
   const bool saveOwners=saveMovement || saveDriver || saveGuide || mode.rfind(ownerWrite,0)==0 || mode.rfind(ownerRead,0)==0;
   const bool parkedDetour=mode=="--runtime-patrol-s25-parked";
   const bool longPatrol=mode=="--runtime-patrol-s22" || mode=="--runtime-patrol-s25" || parkedDetour;
   const bool soldierDetour=mode=="--runtime-detour-soldier";
   const bool detour=mode=="--runtime-detour-s25" || soldierDetour;
   const bool walk=mode=="--runtime-walk";
+  const bool actek=mode=="--runtime-actek-departure" || mode=="--runtime-actek-support";
   const bool death=mode=="--runtime-death";
   const bool levelStart=mode=="--runtime-level-start";
   const std::string auditPrefix="--runtime-route-audit";
@@ -1229,7 +1232,7 @@ int main(int argc,char** argv) {
   const bool board=mode=="--runtime-board-boat" || mode=="--runtime-board-jeep" || mode=="--runtime-board-tower-jeep" || mountedJump || mode=="--runtime-board-tank" || mode=="--runtime-board-damaged-tank" ||
       mode=="--runtime-board-roller" || mode=="--runtime-board-hover" || mode=="--runtime-eject-jeep" ||
       mode=="--runtime-eject-hover" || mode=="--runtime-bail-hover";
-  const bool runtime=physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || death || levelStart || sharedStart || nativePatrol || routeAudit;
+  const bool runtime=physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit;
   const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--ground-templates";
   const bool missionFooting=mode=="--mission-footing";
   const std::string fitPrefix="--walker-route-fit=";
@@ -1242,10 +1245,13 @@ int main(int argc,char** argv) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path]\n"
               << "  --runtime-actek-escort [--mod-dir path] includes the mission's combat and scheduler\n"
+              << "  --runtime-actek-departure [--mod-dir path] walks to the original 04D briefing and boards its steam vehicle\n"
+              << "  --runtime-actek-support, --runtime-actek-support-from=file defend the G0 escort from boarding or after a verified load\n"
               << "  --movement-only-<patrol> runs the physical population after the first marker, e.g. --movement-only-actek-escort\n"
               << "  --raw-parking-refusal, --player-start, --{walker,robot-third,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-{placement,course,course-from,trace-from,leg,sweep,overlaps,drive,bake,bake-leg,cook-poses,plan-leg}, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --physics-archive-{write,read}=file, --owner-archive-{write,read}=file, --{driver,s22}-archive-write=file [--mod-dir path]\n"
               << "  --movement-archive-{write,read}=file, --movement-{s22,s25}-archive-write=file [--mod-dir path] [--at-tick N for writers]\n"
+              << "  --movement-actek-archive-write=file [--mod-dir path] records after the original G0 briefing and boarding\n"
               << "  --people-templates, --taxi-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,lorry,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-{robot-third,rubble,biped-slope}-patrol, --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
@@ -1277,10 +1283,10 @@ int main(int argc,char** argv) {
       archivePath=std::filesystem::absolute(name);
     }
     const auto pack=withPack ? std::filesystem::absolute(argv[4]).string() : std::string{};
-    if ((saveOwners || withPack) && !RecoveredModRuntime_Configure(directory.parent_path().string().c_str(),pack.c_str()))
+    if ((saveOwners || actek || withPack) && !RecoveredModRuntime_Configure(directory.parent_path().string().c_str(),pack.c_str()))
       throw std::runtime_error(std::string("could not mount placement data pack: ")+RecoveredModRuntime_LastError());
     auto activeDirectory=directory.string();
-    if (saveOwners) {
+    if (saveOwners || actek) {
       char physical[4096]{};
       if (!RecoveredModRuntime_ActivateLevel(directory.filename().string().c_str(),physical,sizeof(physical)))
         throw std::runtime_error(RecoveredModRuntime_LastError());
@@ -1307,7 +1313,8 @@ int main(int argc,char** argv) {
       if (saveDriver && directory.filename()=="Level.01N") StageMission("Recruit.Outsider","Mission");
       if (saveGuide || guideMovement) StageGuideMission(jeepMovement);
       if (saveMovement) {
-        unsigned tick=guideMovement ? 900 : 60;
+        if (actekMovement) CheckRetailActekDeparture(context);
+        unsigned tick=actekMovement ? 0 : guideMovement ? 900 : 60;
         if (atTick) {
           const std::string value=argv[previewArg+1];
           Require(!value.empty() && value.find_first_not_of("0123456789")==std::string::npos,"invalid checkpoint tick");
@@ -1316,6 +1323,7 @@ int main(int argc,char** argv) {
         }
         CheckRetailMovementArchive(context,directory.filename().string(),archivePath,
             readMovement ? BindingArchiveMode::Read : BindingArchiveMode::Write,tick);
+        if (resumeEscort) CheckRetailActekSupport(context);
       }
       else if (saveOwners) CheckRetailBindingArchive(context,movement.PhysicsSession(),directory.filename().string(),archivePath,
           saveDriver ? BindingArchiveMode::Driver : saveGuide ? BindingArchiveMode::Guide :
@@ -1341,6 +1349,11 @@ int main(int argc,char** argv) {
       }
       std::cout<<mode.substr(2)<<" total="<<roster.size()<<" missing="<<missing<<std::endl;
       return missing ? 1 : 0;
+    }
+    if (actek) {
+      CheckRetailActekDeparture(*g_super.m_context);
+      if (mode=="--runtime-actek-support") CheckRetailActekSupport(*g_super.m_context);
+      return 0;
     }
     if (nativePatrol) {
       CheckPatrol(*g_super.m_context,*course,directory,previewFile,movementOnly);
