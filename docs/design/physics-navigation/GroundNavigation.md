@@ -172,9 +172,12 @@ the next run must measure their actual cost. Evidence:
    Bake/query PASS does not complete this gate.
 4. Then full03N bake with measured time/peak memory and repeated queries; it
    cannot establish full-world physical reachability. The 5120 m square
-   terrain contains 524,288 triangles; scene logs contain 115 shared models,
-   6,527 placements and 16,317 *shared* triangles. The consumer measured 468,559
-   instanced scene triangles. Soldier full bake touches about 1.76 billion
+   terrain contains 524,288 triangles. The collision export has 115 shared models,
+   6,527 placements, 12,899 shared triangles and 379,452 instanced triangles.
+   The exporter reads the polygon prefix of each retail body. The subsequent
+   three-point records define clipping planes. The fixed wall tests identify
+   their original triangles by the three world vertices and winding in placement 0.
+   Soldier full bake touches about 1.76 billion
    padded columns, so current settings are not a proved performance choice.
 
 Delivery limits remain additional physics+navigation peak <=256 MiB and at least

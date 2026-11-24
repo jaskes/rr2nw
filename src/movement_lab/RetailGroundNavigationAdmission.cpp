@@ -91,7 +91,6 @@ void MemoryGate(std::ofstream& out,const char* phase,const ProcessMemory& baseli
 }
 struct Fixture {
   Point3 start,goal,wall;
-  std::uint32_t triangle;
   std::array<Point3,3> vertices;
   bool detour=false;
   const char* Name() const { return detour ? "wall_detour" : "approach"; }
@@ -99,12 +98,12 @@ struct Fixture {
 Fixture FixedFixture(std::uint32_t profile) {
   if (profile==1001) return {{714.66666666666663,61.25,-2324.9047619047619},
       {714.66666666666663,61.25,-2331.9047619047619},
-      {714.66666666666663,61.25,-2334.9047619047619},0,
+      {714.66666666666663,61.25,-2334.9047619047619},
       {{{708,71.25,-2334.9047619047619},{708,61.25,-2334.9047619047619},{728,61.25,-2334.9047619047619}}}};
   Require(profile==1002,"unexpected retail navigation profile");
   return {{793.95000000000005,61.25,-2375.5396825396824},
       {781.95000000000005,61.25,-2375.5396825396824},
-      {776,61.25,-2375.5396825396824},119,
+      {776,61.25,-2375.5396825396824},
       {{{776,84.25,-2388.2380952380954},{776,61.25,-2350.1428571428573},{776,61.25,-2388.2380952380954}}}};
 }
 Fixture FixedDetour() {
@@ -117,18 +116,21 @@ Fixture FixedDetour() {
   Require(t>0&&t<1&&fixture.wall.x>708&&fixture.wall.x<728,"direct segment missed the fixed wall");
   return fixture;
 }
-void CheckWitness(const WorldDefinition& definition,const Fixture& fixture) {
+std::size_t WallTriangle(const WorldDefinition& definition,const Fixture& fixture) {
   Require(!definition.scene.placements.empty(),"fixed wall placement absent");
   const auto& placement=definition.scene.placements[0];
   const auto& mesh=definition.scene.models.at(placement.model).mesh;
-  const auto indices=mesh.triangles.at(fixture.triangle);
-  const std::array<std::uint32_t,3> vertices{indices.a,indices.b,indices.c};
-  for (unsigned i=0;i<3;++i) {
-    const auto actual=TransformPoint(placement,mesh.vertices.at(vertices[i]));
-    const auto expected=fixture.vertices[i];
-    Require(std::abs(actual.x-expected.x)<1e-8&&std::abs(actual.y-expected.y)<1e-8&&std::abs(actual.z-expected.z)<1e-8,
-        "fixed imported wall witness changed; fixture reselection is forbidden");
+  // The source wall is identified by three world vertices in original winding.
+  // Excluding unrelated clip-plane records can renumber its triangle.
+  for (std::size_t i=0;i<mesh.triangles.size();++i) {
+    const auto& t=mesh.triangles[i];
+    const std::array<std::uint32_t,3> indices{t.a,t.b,t.c};
+    if (std::equal(indices.begin(),indices.end(),fixture.vertices.begin(),[&](std::uint32_t index,Point3 expected) {
+      const auto p=TransformPoint(placement,mesh.vertices.at(index));
+      return std::abs(p.x-expected.x)<1e-8 && std::abs(p.y-expected.y)<1e-8 && std::abs(p.z-expected.z)<1e-8;
+    })) return i;
   }
+  throw std::runtime_error("fixed imported wall witness changed; fixture reselection is forbidden");
 }
 SpawnRequest Request(const BodyDefinition& body,Point3 foot) {
   SpawnRequest request; request.body=body;
@@ -319,14 +321,17 @@ int main(int argc,char** argv) {
     for (const auto& model:definition->scene.models) sharedTriangles+=model.mesh.triangles.size();
     for (const auto& placement:definition->scene.placements)
       placedTriangles+=definition->scene.models.at(placement.model).mesh.triangles.size();
-    Require(definition->scene.models.size()==115&&definition->scene.placements.size()==6527&&sharedTriangles==16317,
-        "fixed source scene geometry inventory changed");
+    // Collision polygons only. The trailing convex-clip plane records are not mesh faces.
+    Require(definition->scene.models.size()==115&&definition->scene.placements.size()==6527&&sharedTriangles==12899,
+        "fixed source scene geometry inventory changed: models="+std::to_string(definition->scene.models.size())+
+        " placements="+std::to_string(definition->scene.placements.size())+" shared triangles="+std::to_string(sharedTriangles));
     out << "{\"kind\":\"world\",\"directory\":"; String(out,directory.string());
     out << ",\"identity\":"; String(out,definition->identity);
     const GroundTileRect rect=full ? GroundTileRect{0,0,80,80} : (dense ? kDenseSector : kSector);
     out << ",\"tile_rect\":[" << rect.x << ',' << rect.z << ',' << rect.width << ',' << rect.height << "],\"terrain_triangles\":524288"
         << ",\"shared_model_triangles\":" << sharedTriangles << ",\"instanced_scene_triangles\":" << placedTriangles
-        << ",\"models\":115,\"placements\":6527,\"world_time\":" << Session::m_viewTime
+        << ",\"models\":" << definition->scene.models.size() << ",\"placements\":" << definition->scene.placements.size()
+        << ",\"world_time\":" << Session::m_viewTime
         << ",\"fixture_reselection\":false,\"full_world_bake\":" << (full?"true":"false")
         << ",\"physical_follower\":" << (follow?"true":"false");
     EndLine(out);
@@ -336,7 +341,7 @@ int main(int argc,char** argv) {
       const auto& profile=choice.profile; const auto& source=*choice.source;
       const auto fixture=FixedFixture(profile.body.profile);
       const std::array<Fixture,2> routes{fixture,FixedDetour()};
-      if (!dense) for (const auto& route:routes) CheckWitness(*definition,route);
+      if (!dense) WallTriangle(*definition,routes[1]);
       GroundBakeSettings settings; settings.cellSize=profile.body.profile==1002 ? .25 : .125;
       if (dense) settings.tileSize=32;
       settings.maximumTiles=rect.width*rect.height;
@@ -353,7 +358,7 @@ int main(int argc,char** argv) {
           << ",\"cell_size\":" << settings.cellSize << ",\"cell_height\":" << settings.cellHeight
           << ",\"maximum_polygons_per_tile\":" << settings.maximumPolygonsPerTile
           << ",\"tile_size\":" << settings.tileSize << ",\"physical_padding\":0.001";
-      if (!dense) out << ",\"wall_placement\":0,\"wall_triangle\":" << fixture.triangle;
+      if (!dense) out << ",\"wall_placement\":0,\"wall_triangle\":" << WallTriangle(*definition,fixture);
       EndLine(out);
       std::uint64_t firstHash=0;
       std::array<GroundPathResult,2> firstPaths;
