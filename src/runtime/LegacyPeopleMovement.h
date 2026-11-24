@@ -11,6 +11,15 @@
 class People;
 namespace rr2nw::physics {
 navigation::GuidewayFileSource LevelGuidewayFiles(const std::filesystem::path& level);
+struct LegacyRouteObservation {
+  KR_ObjectID owner;
+  UnitId unit,blocker;
+  SurfaceId surface;
+  std::string name;
+  int previous,next;
+  Point3 center;
+  bool finished,blocked,yielding;
+};
 class LegacyPeopleMovement {
 public:
   LegacyPeopleMovement(std::shared_ptr<const WorldDefinition> level,LegacyPhysicsSession& session);
@@ -18,6 +27,7 @@ public:
   void Stop(std::int32_t owner);
   void Update();
   unsigned Detours(std::int32_t owner) const;
+  std::vector<LegacyRouteObservation> ObserveRoutes() const;
 private:
   struct Route {
     People* actor=nullptr;

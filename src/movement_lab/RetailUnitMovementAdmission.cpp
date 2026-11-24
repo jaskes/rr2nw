@@ -19,11 +19,13 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <charconv>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -1069,6 +1071,8 @@ int main(int argc,char** argv) {
   const bool walk=mode=="--runtime-walk";
   const bool death=mode=="--runtime-death";
   const bool levelStart=mode=="--runtime-level-start";
+  const std::string auditPrefix="--runtime-route-audit";
+  const bool routeAudit=mode==auditPrefix || mode.rfind(auditPrefix+"=",0)==0;
   const bool sharedStart=mode=="--runtime-shared-start";
   const auto course=std::find_if(patrolCourses.begin(),patrolCourses.end(),
       [&](const PatrolCourse& patrol) { return mode==patrol.mode; });
@@ -1093,16 +1097,17 @@ int main(int argc,char** argv) {
   const bool board=mode=="--runtime-board-boat" || mode=="--runtime-board-jeep" || mode=="--runtime-board-tower-jeep" || mountedJump || mode=="--runtime-board-tank" || mode=="--runtime-board-damaged-tank" ||
       mode=="--runtime-board-roller" || mode=="--runtime-board-hover" || mode=="--runtime-eject-jeep" ||
       mode=="--runtime-eject-hover" || mode=="--runtime-bail-hover";
-  const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || death || levelStart || sharedStart || nativePatrol;
+  const bool runtime=mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || death || levelStart || sharedStart || nativePatrol || routeAudit;
   const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--ground-templates";
   const bool missionFooting=mode=="--mission-footing";
   const std::string fitPrefix="--walker-route-fit=";
   const bool walkerRouteFit=mode.rfind(fitPrefix,0)==0 && mode.size()>fitPrefix.size();
   const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || templates || missionFooting || walkerRouteFit || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) && std::string(argv[3])=="--mod-dir";
   const int previewArg=withPack ? 5 : 3;
-  const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && std::string(argv[previewArg])=="--preview";
+  const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && !routeAudit && std::string(argv[previewArg])=="--preview";
   if (argc!=3 && !(argc==5 && withPack) && !preview) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
+              << "  --runtime-route-audit[=ticks] [--mod-dir path]\n"
               << "  --raw-parking-refusal, --player-start, --{walker,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-{placement,course,course-from,leg,sweep,overlaps,drive,bake,bake-leg,cook-poses}, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --people-templates, --taxi-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,lorry,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat},\n"
@@ -1117,6 +1122,13 @@ int main(int argc,char** argv) {
     }
   } lifetime;
   try {
+    unsigned auditTicks=2400;
+    if (routeAudit && mode.size()>auditPrefix.size()) {
+      const auto end=mode.data()+mode.size();
+      const auto parsed=std::from_chars(mode.data()+auditPrefix.size()+1,end,auditTicks);
+      Require(parsed.ec==std::errc{} && parsed.ptr==end && auditTicks>0 && auditTicks<std::numeric_limits<unsigned>::max(),
+          "expected a positive audit duration in fixed ticks");
+    }
     // Legacy level initialization changes the process working directory.
     // Resolve caller paths first so diagnostics never land in retail assets.
     const auto directory=std::filesystem::absolute(argv[1]);
@@ -1160,6 +1172,10 @@ int main(int argc,char** argv) {
     }
     if (nativePatrol) {
       CheckPatrol(*g_super.m_context,*course,directory,previewFile);
+      return 0;
+    }
+    if (routeAudit) {
+      AuditRetailRoutes(*g_super.m_context,auditTicks);
       return 0;
     }
     if (levelStart) {

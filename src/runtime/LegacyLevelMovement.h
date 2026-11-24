@@ -1,10 +1,12 @@
 #pragma once
 #include "kernel/h/ArenaMovement.h"
 #include <memory>
+#include <vector>
 
 class CViewScene;
 class SimulationContext;
 namespace rr2nw::physics { struct BodyHandle; struct BodyState; struct BoatTrim; struct BodyContacts; }
+namespace rr2nw::physics { struct LegacyRouteObservation; }
 
 // Created after seance/Vehicle initialization, before the first simulation
 // tick. Destroy before clearing the Arena or releasing the drawable scene.
@@ -25,6 +27,7 @@ public:
     bool ReadBoatTrim(const KR_ObjectID &actor,rr2nw::physics::BoatTrim &trim) const;
     bool ReadContacts(const KR_ObjectID &actor,rr2nw::physics::BodyContacts &contacts) const;
     unsigned RouteDetours(const KR_ObjectID &actor) const;
+    std::vector<rr2nw::physics::LegacyRouteObservation> ObserveRoutes() const;
     bool Show(People &actor) override;
     void Place(Taxi &actor) override;
     void Remove(const KR_ObjectID &object) override;

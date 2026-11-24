@@ -116,6 +116,9 @@ bool LegacyLevelMovement::ReadBody(const KR_ObjectID& object,BodyHandle& handle,
 unsigned LegacyLevelMovement::RouteDetours(const KR_ObjectID& actor) const {
   return Owns(actor) ? impl_->people.Detours(actor.id) : 0;
 }
+std::vector<LegacyRouteObservation> LegacyLevelMovement::ObserveRoutes() const {
+  return impl_->people.ObserveRoutes();
+}
 bool LegacyLevelMovement::WeaponSight(const KR_ObjectID& shooter,const KR_ObjectID& target,const CFVector3& cannonOffset,
     const CFVector3& aim,CFVector3& muzzle,CFVector3& forward) const {
   BodyHandle source;

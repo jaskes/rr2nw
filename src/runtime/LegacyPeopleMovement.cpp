@@ -88,6 +88,19 @@ unsigned LegacyPeopleMovement::Detours(std::int32_t owner) const {
   const auto found=routes_.find(owner);
   return found==routes_.end() ? 0 : found->second.detours;
 }
+std::vector<LegacyRouteObservation> LegacyPeopleMovement::ObserveRoutes() const {
+  std::vector<LegacyRouteObservation> observed;
+  auto& world=session_.World();
+  for (const auto& [owner,r]:routes_) {
+    const auto* binding=session_.Binding(owner);
+    if (!binding) continue;
+    BodyState state;
+    if (!world.Read(world.Find(binding->unit),state)) throw std::runtime_error("route observation lost its physical body");
+    observed.push_back({r.actor->getObjectID(),binding->unit,r.blocker.unit,r.bumper.surface,r.source.name,
+        r.actor->m_previousRouteNode,r.actor->m_curNode,state.pose.position,r.finished,r.blocked,bool(r.passing)});
+  }
+  return observed;
+}
 
 const GroundNavMesh& LegacyPeopleMovement::RouteMesh(const BodyDefinition& body,GroundTileRect area,
     const GroundBakeSettings& settings) {
