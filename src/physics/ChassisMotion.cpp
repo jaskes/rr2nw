@@ -293,19 +293,22 @@ bool ChassisMotion::TravelClear() const {
   JPH::BoxShape envelope(bounds.GetExtent(),0.001f);
   auto transform=body->GetWorldTransform();
   transform.SetTranslation(transform*bounds.GetCenter());
-  JPH::RShapeCast cast(&envelope,JPH::Vec3::sReplicate(1),transform,direction);
   JPH::ShapeCastSettings settings;
   settings.mExtraConvexRadius=0.05f;
   settings.mReturnDeepestPoint=true;
-  JPH::AllHitCollisionCollector<JPH::CastShapeCollector> hits;
   JPH::IgnoreSingleBodyFilter self(body->GetID());
-  physics.GetNarrowPhaseQuery().CastShape(cast,settings,body->GetPosition(),hits,{},UnitsOnly{},self);
-  for (const auto& hit : hits.mHits) {
-    // A contact behind us must not prevent backing away.
-    if (hit.mFraction==0 && hit.mPenetrationAxis.Dot(direction)<=0) continue;
-    return false;
-  }
-  return true;
+  const auto blocked=[&](const JPH::Shape* shape,JPH::RMat44Arg pose) {
+    JPH::RShapeCast cast(shape,JPH::Vec3::sReplicate(1),pose,direction);
+    JPH::AllHitCollisionCollector<JPH::CastShapeCollector> hits;
+    physics.GetNarrowPhaseQuery().CastShape(cast,settings,body->GetPosition(),hits,{},UnitsOnly{},self);
+    return std::any_of(hits.mHits.begin(),hits.mHits.end(),[&](const auto& hit) {
+      return hit.mFraction>0 || hit.mPenetrationAxis.Dot(direction)>0;
+    });
+  };
+  if (!blocked(&envelope,transform)) return true;
+  // A walker can straddle a low body or step sideways past a corner. Its
+  // collision compound includes the torso, limbs and every suspension guard.
+  return p.articulatedPads && !blocked(body->GetShape(),body->GetCenterOfMassTransform());
 }
 
 bool ChassisMotion::PivotClear() const {
