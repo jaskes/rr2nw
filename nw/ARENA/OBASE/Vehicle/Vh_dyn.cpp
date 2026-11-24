@@ -135,17 +135,25 @@ AttributeTableVehicle __attrVehicleTable;
 
 void VehicleTable::ReadConfig()
 {
+    // Each Level overrides selected defaults. Preserve the same starting
+    // state here as a fresh process, including zero-initialized legacy fields.
+    static const SWheelsAttrs wheelDefaults;
+    static const SEmvAttrs airDefaults;
     CConfigFile cf("vessels.cfg");
-    g_walkAttr0.Read(cf,"Walk0");
-    g_tankAttr1.Read(cf,"Tank1");
-    g_tankAttr2.Read(cf,"Tank2");
-    g_tankAttr3.Read(cf,"Tank3");
-    g_tankAttr4.Read(cf,"Tank4");
-    g_tankAttr5.Read(cf,"Tank5");
-    g_dead.Read(cf,"Dead");
-    g_emvAttr0.Read(cf,"Emv0");
-    g_emvAttr1.Read(cf,"Emv1");
-    g_emvAttrDragon.Read(cf,"Dragon");
+    const auto read = [&](auto& profile, const auto& defaults, const char* section) {
+        profile = defaults;
+        profile.Read(cf, section);
+    };
+    read(g_walkAttr0, wheelDefaults, "Walk0");
+    read(g_tankAttr1, wheelDefaults, "Tank1");
+    read(g_tankAttr2, wheelDefaults, "Tank2");
+    read(g_tankAttr3, wheelDefaults, "Tank3");
+    read(g_tankAttr4, wheelDefaults, "Tank4");
+    read(g_tankAttr5, wheelDefaults, "Tank5");
+    read(g_dead, wheelDefaults, "Dead");
+    read(g_emvAttr0, airDefaults, "Emv0");
+    read(g_emvAttr1, airDefaults, "Emv1");
+    read(g_emvAttrDragon, airDefaults, "Dragon");
 }
 
 
