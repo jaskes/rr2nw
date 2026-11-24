@@ -62,11 +62,16 @@ int main() {
   }
   g_godMode = 0;
 
+  if (WithinHeadingTolerance(1.0,0.0,.035) || WithinHeadingTolerance(0.0,1.0,.035) ||
+      !WithinHeadingTolerance(M_PI-.01,-M_PI+.01,.035)) {
+    return Fail("fixed gun accepted a misaligned hull or rejected a wrapped heading");
+  }
+
   // One game second of lateral motion at this range moves the target a
   // few metres. Reversing its patrol should reverse the lead symmetrically.
   double yaw = 0.0, pitch = 0.0;
   for (const double lateral : {-4.0, 0.0, 4.0}) {
-    CalcCannonParam(100.0, {100.0,3.5,0.0}, {0.0,0.0,0.0}, yaw, pitch, {0.0,0.0,lateral});
+    CalcCannonParam(100.0, {100.0,3.5,0.0}, {0.0,3.5,0.0}, yaw, pitch, {0.0,0.0,lateral});
     const double lead = 100.0 * std::tan(yaw);
     if (std::abs(lead - lateral) > .05 || pitch <= 0.0) {
       return Fail("tank aim missed the moving game target");

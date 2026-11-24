@@ -54,7 +54,6 @@ void Tank::gotoMOVING( KR_Event &event )
 
 void Tank::gotoSTAY_SHOOTING( KR_Event &event )
 {
-    double prevTimeStamp = event.timeStamp;
     event.label       = t_EVC_STAY_AND_SHOOTING;
     event.source      = getObjectID();
     event.destination = getObjectID();
@@ -99,6 +98,8 @@ void Tank::gotoRETURN( KR_Event &event )
 
 void Tank::gotoMOVING_SHOOTING( KR_Event &event )
 {
+    context->removeEvent(t_EVC_MOVING,getObjectID());
+    context->removeEvent(t_EVC_STAY_AND_SHOOTING,getObjectID());
     double prevTimeStamp = event.timeStamp;
     m_prevTime        = event.timeStamp;
     m_prevPos         = getPosition();

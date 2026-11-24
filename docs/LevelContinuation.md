@@ -51,7 +51,7 @@ the Level is altered.
 | Owner | State at the completed tick |
 | --- | --- |
 | Movement and mechanisms | Physical tick, authored mechanism phases, Jolt world, saved commands and player contact sensors |
-| Arena bindings | Body-to-instance identity, last published pose, occupied vehicle and roller axle angles |
+| Arena bindings (BND2) | Body-to-instance identity, last published pose, occupied vehicle and roller axle angles. Command-group tanks resolve through their saved Tank section. The BND1 reader retains the original owner order. |
 | Route controllers | Patrol markers, waypoint cursor, retry and yield state, obstacle observations, water steering and hover passage search |
 | Arena scheduler | Dispatch order of simultaneous live events and delayed removals. Removal targets use the class, symbolic name and instance ordinal |
 | Input routing (v3) | Active subscriber slots in delivery order, their normal or exclusive modes, the exclusive owner, and pending subscription and mode changes. Owner names resolve against the newly constructed Level. |

@@ -90,6 +90,7 @@ class Cannon :
 
     void         loadStateTransitionTable();
     CFVector3    queryMasterPos();
+    CFVector3    LocalMuzzle(const CFMatrix3x4 &mount) const override;
     void         shoot( int bulletAttrIndex, double timeStamp );
     void         setDirection(); // inline 
     virtual CFVector3     realPosition();

@@ -5,6 +5,7 @@
  */
 #include "draw.h"
 #include "group.h"
+#include "kernel/h/ArenaMovement.h"
 #include "kernel/h/echo.h"
 #include "kernel/h/s_debug.h"
 #include "kernel/h/session.h"
@@ -356,10 +357,11 @@ void TankGroup::forcedRemoveNotify()
 
  //============================================================
 
-int TankGroup::findVarior(const CFVector2 &enemyCoord,double &minDist)
+KR_ObjectID TankGroup::selectAttacker(const KR_ObjectID &target,const CFVector3 &position)
 {
-    int nearest = -1;
-    minDist=1e10;
+    auto nearest=KR_ObjectID::NUL();
+    double minDist=1e10;
+    const CFVector2 enemyCoord(position.x,position.z);
 
     for( int i = 0; i < m_members.getCount(); ++i )
     {
@@ -375,6 +377,11 @@ int TankGroup::findVarior(const CFVector2 &enemyCoord,double &minDist)
 
          CFVector3 pos(dobj->getPos());
          CFVector2 c(pos.x,pos.z);
+         if (context->movement && context->movement->Owns(m_members[i])) {
+             CFVector3 muzzle,aim;
+             if (!context->movement->TankWeaponSight(m_members[i],target,nullptr,m_attr->m_findEnemyDist,muzzle,aim))
+                 continue;
+         }
 
          double dist = Abs(c-enemyCoord)*uobj->desireShoot()
                       /(Abs( m_position-pos )+10);
@@ -386,7 +393,7 @@ int TankGroup::findVarior(const CFVector2 &enemyCoord,double &minDist)
          */
          if(  dist < minDist  )
          {
-              nearest = i;
+              nearest = m_members[i];
               minDist = dist;
          }
          
@@ -395,7 +402,7 @@ int TankGroup::findVarior(const CFVector2 &enemyCoord,double &minDist)
     if(  m_members.getCount()==0  )
     {
          context->removeObject(getObjectID());
-         return -1;
+         return KR_ObjectID::NUL();
     }
 
     return nearest;
@@ -429,40 +436,22 @@ void TankGroup::gotoF( KR_Event &event )
     gotoMOVING( event );
 }
 
-void TankGroup::attackEnemy(KR_ObjectID enemyID, double ts)
+void TankGroup::attackEnemy(KR_ObjectID shooter, KR_ObjectID enemyID, double ts)
 {
-    CFVector2 enemyCoord;
-    double minDist = 1e10;
-    int    nearest = -1;
+    KR_Event event;
 
-    IDynamicObject *edobj = (IDynamicObject *)(context->queryInterface(enemyID,IDynamicObjectIID));
-    if(  edobj==0  )
-         return;
-    
-
-    CFVector3 enemyPos(edobj->getPos());
-    enemyCoord.x = enemyPos.x;
-    enemyCoord.y = enemyPos.z;
-
-    if(  (nearest = findVarior(enemyCoord,minDist)) >= 0  )
-    {
-         KR_Event event;
-
-         event.label       = t_EV_ATTACK;
-         event.source      = getObjectID();
-         event.destination = m_members[nearest];
-         event.timeStamp   = ts;
-         //{{PUT_EVENT(t_EV_ATTACK)
-         event.data.open(EDO_WRITE)
-                        .putObjectID(enemyID)
-                   .close();
-         //}}END_OF_PUT_EVENT(t_EV_ATTACK)
-         KR_Event ev;
-         ev.getCopy(event);
-         context->sendEventNow( ev );
-
-         //dc_CreateCross(0,m_position,10,0,0,1,1,0,"ATTACK");
-    }
+    event.label       = t_EV_ATTACK;
+    event.source      = getObjectID();
+    event.destination = shooter;
+    event.timeStamp   = ts;
+    //{{PUT_EVENT(t_EV_ATTACK)
+    event.data.open(EDO_WRITE)
+                   .putObjectID(enemyID)
+              .close();
+    //}}END_OF_PUT_EVENT(t_EV_ATTACK)
+    KR_Event ev;
+    ev.getCopy(event);
+    context->sendEventNow( ev );
 }
 
 
@@ -552,11 +541,12 @@ void TankGroup::findEnemyFC( KR_Event &event )
 {
     //echo("findEnemyFC");
 
-    KR_ObjectID enemyID = findEnemy( event.timeStamp );
+    KR_ObjectID shooter=KR_ObjectID::NUL();
+    KR_ObjectID enemyID=findEnemy(shooter);
     if(  !enemyID.isNUL()  )
     {
          m_lockedTarget.add(enemyID);
-         attackEnemy( enemyID, event.timeStamp );
+         attackEnemy(shooter,enemyID,event.timeStamp);
 
          //dc_CreateCross(0,m_position,40,0,0,1,1,0,"FIND ENEMY");
     }

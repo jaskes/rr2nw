@@ -5,6 +5,8 @@
 #include "kernel/h/s_debug.h"
 #include "kernel/h/session.h"
 #include "zav.h"
+#include <cstdlib>
+#include <cstring>
 
 void      *People::queryInterface( int interNum )
 {
@@ -108,6 +110,15 @@ void   People::setDamage  ( double d, const CFVector3 &pos, double ts, KR_Object
         m_lastDamageTime = ts;
    }
 
+   static const char* trace=std::getenv("RR2NW_DAMAGE_TRACE");
+   if (trace) {
+       const char* name=context->searchObject(getObjectID());
+       if (name && std::strcmp(trace,name)==0) {
+           const char* from=fromID.isNUL() ? nullptr : context->searchObject(fromID);
+           echo("Damage %s at %.3f by %s amount %.5f impact %.2f %.2f %.2f",name,ts,
+               from ? from : "<world>",d,pos.x,pos.y,pos.z);
+       }
+   }
    m_damage -= d;
    if(  m_damage <= 0  )
    {

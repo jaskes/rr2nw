@@ -9,6 +9,7 @@ class ct_Subject;
 class Skin;
 class Vehicle;
 class People;
+class Tank;
 struct SActiveWorldSnapshot;
 
 namespace rr2nw::physics {
@@ -16,7 +17,7 @@ namespace rr2nw::physics {
 struct LegacyModelTemplate { LegacyUnitFamily family; std::string model,motion; LegacyMovementProfile movement; };
 using LegacyBodyTemplates=std::map<std::string,LegacyModelTemplate>;
 LegacyBodyTemplates BuildLegacyBodyTemplates(SimulationContext& context,const std::vector<LegacyUnitProfile>& people,
-    const std::vector<LegacyUnitProfile>& taxis);
+    const std::vector<LegacyUnitProfile>& taxis,const std::vector<LegacyUnitProfile>& tanks={});
 
 struct LegacyBodyBinding {
   UnitId unit;
@@ -86,6 +87,8 @@ public:
   // Apply one accepted spawn/despawn at the event boundary. Later spawns
   // reuse the immutable rest geometry captured when the level opened.
   bool Activate(const LegacyUnitProfile& source,bool waitForActor=false);
+  void PlaceTank(Tank& actor,LegacyUnitProfile source,Point3 marker,double time);
+  void ApplyTankOrders();
   bool Remove(std::int32_t liveOwner);
   // Publish all accepted poses at one fixed-tick boundary, after validating
   // every current Arena owner. A freshly spawned owner has no prior pose.

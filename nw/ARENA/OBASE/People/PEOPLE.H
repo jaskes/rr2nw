@@ -6,8 +6,10 @@
 #ifndef __People_H__INCLUDED
 #define __People_H__INCLUDED
 
+#if !defined(__VIEW_H__) || !defined(__LAND_H__)
 #define LAST_H__VIEW
 #include "game.h"
+#endif
 #include "scene.h"
 #include "..\DynObj\DynObj.h"
 #include "storage/h/subject.h"

@@ -241,6 +241,14 @@ std::vector<LegacyUnitProfile> BuildLegacyPeopleArchetypes(SimulationContext& co
   return result;
 }
 
+std::vector<LegacyUnitProfile> BuildLegacyTankArchetypes(SimulationContext& context) {
+  Require(g_arena.getContext()==&context,"context does not own the open Arena");
+  std::vector<LegacyUnitProfile> result;
+  for (const auto& attribute:TableRoster(context,"TankAttr"))
+    result.push_back(legacy_profiles::TankArchetype(context,attribute.name));
+  return result;
+}
+
 std::vector<LegacyUnitProfile> BuildLegacyTaxiArchetypes(SimulationContext& context) {
   Require(g_arena.getContext()==&context,"context does not own the open Arena");
   std::vector<LegacyUnitProfile> result;

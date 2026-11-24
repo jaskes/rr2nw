@@ -175,11 +175,11 @@ bool Valid(const BodyDefinition& body) {
     if (hull.drums) {
       if (body.motion!=MotionKind::Rigid && body.motion!=MotionKind::Drum) return false;
     } else if (hull.footprint || !hull.landingVertices.empty()) {
-      if (body.motion!=MotionKind::Rigid && !IsFlight(body.motion)) return false;
+      if (body.motion!=MotionKind::Rigid && body.motion!=MotionKind::Fixed && !IsFlight(body.motion)) return false;
     } else if (!IsChassis(body.motion) && !IsFlight(body.motion) && body.motion!=MotionKind::Boat) return false;
   }
   if (body.motion!=MotionKind::Rigid && body.motion!=MotionKind::Character && !IsChassis(body.motion) && !IsFlight(body.motion) &&
-      body.motion!=MotionKind::Boat && body.motion!=MotionKind::Drum) return false;
+      body.motion!=MotionKind::Boat && body.motion!=MotionKind::Drum && body.motion!=MotionKind::Fixed) return false;
   if (body.motion==MotionKind::Drum && !ValidDrum(body)) return false;
   if (IsChassis(body.motion) && !ValidChassis(body)) return false;
   if (IsFlight(body.motion) && !ValidFlight(body)) return false;
@@ -198,6 +198,7 @@ bool Valid(const BodyDefinition& body) {
 bool ValidRequest(const SpawnRequest& request) {
   if (!Valid(request.body) || !Finite(request.pose.position) || !Valid(request.pose.rotation) ||
       (request.mode!=SpawnMode::Grounded && request.mode!=SpawnMode::Airborne && request.mode!=SpawnMode::Waterborne)) return false;
+  if (request.body.motion==MotionKind::Fixed && request.mode!=SpawnMode::Grounded) return false;
   if (request.body.motion==MotionKind::Character && (Q(request.pose.rotation)*JPH::Vec3::sAxisY()).GetY()<0.99999f) return false;
   return request.mode!=SpawnMode::Grounded || (Finite(request.supportMinimumY) && Finite(request.supportMaximumY) &&
       request.supportMinimumY<request.supportMaximumY &&
@@ -216,6 +217,9 @@ JPH::BodyCreationSettings Settings(const BodyDefinition& body,const Pose& pose) 
   const auto hull=Shape(body);
   const auto collision=IsChassis(body.motion) ? BuildChassisCollisionShape(body,hull) : hull;
   JPH::BodyCreationSettings settings(collision,R(pose.position),Q(pose.rotation).Normalized(),JPH::EMotionType::Dynamic,kUnit);
+  // The mount stays at its admitted position. Its gun can traverse in yaw,
+  // with contacts resolved by the same solver as those of other actors.
+  if (body.motion==MotionKind::Fixed) settings.mAllowedDOFs=JPH::EAllowedDOFs::RotationY;
   settings.mOverrideMassProperties=JPH::EOverrideMassProperties::CalculateInertia;
   settings.mMassPropertiesOverride.mMass=float(body.mass);
   if (IsChassis(body.motion)) {
@@ -1482,11 +1486,18 @@ bool PhysicsWorld::ReadVehicleGrounded(BodyHandle handle,bool& grounded) const {
 }
 bool PhysicsWorld::ApplyImpulse(BodyHandle handle,Point3 impulse) {
   const auto* record=impl_->Resolve(handle);
-  if (!record || impl_->failed || !Finite(impulse)) return false;
+  if (!record || impl_->failed || !Finite(impulse) || record->definition.motion==MotionKind::Fixed) return false;
   if (record->definition.motion==MotionKind::Character) {
     auto& character=*impl_->characters.at(handle.unit).character;
     character.SetLinearVelocity(character.GetLinearVelocity()+V(impulse)/float(record->definition.mass));
   } else impl_->physics.GetBodyInterface().AddImpulse(record->body,V(impulse));
+  return true;
+}
+bool PhysicsWorld::TurnFixedMount(BodyHandle handle,double radiansPerSecond) {
+  const auto* record=impl_->Resolve(handle);
+  if (!record || record->definition.motion!=MotionKind::Fixed || impl_->failed || !Finite(radiansPerSecond) ||
+      std::abs(radiansPerSecond)>JPH::JPH_PI*2) return false;
+  impl_->physics.GetBodyInterface().SetAngularVelocity(record->body,{0,float(radiansPerSecond),0});
   return true;
 }
 bool PhysicsWorld::SetCharacterHeading(BodyHandle handle,double yaw) {
@@ -1888,7 +1899,7 @@ bool PhysicsWorld::SelectGroundLayer(SpawnRequest& request,bool terrainOnly) con
   if (const auto bounds=GroundVehicleBounds(body)) {
     reach=std::hypot(std::max(-bounds->minimum.x,bounds->maximum.x),std::max(-bounds->minimum.z,bounds->maximum.z));
     slope=body.motion==MotionKind::Drum ? body.drum.slopeRadians : body.chassis.slopeRadians;
-  } else if ((IsFlight(body.motion) || body.motion==MotionKind::Rigid) && body.vehicleHull) {
+  } else if ((IsFlight(body.motion) || body.motion==MotionKind::Rigid || body.motion==MotionKind::Fixed) && body.vehicleHull) {
     const auto box=body.vehicleHull->shape->GetLocalBounds();
     const auto extent=JPH::Vec3::sMax(box.mMin.Abs(),box.mMax.Abs());
     reach=std::hypot(extent.GetX(),extent.GetZ());

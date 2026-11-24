@@ -6,6 +6,7 @@
 #include "tank.h"
 
 #include "kernel/h/context.h"
+#include "kernel/h/ArenaMovement.h"
 #include "kernel/h/echo.h"
 #include "kernel/h/s_debug.h"
 #include "kernel/h/session.h"
@@ -133,11 +134,13 @@ int Tank::receiveEvent( KR_Event &event )
     {
     case UNIT_I_DRIVE: 
             {
-              // Old saves can contain an unset first-sample timestamp.
-              m_lastDeltaT = event.timeStamp > m_lastMoveTimeStamp
-                  ? event.timeStamp-m_lastMoveTimeStamp : 0.;
-              m_lastMoveTimeStamp = event.timeStamp;
-              m_lastMovePos       = getPosition();
+              if (!context->movement || !context->movement->Owns(getObjectID())) {
+                  // Old saves can contain an unset first-sample timestamp.
+                  m_lastDeltaT = event.timeStamp > m_lastMoveTimeStamp
+                      ? event.timeStamp-m_lastMoveTimeStamp : 0.;
+                  m_lastMoveTimeStamp = event.timeStamp;
+                  m_lastMovePos       = getPosition();
+              }
 
               m_maxDistScale++;
               m_have_UNIT_I_DRIVE = 0;
@@ -315,6 +318,10 @@ int Tank::receiveEvent( KR_Event &event )
                        .getDouble(y)
                        .getDouble(z)
                      .close();
+           if (context->movement) {
+               context->movement->Place(*this,CFVector3(x,y,z),event.timeStamp);
+               break;
+           }
            setPosition( CFVector3(x,y,z) );
 
            double clzTime = 0;
@@ -450,6 +457,7 @@ void Tank::addNotify()
  //============================================================
 void Tank::removeNotify()
  {
+    if (context && context->movement) context->movement->Remove(getObjectID());
     // GROUP_ADD_MEMBER gives every Tank the owning TankGroup, but the old
     // death path removed the Tank without exercising TankGroup's existing
     // GROUP_DEL_MEMBER handler. A mission result can capture the world in
@@ -600,6 +608,7 @@ void Tank::from_MOVING__to__STAY__F( KR_Event &event )
 {
     //{{GET_EVENT(t_EV_STOP)
     //}}END_OF_GET_EVENT(t_EV_STOP)
+    context->removeEvent(t_EVC_MOVING,getObjectID());
     m_stopMode = 1;
     m_needPow  = 0;
     model_drive(event.timeStamp,m_needPow,m_angle);
@@ -629,10 +638,12 @@ void Tank::from_MOVING_SHOOTING__to__STAY_SHOOTING__F( KR_Event &event )
     //{{GET_EVENT(t_EV_STOP)
     //}}END_OF_GET_EVENT(t_EV_STOP)
     m_prevTime = event.timeStamp;
-    context->removeEvent( t_EVC_MOVING_AND_SHOOTING, getObjectID() );
+    context->removeEvent(t_EVC_MOVING_AND_SHOOTING,getObjectID());
+    context->removeEvent(t_EVC_MOVING,getObjectID());
     m_stopMode = 1;
     m_needPow  = 0;
     model_drive(event.timeStamp,m_needPow,m_angle);
+    gotoSTAY_SHOOTING(event);
 }
 
  /*******************************
@@ -650,6 +661,7 @@ void Tank::from_STAY_SHOOTING__to__STAY__F( KR_Event &event )
               .close();
     //}}END_OF_GET_EVENT(t_EV_TARGET_LOCKED)
 
+    context->removeEvent(t_EVC_STAY_AND_SHOOTING,getObjectID());
     if(  m_attackedEnemy == targetID  )
          m_attackedEnemy = KR_ObjectID::NUL();
 }
@@ -665,6 +677,7 @@ void Tank::from_STAY__to__STAY_SHOOTING__F( KR_Event &event )
     //}}END_OF_GET_EVENT(t_EV_YOU_ATTACKED)
 
     m_attackedEnemy = enemyID;
+    gotoSTAY_SHOOTING(event);
 }
 
 void Tank::from_STAY__to__STAY_SHOOTING__F_attack( KR_Event &event )
@@ -676,6 +689,7 @@ void Tank::from_STAY__to__STAY_SHOOTING__F_attack( KR_Event &event )
               .close();
     //}}END_OF_GET_EVENT(t_EV_ATTACK)
     m_attackedEnemy = enemyID;
+    gotoSTAY_SHOOTING(event);
 }
 
 
@@ -843,6 +857,7 @@ void Tank::correctDirFC( KR_Event &event )
 void Tank::rotateAndShooting( KR_Event &event )
 {
     context->removeEvent(t_EVC_MOVING,getObjectID());
+    context->removeEvent(t_EVC_STAY_AND_SHOOTING,getObjectID());
 
     double prevTimeStamp, hAngle, vAngle;
     int count, bulletAttrIndex;
@@ -889,41 +904,36 @@ void Tank::checkRotate( KR_Event &event )
 {
     //{{GET_EVENT(t_EVC_CHECK_ROTATE)
     //}}END_OF_GET_EVENT(t_EVC_CHECK_ROTATE)
-    double d = m_angle - save_hAngle;
-
-    if(  d*d==d && d!=0  ) d = 0;
-    while( d <= -M_PI  ) d += M_PI*2;
-    while( d >=  M_PI  ) d -= M_PI*2;
-    d = fabs(d);
-    if(  d <= m_attr->m_checkRotateDelta )
+    const bool tracked=context->movement && context->movement->Owns(getObjectID()) && !m_attackedEnemy.isNUL();
+    bool lost=false;
+    if (tracked) {
+        auto* gun=static_cast<ICannon*>(context->queryInterface(save_cannonID,ICannonIID));
+        auto* target=static_cast<IDynamicObject*>(context->queryInterface(m_attackedEnemy,IDynamicObjectIID));
+        CFVector3 muzzle,aim;
+        lost=!gun || !target || !context->movement->TankWeaponSight(getObjectID(),m_attackedEnemy,gun,200.,muzzle,aim);
+        if (!lost) {
+            CalcCannonParam(m_attr->m_bulletSpeed,aim,muzzle,save_hAngle,save_vAngle,
+                target->getMoveDir()*target->getMoveSpeed());
+            m_needAng=save_hAngle;
+        }
+    }
+    if (lost || WithinHeadingTolerance(m_angle,save_hAngle,m_attr->m_checkRotateDelta))
     {
-         int count      = save_count, 
-         bulletAttr     = save_attr;
-         double hAngle  = save_hAngle,
-                vAngle  = save_vAngle;
-
-//         double temphAngle;
-//         CalcCannonParam(*this, enemyPos,myPos,temphAngle, vAngle);
-
-
-         event.label       = cn_EVCMD_DIRECT_SHOOT;
-         event.destination = save_cannonID;
-         event.source      = getObjectID();
-         //{{PUT_EVENT(cn_EVCMD_DIRECT_SHOOT)
-         event.data.open(EDO_WRITE)
-                        .putDouble(hAngle)
-                        .putDouble(vAngle)
-                        .putInt(bulletAttr)
-                        .putInt(count)
-                   .close();
-         //}}END_OF_PUT_EVENT(cn_EVCMD_DIRECT_SHOOT)
-         issueEvent( event );
-
+        if (!lost) {
+            event.label=cn_EVCMD_DIRECT_SHOOT;
+            event.destination=save_cannonID;
+            event.source=getObjectID();
+            event.data.open(EDO_WRITE)
+                .putDouble(save_hAngle).putDouble(save_vAngle)
+                .putInt(save_attr).putInt(save_count).close();
+            issueEvent(event);
+        }
          event.label       = t_EV_REACHED;
          event.destination = getObjectID();
          event.source      = getObjectID();
          issueEvent( event );
-         m_stopMode = 0;
+         m_stopMode = m_currentState==TurnToFireStationary;
+         if (lost) forgetEnemy(event.timeStamp);
     }
     else
     {
@@ -932,7 +942,7 @@ void Tank::checkRotate( KR_Event &event )
          issueEvent( event );
 
          m_checkRotateCount++;
-         if(  (m_checkRotateCount&3)==0  )
+         if( !tracked && (m_checkRotateCount&3)==0  )
          {
               IDynamicObject *dobj = (IDynamicObject*)
                          (context->queryInterface(m_attackedEnemy,IDynamicObjectIID));
@@ -941,7 +951,7 @@ void Tank::checkRotate( KR_Event &event )
               if(  dobj!= 0 )
               {
                    enemyPos = dobj->getPos();
-                   CalcCannonParam(m_attr->m_bulletSpeed,enemyPos,getPosition(),
+                   CalcCannonParam(m_attr->m_bulletSpeed,enemyPos,getPosition()+CFVector3(0,3.5,0),
                        save_hAngle, save_vAngle,dobj->getMoveDir()*dobj->getMoveSpeed());
                    m_needAng = save_hAngle;
               }
@@ -1028,31 +1038,43 @@ void Tank::loadStateTransitionTable()
         {t_EV_TARGET_LOST         , ST_NEW_STATE,  1, (ACTION)from_MOVING_SHOOTING__to__MOVING__F        },
         {t_EV_STOP                , ST_NEW_STATE,  3, (ACTION)from_MOVING_SHOOTING__to__STAY_SHOOTING__F }
     };
-    static KR_ActiveObject::StateTransitionTableElem row3[4] =
+    static KR_ActiveObject::StateTransitionTableElem row3[5] =
     {
         {t_EV_ATTACK              , ST_NEW_STATE,  3, (ACTION)iAmBusyF                                   },
+        {cn_EVCMD_ROTATE_AND_SHOOT, ST_NEW_STATE, TurnToFireStationary, (ACTION)rotateAndShooting             },
         {t_EVC_STAY_AND_SHOOTING  , ST_NEW_STATE,  3, (ACTION)stayAndShootingFC                          },
         {t_EV_MOVE                , ST_NEW_STATE,  2, (ACTION)from_STAY_SHOOTING__to__MOVING_SHOOTING__F },
         {t_EV_TARGET_LOST         , ST_NEW_STATE,  0, (ACTION)from_STAY_SHOOTING__to__STAY__F            }
     };
-    static KR_ActiveObject::StateTransitionTableElem row4[5] =
+    static KR_ActiveObject::StateTransitionTableElem row4[6] =
     {
         {t_EV_ATTACK              , ST_NEW_STATE,  4, (ACTION)iAmBusyF                                   },
         {t_EV_TARGET_LOST         , ST_NEW_STATE,  4, (ACTION)NULL                                       },
         {t_EV_REACHED             , ST_NEW_STATE,  2, (ACTION)shooting                                   },
+        {t_EV_STOP                , ST_NEW_STATE, TurnToFireStationary, (ACTION)NULL                       },
         {t_EV_MOVE                , ST_NEW_STATE,  4, (ACTION)correctDirFC_hidden                        },
         {t_EVC_CHECK_ROTATE       , ST_NEW_STATE,  4, (ACTION)checkRotate                                }
     };
+    static KR_ActiveObject::StateTransitionTableElem row5[] =
+    {
+        {t_EV_ATTACK, ST_NEW_STATE, TurnToFireStationary, (ACTION)iAmBusyF},
+        {t_EV_TARGET_LOST, ST_NEW_STATE, TurnToFireStationary, (ACTION)NULL},
+        {t_EV_REACHED, ST_NEW_STATE, 3, (ACTION)gotoSTAY_SHOOTING},
+        {t_EV_MOVE, ST_NEW_STATE, TurnToFireMoving, (ACTION)correctDirFC_hidden},
+        {t_EV_STOP, ST_NEW_STATE, TurnToFireStationary, (ACTION)NULL},
+        {t_EVC_CHECK_ROTATE, ST_NEW_STATE, TurnToFireStationary, (ACTION)checkRotate}
+    };
     //}}END_OF_TRANSLATION_TABLE{{
-    static StateElem STT[5]={
+    static StateElem STT[6]={
       StateElem(3,row0),
       StateElem(4,row1),
       StateElem(7,row2),
-      StateElem(4,row3),
-      StateElem(5,row4)
+      StateElem(5,row3),
+      StateElem(6,row4),
+      StateElem(6,row5)
     };
     m_stateTable = STT;
-    m_stateQnty  = 5;
+    m_stateQnty  = 6;
     //}}END_OF_STATE_TABLE
  }
 

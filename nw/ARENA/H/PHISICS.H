@@ -3,6 +3,8 @@ double CalcCannonParam(const double v,const CFVector3 &enemyPos,const CFVector3 
                        const CFVector3 &eDir);
 
 
+bool WithinHeadingTolerance(double current,double target,double tolerance);
+
 double interpolateAngle( 
                          double sour, 
                          double dest, 

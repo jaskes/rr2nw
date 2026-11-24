@@ -206,11 +206,12 @@ void CaptureGuideView(const LegacyUnitProfile& guide,const std::filesystem::path
   CViewObject::SetViewPoint(oldView,scale);
   SaveFramePreview(file);
 }
-void StageMission(const char* center,const char* project) {
+void StageMission(const char* center,const char* project,bool briefing=false) {
   RecruitCenterMissionProbeSummary mission{};
   bool staged=false;
-  if (!RecruitCenterSubjectState_StageMissionExecutionProbeForCenter(g_super.m_context,
-      Session::m_viewTime,center,&staged,&mission) || !staged)
+  const auto stage=briefing ? RecruitCenterSubjectState_StageMissionPresentationProbeForCenter :
+      RecruitCenterSubjectState_StageMissionExecutionProbeForCenter;
+  if (!stage(g_super.m_context,Session::m_viewTime,center,&staged,&mission) || !staged)
     throw std::runtime_error(std::string("could not start mission at ")+center+": "+RecruitCenterSubjectState_LastError());
   if (std::string(mission.projectName)!=project)
     throw std::runtime_error(std::string("unexpected project at ")+center+": "+mission.projectName);
@@ -1071,7 +1072,7 @@ void CheckGroundTemplates(const LegacyBodyTemplates& profiles) {
   unsigned checked=0,failed=0;
   for (const auto& [attribute,source]:profiles) {
     const auto& body=source.movement.body;
-    if (!IsChassis(body.motion) && body.motion!=MotionKind::Rigid) continue;
+    if (!IsChassis(body.motion) && body.motion!=MotionKind::Rigid && body.motion!=MotionKind::Fixed) continue;
     SpawnRequest request;
     request.body=body;
     request.mode=SpawnMode::Grounded;
@@ -1084,6 +1085,9 @@ void CheckGroundTemplates(const LegacyBodyTemplates& profiles) {
     }
     BodyState start,atRest,end;
     Require(world.Read(placed.body,start),"lost initial template pose");
+    if (body.motion==MotionKind::Fixed)
+      Require(!world.ApplyImpulse(placed.body,{body.mass,0,0}) && !world.Drive(placed.body,1,0),
+          "mounted emplacement accepted a drive command or impact impulse");
     for (unsigned i=0;i<80;++i) world.Tick();
     Require(world.Read(placed.body,atRest),"lost resting template pose");
     const double drift=Length(Sub(atRest.pose.position,start.pose.position));
@@ -1096,6 +1100,18 @@ void CheckGroundTemplates(const LegacyBodyTemplates& profiles) {
     std::cout<<"ground-template "<<attribute<<" drift_m="<<drift<<" forward_m="<<forward<<" up_y="<<up<<'\n';
     const bool heldOrAdvanced=mobile ? forward>=2 : Length(Sub(end.pose.position,start.pose.position))<=.15;
     if (drift>.15 || up<.95 || !heldOrAdvanced) ++failed;
+    if (body.motion==MotionKind::Fixed) {
+      const auto initial=RotateVector(end.pose.rotation,{0,0,1});
+      for (unsigned i=0;i<40;++i) {
+        Require(world.TurnFixedMount(placed.body,.6),"fixed gun refused the traverse command");
+        world.Tick();
+      }
+      Require(world.Read(placed.body,end),"lost fixed gun after traversing");
+      const auto heading=RotateVector(end.pose.rotation,{0,0,1});
+      const double turned=std::atan2(heading.x*initial.z-heading.z*initial.x,heading.x*initial.x+heading.z*initial.z);
+      Require(turned>.5 && turned<.65 && Length(Sub(end.pose.position,start.pose.position))<.002,
+          "gun traverse moved the mount or failed to rotate it");
+    }
     if (body.chassis.trailingSupportAxles) {
       Require(world.Drive(placed.body,4.,1.),"template steering rejected");
       const auto heading=RotateVector(end.pose.rotation,{0,0,1});
@@ -1188,17 +1204,20 @@ int main(int argc,char** argv) {
   const bool saveGuide=mode.rfind("--s22-archive-write=",0)==0;
   const bool resumeEscort=mode.rfind("--runtime-actek-support-from=",0)==0;
   const bool readMovement=resumeEscort || mode.rfind("--movement-archive-read=",0)==0;
+  const bool cannonMovement=mode.rfind("--movement-actek-shot-archive-write=",0)==0;
   const bool actekMovement=mode.rfind("--movement-actek-archive-write=",0)==0;
   const bool jeepMovement=mode.rfind("--movement-s25-archive-write=",0)==0;
   const bool guideMovement=jeepMovement || mode.rfind("--movement-s22-archive-write=",0)==0;
-  const bool saveMovement=readMovement || guideMovement || actekMovement || mode.rfind("--movement-archive-write=",0)==0;
+  const bool saveMovement=readMovement || guideMovement || actekMovement || cannonMovement || mode.rfind("--movement-archive-write=",0)==0;
   const bool saveOwners=saveMovement || saveDriver || saveGuide || mode.rfind(ownerWrite,0)==0 || mode.rfind(ownerRead,0)==0;
   const bool parkedDetour=mode=="--runtime-patrol-s25-parked";
   const bool longPatrol=mode=="--runtime-patrol-s22" || mode=="--runtime-patrol-s25" || parkedDetour;
   const bool soldierDetour=mode=="--runtime-detour-soldier";
   const bool detour=mode=="--runtime-detour-s25" || soldierDetour;
   const bool walk=mode=="--runtime-walk";
-  const bool actek=mode=="--runtime-actek-departure" || mode=="--runtime-actek-support";
+  const bool actek=mode=="--runtime-actek-departure" || mode=="--runtime-actek-support" ||
+      mode=="--runtime-actek-tanks" || mode=="--runtime-actek-bridge" ||
+      mode=="--runtime-actek-cannon-open" || mode=="--runtime-actek-cannon-covered";
   const bool death=mode=="--runtime-death";
   const bool levelStart=mode=="--runtime-level-start";
   const std::string auditPrefix="--runtime-route-audit";
@@ -1233,7 +1252,7 @@ int main(int argc,char** argv) {
       mode=="--runtime-board-roller" || mode=="--runtime-board-hover" || mode=="--runtime-eject-jeep" ||
       mode=="--runtime-eject-hover" || mode=="--runtime-bail-hover";
   const bool runtime=physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit;
-  const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--ground-templates";
+  const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--tank-templates" || mode=="--ground-templates";
   const bool missionFooting=mode=="--mission-footing";
   const std::string fitPrefix="--walker-route-fit=";
   const bool walkerRouteFit=mode.rfind(fitPrefix,0)==0 && mode.size()>fitPrefix.size();
@@ -1246,13 +1265,16 @@ int main(int argc,char** argv) {
               << "  --runtime-route-audit[=ticks] [--mod-dir path]\n"
               << "  --runtime-actek-escort [--mod-dir path] includes the mission's combat and scheduler\n"
               << "  --runtime-actek-departure [--mod-dir path] walks to the original 04D briefing and boards its steam vehicle\n"
+              << "  --runtime-actek-cannon-{open,covered}, --movement-actek-shot-archive-write=file verify group gunnery\n"
+              << "  --runtime-actek-bridge crosses the 04D deck with the issued walker\n"
+              << "  --runtime-actek-tanks [--mod-dir path] checks all five G0 command-group bodies for 800 ticks\n"
               << "  --runtime-actek-support, --runtime-actek-support-from=file defend the G0 escort from boarding or after a verified load\n"
               << "  --movement-only-<patrol> runs the physical population after the first marker, e.g. --movement-only-actek-escort\n"
               << "  --raw-parking-refusal, --player-start, --{walker,robot-third,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-{placement,course,course-from,trace-from,leg,sweep,overlaps,drive,bake,bake-leg,cook-poses,plan-leg}, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --physics-archive-{write,read}=file, --owner-archive-{write,read}=file, --{driver,s22}-archive-write=file [--mod-dir path]\n"
               << "  --movement-archive-{write,read}=file, --movement-{s22,s25}-archive-write=file [--mod-dir path] [--at-tick N for writers]\n"
               << "  --movement-actek-archive-write=file [--mod-dir path] records after the original G0 briefing and boarding\n"
-              << "  --people-templates, --taxi-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,lorry,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
+              << "  --people-templates, --taxi-templates, --tank-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,lorry,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-{robot-third,rubble,biped-slope}-patrol, --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;
@@ -1314,7 +1336,12 @@ int main(int argc,char** argv) {
       if (saveGuide || guideMovement) StageGuideMission(jeepMovement);
       if (saveMovement) {
         if (actekMovement) CheckRetailActekDeparture(context);
-        unsigned tick=actekMovement ? 0 : guideMovement ? 900 : 60;
+        if (cannonMovement) {
+          StageMission("A.Recr0","ProjectG0",true);
+          AdvanceRetailTicks(1);
+          CheckRetailActekGunnery(context,false,true);
+        }
+        unsigned tick=(actekMovement || cannonMovement) ? 0 : guideMovement ? 900 : 60;
         if (atTick) {
           const std::string value=argv[previewArg+1];
           Require(!value.empty() && value.find_first_not_of("0123456789")==std::string::npos,"invalid checkpoint tick");
@@ -1334,9 +1361,10 @@ int main(int argc,char** argv) {
     if (templates) {
       auto& context=*g_super.m_context;
       const auto people=BuildLegacyPeopleArchetypes(context),taxis=BuildLegacyTaxiArchetypes(context);
-      const auto profiles=BuildLegacyBodyTemplates(context,people,taxis);
+      const auto tanks=BuildLegacyTankArchetypes(context);
+      const auto profiles=BuildLegacyBodyTemplates(context,people,taxis,tanks);
       if (mode=="--ground-templates") { CheckGroundTemplates(profiles); return 0; }
-      const auto& roster=mode=="--taxi-templates" ? taxis : people;
+      const auto& roster=mode=="--tank-templates" ? tanks : mode=="--taxi-templates" ? taxis : people;
       unsigned missing=0;
       for (const auto& source:roster) {
         if (profiles.count(source.attribute)) continue;
@@ -1351,6 +1379,18 @@ int main(int argc,char** argv) {
       return missing ? 1 : 0;
     }
     if (actek) {
+      if (mode=="--runtime-actek-bridge") { CheckRetailActekBridge(*g_super.m_context); return 0; }
+      if (mode=="--runtime-actek-cannon-open" || mode=="--runtime-actek-cannon-covered") {
+        StageMission("A.Recr0","ProjectG0",true);
+        AdvanceRetailTicks(1);
+        CheckRetailActekGunnery(*g_super.m_context,mode=="--runtime-actek-cannon-covered");
+        return 0;
+      }
+      if (mode=="--runtime-actek-tanks") {
+        StageMission("A.Recr0","ProjectG0");
+        CheckRetailActekTanks(*g_super.m_context);
+        return 0;
+      }
       CheckRetailActekDeparture(*g_super.m_context);
       if (mode=="--runtime-actek-support") CheckRetailActekSupport(*g_super.m_context);
       return 0;

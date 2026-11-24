@@ -314,10 +314,8 @@ void TankGroup::forgetLostTargets( KR_SetOfID &soid )
 
 
  //===========================================================================
-KR_ObjectID TankGroup::findEnemy( double timeStamp )
+KR_ObjectID TankGroup::findEnemy(KR_ObjectID &shooter)
  {
-    KR_Event event;
-    event.timeStamp = timeStamp;
  //dc_CreateCross(0,m_position,40,0,0,1,1,0,"FI");
     int i;
     SimulationContext *context = getContext();
@@ -328,8 +326,6 @@ KR_ObjectID TankGroup::findEnemy( double timeStamp )
     /*
      *  calc members area
      */
-    event.source      = getObjectID();
-
     for( i = 0; i < m_members.getCount(); ++i )
     {
          IDynamicObject *dobj =  (IDynamicObject *)
@@ -393,6 +389,9 @@ KR_ObjectID TankGroup::findEnemy( double timeStamp )
                         double curK = power/(1+Abs(groupCenter-CFVector2(pos.x,pos.z)));
                         if(  curK > bestAlienK  )
                         {
+                             auto member=selectAttacker(enemyID,pos);
+                             if (member.isNUL()) continue;
+                             shooter=member;
                              bestAlien  = i;
                              bestAlienK = curK;
                              okFind     = true;

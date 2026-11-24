@@ -6,6 +6,7 @@
 #include "LegacyPeopleMovement.h"
 #include "obase/people/People.h"
 #include "obase/taxi/Taxi.h"
+#include "obase/tank/Tank.h"
 class CGRPanel;
 #include "h/vehicle.h"
 #include "kernel/h/context.h"
@@ -226,6 +227,44 @@ bool LegacyLevelMovement::WeaponSight(const KR_ObjectID& shooter,const KR_Object
   const auto destination=Owns(target) ? world.Find(impl_->session.Binding(target.id)->unit) : BodyHandle{};
   return world.ClearFireLine(source,destination,origin,{aim.x,aim.y,aim.z});
 }
+bool LegacyLevelMovement::TankWeaponSight(const KR_ObjectID& shooter,const KR_ObjectID& target,const ICannon* cannon,
+    double range,CFVector3& muzzle,CFVector3& aim) const {
+  auto& context=impl_->context;
+  auto* tank=dynamic_cast<Tank*>(static_cast<KR_Object*>(context.queryInterface(shooter,IUnknownIID)));
+  auto* unit=static_cast<IUnit*>(context.queryInterface(target,IUnitIID));
+  auto* object=static_cast<IDynamicObject*>(context.queryInterface(target,IDynamicObjectIID));
+  if (!object || !unit || unit->getDamage()<=0) return false;
+  // Other IUnit implementations keep their own acquisition rules when a
+  // retail script assigns them to a group.
+  if (!tank) return cannon==nullptr;
+  if (unit->isFriend(tank->m_commander)) return false;
+  BodyHandle targetBody;
+  BodyState state;
+  aim=object->getPos();
+  if (ReadBody(target,targetBody,state))
+    aim={state.pose.position.x,state.pose.position.y,state.pose.position.z};
+  CFMatrix3x4 mount;
+  tank->getMatrix(mount);
+  const auto visible=[&](const ICannon& gun) {
+    CFVector3 forward;
+    return WeaponSight(shooter,target,gun.LocalMuzzle(mount),aim,muzzle,forward) && Abs2(aim-muzzle)<=range*range;
+  };
+  if (cannon) return visible(*cannon);
+  for (int i=0;i<tank->m_cannons.getCount();++i) {
+    auto* gun=static_cast<ICannon*>(context.queryInterface(tank->m_cannons[i],ICannonIID));
+    if (gun && visible(*gun)) return true;
+  }
+  return false;
+}
+bool LegacyLevelMovement::ConfirmTrackedShot(const KR_ObjectID& shooter,const ICannon& cannon,double time) {
+  if (!Owns(shooter)) return true;
+  auto* tank=dynamic_cast<Tank*>(static_cast<KR_Object*>(impl_->context.queryInterface(shooter,IUnknownIID)));
+  if (!tank || tank->m_attackedEnemy.isNUL()) return true;
+  CFVector3 muzzle,aim;
+  if (TankWeaponSight(shooter,tank->m_attackedEnemy,&cannon,200.,muzzle,aim)) return true;
+  tank->forgetEnemy(time);
+  return false;
+}
 bool LegacyLevelMovement::ReadBoatTrim(const KR_ObjectID& actor,BoatTrim& trim) const {
   if (!Owns(actor)) return false;
   const auto& world=impl_->session.World();
@@ -250,6 +289,10 @@ void LegacyLevelMovement::Remove(const KR_ObjectID& object) {
   if (Owns(object) && !impl_->session.Remove(object.id)) throw std::logic_error("lost physical owner at removal");
 }
 void LegacyLevelMovement::StartRoute(People& actor) { impl_->people.Start(actor); }
+void LegacyLevelMovement::Place(Tank& actor,const CFVector3& marker,double time) {
+  impl_->session.PlaceTank(actor,ReadLiveUnitProfile(impl_->context,actor.getObjectID(),LegacyUnitFamily::Tank),
+      {marker.x,marker.y,marker.z},time);
+}
 bool LegacyLevelMovement::CanBoard(const Vehicle& player,const KR_ObjectID& taxi) const { return impl_->session.CanBoard(player,taxi); }
 void LegacyLevelMovement::Board(Vehicle& player,const KR_ObjectID& taxi) { impl_->session.Board(player,taxi); }
 bool LegacyLevelMovement::Dismount(Vehicle& player,double time) { return impl_->session.Dismount(player,time); }
@@ -297,6 +340,7 @@ void LegacyLevelMovement::Tick(double time) {
           !world.MoveCharacter(handle,{velocity.x,velocity.y,velocity.z}))
         throw std::runtime_error("walking player command refused");
     }
+    impl_->session.ApplyTankOrders();
     impl_->people.Update();
     const auto startPhysics=Clock::now();
     impl_->session.World().Tick();

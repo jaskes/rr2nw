@@ -70,7 +70,7 @@ std::shared_ptr<const VehicleHull> PrepareLandingHull(const std::vector<std::vec
 std::shared_ptr<const VehicleHull> PrepareChassisHull(const std::vector<std::vector<Point3>>& hulls,
     std::size_t groundBearingPart);
 enum class ShapeKind { Box, Capsule, VehicleHull };
-enum class MotionKind { Rigid, Character, Wheeled, Tracked, Hover, Plane, Boat, Drum };
+enum class MotionKind { Rigid, Character, Wheeled, Tracked, Hover, Plane, Boat, Drum, Fixed };
 struct CharacterProfile {
   double speed=3.5, acceleration=14, slopeRadians=0.6981317007977318;
   double stepUp=0.3, stepDown=0.2;
@@ -281,6 +281,7 @@ class PhysicsWorld {
   // Trace a finite muzzle-to-target segment. Other actors and level surfaces block it.
   bool ClearFireLine(BodyHandle shooter,BodyHandle target,Point3 muzzle,Point3 aim) const;
   bool ApplyImpulse(BodyHandle handle, Point3 impulse);
+  bool TurnFixedMount(BodyHandle handle,double radiansPerSecond);
   // World-space velocity intent; the character controller owns acceleration,
   // gravity and accepted position. Unsupported motion kinds reject the command.
   bool MoveCharacter(BodyHandle handle, Point3 desiredVelocity);

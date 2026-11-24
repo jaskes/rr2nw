@@ -6,6 +6,8 @@
 #include "obase/people/PeopleActiveWorldState.h"
 #include "obase/taxi/Taxi.h"
 #include "obase/taxi/TaxiActiveWorldState.h"
+#include "obase/tank/Tank.h"
+#include "obase/tank/TankActiveWorldState.h"
 class CGRPanel;
 #include "h/vehicle.h"
 #include "kernel/h/context.h"
@@ -14,17 +16,23 @@ class CGRPanel;
 
 namespace rr2nw::physics {
 namespace {
-constexpr std::uint32_t magic=0x31444e42; // BND1
+constexpr std::uint32_t previousMagic=0x31444e42,magic=0x32444e42; // BND1, BND2
 struct Owner { LegacyUnitFamily family; KR_ObjectID live; };
 
 // The saved Arena section defines the order, including duplicate Taxi names.
 // On load its own codec resolves those entries after rebuilding its objects.
-std::vector<Owner> Owners(SimulationContext& context,const SActiveWorldSnapshot& arena) {
+std::vector<Owner> Owners(SimulationContext& context,const SActiveWorldSnapshot& arena,bool includeTanks) {
   std::vector<Owner> result;
   for (const auto& section:arena.sections) {
     std::vector<KR_ObjectID> ids;
     LegacyUnitFamily family;
     switch (section.kind) {
+      case EActiveWorldSectionKind::Tank:
+        if (!includeTanks) continue;
+        family=LegacyUnitFamily::Tank;
+        if (!TankActiveWorldState_CollectStableOwners(&context,section.payload,&ids))
+          throw std::runtime_error("Tank save roster does not match the Arena");
+        break;
       case EActiveWorldSectionKind::People:
         family=LegacyUnitFamily::People;
         if (!PeopleActiveWorldState_CollectStableOwners(&context,section.payload,&ids))
@@ -51,6 +59,7 @@ std::vector<Owner> Owners(SimulationContext& context,const SActiveWorldSnapshot&
 
 KR_ObjectID Attribute(ct_Subject& owner) {
   if (auto* actor=dynamic_cast<People*>(&owner)) return actor->m_peopleAttrID;
+  if (auto* tank=dynamic_cast<Tank*>(&owner)) return tank->m_tankAttrID;
   if (auto* taxi=dynamic_cast<Taxi*>(&owner)) return taxi->taxiAttributeID();
   return dynamic_cast<Vehicle&>(owner).m_vehicleAttrID;
 }
@@ -85,7 +94,7 @@ std::vector<std::uint8_t> LegacyPhysicsSession::CaptureBindings(const SActiveWor
   archive::Writer out;
   out(magic,arena.worldFingerprint,*publishedTick_,publishedTime_,nextUnit_,flightTarget_,
       BodyProfileFingerprint(walkingBody_),standingViewOffset_);
-  const auto owners=Owners(context_,arena);
+  const auto owners=Owners(context_,arena,true);
   out.Count(owners.size());
   std::set<UnitId> seen;
   for (const auto& owner:owners) {
@@ -121,7 +130,8 @@ std::optional<LegacyPhysicsSession::RestoredBindings> LegacyPhysicsSession::Prep
   using archive::Expect;
   try {
     auto in=archive::Reader::Open(bytes);
-    Expect(in.Scalar<std::uint32_t>()==magic && arena.worldFingerprint &&
+    const auto version=in.Scalar<std::uint32_t>();
+    Expect((version==magic || version==previousMagic) && arena.worldFingerprint &&
         in.Scalar<std::uint64_t>()==arena.worldFingerprint);
     RestoredBindings state(this);
     in(state.tick,state.time,state.nextUnit,state.flightTarget);
@@ -130,7 +140,7 @@ std::optional<LegacyPhysicsSession::RestoredBindings> LegacyPhysicsSession::Prep
     Expect(in.Scalar<std::uint64_t>()==BodyProfileFingerprint(walkingBody_));
     const auto offset=in.Scalar<Point3>();
     Expect(offset.x==standingViewOffset_.x && offset.y==standingViewOffset_.y && offset.z==standingViewOffset_.z);
-    const auto owners=Owners(context_,arena);
+    const auto owners=Owners(context_,arena,version==magic);
     Expect(in.Count(owners.size())==owners.size());
     std::set<UnitId> seen;
     for (const auto& owner:owners) {

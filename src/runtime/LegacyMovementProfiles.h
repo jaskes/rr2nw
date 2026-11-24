@@ -50,6 +50,7 @@ std::optional<LegacyMovementProfile> SelectLegacyParkedProfile(SimulationContext
     const LegacyUnitProfile& source,UnitId unit);
 std::optional<LegacyMovementProfile> ShareLegacyChassis(SimulationContext& context,
     const LegacyUnitProfile& source,const LegacyUnitProfile& donor,const LegacyMovementProfile& rig);
+LegacyMovementProfile PrepareLegacyFixedGun(SimulationContext& context,const LegacyUnitProfile& source,UnitId unit);
 
 // Exact model(-Z forward) <-> body(+Z forward) mapping. Grounded placement may
 // subsequently change body height; publish the accepted body pose through the

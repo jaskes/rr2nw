@@ -33,6 +33,7 @@ public:
 									   int count,
 									   int bulletAttrIndex
 	                                 ) = 0;
+    virtual CFVector3 LocalMuzzle(const CFMatrix3x4 &mount) const = 0;
 };
 
 #endif

@@ -24,8 +24,10 @@
 #include "i/cannon.i"
 #include "i/carrier.i"
 
+#if !defined(__VIEW_H__) || !defined(__LAND_H__)
 #define LAST_H__VIEW
 #include "game.h"
+#endif
 #include "..\DynObj\DynObj.h"
 
 #include "nearAI.h" // Green
@@ -397,6 +399,7 @@ class Tank : public ct_Subject,
     void correctDirFC                              ( KR_Event &event );
     void from_STAY__to__STAY_SHOOTING__F_attack    ( KR_Event &event );
     void movingFC                                  ( KR_Event &event );
+    enum { TurnToFireMoving=4, TurnToFireStationary=5 };
     void checkRotate                               ( KR_Event &event );
     void correctDirFC_hidden                       ( KR_Event &event );
     void rotateAndShooting                         ( KR_Event &event );

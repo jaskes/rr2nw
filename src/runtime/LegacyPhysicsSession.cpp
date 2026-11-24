@@ -35,7 +35,7 @@ static std::optional<LegacyMovementProfile> PrepareLegacyPeopleTemplate(Simulati
 }
 
 LegacyBodyTemplates BuildLegacyBodyTemplates(SimulationContext& context,const std::vector<LegacyUnitProfile>& people,
-    const std::vector<LegacyUnitProfile>& taxis) {
+    const std::vector<LegacyUnitProfile>& taxis,const std::vector<LegacyUnitProfile>& tanks) {
   LegacyBodyTemplates result;
   std::vector<const LegacyUnitProfile*> chassis,unresolved;
   const auto insert=[&](const LegacyUnitProfile& source,LegacyMovementProfile profile) {
@@ -49,6 +49,11 @@ LegacyBodyTemplates BuildLegacyBodyTemplates(SimulationContext& context,const st
       if (IsChassis(profile->body.motion)) chassis.push_back(&source);
       insert(source,std::move(*profile));
     } else unresolved.push_back(&source);
+  }
+  for (const auto& source:tanks) {
+    if (LegacySourceValue(source,"m_isCannon") && LegacySourceValue(source,"maxSpeed")==0)
+      insert(source,PrepareLegacyFixedGun(context,source,1));
+    else unresolved.push_back(&source);
   }
   for (const auto* source:unresolved) for (const auto* donor:chassis) {
     if (auto shared=ShareLegacyChassis(context,*source,*donor,result.at(donor->attribute).movement)) {
@@ -85,7 +90,8 @@ LegacySpawnFailure::LegacySpawnFailure(const LegacyUnitProfile& source,SpawnStat
 
 LegacyPhysicsSession::LegacyPhysicsSession(std::shared_ptr<const WorldDefinition> definition,SimulationContext& context)
     :world_(std::move(definition)),context_(context) {
-  templates_=BuildLegacyBodyTemplates(context,BuildLegacyPeopleArchetypes(context),BuildLegacyTaxiArchetypes(context));
+  templates_=BuildLegacyBodyTemplates(context,BuildLegacyPeopleArchetypes(context),BuildLegacyTaxiArchetypes(context),
+      BuildLegacyTankArchetypes(context));
   for (const auto& source:BuildLegacyUnitProfiles(context)) {
     if (!source.dead && !source.notCreated) Activate(source);
   }

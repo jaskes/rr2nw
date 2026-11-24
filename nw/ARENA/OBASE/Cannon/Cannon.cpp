@@ -7,6 +7,7 @@
 #include "game.h"
 #include "Cannon.h"
 #include "kernel/h/context.h"
+#include "kernel/h/ArenaMovement.h"
 #include "kernel/h/echo.h"
 #include "kernel/h/s_debug.h"
 #include "message/cnmsg.h"
@@ -425,21 +426,23 @@ CFVector3 Cannon::queryMasterPos() //FIXME передавать время?
  }
 
  //=======================================================================
+CFVector3 Cannon::LocalMuzzle(const CFMatrix3x4 &mount) const
+{
+    if (m_attr->m_fixed) return m_attr->m_offset;
+    const double angle=calcLocalAngle(mount,m_hAngle);
+    const auto arm=m_attr->m_offset-m_attr->m_hAxis;
+    return {m_attr->m_hAxis.x+arm.x*cos(angle)+arm.z*sin(angle),m_attr->m_offset.y,
+            m_attr->m_hAxis.z+arm.z*cos(angle)-arm.x*sin(angle)};
+}
+
 void Cannon::shoot( int bulletAttrIndex, double timeStamp )
  {
-    IDynamicObject *dobj=(IDynamicObject *)
-                         (context->queryInterface(m_cannonMaster,IDynamicObjectIID));
+    auto* master=static_cast<IDynamicObject*>(context->queryInterface(m_cannonMaster,IDynamicObjectIID));
+    if (!master || (context->movement && !context->movement->ConfirmTrackedShot(m_cannonMaster,*this,timeStamp))) return;
     CFMatrix3x4 m;
-    dobj->getMatrix(m);
-    double localHAngle = calcLocalAngle( m, m_hAngle );
+    master->getMatrix(m);
+    const CFVector3 locPos=LocalMuzzle(m);
 
-    CFVector3 axofs(m_attr->m_offset - m_attr->m_hAxis);
-    double cos_A = cos(localHAngle), sin_A = sin(localHAngle);
-    CFVector3 locPos( m_attr->m_hAxis.x + axofs.x*cos_A + axofs.z*sin_A,
-                      m_attr->m_offset.y,
-                      m_attr->m_hAxis.z + axofs.z*cos_A - axofs.x*sin_A);
-//----------------------------
- 
     KR_Event event;
 
     event.label       = b_EV_START;
@@ -476,6 +479,7 @@ void Cannon::shoot( int bulletAttrIndex, double timeStamp )
          context->sendEventNow( event );
     }
 
+    event.timeStamp   = timeStamp;
     event.label       = cn_EV_I_HAVE_SHOOT;
     event.destination = m_cannonMaster;
     event.source      = getObjectID();
@@ -841,7 +845,7 @@ void Cannon::rotateAndShoot(
    s_ASSERT(hAngle>=-M_PI && hAngle <= M_PI,"Cannon::rotateAndShoot Bad hangle");
    s_ASSERT(vAngle>=-M_PI && vAngle <= M_PI,"Cannon::rotateAndShoot Bad vangle");
 
-  if(  fabs(hAngle-m_hAngle)+fabs(vAngle-m_vAngle) < m_attr->m_minStopAngle  )
+  if( !m_attr->m_fixed && fabs(hAngle-m_hAngle)+fabs(vAngle-m_vAngle) < m_attr->m_minStopAngle  )
   {
        m_hAngle = hAngle;
        m_vAngle = vAngle;

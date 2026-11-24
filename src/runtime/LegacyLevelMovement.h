@@ -28,6 +28,9 @@ public:
     bool Owns(const KR_ObjectID &object) const override;
     bool WeaponSight(const KR_ObjectID &shooter,const KR_ObjectID &target,const CFVector3 &cannonOffset,
         const CFVector3 &aim,CFVector3 &muzzle,CFVector3 &forward) const override;
+    bool TankWeaponSight(const KR_ObjectID &shooter,const KR_ObjectID &target,const ICannon *cannon,
+        double range,CFVector3 &muzzle,CFVector3 &aim) const override;
+    bool ConfirmTrackedShot(const KR_ObjectID &shooter,const ICannon &cannon,double time) override;
     bool CanBoard(const Vehicle &player,const KR_ObjectID &taxi) const override;
     void Board(Vehicle &player,const KR_ObjectID &taxi) override;
     bool Dismount(Vehicle &player,double time) override;
@@ -41,6 +44,7 @@ public:
     std::vector<rr2nw::physics::LegacyRouteObservation> ObserveRoutes() const;
     bool Show(People &actor) override;
     void Place(Taxi &actor) override;
+    void Place(Tank &actor,const CFVector3& marker,double time) override;
     void Remove(const KR_ObjectID &object) override;
     void StartRoute(People &actor) override;
     void StopRoute(People &actor) override;

@@ -1,5 +1,6 @@
 #include "tank.h"
 #include "kernel/h/context.h"
+#include "kernel/h/ArenaMovement.h"
 #include "kernel/h/echo.h"
 #include "kernel/h/s_debug.h"
 #include "enum/spaceEnum.h"
@@ -175,59 +176,64 @@ void Tank::model_drive(
               m_power = pow;
     }
 
-    m_speed += (m_power-refric)*massa_D*timeDelta;
+    const bool physical=context->movement && context->movement->Owns(getObjectID());
+    if (!physical) {
+        m_speed += (m_power-refric)*massa_D*timeDelta;
 
 
-    if(  m_speed > model.maxSpeed  )
-         m_speed = model.maxSpeed;
-    else
-    if(  m_speed < 0  )
-         m_speed = 0;
+        if(  m_speed > model.maxSpeed  )
+             m_speed = model.maxSpeed;
+        else
+        if(  m_speed < 0  )
+             m_speed = 0;
 
 
 
-    if( timeDelta>=1.0 )
-         m_angle = angle;
-    else m_angle = interpolateAngle( 
-                         m_angle, 
-                         angle,
-                         model.rotSpeed,
-                         timeDelta
-                       );
+        if( timeDelta>=1.0 )
+             m_angle = angle;
+        else m_angle = interpolateAngle(
+                             m_angle,
+                             angle,
+                             model.rotSpeed,
+                             timeDelta
+                           );
 
-    CFVector3 np(getPosition() + CFVector3(cos(m_angle),0,sin(m_angle))
-                                *(m_speed*timeDelta*0.5));
-    
-    CFVector3 normal;
-    if(  !m_attr->m_isCannon  )
-         normal = calcNormal(np, m_angle,m_isVisible,getObjectID());
-    else normal = CFVector3(0,1,0);
-    setPosition( np );
+        CFVector3 np(getPosition() + CFVector3(cos(m_angle),0,sin(m_angle))
+                                    *(m_speed*timeDelta*0.5));
 
-    {
-    normal      = Normal(normal);
-    double a    = acos(normal*m_normal);
-    double movA = timeDelta*model.rotSpeed;
-    if(   a <  movA )
-         m_normal = normal;
-    else
-    {
-         if(  movA < 1e10*a  )
-         {
-              double k = movA/a;
-              m_normal = Normal(normal*k + m_normal*(1-k));
-         }
-         else m_normal = normal;
-    }
+        CFVector3 normal;
+        if(  !m_attr->m_isCannon  )
+             normal = calcNormal(np, m_angle,m_isVisible,getObjectID());
+        else normal = CFVector3(0,1,0);
+        setPosition( np );
+
+        {
+        normal      = Normal(normal);
+        double a    = acos(normal*m_normal);
+        double movA = timeDelta*model.rotSpeed;
+        if(   a <  movA )
+             m_normal = normal;
+        else
+        {
+             if(  movA < 1e10*a  )
+             {
+                  double k = movA/a;
+                  m_normal = Normal(normal*k + m_normal*(1-k));
+             }
+             else m_normal = normal;
+        }
+        }
     }
 
     if(    fabs(m_speed)       <= model.stopSpeed
         && pow                 <= model.stopPower
-        && fabs(m_angle-angle) <= model.stopAngle
+        && WithinHeadingTolerance(m_angle,angle,model.stopAngle)
       )
     {
-         m_speed    = 0;
-         m_angle    = angle;
+         if (!physical) {
+             m_speed = 0;
+             m_angle = angle;
+         }
          m_power    = 0;
          m_have_UNIT_I_DRIVE = 0;
          return;
@@ -300,22 +306,18 @@ void  Tank::forgetEnemy( double timeStamp )
     
     m_attack = false;
 
-    if (m_group.isNUL())
-	return;
-
-    event.label       = t_EV_TARGET_LOST;
-    event.source      = getObjectID();
-    event.destination = m_group;
-    event.data.open(EDO_WRITE)
-                 .putObjectID(m_attackedEnemy)
-              .close();
-    issueEvent( event );
-   
-    m_attackedEnemy = KR_ObjectID::NUL();
-    event.label       = t_EV_TARGET_LOST;
-    event.source      = getObjectID();
-    event.destination = getObjectID();
-    issueEvent( event );
+    KR_ObjectID lost=m_attackedEnemy;
+    if (lost.isNUL()) return;
+    m_attackedEnemy=KR_ObjectID::NUL();
+    event.label=t_EV_TARGET_LOST;
+    event.source=getObjectID();
+    event.data.open(EDO_WRITE).putObjectID(lost).close();
+    if (!m_group.isNUL()) {
+        event.destination=m_group;
+        issueEvent(event);
+    }
+    event.destination=getObjectID();
+    issueEvent(event);
 }
 
 /*
@@ -359,52 +361,31 @@ double CalcCannonParam(Tank &tank,const CFVector3 &enemyPos,const CFVector3 &myP
 
 void Tank::attack( const KR_ObjectID &enemyID, KR_Event &event)
  {
-    CFVector3 enemyPos;
-    IDynamicObject *dobj = (IDynamicObject*)
-              (context->queryInterface(enemyID,IDynamicObjectIID));
-    if(  dobj == 0  )
-    {
-         forgetEnemy(event.timeStamp);
-         return;
+    auto* target=static_cast<IDynamicObject*>(context->queryInterface(enemyID,IDynamicObjectIID));
+    if (!target) {
+        forgetEnemy(event.timeStamp);
+        return;
     }
-
-    enemyPos = dobj->getPos();
-
-         CFVector3 myPos(getPosition());
-         double prevTimeStamp = event.timeStamp;
-         m_attack = true;
-
-         for( int i = 0; i < m_cannons.getCount(); ++i )
-         {
-
-              ICannon *cn = (ICannon *)(context->queryInterface( m_cannons[i],ICannonIID ));
-              if(  cn != 0  )
-              {
-                   if(  cn->isFixed()  )
-                   {
-                         if(  m_lastAttackTime + m_attr->m_attackDelay > event.timeStamp )
-                         {
-                              m_attack = false;
-                              continue;
-                         }
-                         m_lastAttackTime = event.timeStamp;
-                   }
-                  
-
-                   double vAngle, hAngle;
-                   double l = CalcCannonParam(m_attr->m_bulletSpeed, enemyPos,myPos,hAngle, vAngle,
-                                   dobj->getMoveDir()*dobj->getMoveSpeed() );
-
-                   if(  l > 200 )//FIXME
-                   {
-                        forgetEnemy(event.timeStamp);
-                        return;
-                        
-                   }
-
-                   cn->rotateAndShoot(event.timeStamp,hAngle,vAngle,1,m_attr->m_cacheBulletAttr);
-              }
-         }
+    const bool physical=context->movement && context->movement->Owns(getObjectID());
+    bool visible=false,ordered=false;
+    for (int i=0;i<m_cannons.getCount();++i) {
+        auto* gun=static_cast<ICannon*>(context->queryInterface(m_cannons[i],ICannonIID));
+        if (!gun) continue;
+        CFVector3 muzzle=getPosition()+CFVector3(0,3.5,0),aim=target->getPos();
+        if (physical && !context->movement->TankWeaponSight(getObjectID(),enemyID,gun,200.,muzzle,aim)) continue;
+        double pitch,yaw;
+        if (CalcCannonParam(m_attr->m_bulletSpeed,aim,muzzle,yaw,pitch,
+                target->getMoveDir()*target->getMoveSpeed())>200.) continue;
+        visible=true;
+        if (gun->isFixed()) {
+            if (m_lastAttackTime+m_attr->m_attackDelay>event.timeStamp) continue;
+            m_lastAttackTime=event.timeStamp;
+        }
+        ordered=true;
+        gun->rotateAndShoot(event.timeStamp,yaw,pitch,1,m_attr->m_cacheBulletAttr);
+    }
+    m_attack=ordered;
+    if (!visible) forgetEnemy(event.timeStamp);
  }
 
 void Tank::rotateAndShoot(

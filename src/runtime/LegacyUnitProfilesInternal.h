@@ -20,6 +20,7 @@ LegacyUnitProfile People(SimulationContext&, KR_Object&, const LegacyUnitKey&);
 LegacyUnitProfile PeopleArchetype(SimulationContext&,const std::string& name);
 LegacyPeopleRoute PeopleRoute(SimulationContext&, KR_Object&);
 LegacyUnitProfile Tank(SimulationContext&, KR_Object&, const LegacyUnitKey&);
+LegacyUnitProfile TankArchetype(SimulationContext&,const std::string& name);
 LegacyUnitProfile Vehicle(SimulationContext&, KR_Object&, const LegacyUnitKey&);
 LegacyUnitProfile Taxi(SimulationContext&, KR_Object&, const LegacyUnitKey&);
 LegacyUnitProfile TaxiArchetype(SimulationContext&,const std::string& name);

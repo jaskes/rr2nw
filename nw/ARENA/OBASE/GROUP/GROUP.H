@@ -96,8 +96,8 @@ class TankGroup :	public ct_Subject,
        m_commander   = KR_ObjectID::NUL();       
     }
 
-    int      findVarior(const CFVector2 &enemyCoord,double &minDist);
-    void     attackEnemy(KR_ObjectID enemyID, double ts);
+    KR_ObjectID selectAttacker(const KR_ObjectID &target,const CFVector3 &position);
+    void     attackEnemy(KR_ObjectID shooter, KR_ObjectID enemyID, double ts);
 
     double   queryDamage();
 
@@ -108,7 +108,7 @@ class TankGroup :	public ct_Subject,
                                const CFVector2 &destPos
                            );
     void     forgetLostTargets( KR_SetOfID &soid );
-    KR_ObjectID findEnemy( double timeStamp );
+    KR_ObjectID findEnemy(KR_ObjectID &shooter);
 
     void     gotoMOVING              ( KR_Event &event );
     void     gotoSTAY                ( KR_Event &event );

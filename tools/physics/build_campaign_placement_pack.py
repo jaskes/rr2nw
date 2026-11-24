@@ -29,7 +29,7 @@ def incline_01n_rail_frame(route: bytes) -> tuple[bytes, bytes]:
 def build(retail: Path, destination: Path, submarine_shoal: bool = False, damaged_garage: bool = False,
           encounter_s22: str | None = None, four_legged_corner: bool = False) -> None:
     manifest, files = placement_03n(retail)
-    manifest.update(id="rr2nw.campaign-placement", version="1.10.0")
+    manifest.update(id="rr2nw.campaign-placement", version="1.11.0")
 
     # Fixed guideway geometry is authored per Level. Each recording has been
     # physically driven by the movement lab against this retail route.
@@ -151,6 +151,12 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
             "3b971560bad7182c661d287018f31c2038359364b42d365d88dc52f61f66cfc2",
             ((b"[4130.600000,44.800000,-2989.740000]", b"[4131.670000,44.800000,-2990.791000]"),),
             "maps/04D/man37.rt")
+    # The first G0 command-group marker straddles a terrain crease. The
+    # adjacent footprint 3.5 m away carries the eight stations of its tank.
+    overlay("Level.04D/Route/G00/m1_g0.rt",
+            "1f152293844792685131ff687a7ff3a1f35d7160b87b290894ffe40ea5f1268f",
+            ((b"[2322.000000,0.050000,-2666.000000]", b"[2318.532022,64.011127,-2666.472368]"),),
+            "maps/04D/G00/m1_g0.rt")
     # Three authored arrivals lie on shoals or the shore. Retain their
     # order and altitude, moving the hull into the adjacent channel.
     overlay("Level.04D/Route/SUB1.RT",

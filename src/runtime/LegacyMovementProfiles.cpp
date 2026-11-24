@@ -240,7 +240,8 @@ std::optional<SpawnRequest> GroundSpawnAtLegacyMarker(const PhysicsWorld& world,
     // A ground patrol node can lie beneath solid terrain. Keep any authored
     // floor or tunnel found by the first query. Otherwise fit to the native
     // terrain at the same X/Z, allowing level road meshes beside that floor.
-    if (source.motionSource!="People.ON_OBJ" || !world.SelectGroundLayer(request,true)) return std::nullopt;
+    if ((source.motionSource!="People.ON_OBJ" && source.key.family!=LegacyUnitFamily::Tank) ||
+        !world.SelectGroundLayer(request,true)) return std::nullopt;
     request.terrainOnly=false;
   }
   return request;

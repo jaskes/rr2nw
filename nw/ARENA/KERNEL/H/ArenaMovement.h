@@ -2,6 +2,8 @@
 
 class People;
 class Taxi;
+class Tank;
+class ICannon;
 class Vehicle;
 class KR_ObjectID;
 class CFVector3;
@@ -14,6 +16,10 @@ public:
     virtual bool Owns(const KR_ObjectID &object) const = 0;
     virtual bool WeaponSight(const KR_ObjectID &shooter,const KR_ObjectID &target,
         const CFVector3 &cannonOffset,const CFVector3 &aim,CFVector3 &muzzle,CFVector3 &forward) const = 0;
+    // A null cannon asks whether any gun on the member can see the target.
+    virtual bool TankWeaponSight(const KR_ObjectID &shooter,const KR_ObjectID &target,const ICannon *cannon,
+        double range,CFVector3 &muzzle,CFVector3 &aim) const = 0;
+    virtual bool ConfirmTrackedShot(const KR_ObjectID &shooter,const ICannon &cannon,double time) = 0;
     virtual bool CanBoard(const Vehicle &player,const KR_ObjectID &taxi) const = 0;
     virtual void Board(Vehicle &player,const KR_ObjectID &taxi) = 0;
     virtual bool Dismount(Vehicle &player,double time) = 0;
@@ -21,6 +27,7 @@ public:
     virtual bool PlaceAtExit(Vehicle &player,const CFVector3 &viewpoint) = 0;
     virtual bool Show(People &actor) = 0;
     virtual void Place(Taxi &actor) = 0;
+    virtual void Place(Tank &actor,const CFVector3& marker,double time) = 0;
     virtual void Remove(const KR_ObjectID &object) = 0;
     virtual void StartRoute(People &actor) = 0;
     virtual void StopRoute(People &actor) = 0;

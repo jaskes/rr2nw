@@ -96,6 +96,7 @@ LegacyUnitProfile ReadLiveUnitProfile(SimulationContext& context,const KR_Object
 // Archetypes have geometry and settings but no live owner or placement.
 std::vector<LegacyUnitProfile> BuildLegacyPeopleArchetypes(SimulationContext& context);
 std::vector<LegacyUnitProfile> BuildLegacyTaxiArchetypes(SimulationContext& context);
+std::vector<LegacyUnitProfile> BuildLegacyTankArchetypes(SimulationContext& context);
 void WriteLegacyUnitProfileCatalog(
     std::ostream& output, const std::vector<LegacyUnitProfile>& profiles);
 

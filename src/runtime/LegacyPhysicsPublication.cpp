@@ -1,10 +1,12 @@
 #include "LegacyPhysicsSession.h"
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <vector>
 
 #include "obase/people/People.h"
 #include "obase/taxi/Taxi.h"
+#include "obase/tank/Tank.h"
 class CGRPanel;
 #include "h/vehicle.h"
 #include "kernel/h/context.h"
@@ -48,6 +50,15 @@ void CommitDriver(Vehicle& player,Publication& frame) {
   player.PublishDriverState(frame.orientation,frame.position,Vector(frame.state.linearVelocity),frame.support.grounded,frame.swimming);
   const auto offset=frame.position-Vector(frame.state.pose.position);
   frame.binding->viewOffset={offset.x,offset.y,offset.z};
+}
+void PublishTank(Tank& actor,const BodyState& state,const CFVector3& previous,double time,double elapsed) {
+  const auto forward=RotateVector(state.pose.rotation,{0,0,1});
+  actor.m_normal=Vector(RotateVector(state.pose.rotation,{0,1,0}));
+  actor.m_angle=std::atan2(forward.z,forward.x);
+  actor.m_speed=Vector(forward)*Vector(state.linearVelocity);
+  actor.m_lastMovePos=previous;
+  actor.m_lastMoveTimeStamp=time;
+  actor.m_lastDeltaT=elapsed;
 }
 }
 
@@ -98,7 +109,11 @@ ct_Subject& LegacyPhysicsSession::ResolveOwner(std::int32_t owner,const LegacyBo
       if (actor && actor->m_taxiAttrID.id==binding.attribute && actor->m_damage>0) return *actor;
       break;
     }
-    case LegacyUnitFamily::Tank: break;
+    case LegacyUnitFamily::Tank: {
+      auto* actor=dynamic_cast<Tank*>(object);
+      if (actor && actor->m_tankAttrID.id==binding.attribute && actor->m_damage>0) return *actor;
+      break;
+    }
   }
   throw std::runtime_error("missing or changed live physics owner "+std::to_string(owner));
 }
@@ -169,6 +184,10 @@ void LegacyPhysicsSession::Publish(double time) {
         actor->m_lastMoveDeltaT=binding.published ? PhysicsWorld::TickSeconds : 0;
         if (binding.drumSkin)
           actor->m_axleAnimation.Publish(*binding.drumSkin,actor->m_skin,-frame.drumAngles[1],-frame.drumAngles[0]);
+      } else if (binding.family==LegacyUnitFamily::Tank) {
+        PublishTank(*static_cast<Tank*>(frame.subject),frame.state,
+            binding.published ? Vector(binding.publishedPosition) : frame.position,time,
+            binding.published ? PhysicsWorld::TickSeconds : 0.);
       } else {
         auto* actor=static_cast<Taxi*>(frame.subject);
         actor->m_taxiDir=frame.orientation;
@@ -180,5 +199,43 @@ void LegacyPhysicsSession::Publish(double time) {
   }
   publishedTick_=tick;
   publishedTime_=time;
+}
+
+void LegacyPhysicsSession::PlaceTank(Tank& actor,LegacyUnitProfile source,Point3 marker,double time) {
+  source.modelOrigin=source.subjectOrigin=marker;
+  const auto existing=Binding(source.liveOwner);
+  if (existing) {
+    const auto& model=templates_.at(source.attribute).movement;
+    const auto request=GroundSpawnAtLegacyMarker(world_,source,model);
+    if (!request) throw LegacySpawnFailure(source,SpawnStatus::NoSupport,nullptr,false);
+    const auto placed=world_.PlaceAtExit(world_.Find(existing->unit),request->pose.position,*request->centerSupportY+.001);
+    if (placed!=SpawnStatus::Created) throw LegacySpawnFailure(source,placed,&*request,false);
+  } else Activate(source);
+  auto& binding=bindings_.at(source.liveOwner);
+  BodyState state;
+  if (!world_.Read(world_.Find(binding.unit),state)) throw std::logic_error("missing placed Tank");
+  const auto pose=LegacyModelPlacement(state.pose,binding.modelCOM);
+  const CFVector3 position(pose.transform[0][3],pose.transform[1][3],pose.transform[2][3]);
+  actor.ct_Subject::setPosition(position);
+  PublishTank(actor,state,position,time,0);
+  binding.published=true;
+  binding.publishedPosition={position.x,position.y,position.z};
+}
+
+void LegacyPhysicsSession::ApplyTankOrders() {
+  for (const auto& [id,binding]:bindings_) {
+    if (binding.family!=LegacyUnitFamily::Tank) continue;
+    const auto& actor=static_cast<const Tank&>(ResolveOwner(id,binding));
+    const auto handle=world_.Find(binding.unit);
+    // Arena headings increase from +X towards +Z. Positive physical yaw
+    // turns from +Z towards +X.
+    const double error=std::remainder(actor.m_angle-actor.m_needAng,2*3.14159265358979323846);
+    const double rate=actor.m_attr->rotSpeed;
+    const double yaw=std::clamp(2.*error,-rate,rate);
+    const bool placedGun=actor.m_attr->m_isCannon && actor.m_attr->maxSpeed==0;
+    const double speed=.5*actor.m_attr->maxSpeed*std::clamp(actor.m_needPow,0.,1.)*(std::max)(0.,std::cos(error));
+    if (!(placedGun ? world_.TurnFixedMount(handle,yaw) : world_.Drive(handle,speed,rate>0 ? yaw/rate : 0)))
+      throw std::runtime_error("physical Tank rejected its motion order");
+  }
 }
 }

@@ -516,7 +516,7 @@ bool CaptureRecord(SimulationContext *context, const TankRoster &roster,
     record->maximumMoveDistance = tank->m_maxMoveDist;
     record->previousPosition = tank->m_prevPos;
     record->attack = tank->m_attack ? 1 : 0;
-    if (tank->m_currentState == 4)
+    if (tank->m_currentState == Tank::TurnToFireMoving || tank->m_currentState == Tank::TurnToFireStationary)
     {
         record->checkRotateCount = tank->m_checkRotateCount;
         record->savedHorizontalAngle = tank->save_hAngle;
@@ -996,7 +996,7 @@ bool ValidateRecord(const StableTankRecord &record)
         !ValidateReference(record.attackedEnemy) ||
         !IsBool(record.audibleThisFrame) || !IsBool(record.visible) ||
         !std::isfinite(record.lastMoveTimeStamp) || !Finite(record.position) ||
-        record.currentState < 0 || record.currentState > 4 ||
+        record.currentState < 0 || record.currentState > Tank::TurnToFireStationary ||
         record.directionCount < 1 ||
         record.directionCount > MAX_DIRECTIONS + 1 ||
         record.directions.size() !=
@@ -1028,7 +1028,7 @@ bool ValidateRecord(const StableTankRecord &record)
         record.cannons.size() > MAX_CANNON ||
         !ValidateEvents(record.events, false))
         return false;
-    if ((record.currentState == 4) != (record.savedCannonOrdinal >= 0))
+    if ((record.currentState == Tank::TurnToFireMoving || record.currentState == Tank::TurnToFireStationary) != (record.savedCannonOrdinal >= 0))
         return false;
     for (std::size_t index = 0; index < record.directions.size(); ++index)
         if (!Finite(record.directions[index]) ||

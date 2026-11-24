@@ -1018,11 +1018,31 @@ LegacyMovementProfile PrepareLegacyParkedProfile(SimulationContext& context,cons
   return std::move(*result);
 }
 
+LegacyMovementProfile PrepareLegacyFixedGun(SimulationContext& context,const LegacyUnitProfile& source,UnitId unit) {
+  if (source.key.family!=LegacyUnitFamily::Tank || !LegacySourceValue(source,"m_isCannon") ||
+      LegacySourceValue(source,"maxSpeed")!=0 || !unit) throw std::runtime_error("expected stationary gun "+source.attribute);
+  const auto& bounds=source.bounds;
+  // Tank::getMatrix rotates about the authored mount, which may lie off the
+  // centre of the bounding box of an asymmetric gun.
+  const Point3 center{0,(bounds.minimum.y+bounds.maximum.y)*.5,0};
+  const ModelParts points{Baseline(context,source,bounds.vertexFingerprint,bounds.firstBaseBodies),center};
+  std::vector<std::vector<Point3>> hulls;
+  for (int part=0;part<points.base.NumBodies();++part) hulls.push_back(points({part}));
+  LegacyMovementProfile result{"fixed_gun",{},center,bounds.minimum.y};
+  auto& body=result.body;
+  body.unit=unit; body.profile=2090; body.motion=MotionKind::Fixed; body.shape=ShapeKind::VehicleHull;
+  body.mass=LegacySourceValue(source,"massa");
+  body.vehicleHull=PrepareLandingHull(hulls);
+  return result;
+}
+
 std::optional<LegacyMovementProfile> ShareLegacyChassis(SimulationContext& context,const LegacyUnitProfile& source,
     const LegacyUnitProfile& donor,const LegacyMovementProfile& rig) {
   const bool parked=source.key.family==LegacyUnitFamily::Taxi;
+  const bool tank=source.key.family==LegacyUnitFamily::Tank;
   if (!IsChassis(rig.body.motion) ||
       (parked ? source.motionSource!="Taxi.parked/Vehicle.CVesselWheels" || source.linkedTaxiAttribute!=source.attribute :
+       tank ? source.motionSource!="Tank.model_drive" || LegacySourceValue(source,"maxSpeed")<=0 :
        source.motionSource!="People.ON_LAND" && source.motionSource!="People.ON_OBJ") ||
       source.bounds.vertexFingerprint!=donor.bounds.vertexFingerprint ||
       source.bounds.firstBaseBodies!=donor.bounds.firstBaseBodies) return std::nullopt;
@@ -1047,6 +1067,12 @@ std::optional<LegacyMovementProfile> ShareLegacyChassis(SimulationContext& conte
     for (auto& axle:c.axles) axle.attachment.y+=c.suspensionMaximum-c.restCompression-oldNeutral;
     body.mass=LegacySourceValue(source,"vessel.fMass");
     if (LegacySourceValue(source,"vessel.bJump")!=0) c.gravity=LegacySourceValue(source,"vessel.g");
+  } else if (tank) {
+    // model_drive advanced position by half its stored speed per second.
+    c.speed=.5*LegacySourceValue(source,"maxSpeed");
+    c.reverseSpeed=(std::min)(c.reverseSpeed,c.speed);
+    c.pivotTurnRate=LegacySourceValue(source,"rotSpeed");
+    body.mass=LegacySourceValue(source,"massa");
   } else {
     c.speed=LegacySourceValue(source,"m_speed");
     c.pivotTurnRate=LegacySourceValue(source,"m_rollSpeed");

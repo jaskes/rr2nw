@@ -1,3 +1,4 @@
+#include <cmath>
 #if defined(RR2NW_PHYSICS_MATH_ONLY)
 #include "mathlib.h"
 #else
@@ -21,6 +22,11 @@
 #include "h/phisics.h"
 #endif
 #ifndef RR2NW_PHYSICS_MATH_EXTERNAL
+bool WithinHeadingTolerance(double current,double target,double tolerance) {
+    return std::isfinite(current) && std::isfinite(target) &&
+           std::abs(std::remainder(current-target,2*M_PI))<=tolerance;
+}
+
 double interpolateAngle( 
                          double sour, 
                          double dest, 
@@ -528,9 +534,9 @@ double CalcCannonParam(double speed,const CFVector3 &enemyPos,const CFVector3 &m
     if (speed <= 0.01 || horizontal == 0.0)
         return distance;
 
-    // Preserve the original Tank's muzzle height and low firing arc.
+    // Low firing arc from the actual muzzle position.
     const double drop = 9.8*horizontal*horizontal/(2*speed*speed);
-    const double height = offset.y-3.5;
+    const double height = offset.y;
     const double discriminant = horizontal*horizontal-4*drop*(height+drop);
     if (discriminant >= 0.0 && drop > 0.001)
         vAngle = atan2(horizontal-sqrt(discriminant),2*drop);
