@@ -5241,6 +5241,7 @@ bool RunVehicleStartupDiagnostics(SimulationContext* context,
 }
 
 void InitializeSession() {
+  g_lastFrameFailure.clear();
   if (g_sessionReady) return;
   if (!g_platformReady) {
     Report(RECOVERED_GAME_SERVICES_MISSING_PLATFORM);
@@ -6487,15 +6488,22 @@ bool WalkToMissionTaxi(SimulationContext& context,Vehicle& player,const KR_Objec
   std::vector<CFVector3> corners;
   std::size_t next=0;
   std::string pathFailure;
-  for (unsigned tick=0;tick<2400 && stalled<100;++tick) {
+  unsigned tick=0, replans=0;
+  for (;tick<2400 && stalled<100;++tick) {
     if (context.movement->CanBoard(player,taxi)) { reached=true; break; }
     auto* target=static_cast<IDynamicObject*>(context.queryInterface(taxi,IDynamicObjectIID));
     SRecoveredVehicleRuntimeState foot{};
     if (!target || !VehicleRuntimeState_Inspect(&context,player.getObjectID(),&foot) || foot.dead) break;
     auto destination=target->getPos();
 #ifdef RR2NW_GAME_MOVEMENT
-    if (!tick && std::hypot(destination.x-foot.position.x,destination.z-foot.position.z)>25.) {
-      try { corners=g_levelMovement->WalkingApproach(player.getObjectID(),destination,8.); }
+    const bool obstructed=stalled==60 && replans<3;
+    if (obstructed || (!tick && std::hypot(destination.x-foot.position.x,destination.z-foot.position.z)>25.)) {
+      const auto toward=next<corners.size() ? corners[next] : destination;
+      if (obstructed) { ++replans; stalled=0; }
+      try {
+        corners=g_levelMovement->WalkingApproach(player.getObjectID(),destination,8.,obstructed ? &toward : nullptr);
+        next=0;
+      }
       catch (const std::exception& e) { pathFailure=e.what(); }
     }
 #endif
@@ -6524,6 +6532,7 @@ bool WalkToMissionTaxi(SimulationContext& context,Vehicle& player,const KR_Objec
   std::ostringstream reason;
   reason<<"mission Taxi approach from "<<walkStart.x<<','<<walkStart.z<<" stopped at "<<p.x<<','<<p.y<<','<<p.z;
   if (target) {const auto t=target->getPos(); reason<<" toward "<<t.x<<','<<t.y<<','<<t.z;}
+  reason<<" tick="<<tick<<" stalled="<<stalled<<" replans="<<replans<<" health="<<player.getDamage();
   reason<<" path_corner="<<next<<'/'<<corners.size();
   if (next<corners.size()) reason<<" at "<<corners[next].x<<','<<corners[next].z;
   if (!pathFailure.empty()) reason<<" ("<<pathFailure<<')';

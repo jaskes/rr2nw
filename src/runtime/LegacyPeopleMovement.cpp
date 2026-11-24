@@ -128,7 +128,7 @@ const GroundNavMesh& LegacyPeopleMovement::RouteMesh(const BodyDefinition& body,
   return meshes_.front();
 }
 
-std::vector<Point3> LegacyPeopleMovement::WalkingApproach(BodyHandle walker,Point3 destination,double radius) {
+std::vector<Point3> LegacyPeopleMovement::WalkingApproach(BodyHandle walker,Point3 destination,double radius,std::optional<Point3> blockedToward) {
   auto& world=session_.World();
   SpawnRequest request;
   BodyState state;
@@ -139,7 +139,27 @@ std::vector<Point3> LegacyPeopleMovement::WalkingApproach(BodyHandle walker,Poin
   settings.tileSize=32; settings.cellSize=.125; settings.cellHeight=.05;
   const std::vector<VehiclePathPoint> span{{state.pose.position},{destination}};
   auto tiles=RouteTiles(*level_,span,2,settings.tileSize,radius+12);
-  const auto& mesh=RouteMesh(request.body,tiles,settings);
+  std::optional<GroundNavMesh> detour;
+  if (blockedToward) {
+    const auto start=state.pose.position;
+    const double dx=blockedToward->x-start.x,dz=blockedToward->z-start.z;
+    const double distance=std::hypot(dx,dz);
+    auto probe=state.pose;
+    if (distance>.01) {
+      const double reach=(std::min)(distance,2*request.body.dimensions.x+.5);
+      probe.position.x+=dx*reach/distance;
+      probe.position.z+=dz*reach/distance;
+      std::vector<HullOverlap> overlaps;
+      world.InspectHullOverlaps(walker,probe,overlaps);
+      for (const auto& o:overlaps) {
+        GroundObstacle obstacle;
+        if (o.unit && world.ReadObstacle(world.Find(o.unit),obstacle)) settings.obstacles.push_back(obstacle);
+      }
+    }
+    if (!settings.obstacles.empty())
+      detour=BakeGroundNavigation(level_,request.body,tiles,settings,{},&archive_,&world);
+  }
+  const auto& mesh=detour ? *detour : RouteMesh(request.body,tiles,settings);
   request.pose=state.pose;
   request.maximumSlopeRadians=request.body.character.slopeRadians;
   request.supportMinimumY=foot.point.y-.3;

@@ -1307,6 +1307,11 @@ std::string RecoveredLevelStartFailure(const char* stage) {
   detail += ", services=";
   detail += std::to_string(RecoveredGameServices_Issues());
   detail += ")";
+  const char* serviceFailure=RecoveredGameServices_LastFrameFailure();
+  if (RecoveredGameServices_Issues() && serviceFailure && serviceFailure[0]) {
+    detail += ": ";
+    detail += serviceFailure;
+  }
   const char* manifestFailure = RecoveredRetailScriptManifest_LastError();
   if (manifestFailure != nullptr && manifestFailure[0] != '\0') {
     detail += ": ";
