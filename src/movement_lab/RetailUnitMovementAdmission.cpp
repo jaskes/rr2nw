@@ -1219,12 +1219,12 @@ int main(int argc,char** argv) {
     PIN_InitEverything(); SUA_InitEverything(); ZAV_BeginLoop();
     Require(RecoveredGameServices_IsReady() && g_super.m_context,
         std::string("services not ready: ")+RecoveredGameServices_LastFrameFailure());
-    if (templates) {
     if (physicsArchive) {
       const auto& movement=dynamic_cast<const LegacyLevelMovement&>(*g_super.m_context->movement);
       CheckRetailPhysicsArchive(archivePath,archiveWrite,movement.PhysicsSession());
       return 0;
     }
+    if (templates) {
       auto& context=*g_super.m_context;
       const auto people=BuildLegacyPeopleArchetypes(context),taxis=BuildLegacyTaxiArchetypes(context);
       const auto profiles=BuildLegacyBodyTemplates(context,people,taxis);
