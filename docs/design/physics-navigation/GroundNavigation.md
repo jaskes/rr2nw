@@ -302,6 +302,13 @@ indices along each axis remain bounded by 8,192. A 32 m grid over 03N has
 planner and bounded loading. A query outside the resident rectangle returns
 `UnknownCoverage`.
 
+For a partial path between two resident endpoints, the exhausted Detour node
+pool identifies the polygons reachable from the start. The result reports
+`UnknownCoverage` if one of those polygons has a portal into an unloaded tile.
+An isolated component can instead return a definitive partial route before
+the entire level is resident. The test uses two corridors with an optional
+connection beyond the sector and repeats the query with the missing tile loaded.
+
 An isolated 64 m tile experiment allowed one cell of contour deviation and
 included that allowance in the erosion radius. It reduced the dense soldier
 tile to 633 polygons and the walker tile to 175. In an independent 30-degree

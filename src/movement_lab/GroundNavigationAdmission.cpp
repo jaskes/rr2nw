@@ -494,6 +494,25 @@ void WalkerPassingPlace() {
   }
 }
 
+void DisconnectedSector(bool openEnd) {
+  auto scene=Scene("disconnected-sector");
+  Floor(*scene,1,openEnd ? 32 : 18,-15,-10);
+  Floor(*scene,1,32,-6,-1);
+  Floor(*scene,27,32,-10,-6);
+  const auto body=Soldier();
+  const Point3 start{4,0,-12},goal{6,0,-3};
+  PhysicsWorld world(scene);
+  const auto sector=BakeGroundNavigation(scene,body,{0,0,3,2},Settings(body));
+  const auto partial=Route(sector,world,body,start,goal);
+  Require(partial.status==GroundPathStatus::Partial &&
+      partial.reason==(openEnd ? GroundReason::UnknownCoverage : GroundReason::None),
+      "sector did not distinguish a sealed island from an unloaded exit");
+  const auto fullWorld=BakeGroundNavigation(scene,body,{0,0,4,2},Settings(body));
+  const auto result=Route(fullWorld,world,body,start,goal);
+  Require(result.status==(openEnd ? GroundPathStatus::Full : GroundPathStatus::Partial),
+      "complete mesh did not match the physical corridor");
+}
+
 void CookedTileCases() {
   const auto root=std::filesystem::temp_directory_path()/("rr2nw-ground-admission-"+
       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -1028,6 +1047,7 @@ int main(int argc,char** argv) {
     WalkerPassingPlace();
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();
     CookedTileCases(); EmptyMemory();
+    DisconnectedSector(false); DisconnectedSector(true); EmptyMemory();
     for (const auto body:{Soldier(),Walker()}) for (const bool fits:{false,true}) {
       NarrowPassage(body,fits); EmptyMemory();
     }

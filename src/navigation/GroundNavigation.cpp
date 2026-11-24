@@ -7,6 +7,7 @@
 #include <DetourNavMesh.h>
 #include <DetourNavMeshBuilder.h>
 #include <DetourNavMeshQuery.h>
+#include <DetourNode.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -216,6 +217,30 @@ struct GroundPathSearch::Impl {
   GroundEndpoint start,goal;
   std::unique_ptr<Reservation> resultStorage;
   GroundPathResult result;
+  bool ReachedUnloadedTile() const {
+    if (mesh->report.fullWorldCoverage) return false;
+    const auto& area=mesh->tiles;
+    const auto& world=mesh->definition->bounds;
+    const auto* nodes=query->getNodePool();
+    for (int i=1;i<=nodes->getNodeCount();++i) {
+      const auto* node=nodes->getNodeAtIdx(i);
+      const dtMeshTile* tile;
+      const dtPoly* poly;
+      mesh->nav->getTileAndPolyByRefUnsafe(node->id,&tile,&poly);
+      const auto x=unsigned(tile->header->x),z=unsigned(tile->header->y);
+      for (int edge=0;edge<poly->vertCount;++edge) {
+        // Detour preserves the portal direction on a baked polygon even
+        // when its neighbouring tile has not been added to this sector.
+        switch (poly->neis[edge]) {
+          case DT_EXT_LINK|0: if (x+1==area.x+area.width && mesh->coverage.maximum.x<world.maximum.x) return true; break;
+          case DT_EXT_LINK|2: if (z+1==area.z+area.height && mesh->coverage.maximum.z<world.maximum.z) return true; break;
+          case DT_EXT_LINK|4: if (x==area.x && area.x!=0) return true; break;
+          case DT_EXT_LINK|6: if (z==area.z && area.z!=0) return true; break;
+        }
+      }
+    }
+    return false;
+  }
 };
 GroundNavigationError::GroundNavigationError(GroundReason reason,const char* message)
     : std::runtime_error(message),reason_(reason) {}
@@ -875,7 +900,7 @@ const GroundPathResult& AdvanceGroundPath(GroundPathSearch& owner,std::uint32_t 
   for (int i=0;i<count;++i) result.corridor.push_back(path[i]);
   for (int i=0;i<pointCount;++i) result.corners.push_back({points[3*i],points[3*i+1],points[3*i+2]});
   result.status=full ? GroundPathStatus::Full : GroundPathStatus::Partial;
-  result.reason=full||search.mesh->report.fullWorldCoverage ? GroundReason::None : GroundReason::UnknownCoverage;
+  result.reason=!full && search.ReachedUnloadedTile() ? GroundReason::UnknownCoverage : GroundReason::None;
   return result;
 } catch (const NativeBudgetExceeded&) {
   auto& result=owner.impl_->result;
