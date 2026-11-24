@@ -1,6 +1,7 @@
 #pragma once
 #include "LegacyPhysicsSession.h"
 #include "GroundVehicleFollower.h"
+#include "WheeledManeuver.h"
 #include "GroundCharacterFollower.h"
 #include "HoverFollower.h"
 #include "WaterFollower.h"
@@ -37,6 +38,7 @@ private:
     std::vector<std::optional<std::size_t>> nodes;
     std::optional<std::size_t> repeat;
     std::unique_ptr<navigation::GroundVehicleFollower> vehicle;
+    std::optional<navigation::WheeledApproachSearch> steeringSearch;
     navigation::HoverFollower hover;
     navigation::WaterFollower ship;
     BodyHandle blocker;
@@ -75,9 +77,10 @@ private:
   void CommitRoutes(RestoredRoutes&& prepared);
  private:
   void Prepare(Route& route,const LegacyBodyBinding& binding,BodyHandle handle);
+  bool AdvanceSteeringSearch(Route& route,const LegacyBodyBinding& binding,BodyHandle handle);
   void Retry(Route& route,BodyHandle handle);
   void WaitForPassage(Route& route,BodyHandle handle);
-  bool OfferPassingPlace(Route& pedestrian,BodyHandle walker,const Route& driver,BodyHandle vehicle);
+  bool OfferPassingPlace(Route& yielding,BodyHandle handle,const Route& driver,BodyHandle vehicle);
   void SelectPassingPlace(Route& route,BodyHandle handle,const Route& driver,const GroundObstacle& footprint,bool turning);
   bool YieldToVehicle(Route& route,BodyHandle handle);
   const navigation::GroundNavMesh& RouteMesh(const BodyDefinition& body,navigation::GroundTileRect area,

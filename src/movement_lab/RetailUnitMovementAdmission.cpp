@@ -1187,7 +1187,8 @@ int main(int argc,char** argv) {
   const bool saveDriver=mode.rfind(driverWrite,0)==0;
   const bool saveGuide=mode.rfind("--s22-archive-write=",0)==0;
   const bool readMovement=mode.rfind("--movement-archive-read=",0)==0;
-  const bool guideMovement=mode.rfind("--movement-s22-archive-write=",0)==0;
+  const bool jeepMovement=mode.rfind("--movement-s25-archive-write=",0)==0;
+  const bool guideMovement=jeepMovement || mode.rfind("--movement-s22-archive-write=",0)==0;
   const bool saveMovement=readMovement || guideMovement || mode.rfind("--movement-archive-write=",0)==0;
   const bool saveOwners=saveMovement || saveDriver || saveGuide || mode.rfind(ownerWrite,0)==0 || mode.rfind(ownerRead,0)==0;
   const bool parkedDetour=mode=="--runtime-patrol-s25-parked";
@@ -1244,7 +1245,7 @@ int main(int argc,char** argv) {
               << "  --movement-only-<patrol> runs the physical population after the first marker, e.g. --movement-only-actek-escort\n"
               << "  --raw-parking-refusal, --player-start, --{walker,robot-third,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-{placement,course,course-from,trace-from,leg,sweep,overlaps,drive,bake,bake-leg,cook-poses,plan-leg}, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --physics-archive-{write,read}=file, --owner-archive-{write,read}=file, --{driver,s22}-archive-write=file [--mod-dir path]\n"
-              << "  --movement-archive-{write,read}=file, --movement-s22-archive-write=file [--mod-dir path] [--at-tick N for writers]\n"
+              << "  --movement-archive-{write,read}=file, --movement-{s22,s25}-archive-write=file [--mod-dir path] [--at-tick N for writers]\n"
               << "  --people-templates, --taxi-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,lorry,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-{robot-third,rubble,biped-slope}-patrol, --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
@@ -1304,7 +1305,7 @@ int main(int argc,char** argv) {
       auto& context=*g_super.m_context;
       const auto& movement=dynamic_cast<const LegacyLevelMovement&>(*context.movement);
       if (saveDriver && directory.filename()=="Level.01N") StageMission("Recruit.Outsider","Mission");
-      if (saveGuide || guideMovement) StageGuideMission(false);
+      if (saveGuide || guideMovement) StageGuideMission(jeepMovement);
       if (saveMovement) {
         unsigned tick=guideMovement ? 900 : 60;
         if (atTick) {

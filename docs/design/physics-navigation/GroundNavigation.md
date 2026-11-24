@@ -47,6 +47,31 @@ acceleration. The controller limits approach speed for 1.5 m/s² and leaves the
 remaining distance available to brake. Suspension contacts determine whether
 the chassis actually keeps its footing.
 
+### Manoeuvring around a blocked corner
+
+Recast chooses a road corridor around the obstacle. If a wheeled driver stalls
+on the detour, it can search from its stopped pose to a later point on that
+corridor. The search stops at the next mission marker. Each candidate advances
+the fixed axle along a straight line or a circular arc in one gear. Its search
+cell records position, heading, support surface and gear. Actual poses retain
+continuous coordinates. A change of gear adds cost. This is a bounded use of
+the kinematic search described by [Dolgov et al.](https://ai.stanford.edu/~ddolgov/papers/dolgov_gpp_stair08.pdf).
+
+An expansion tries a direct connection and up to six manoeuvres. The campaign
+shares three of these operations per tick among waiting vehicles. A local
+search can expand 64 poses. On level roads it can estimate ride height while
+exploring. Before issuing controls it fits the suspension along the chosen
+path from the current vehicle pose at intervals of at most 0.5 m, sweeps the
+hull and checks the tyre lanes. A failed search returns control to the
+existing corridor follower. Saving during a search retains the candidate
+poses, costs, parent links and next operation.
+
+The driver follows the fitted arc by steering towards a point ahead of the
+fixed axle in the selected gear. It reserves steering travel to correct tyre
+slip, brakes before reversing and measures arrival at the original marker.
+The physics solver supplies every pose. The tracking geometry follows the
+pure pursuit method. [Coulter, CMU-RI-TR-92-01](https://www.ri.cmu.edu/publication_view.html?pub_id=278)
+
 A walker checks each loaded foot along its braking distance. Each sample must
 lie within suspension travel and the allowed grade of the previous sample.
 This lets a foot cross a joint between road meshes or leave a slab for terrain.

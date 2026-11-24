@@ -10,6 +10,10 @@ inline void WritePath(physics::archive::Writer& out,const std::vector<VehiclePat
     if (p.marker) out(p.marker->position,p.marker->localOffsetToCenter);
     out(bool(p.step));
     if (p.step) out(p.step->center,p.step->heading);
+    if (p.use==VehiclePathUse::ForwardArc || p.use==VehiclePathUse::ReverseArc) {
+      const auto& arc=p.arc.value();
+      out(arc.axleEnd,arc.heading,arc.curvature);
+    }
   }
 }
 inline std::vector<VehiclePathPoint> ReadPath(physics::archive::Reader& in) {
@@ -21,10 +25,14 @@ inline std::vector<VehiclePathPoint> ReadPath(physics::archive::Reader& in) {
     auto& p=path.emplace_back();
     in(p.center,p.radius,p.verticalTolerance,p.requiredSurface,p.terrainOnly);
     const auto use=in.Scalar<std::uint8_t>();
-    Expect(use<=std::uint8_t(VehiclePathUse::PlannedDestination) && p.radius>0 && p.verticalTolerance>=0);
+    Expect(use<=std::uint8_t(VehiclePathUse::ReverseArc) && p.radius>0 && p.verticalTolerance>=0);
     p.use=VehiclePathUse(use);
     if (in.Scalar<bool>()) { auto& m=p.marker.emplace(); in(m.position,m.localOffsetToCenter); }
     if (in.Scalar<bool>()) { auto& step=p.step.emplace(); in(step.center,step.heading); }
+    if (p.use==VehiclePathUse::ForwardArc || p.use==VehiclePathUse::ReverseArc) {
+      auto& arc=p.arc.emplace();
+      in(arc.axleEnd,arc.heading,arc.curvature);
+    }
   }
   return path;
 }

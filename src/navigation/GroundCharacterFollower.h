@@ -13,6 +13,8 @@ struct GroundPassingPlace {
   Point3 via,destination,trafficDirection;
   double rearClearance;
 };
+bool ClearPassingCourse(const physics::GroundObstacle& own,Point3 from,Point3 parked,
+    const physics::GroundObstacle& priority,const std::vector<Point3>& course,double yawChange=0);
 std::optional<GroundPassingPlace> FindCharacterPassingPlace(const physics::PhysicsWorld& world,
     physics::BodyHandle pedestrian,const physics::GroundObstacle& vehicle,Point3 direction,bool turning=false);
 

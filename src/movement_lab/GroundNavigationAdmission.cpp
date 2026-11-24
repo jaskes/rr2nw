@@ -1,6 +1,8 @@
 #include "GroundNavigation.h"
 #include "GroundCharacterFollower.h"
 #include "GroundVehicleFollower.h"
+#include "WheeledManeuver.h"
+#include "NavigationArchive.h"
 #include "GroundTileArchive.h"
 
 #include <algorithm>
@@ -494,6 +496,96 @@ void WheelLaneKerb() {
     Require(height<.1 ? gap==7 && !obstacle : gap>3 && gap<4.5 && obstacle,
         "wheel lane did not distinguish a low lip from a raised kerb");
   }
+}
+void OncomingWheeledTraffic() {
+  auto scene=Scene("oncoming-wheeled-traffic");
+  scene->bounds={{0,-10,-64},{64,50,0}};
+  Floor(*scene,0,64,-64,0);
+  PhysicsWorld world(scene);
+  auto truck=Chassis(MotionKind::Wheeled);
+  auto yield=world.Spawn(Request(truck,{32,0,-32}));
+  truck.unit++;
+  auto approaching=Request(truck,{32,0,-26});
+  approaching.pose.rotation={0,1,0,0};
+  const auto driver=world.Spawn(approaching);
+  GroundObstacle obstacle;
+  Require(yield.status==SpawnStatus::Created && driver.status==SpawnStatus::Created &&
+      world.ReadObstacle(driver.body,obstacle),"could not place the two approaching vehicles");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  const std::vector<Point3> lane{{32,0,-26},{32,0,-50}};
+  const auto shoulder=FindWheeledPassingPlace(world,yield.body,obstacle,lane,false,false);
+  Require(shoulder.has_value(),"no parking arc beside an open lane");
+  auto finish=[&](BodyHandle handle,VehiclePathPoint point) {
+    GroundVehicleFollower follower(world,handle,{point},2.);
+    for (unsigned i=0;i<1200;++i) {
+      const auto status=follower.Update();
+      if (status!=VehicleFollowStatus::Driving) return status==VehicleFollowStatus::Arrived;
+      world.Tick();
+    }
+    return false;
+  };
+  Require(finish(yield.body,*shoulder),"driver could not take the planned shoulder");
+  BodyState initial,parked,passed;
+  Require(world.Read(driver.body,initial) && world.Read(yield.body,parked),"lost either vehicle at the shoulder");
+  Require(finish(driver.body,{{32,initial.pose.position.y,-50},.4,.6}),"priority driver could not pass the parked vehicle");
+  Require(world.Read(yield.body,passed) &&
+      std::hypot(passed.pose.position.x-parked.pose.position.x,passed.pose.position.z-parked.pose.position.z)<.05,
+      "passing driver pushed the parked vehicle");
+}
+void WheeledApproachPastWall() {
+  auto scene=Scene("reverse-past-a-wall");
+  scene->bounds={{0,-10,-64},{64,50,0}};
+  Floor(*scene,0,64,-64,0);
+  scene->boxSurfaces.push_back({{{32,1,-34.7},{}},{1.,1.,.35}});
+  const auto truck=Chassis(MotionKind::Wheeled);
+  PhysicsWorld world(scene);
+  const auto car=world.Spawn(Request(truck,{32,0,-32}));
+  BodyState state;
+  Require(car.status==SpawnStatus::Created,"blocked reverse fixture failed to spawn");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  Require(world.Read(car.body,state),"lost reversing chassis");
+  VehiclePathPoint goal{{27,state.pose.position.y,-38},.45,.6,car.surface};
+  WheeledApproachSearch search(world,car.body,state,1);
+  Require(!search.Advance(world,car.body,truck,goal,false,5),"fixture did not leave an unfinished steering search");
+  archive::Writer snapshot;
+  search.WriteState(snapshot);
+  const auto bytes=snapshot.Seal();
+  auto reader=archive::Reader::Open(bytes);
+  auto restored=WheeledApproachSearch::ReadState(reader,2);
+  Require(reader.pos==reader.end,"steering checkpoint was not fully consumed");
+  std::vector<VehiclePathPoint> path;
+  for (unsigned tick=0;tick<200;++tick) {
+    world.Tick();
+    auto live=search.Advance(world,car.body,truck,goal,false,3);
+    auto loaded=restored.Advance(world,car.body,truck,goal,false,3);
+    Require(bool(live)==bool(loaded),"restored search finished on a different tick");
+    if (!live) continue;
+    archive::Writer a,b;
+    WritePath(a,*live); WritePath(b,*loaded);
+    Require(a.bytes==b.bytes,"restored steering search chose a different path");
+    path=std::move(*live);
+    break;
+  }
+  Require(path.size()>=2,"failed to plan the approach around a rear obstacle");
+  GroundVehicleFollower driver(world,car.body,path,3);
+  auto status=VehicleFollowStatus::Driving;
+  for (unsigned i=0;i<1200 && (status=driver.Update())==VehicleFollowStatus::Driving;++i) {
+    world.Tick();
+    BodyContacts contacts;
+    Require(world.ReadContacts(car.body,contacts) &&
+        std::find(contacts.surfaces.begin(),contacts.surfaces.end(),world.SurfaceForBox(0))==contacts.surfaces.end(),
+        "the fitted manoeuvre struck the wall");
+  }
+  Require(status==VehicleFollowStatus::Arrived && world.Read(car.body,state) &&
+      std::hypot(state.pose.position.x-goal.center.x,state.pose.position.z-goal.center.z)<=goal.radius,
+      "driver did not execute the fitted approach");
+  goal.center.y+=4;
+  goal.center.z+=2;
+  WheeledApproachSearch aboveRoad(world,car.body,state,1);
+  const auto unreachable=aboveRoad.Advance(world,car.body,truck,goal,false,512);
+  Require(unreachable && unreachable->empty(),
+      "accepted a marker four metres above the drive surface");
+  std::cout<<"PASS wheeled approach around rear wall in "<<path.size()<<" arcs\n";
 }
 void WalkerTurnPastPost() {
   auto scene=Scene("walker-turn-past-post");
@@ -1166,6 +1258,8 @@ int main(int argc,char** argv) {
     ReversedMarkerOnGrade();
     WheeledNoseMarker();
     WheelLaneKerb();
+    OncomingWheeledTraffic();
+    WheeledApproachPastWall();
     PedestrianPassingPlace();
     WalkerPassingPlace();
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();

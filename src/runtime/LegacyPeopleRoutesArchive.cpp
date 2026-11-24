@@ -11,6 +11,7 @@ namespace rr2nw::physics {
 using namespace navigation;
 namespace {
 constexpr std::uint32_t magic=0x31544552; // RET1
+constexpr std::uint32_t steeringExtension=0x31435241; // ARC1
 std::uint64_t CourseFingerprint(const LegacyPeopleRoute& source) {
   archive::Writer out;
   out.Blob(source.name);
@@ -67,6 +68,11 @@ std::vector<std::uint8_t> LegacyPeopleMovement::CaptureRoutes(std::uint64_t aren
     WriteIndex(out,r.repeat); out.Count(r.target);
     if (r.motion==MotionKind::Hover) r.hover.WriteState(out);
     if (r.motion==MotionKind::Boat) r.ship.WriteState(out);
+  }
+  const auto pending=std::count_if(routes_.begin(),routes_.end(),[](const auto& entry){return bool(entry.second.steeringSearch);});
+  if (pending) {
+    out(steeringExtension); out.Count(pending);
+    for (const auto& [unit,r]:routes_) if (r.steeringSearch) { out(unit); r.steeringSearch->WriteState(out); }
   }
   return out.Seal();
 }
@@ -131,7 +137,7 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
             std::abs(std::hypot(place.trafficDirection.x,place.trafficDirection.z)-1)<1.e-6);
       }
       if (in.Scalar<bool>()) r.vehicle=GroundVehicleFollower::ReadState(in,session_.World(),candidate,unit);
-      Expect(!r.passing || !r.walkingChassis || r.vehicle);
+      Expect(!r.passing || !IsChassis(r.motion) || r.vehicle);
       r.path=r.vehicle && !r.passing ? r.vehicle->Path() : ReadPath(in);
       const auto nodes=in.Count(in.end-in.pos);
       for (unsigned n=0;n<nodes;++n) r.nodes.push_back(ReadIndex(in,original));
@@ -153,6 +159,17 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
         r.ship=WaterFollower::ReadState(in,trim);
       }
       Expect(result.routes.emplace(unit,std::move(r)).second);
+    }
+    if (in.pos<in.end) {
+      Expect(in.Scalar<std::uint32_t>()==steeringExtension);
+      const auto pending=in.Count(result.routes.size());
+      for (unsigned i=0;i<pending;++i) {
+        const auto found=result.routes.find(in.Scalar<UnitId>());
+        Expect(found!=result.routes.end());
+        auto& r=found->second;
+        Expect(r.prepared && !r.finished && !r.blocked && r.vehicle && r.motion==MotionKind::Wheeled && !r.steeringSearch);
+        r.steeringSearch=WheeledApproachSearch::ReadState(in,r.path.size());
+      }
     }
     Expect(in.pos==in.end);
     return result;

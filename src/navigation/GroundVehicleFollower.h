@@ -3,11 +3,12 @@
 
 namespace rr2nw::physics::archive { struct Writer; struct Reader; }
 namespace rr2nw::navigation {
-enum class VehiclePathUse { Destination, Transit, Retreat, PullForward, PlannedDestination };
+enum class VehiclePathUse { Destination, Transit, Retreat, PullForward, PlannedDestination, ForwardArc, ReverseArc };
 struct VehicleRouteMarker {
   physics::Point3 position,localOffsetToCenter;
 };
 struct WalkerStep { physics::Point3 center; double heading; };
+struct SteeringArc { physics::Point3 axleEnd; double heading,curvature; };
 struct VehiclePathPoint {
   physics::Point3 center;
   double radius,verticalTolerance;
@@ -16,7 +17,9 @@ struct VehiclePathPoint {
   VehiclePathUse use=VehiclePathUse::Destination;
   std::optional<VehicleRouteMarker> marker; // Horizontal destination of the model origin.
   std::optional<WalkerStep> step; // Recovery pose for this traversal; the marker still owns arrival.
+  std::optional<SteeringArc> arc; // Fitted reference for the fixed axle in the selected gear.
   physics::Point3 CenterAt(physics::Quaternion orientation) const;
+  std::optional<double> ArrivalHeight(const physics::LegacyTerrain& terrain,physics::Point3 target) const;
 };
 struct VehicleObstruction {
   physics::UnitId unit=0;

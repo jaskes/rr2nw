@@ -10,6 +10,25 @@ constexpr double lateralAcceleration=3;
 constexpr double crestAcceleration=1.5;
 // Leave time for the native transmission and tyres to reach the target speed.
 constexpr double approachDeceleration=1.5;
+double SteeringOnArc(const SteeringArc& arc,const Pose& pose,const ChassisProfile& chassis,bool reverse) {
+  const auto axle=RotateVector(pose.rotation,{0,0,chassis.axles[chassis.trailingSupportAxles].attachment.z});
+  const auto forward=RotateVector(pose.rotation,{0,0,1});
+  const double yaw=std::atan2(forward.x,forward.z);
+  const double dx=pose.position.x+axle.x-arc.axleEnd.x,dz=pose.position.z+axle.z-arc.axleEnd.z;
+  const double s=std::sin(arc.heading),c=std::cos(arc.heading);
+  const double along=s*dx+c*dz,side=c*dx-s*dz,k=arc.curvature;
+  // Project the fixed axle onto the fitted circle, then steer to a point a
+  // short distance ahead in the selected gear. The reference stays defined
+  // even as the marker passes an axle on a reversing vehicle.
+  const double projected=std::abs(k)<1.e-6 ? along : std::atan2(k*along,1-k*side)/k;
+  const double wheelbase=chassis.SteeringWheelbase();
+  const double lookahead=std::clamp(.65*wheelbase,1.,3.);
+  const double travel=projected+(reverse ? -lookahead : lookahead);
+  const double half=.5*travel*k,chord=half==0 ? travel : travel*std::sin(half)/half;
+  const double x=chord*std::sin(arc.heading+half)-dx,z=chord*std::cos(arc.heading+half)-dz;
+  const double bend=2*(std::cos(yaw)*x-std::sin(yaw)*z)/(std::max)(.01,x*x+z*z);
+  return std::clamp(std::atan(wheelbase*bend)/chassis.steeringRadians,-1.,1.);
+}
 double TerrainSpeed(const LegacyTerrain& terrain,const ChassisProfile& chassis,const BodyState& state,double target) {
   const bool backing=target<0;
   const auto axis=RotateVector(state.pose.rotation,{0,0,backing ? -1. : 1.});
@@ -90,6 +109,14 @@ Point3 VehiclePathPoint::CenterAt(Quaternion orientation) const {
   const auto offset=RotateVector(orientation,marker->localOffsetToCenter);
   return {marker->position.x+offset.x,center.y,marker->position.z+offset.z};
 }
+std::optional<double> VehiclePathPoint::ArrivalHeight(const LegacyTerrain& terrain,Point3 target) const {
+  // A model-origin marker can put the mass centre on the other side of a slope in reverse.
+  if (!terrainOnly || !marker || (target.x==center.x && target.z==center.z)) return center.y;
+  double plannedFloor=0,arrivalFloor=0;
+  if (!SampleTerrainHeight(terrain,center.x,center.z,plannedFloor) ||
+      !SampleTerrainHeight(terrain,target.x,target.z,arrivalFloor)) return {};
+  return center.y+arrivalFloor-plannedFloor;
+}
 std::optional<VehiclePathPoint> FindVehicleRetreat(const PhysicsWorld& world,BodyHandle handle,const BodyDefinition& body,
     const BodyState& state,VehicleObstruction blocker,bool terrainOnly) {
   const auto bounds=GroundVehicleBounds(body);
@@ -163,6 +190,9 @@ bool GroundVehicleFollower::Configure(const BodyDefinition& profile) {
         const auto finite=[](Point3 p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); };
         return !std::isfinite(point.radius) || point.radius<=0 || !std::isfinite(point.verticalTolerance) ||
             point.verticalTolerance<0 || !finite(point.center) ||
+            ((point.use==VehiclePathUse::ForwardArc || point.use==VehiclePathUse::ReverseArc)!=bool(point.arc)) ||
+            (point.arc && (profile.motion!=MotionKind::Wheeled || !point.marker || !finite(point.arc->axleEnd) ||
+                !std::isfinite(point.arc->heading) || !std::isfinite(point.arc->curvature))) ||
             (point.step && (!profile.chassis.articulatedPads || !std::isfinite(point.step->heading) || !finite(point.step->center))) ||
             (point.marker && (!finite(point.marker->position) || !finite(point.marker->localOffsetToCenter)));
       })) return false;
@@ -381,19 +411,13 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     passedTurn=(p.x-goal.x)*(next.x-goal.x)+(p.z-goal.z)*(next.z-goal.z)>0;
   }
   if (distance<=point.radius || passedTurn) {
-    double targetY=goal.y;
-    if (point.terrainOnly && point.marker && (goal.x!=point.center.x || goal.z!=point.center.z)) {
-      // The marker belongs to the model origin. In reverse the mass centre
-      // can arrive on the opposite side of the marker, further down a slope.
-      const auto& terrain=world_.Definition()->terrain;
-      double plannedFloor=0,arrivalFloor=0;
-      if (!SampleTerrainHeight(terrain,point.center.x,point.center.z,plannedFloor) ||
-          !SampleTerrainHeight(terrain,goal.x,goal.z,arrivalFloor)) return Stop(VehicleFollowStatus::Invalid);
-      targetY+=arrivalFloor-plannedFloor;
-    }
-    if (Supported(point,state) && std::abs(targetY-p.y)<=point.verticalTolerance) {
+    const auto targetY=point.ArrivalHeight(world_.Definition()->terrain,goal);
+    if (!targetY) return Stop(VehicleFollowStatus::Invalid);
+    if (Supported(point,state) && std::abs(*targetY-p.y)<=point.verticalTolerance) {
+      const bool changeGear=!last && ((point.use==VehiclePathUse::ForwardArc && (*path_)[cursor_.next+1].use==VehiclePathUse::ReverseArc) ||
+          (point.use==VehiclePathUse::ReverseArc && (*path_)[cursor_.next+1].use==VehiclePathUse::ForwardArc));
       if ((point.use==VehiclePathUse::Retreat || point.use==VehiclePathUse::PullForward || plannedStep ||
-          (last && !traversal_.repeatFrom)) && speed>.15) {
+          changeGear || (last && !traversal_.repeatFrom)) && speed>.15) {
         world_.Drive(vehicle_,0,0);
         return cursor_.status;
       }
@@ -500,6 +524,11 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
       if (bend>0) target=std::min(target,std::sqrt(crestAcceleration/bend));
     }
     return Drive(target,steer,speed);
+  }
+  if (point.arc) {
+    const bool reverse=point.use==VehiclePathUse::ReverseArc;
+    const double limit=std::min({cruise_,2.,std::sqrt(2*approachDeceleration*(distance-.5*point.radius))});
+    return Drive(reverse ? -limit : limit,SteeringOnArc(*point.arc,state.pose,chassis_,reverse),speed);
   }
   const auto segmentStart=cursor_.previous ? (*path_)[*cursor_.previous].center : start_;
   const double sx=goal.x-segmentStart.x,sz=goal.z-segmentStart.z;

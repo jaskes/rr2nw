@@ -90,6 +90,36 @@ std::optional<GroundPassingPlace> FindCharacterPassingPlace(const PhysicsWorld& 
       [](Point3) { return true; });
 }
 
+static std::pair<double,double> ProjectFootprint(const GroundObstacle& own,Point3 start,Point3 axis) {
+  std::pair<double,double> span{0,0};
+  for (const auto& corner:own.base) {
+    const double d=(corner.x-start.x)*axis.x+(corner.z-start.z)*axis.z;
+    span.first=std::min(span.first,d); span.second=std::max(span.second,d);
+  }
+  return span;
+}
+bool ClearPassingCourse(const GroundObstacle& own,Point3 start,Point3 target,const GroundObstacle& vehicle,
+    const std::vector<Point3>& priorityCourse,double yawChange) {
+  const auto length=[](Point3 a,Point3 b){return std::hypot(a.x-b.x,a.z-b.z);};
+  const double halfWidth=.5*length(vehicle.base[1],vehicle.base[2]);
+  const double halfLength=.5*length(vehicle.base[0],vehicle.base[1]);
+  for (std::size_t i=1;i<priorityCourse.size();++i) {
+    const auto a=priorityCourse[i-1],b=priorityCourse[i];
+    const double span=length(a,b);
+    if (span<.01) continue;
+    const Point3 forward{(b.x-a.x)/span,0,(b.z-a.z)/span},side{forward.z,0,-forward.x};
+    const auto overlaps=[&](Point3 axis,double low,double high) {
+      const double d=(target.x-a.x)*axis.x+(target.z-a.z)*axis.z;
+      const double c=std::cos(yawChange),s=std::sin(yawChange);
+      const auto ends=ProjectFootprint(own,start,{c*axis.x-s*axis.z,0,s*axis.x+c*axis.z});
+      return d+ends.second>low-.15 && d+ends.first<high+.15;
+    };
+    // A shoulder on the incoming straight may be in the middle of the
+    // outgoing lane. Keep the stationary body clear through the bend.
+    if (overlaps(forward,-halfLength,span+halfLength) && overlaps(side,-halfWidth,halfWidth)) return false;
+  }
+  return true;
+}
 std::optional<GroundPassingPlace> FindWalkerPassingPlace(const PhysicsWorld& world,BodyHandle walker,
     const GroundObstacle& vehicle,Point3 direction,bool turning,const std::vector<Point3>& priorityCourse) {
   BodyState state;
@@ -108,14 +138,7 @@ std::optional<GroundPassingPlace> FindWalkerPassingPlace(const PhysicsWorld& wor
   const bool terrainOnly=std::all_of(feet.begin(),feet.end(),[&](const auto& foot) {
     return !foot.bearing || world.IsTerrainSurface(foot.surface);
   });
-  const auto extents=[&](Point3 axis) {
-    std::pair<double,double> span{0,0};
-    for (const auto& corner:own.base) {
-      const double d=(corner.x-start.x)*axis.x+(corner.z-start.z)*axis.z;
-      span.first=std::min(span.first,d); span.second=std::max(span.second,d);
-    }
-    return span;
-  };
+  const auto extents=[&](Point3 axis){return ProjectFootprint(own,start,axis);};
   // Hold the actual heading while stepping aside. Fit both feet and sweep
   // the chassis between successive fitted poses, including changes of grade.
   const auto walk=[&](Point3 from,Point3 to)->std::optional<Point3> {
@@ -145,26 +168,7 @@ std::optional<GroundPassingPlace> FindWalkerPassingPlace(const PhysicsWorld& wor
     }
     return last.position;
   };
-  const auto length=[](Point3 a,Point3 b){return std::hypot(a.x-b.x,a.z-b.z);};
-  const double halfWidth=.5*length(vehicle.base[1],vehicle.base[2]);
-  const double halfLength=.5*length(vehicle.base[0],vehicle.base[1]);
-  const auto outsideCourse=[&](Point3 target) {
-    for (std::size_t i=1;i<priorityCourse.size();++i) {
-      const auto a=priorityCourse[i-1],b=priorityCourse[i];
-      const double span=length(a,b);
-      if (span<.01) continue;
-      const Point3 forward{(b.x-a.x)/span,0,(b.z-a.z)/span},side{forward.z,0,-forward.x};
-      const auto overlaps=[&](Point3 axis,double low,double high) {
-        const double d=(target.x-a.x)*axis.x+(target.z-a.z)*axis.z;
-        const auto ends=extents(axis);
-        return d+ends.second>low-.15 && d+ends.first<high+.15;
-      };
-      // A shoulder on the incoming straight may be in the middle of the
-      // outgoing lane. Keep the stationary body clear through the bend.
-      if (overlaps(forward,-halfLength,span+halfLength) && overlaps(side,-halfWidth,halfWidth)) return false;
-    }
-    return true;
-  };
+  const auto outsideCourse=[&](Point3 target){return ClearPassingCourse(own,start,target,vehicle,priorityCourse);};
   return FindPlace(start,vehicle,direction,turning,extents,walk,outsideCourse);
 }
 }

@@ -193,6 +193,7 @@ std::vector<Point3> LegacyPeopleMovement::WalkingApproach(BodyHandle walker,Poin
 }
 
 void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
+  r.steeringSearch.reset();
   auto& world=session_.World();
   r.blocked=true;
   GroundObstacle vehicle;
@@ -222,7 +223,8 @@ void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
                r.blocker.unit==neighbour.unit) {
       OfferPassingPlace(other,neighbour,r,handle);
       break;
-    } else if (r.walkingChassis && other.walkingChassis && r.blocker.unit==neighbour.unit &&
+    } else if (((r.walkingChassis && other.walkingChassis) ||
+        (r.motion==MotionKind::Wheeled && other.motion==MotionKind::Wheeled)) && r.blocker.unit==neighbour.unit &&
                other.blocker.unit==handle.unit && !r.passing && !other.passing) {
       // Pick the same yielding driver regardless of which driver stops first.
       // If only one side can reach a shoulder, use that side.
@@ -233,11 +235,12 @@ void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
   }
 }
 
-bool LegacyPeopleMovement::OfferPassingPlace(Route& yielding,BodyHandle walker,const Route& driver,BodyHandle vehicle) {
+bool LegacyPeopleMovement::OfferPassingPlace(Route& yielding,BodyHandle handle,const Route& driver,BodyHandle vehicle) {
   GroundObstacle footprint;
   if (yielding.passing || !session_.World().ReadObstacle(vehicle,footprint)) return false;
-  SelectPassingPlace(yielding,walker,driver,footprint,false);
+  SelectPassingPlace(yielding,handle,driver,footprint,false);
   if (!yielding.passing) return false;
+  yielding.steeringSearch.reset();
   yielding.blocked=true;
   yielding.trafficOwner=vehicle.unit;
   yielding.blocker=vehicle;
@@ -251,9 +254,8 @@ void LegacyPeopleMovement::SelectPassingPlace(Route& r,BodyHandle handle,const R
   const auto from=driver.source.nodes.at(driver.actor->m_previousRouteNode);
   const auto to=driver.source.nodes.at(driver.actor->m_curNode);
   const Point3 direction{to.x-from.x,0,to.z-from.z};
-  r.trafficNode=driver.actor->m_curNode;
   std::vector<Point3> lane;
-  if (r.walkingChassis) {
+  if (r.walkingChassis || r.motion==MotionKind::Wheeled) {
     const auto bounds=footprint.Envelope();
     lane.push_back({.5*(bounds.minimum.x+bounds.maximum.x),to.y,.5*(bounds.minimum.z+bounds.maximum.z)});
     // Include turns inside the meeting area, even when several short original
@@ -271,10 +273,28 @@ void LegacyPeopleMovement::SelectPassingPlace(Route& r,BodyHandle handle,const R
       }
     }
   }
-  const auto find=[&](bool pivot) { return r.walkingChassis ? FindWalkerPassingPlace(world,handle,footprint,direction,pivot,lane) :
+  std::optional<GroundPassingPlace> plan;
+  if (r.motion==MotionKind::Wheeled) {
+    BodyState state;
+    GroundObstacle own;
+    if (!world.Read(handle,state) || !world.ReadObstacle(handle,own)) return;
+    const auto* binding=session_.Binding(r.actor->getObjectID().id);
+    const double span=std::hypot(direction.x,direction.z);
+    if (span<.01 || !binding) return;
+    const auto shoulder=FindWheeledPassingPlace(world,handle,footprint,lane,r.bumper.behind,binding->terrainOnly);
+    if (!shoulder) return;
+    const Point3 forward{direction.x/span,0,direction.z/span};
+    double reach=0;
+    for (const auto p:own.base)
+      reach=(std::max)(reach,std::hypot(p.x-state.pose.position.x,p.z-state.pose.position.z));
+    plan=GroundPassingPlace{state.pose.position,shoulder->center,forward,reach+.35};
+    r.vehicle=std::make_unique<GroundVehicleFollower>(world,handle,std::vector<VehiclePathPoint>{*shoulder},(std::min)(r.speed,2.));
+  } else {
+    const auto find=[&](bool pivot) { return r.walkingChassis ? FindWalkerPassingPlace(world,handle,footprint,direction,pivot,lane) :
       FindCharacterPassingPlace(world,handle,footprint,direction,pivot); };
-  auto plan=find(turning);
-  if (!plan && turning) plan=find(false);
+    plan=find(turning);
+    if (!plan && turning) plan=find(false);
+  }
   if (!plan) return;
   if (r.walkingChassis) {
     BodyState state;
@@ -291,6 +311,7 @@ void LegacyPeopleMovement::SelectPassingPlace(Route& r,BodyHandle handle,const R
     r.vehicle=std::make_unique<GroundVehicleFollower>(world,handle,std::move(steps),r.speed);
   }
   r.passing=plan;
+  r.trafficNode=driver.actor->m_curNode;
   r.passingLeg=0; r.retryTick=r.progressTick=world.TickNumber();
   r.bestDistance=std::numeric_limits<double>::infinity();
   echo("Movement route %s unit %llu yielding to %s node %d at %.2f %.2f",r.source.name.c_str(),
@@ -337,9 +358,16 @@ bool LegacyPeopleMovement::YieldToVehicle(Route& r,BodyHandle handle) {
     return (corner.x-place.destination.x)*direction.x+(corner.z-place.destination.z)*direction.z>place.rearClearance;
   };
   if (std::all_of(traffic.base.begin(),traffic.base.end(),passed)) return false;
-  if (r.walkingChassis) {
+  if (IsChassis(r.motion)) {
     const auto status=r.vehicle->Update();
-    if (status==VehicleFollowStatus::Invalid) throw std::runtime_error("yielding walker lost its drive");
+    if (status==VehicleFollowStatus::Invalid) throw std::runtime_error("yielding chassis lost its drive");
+    if (status==VehicleFollowStatus::Stalled && r.trace) {
+      const auto p=state.pose.position;
+      const auto hit=r.vehicle->Obstruction();
+      echo("Movement route %s could not reach shoulder from %.2f %.2f toward %.2f %.2f blocker %llu surface %u",
+          r.source.name.c_str(),p.x,p.z,place.destination.x,place.destination.z,
+          static_cast<unsigned long long>(hit.unit),hit.surface);
+    }
     if (status==VehicleFollowStatus::Arrived) {
       r.passingLeg=2;
       // Our lane is clear. A queue behind another stopped vehicle cannot
@@ -367,6 +395,7 @@ bool LegacyPeopleMovement::YieldToVehicle(Route& r,BodyHandle handle) {
 }
 
 void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
+  route.steeringSearch.reset();
   auto& world=session_.World();
   bool fixedWallStop=false;
   if (route.vehicle && route.vehicle->Next()<route.path.size()) {
@@ -649,6 +678,25 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       if (repeat && i==*repeat) r.repeat=r.path.size();
       r.path.push_back(goals[i]); r.nodes.push_back(nodes[i]);
     }
+    if (body.motion==MotionKind::Wheeled && r.detourAttempts>=2 && r.path.size()>1) {
+      // The road corridor determines which side of a building leads to the next
+      // marker. Rejoin it beyond the corner where the ordinary steering stalled.
+      const double radius=body.chassis.SteeringWheelbase()/std::tan(body.chassis.steeringRadians);
+      double walked=0;
+      std::size_t via=0;
+      auto previous=state.pose.position;
+      for (std::size_t i=1;i<r.path.size();++i) {
+        const auto& candidate=r.path[i];
+        if (candidate.use==VehiclePathUse::Retreat || candidate.use==VehiclePathUse::PullForward) continue;
+        const auto b=candidate.center;
+        walked+=std::hypot(b.x-previous.x,b.z-previous.z);
+        if (walked>3*radius) break;
+        via=i;
+        previous=b;
+        if (r.nodes[i]) break;
+      }
+      if (via) r.steeringSearch.emplace(world,handle,state,via);
+    }
     if (r.detourAttempts && r.path.size()>goals.size()) ++r.detours;
   }
   if (r.trace && r.detourAttempts) for (std::size_t i=0;i<r.path.size() && (i<2 || !r.nodes[i-1]);++i) {
@@ -662,23 +710,52 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
   r.prepared=true;
 }
 
+bool LegacyPeopleMovement::AdvanceSteeringSearch(Route& r,const LegacyBodyBinding& binding,BodyHandle handle) {
+  auto& world=session_.World();
+  BodyDefinition body;
+  if (!world.ReadDefinition(handle,body)) throw std::runtime_error("steering search lost its vehicle");
+  const auto via=r.steeringSearch->Target();
+  const auto began=std::chrono::steady_clock::now();
+  auto arcs=r.steeringSearch->Advance(world,handle,body,r.path.at(via),binding.terrainOnly,3);
+  if (r.trace) echo("Movement route %s steering search tick %llu time_ms %.3f",r.source.name.c_str(),
+      static_cast<unsigned long long>(world.TickNumber()),
+      std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-began).count());
+  if (!arcs) return false;
+  r.steeringSearch.reset();
+  if (r.trace) echo("Movement route %s fitted %u steering arcs to corner %u at %.2f %.2f",
+      r.source.name.c_str(),unsigned(arcs->size()),unsigned(via),r.path[via].center.x,r.path[via].center.z);
+  if (!arcs->empty()) {
+    if (r.nodes[1]) ++r.detours;
+    r.path.erase(r.path.begin()+1,r.path.begin()+via);
+    r.nodes.erase(r.nodes.begin()+1,r.nodes.begin()+via);
+    r.path.insert(r.path.begin()+1,arcs->begin(),arcs->end());
+    r.nodes.insert(r.nodes.begin()+1,arcs->size(),std::nullopt);
+    if (r.repeat && *r.repeat>=via) *r.repeat=*r.repeat-via+1+arcs->size();
+  }
+  // The waiting interval belongs to planning, not to the new driver's progress deadline.
+  r.vehicle=std::make_unique<GroundVehicleFollower>(world,handle,r.path,r.speed,VehiclePathTraversal{1,r.repeat});
+  return true;
+}
+
 void LegacyPeopleMovement::Update() {
   auto& world=session_.World();
-  // Plan the side step against stationary neighbours. Keep the agreed lane
-  // still until the yielding walker's whole chassis has reached the shoulder.
+  // Keep the priority vehicle stationary until the yielding chassis is parked.
   std::set<UnitId> waitingForShoulder;
+  std::vector<UnitId> steeringQueue;
   for (const auto& entry:routes_) {
     const auto& route=entry.second;
-    if (route.walkingChassis && route.passing && route.passingLeg!=2)
+    if (route.steeringSearch) steeringQueue.push_back(entry.first);
+    if (IsChassis(route.motion) && route.passing && route.passingLeg!=2)
       waitingForShoulder.insert(route.trafficOwner);
   }
+  const auto steeringTurn=steeringQueue.empty() ? UnitId{} : steeringQueue[world.TickNumber()%steeringQueue.size()];
   for (auto& entry:routes_) {
     auto& r=entry.second;
     const auto* binding=session_.Binding(r.actor->getObjectID().id);
     if (!binding || binding->unit!=entry.first) throw std::logic_error("route lost its physical binding");
     const auto handle=world.Find(entry.first);
     if (!r.passing && waitingForShoulder.count(entry.first)) {
-      if (!world.Drive(handle,0,0)) throw std::runtime_error("priority walker could not wait for its lane");
+      if (!world.Drive(handle,0,0)) throw std::runtime_error("priority vehicle could not wait for its lane");
       continue;
     }
     CFVector3 aim;
@@ -716,7 +793,7 @@ void LegacyPeopleMovement::Update() {
       const bool wasYielding=r.passing.has_value();
       if (wasYielding) {
         if (YieldToVehicle(r,handle)) continue;
-        if (r.walkingChassis) r.vehicle.reset();
+        if (IsChassis(r.motion)) r.vehicle.reset();
         else world.MoveCharacter(handle,{});
         r.passing.reset();
         echo("Movement route %s resuming its route after yielding",r.source.name.c_str());
@@ -755,6 +832,10 @@ void LegacyPeopleMovement::Update() {
         else r.blocked=true;
         continue;
       }
+    }
+    if (r.steeringSearch) {
+      if (!world.Drive(handle,0,0)) throw std::runtime_error("steering search could not stop its vehicle");
+      if (entry.first!=steeringTurn || !AdvanceSteeringSearch(r,*binding,handle)) continue;
     }
     const auto before=r.target;
     const auto advance=[&] {

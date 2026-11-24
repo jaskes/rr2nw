@@ -1,0 +1,37 @@
+#pragma once
+#include "GroundVehicleFollower.h"
+#include <map>
+#include <tuple>
+
+namespace rr2nw::navigation {
+std::optional<VehiclePathPoint> FindWheeledPassingPlace(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
+    const physics::GroundObstacle& traffic,const std::vector<physics::Point3>& course,bool forward,bool terrainOnly);
+
+class WheeledApproachSearch {
+ public:
+  WheeledApproachSearch(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
+      const physics::BodyState& state,std::size_t target);
+  std::size_t Target() const { return target_; }
+  // One operation tries a connector or a forward/reverse steering primitive.
+  // No result means pending. An empty path means the local search exhausted its budget.
+  std::optional<std::vector<VehiclePathPoint>> Advance(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
+      const physics::BodyDefinition& body,const VehiclePathPoint& goal,bool terrainOnly,unsigned operations);
+  void WriteState(physics::archive::Writer& out) const;
+  static WheeledApproachSearch ReadState(physics::archive::Reader& in,std::size_t pathSize);
+ private:
+  WheeledApproachSearch()=default;
+  struct Node {
+    physics::Pose pose;
+    physics::SurfaceId surface;
+    double cost,rank,curvature,distance;
+    unsigned parent;
+    bool forward,closed;
+  };
+  using Key=std::tuple<int,int,int,int,physics::SurfaceId,bool>;
+  std::vector<Node> nodes_;
+  std::map<Key,double> cheapest_;
+  std::optional<double> flatFloor_;
+  std::size_t target_=0;
+  unsigned expanded_=0,current_=0,action_=7;
+};
+}
