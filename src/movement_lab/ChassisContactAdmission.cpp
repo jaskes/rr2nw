@@ -100,22 +100,22 @@ void SideEntry(MotionKind kind) {
   Require(world.SamePhysicalState(expected),"passive compound contacts diverged after restore");
   std::cout << "chassis passive side kind=" << int(kind) << " nearest-x=" << nearest << " restore PASS\n";
 }
-void WalkerFootClearance() {
+void ChassisLaneClearance(MotionKind kind,bool walker) {
   for (const bool inFootLane:{false,true}) {
     PhysicsWorld world(Scene());
-    auto walker=Chassis(MotionKind::Tracked);
-    walker.body.chassis.articulatedPads=true;
-    const auto chassis=world.Spawn(walker);
+    auto request=Chassis(kind);
+    request.body.chassis.articulatedPads=walker;
+    const auto chassis=world.Spawn(request);
     const auto block=world.Spawn(Block({inFootLane ? .95 : 0.,0,3.},500));
-    Require(chassis.status==SpawnStatus::Created && block.status==SpawnStatus::Created,"walker clearance setup failed");
+    Require(chassis.status==SpawnStatus::Created && block.status==SpawnStatus::Created,"chassis clearance setup failed");
     const auto start=Read(world,2).pose.position;
-    Require(world.Drive(chassis.body,2,0),"walker clearance drive refused");
+    Require(world.Drive(chassis.body,2,0),"chassis clearance drive refused");
     for (unsigned i=0;i<160;++i) world.Tick();
     const auto travelled=Read(world,1).pose.position.z;
     const auto end=Read(world,2).pose.position;
-    std::cout<<"walker traffic foot_lane="<<inFootLane<<" travelled_m="<<travelled<<'\n';
-    Require(inFootLane ? travelled<1.2 : travelled>4.5,"walker stopped on empty space or crossed an occupied foot lane");
-    Require(std::hypot(end.x-start.x,end.z-start.z)<.02,"walker displaced a body on the road");
+    std::cout<<"chassis traffic kind="<<int(kind)<<" walker="<<walker<<" wheel_lane="<<inFootLane<<" travelled_m="<<travelled<<'\n';
+    Require(inFootLane ? travelled<1.2 : travelled>4.5,"chassis stopped on empty space or crossed an occupied wheel lane");
+    Require(std::hypot(end.x-start.x,end.z-start.z)<.02,"chassis displaced a body on the road");
   }
 }
 void Falling(MotionKind kind,bool blockFirst,bool third) {
@@ -369,7 +369,9 @@ void PassengerExit() {
 void CheckChassisUnitContacts() {
   WheelDriveAgainstWall();
   DistantFall();
-  WalkerFootClearance();
+  ChassisLaneClearance(MotionKind::Tracked,true);
+  ChassisLaneClearance(MotionKind::Wheeled,false);
+  ChassisLaneClearance(MotionKind::Tracked,false);
   PassengerAtSurface();
   PassengerExit();
   ScriptedExit(MotionKind::Character);

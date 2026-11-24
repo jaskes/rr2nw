@@ -309,26 +309,23 @@ bool ChassisMotion::TravelClear() const {
   // Both neighbours may be approaching. Reserve two stopping distances.
   const float distance=velocity*velocity/deceleration+0.4f;
   const auto direction=forward*distance;
-  const auto bounds=ChassisEnvelope(profile);
-  JPH::BoxShape envelope(bounds.GetExtent(),0.001f);
-  auto transform=body->GetWorldTransform();
-  transform.SetTranslation(transform*bounds.GetCenter());
+  // Cast the same compound that the solver uses against other units. The
+  // native broad phase rejects neighbours outside its swept bounding box.
+  const JPH::RShapeCast cast(body->GetShape(),JPH::Vec3::sOne(),body->GetCenterOfMassTransform(),direction);
   JPH::ShapeCastSettings settings;
   settings.mExtraConvexRadius=0.05f;
   settings.mReturnDeepestPoint=true;
   JPH::IgnoreSingleBodyFilter self(body->GetID());
-  const auto blocked=[&](const JPH::Shape* shape,JPH::RMat44Arg pose) {
-    JPH::RShapeCast cast(shape,JPH::Vec3::sReplicate(1),pose,direction);
-    JPH::AllHitCollisionCollector<JPH::CastShapeCollector> hits;
-    physics.GetNarrowPhaseQuery().CastShape(cast,settings,body->GetPosition(),hits,{},UnitsOnly{},self);
-    return std::any_of(hits.mHits.begin(),hits.mHits.end(),[&](const auto& hit) {
-      return hit.mFraction>0 || hit.mPenetrationAxis.Dot(direction)>0;
-    });
-  };
-  if (!blocked(&envelope,transform)) return true;
-  // A walker can straddle a low body or step sideways past a corner. Its
-  // collision compound includes the torso, limbs and every suspension guard.
-  return p.articulatedPads && !blocked(body->GetShape(),body->GetCenterOfMassTransform());
+  struct Blocker final:JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> {
+    JPH::Vec3 direction;
+    explicit Blocker(JPH::Vec3Arg travel):direction(travel) {}
+    void AddHit(const JPH::ShapeCastResult& hit) override {
+      if (hit.mFraction>0 || hit.mPenetrationAxis.Dot(direction)>0)
+        AnyHitCollisionCollector::AddHit(hit);
+    }
+  } hits(direction);
+  physics.GetNarrowPhaseQuery().CastShape(cast,settings,body->GetPosition(),hits,{},UnitsOnly{},self);
+  return !hits.HadHit();
 }
 
 bool ChassisMotion::PivotClear() const {
