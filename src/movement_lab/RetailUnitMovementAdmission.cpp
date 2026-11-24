@@ -1765,7 +1765,13 @@ int main(int argc,char** argv) {
         using rr2nw::navigation::GroundTileArchive;
         GroundTileArchive archive(definition,GroundTileArchive::UserDirectory());
         Require(!bakeGuideway || !archive.Directory().empty(),"guideway bake needs a writable navigation cache");
-        pilot.SetPassageDirectory(archive.Directory(),bakeGuideway,LevelGuidewayFiles(directory));
+        const auto packagedFile=LevelGuidewayFiles(directory);
+        pilot.SetPassageDirectory(archive.Directory(),bakeGuideway,[&](const std::filesystem::path& name) {
+          const auto file=packagedFile(name);
+          if (mode=="--guideway-leg" && !file.empty() && std::filesystem::is_regular_file(file))
+            std::cout<<"guideway packaged candidate "<<name.string()<<'\n';
+          return file;
+        });
         const auto speed=LegacySourceValue(source,"m_speed");
         Require(profile.modelCOM.x==0 && profile.modelCOM.z==0,"expected a centred wagon");
         if (planLeg) {

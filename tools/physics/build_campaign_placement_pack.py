@@ -10,7 +10,7 @@ from build_03n_placement_pack import placement_03n, write_pack
 def build(retail: Path, destination: Path, submarine_shoal: bool = False, damaged_garage: bool = False,
           encounter_s22: str | None = None, four_legged_corner: bool = False) -> None:
     manifest, files = placement_03n(retail)
-    manifest.update(id="rr2nw.campaign-placement", version="1.6.1")
+    manifest.update(id="rr2nw.campaign-placement", version="1.7.0")
 
     # Fixed guideway geometry is authored per Level. Each recording has been
     # physically driven by the movement lab against this retail route.

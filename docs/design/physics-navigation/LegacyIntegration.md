@@ -114,7 +114,7 @@ python tools/physics/build_03n_placement_pack.py $data "$out/03n-parked-test" --
 
 ```powershell
 $lab = './build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
-$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.6.1'
+$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.7.0'
 & $lab 'E:/Games/The Next Worlds/Level.06N' --runtime-ring-crawler-patrol --mod-dir $pack --preview build/physics-admission/crawler-patrol.png
 ```
 
@@ -497,7 +497,7 @@ python tools/physics/build_03n_placement_pack.py $retail $pack
 $data = 'E:/Games/The Next Worlds'
 $out = [IO.Path]::GetFullPath('build/physics-admission')
 $lab = './build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
-$pack = Join-Path $out 'distribution/rr2nw.campaign-placement-1.6.1'
+$pack = Join-Path $out 'distribution/rr2nw.campaign-placement-1.7.0'
 python tools/physics/build_campaign_placement_pack.py $data $pack
 python tools/physics/build_campaign_placement_pack.py $data "$out/03n-four-legged-corner" --four-legged-corner
 & $lab "$data/Level.03N" --runtime-four-legged-corner --mod-dir "$out/03n-four-legged-corner" --preview "$out/corner.png"
@@ -700,7 +700,7 @@ Windows хранит построенные тайлы в `%LOCALAPPDATA%\RR2NW\
 
 ```powershell
 $lab = './build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
-$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.6.1'
+$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.7.0'
 & $lab 'E:/Games/The Next Worlds/Level.03N' --runtime-route-audit=2400 --mod-dir $pack
 ```
 
@@ -746,7 +746,7 @@ $pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.6.1'
 
 ```powershell
 $data = 'E:/Games/The Next Worlds'
-$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.6.1'
+$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.7.0'
 python tools/physics/build_campaign_placement_pack.py $data $pack
 $lab = './build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
 foreach ($level in '01D','01N') {
@@ -774,7 +774,13 @@ $start100 | & $lab "$data/Level.01N" --guideway-leg --mod-dir $pack
 
 ```
 
-Пакет 1.6.1 содержит десять манёвров для семи узлов 01N. Узлы 106, 110 и 111 имеют по два захода с разным курсом. При отдельном воспроизведении с пустым кэшем время проезда в тиках составило 651 для узла 32, 434 для 100, 581 и 691 для 106, 716 для 107, 703 и 808 для 110, 1016 и 1062 для 111, 142 для 126. В одиночном непрерывном рейсе со станции вагон достиг узла 126 из 156 на тике 51 037 и остановился перед 127. Наиболее дорогой вызов контроллера занял 3,71 с перед узлом 26. Это препятствует плавной игре на этом участке.
+Пакет 1.6.1 содержит десять манёвров для семи узлов 01N. Узлы 106, 110 и 111 имеют по два захода с разным курсом. При отдельном воспроизведении с пустым кэшем время проезда в тиках составило 651 для узла 32, 434 для 100, 581 и 691 для 106, 716 для 107, 703 и 808 для 110, 1016 и 1062 для 111, 142 для 126. В одиночном непрерывном рейсе со станции вагон достиг узла 126 из 156 на тике 51 037 и остановился перед 127. Наиболее дорогой вызов контроллера занял 3,71 с перед узлом 26. Это препятствует плавной игре на этом участке. В населённом городе с тем же пакетом вагон достиг узла 126 на тике 51 024. Перед следующим узлом он остановился в 3,46 м по горизонтали от цели.
+
+В пакете 1.7.0 хранятся 38 манёвров. Воспроизведение каждого начинается с записанной позы подхода. В непрерывном одиночном рейсе со станции с пустым кэшем вагон достиг узла 126 на тике 49 960, затем остановился перед 127-м. Для вызова контроллера 99-й процентиль составил 20,5 мс, максимум — 725 мс на тике 40 787 у узла 105. Это измерение контроллера на Windows 10 LTSC. Полный кадр дополнительно включает остальную симуляцию и отрисовку.
+
+```powershell
+python tools/physics/cook_guideway.py --lab $lab --level "$data/Level.01N" --mod-dir $pack --verify-pack
+```
 
 При подготовке карты стенд ищет позу внутри допуска исходного маркера и проверяет, может ли корпус пройти между рамами. В тесном месте поиск использует высоту, курс, продольный наклон и крен. Предыдущий проезд даёт проверяемый кандидат для движения назад. Каждый кандидат исполняет штатный привод. Запись публикуется только после физического прибытия у маркера. Во время игры контроль корпуса остаётся активным на всём пути. [Подготовка прохода](../../../src/movement_lab/RetailGuidewayBake.cpp)
 
@@ -822,7 +828,7 @@ Get-Content tools/physics/fixtures/01N-wagon-long-descent.poses | & $lab "$data/
 
 ```powershell
 $data = 'E:/Games/The Next Worlds'
-$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.6.1'
+$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.7.0'
 python tools/physics/build_campaign_placement_pack.py $data $pack
 $lab = './build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
 foreach ($level in '02D','02N') {
@@ -857,7 +863,7 @@ foreach ($level in '02D','02N') {
 
 ```powershell
 $data = 'E:/Games/The Next Worlds'
-$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.6.1'
+$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.7.0'
 $lab = './build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
 python tools/physics/build_campaign_placement_pack.py $data $pack
 foreach ($level in '04D','05D') {
