@@ -7,8 +7,37 @@ namespace rr2nw::navigation {
 using namespace physics;
 namespace {
 constexpr double lateralAcceleration=3;
+constexpr double crestAcceleration=1.5;
 // Leave time for the native transmission and tyres to reach the target speed.
 constexpr double approachDeceleration=1.5;
+double TerrainSpeed(const LegacyTerrain& terrain,const ChassisProfile& chassis,const BodyState& state,double target) {
+  const bool backing=target<0;
+  const auto axis=RotateVector(state.pose.rotation,{0,0,backing ? -1. : 1.});
+  const double horizontal=std::hypot(axis.x,axis.z);
+  if (horizontal<.1 || terrain.samples.empty()) return target;
+  const auto lead=backing ? -chassis.axles.front().attachment.z : chassis.axles.back().attachment.z;
+  const double step=std::clamp(.25*terrain.cellSize,.5,2.);
+  const double speed=std::max(std::abs(target),std::hypot(state.linearVelocity.x,state.linearVelocity.z));
+  const double horizon=std::min(100.,speed*speed/(2*approachDeceleration)+step);
+  const auto height=[&](double d,double& y) {
+    return SampleTerrainHeight(terrain,state.pose.position.x+axis.x*(d+lead)/horizontal,
+        state.pose.position.z+axis.z*(d+lead)/horizontal,y);
+  };
+  double previous=0,current=0;
+  if (!height(-step,previous) || !height(0,current)) return target;
+  double limit=std::abs(target);
+  for (double d=0;d<horizon;d+=step) {
+    double next=0;
+    if (!height(d+step,next)) break;
+    const double bend=(2*current-previous-next)/(step*step);
+    // At constant horizontal speed, v² times the second height derivative
+    // gives vertical acceleration. Allow room to brake before the crest.
+    if (bend>0)
+      limit=std::min(limit,std::sqrt(crestAcceleration/bend+2*approachDeceleration*std::max(0.,d-step)));
+    previous=current; current=next;
+  }
+  return std::copysign(limit,target);
+}
 double CornerLimit(const VehiclePathPoint& point,Point3 previous,Point3 next,double minRadius,double cap) {
   const auto p=point.center;
   const double ax=p.x-previous.x,az=p.z-previous.z,bx=next.x-p.x,bz=next.z-p.z;
@@ -468,7 +497,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
       std::array<DrumSupport,2> contacts;
       if (!world_.ReadDrumSupports(vehicle_,contacts)) return Stop(VehicleFollowStatus::Invalid);
       const double bend=std::max(contacts[0].normalChangePerMetre,contacts[1].normalChangePerMetre);
-      if (bend>0) target=std::min(target,std::sqrt(1.5/bend));
+      if (bend>0) target=std::min(target,std::sqrt(crestAcceleration/bend));
     }
     return Drive(target,steer,speed);
   }
@@ -476,6 +505,17 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   const double sx=goal.x-segmentStart.x,sz=goal.z-segmentStart.z;
   const double length=std::hypot(sx,sz);
   const double wheelbase=chassis_.SteeringWheelbase();
+  double targetCurvature=2*side/(std::max)(.25,distance*distance);
+  if (point.marker) {
+    // A steering arc turns about a point on the fixed axle's line. The
+    // authored marker and its destination must be equidistant from it.
+    const double axleZ=chassis_.axles[chassis_.trailingSupportAxles].attachment.z;
+    const auto offset=point.marker->localOffsetToCenter;
+    const auto arm=RotateVector(q,{-offset.x,-offset.y,-offset.z-axleZ});
+    const double armSide=(arm.x*fz-arm.z*fx)/horizontal,armAhead=(arm.x*fx+arm.z*fz)/horizontal;
+    const double d=side*side+ahead*ahead+2*(armSide*side+armAhead*ahead);
+    targetCurvature=2*side/std::copysign((std::max)(1e-6,std::abs(d)),d);
+  }
   Point3 aim=goal;
   if (length>.001) {
     const double along=((p.x-segmentStart.x)*sx+(p.z-segmentStart.z)*sz)/length;
@@ -484,7 +524,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   }
   if (cursor_.chooseGear) { cursor_.reverse=ahead<0 && chassis_.reverseSpeed>0; cursor_.chooseGear=false; }
   const double radius=wheelbase/std::tan(chassis_.steeringRadians);
-  const double required=2*std::abs(side)/(std::max)(.25,distance*distance);
+  const double required=std::abs(targetCurvature);
   const double alignment=(cursor_.reverse ? -ahead : ahead)/(std::max)(.01,distance);
   const bool aligned=alignment>.65 && (required*radius<.75 || std::abs(side)<point.radius*.6);
   if (cursor_.shunting && aligned && distance>=1.25*wheelbase) cursor_.shunting=false;
@@ -515,7 +555,8 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   if (distance<2*radius) aim=goal;
   const double dx=aim.x-p.x,dz=aim.z-p.z;
   const double lateral=(dx*fz-dz*fx)/horizontal;
-  const double curvature=2*lateral/(std::max)(.25,dx*dx+dz*dz);
+  const double curvature=point.marker && distance<2*radius ? targetCurvature :
+      2*lateral/(std::max)(.25,dx*dx+dz*dz);
   const double steer=std::clamp(std::atan(wheelbase*curvature)/chassis_.steeringRadians,-1.,1.);
   // Limit lateral acceleration in bends, and leave enough room to stop at the
   // final point. Native tyre/suspension contacts remain the sole source of motion.
@@ -525,6 +566,8 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   limit=std::min(limit,std::sqrt(cornerSpeed+2*approachDeceleration*
       std::max(0.,distance-.5*point.radius)));
   limit=(std::min)(limit,cursor_.reverse ? chassis_.reverseSpeed : chassis_.speed);
-  return Drive(cursor_.reverse ? -limit : limit,steer,speed);
+  double target=cursor_.reverse ? -limit : limit;
+  if (point.terrainOnly) target=TerrainSpeed(world_.Definition()->terrain,chassis_,state,target);
+  return Drive(target,steer,speed);
 }
 }

@@ -563,7 +563,7 @@ static LegacyMovementProfile Pusher(SimulationContext& context,const LegacyUnitP
   body.unit=unit; body.profile=2085; body.mass=4500;
   body.shape=ShapeKind::VehicleHull; body.motion=MotionKind::Wheeled;
   auto& c=body.chassis;
-  c.trailingSupportAxles=1;
+  c.trailingSupportAxles=2;
   c.speed=LegacySourceValue(source,"m_speed"); c.reverseSpeed=.5*c.speed;
   c.pivotTurnRate=LegacySourceValue(source,"m_rollSpeed");
   const double neutral=c.suspensionMaximum-c.restCompression;
@@ -576,13 +576,11 @@ static LegacyMovementProfile Pusher(SimulationContext& context,const LegacyUnitP
     }
     if (i==16 || i==28) {
       if (i==28) {
-        Point3 lo{100,0,100},hi{-100,0,-100};
+        double rear=100,front=-100;
         for (const auto p:v) if (std::abs(p.y+com.y)<1e-6) {
-          lo.x=(std::min)(lo.x,p.x); lo.z=(std::min)(lo.z,p.z);
-          hi.x=(std::max)(hi.x,p.x); hi.z=(std::max)(hi.z,p.z);
+          rear=(std::min)(rear,p.z); front=(std::max)(front,p.z);
         }
-        if (hi.x>=0 || hi.x<=lo.x || hi.z<=lo.z) throw std::runtime_error("missing pusher sole");
-        c.axles.push_back({{-.5*(lo.x+hi.x),.15-com.y+neutral,.5*(lo.z+hi.z)},.15,hi.x-lo.x});
+        AddSoleEnds(c,v,-com.y,rear,front,.15);
       }
       for (auto& p:v) p.y=(std::max)(p.y,neutral-c.suspensionMinimum-com.y);
     }

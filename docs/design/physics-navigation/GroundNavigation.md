@@ -31,6 +31,22 @@ centre at 43.66 m. Sampling the arriving footprint allowed the ordinary route
 event to advance with a measured model-origin error of 0.98 m.
 During a pivot, a sustained reduction in heading error counts as progress.
 
+Near a wheeled vehicle's destination the steering arc passes through its model
+origin and the marker. The turn centre lies on the line of the fixed wheel axle.
+In the horizontal vehicle frame, let `a` be the vector from the axle midpoint
+to the model origin and `d` the vector from that origin to the marker. Equal
+distances from the turn centre give signed curvature
+`2 * d.side / (dot(d,d) + 2 * dot(a,d))`. A nose ahead of the axle can move
+sideways as the vehicle backs out. The near-reverse regression exercises this
+case. Intermediate navigation corners continue to guide the body centre.
+
+On terrain the wheeled follower samples elevations ahead of the leading axle
+over the braking distance. At a convex crest, horizontal speed squared times
+the downward second derivative of elevation gives the required downward
+acceleration. The controller limits approach speed for 1.5 m/s² and leaves the
+remaining distance available to brake. Suspension contacts determine whether
+the chassis actually keeps its footing.
+
 A walker checks each loaded foot along its braking distance. Each sample must
 lie within suspension travel and the allowed grade of the previous sample.
 This lets a foot cross a joint between road meshes or leave a slab for terrain.

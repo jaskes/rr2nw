@@ -92,6 +92,7 @@ struct ChassisProfile {
   double SteeringWheelbase() const {
     return axles.back().attachment.z-axles.at(trailingSupportAxles).attachment.z;
   }
+  double AxleSteerAngle(std::size_t index) const;
   double suspensionMinimum=0.15, suspensionMaximum=0.45, restCompression=0.15;
   double speed=8, reverseSpeed=5, acceleration=8, brakeAcceleration=20;
   double gravity=9.81;

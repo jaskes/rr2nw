@@ -293,6 +293,29 @@ void PassengerAtSurface() {
       "exit projected a passenger through a solid deck");
 }
 
+void WheelDriveAgainstWall() {
+  auto scene=Scene();
+  scene->boxSurfaces.push_back({{{0,2,6},{}},{6,3,.5}});
+  PhysicsWorld world(scene);
+  auto truck=Chassis(MotionKind::Wheeled);
+  truck.body.mass=4500;
+  const auto vehicle=world.Spawn(truck);
+  Require(vehicle.status==SpawnStatus::Created && world.Drive(vehicle.body,8,0),"could not drive into the wall");
+  double peak=0;
+  std::vector<WheelState> wheels;
+  for (unsigned i=0;i<240;++i) {
+    world.Tick();
+    Require(world.ReadWheels(vehicle.body,wheels) && wheels.size()==4,"lost driven wheels at the wall");
+    for (std::size_t j=0;j<wheels.size();++j)
+      peak=std::max(peak,std::abs(wheels[j].angularVelocity)*truck.body.chassis.axles[j/2].radius);
+  }
+  const auto state=Read(world,truck.body.unit);
+  Require(state.pose.position.z>3 && state.pose.position.z<4.1 && std::abs(state.linearVelocity.z)<.1,
+      "wheeled chassis did not come to rest against the wall");
+  std::cout<<"wall wheel peak_m_s="<<peak<<'\n';
+  Require(peak<2*truck.body.chassis.speed,"wheel rim speed ran away under sustained throttle");
+}
+
 void PassengerExit() {
   PhysicsWorld world(Scene());
   const auto vehicle=world.Spawn(Chassis(MotionKind::Wheeled)).body;
@@ -344,6 +367,7 @@ void PassengerExit() {
 }
 }
 void CheckChassisUnitContacts() {
+  WheelDriveAgainstWall();
   DistantFall();
   WalkerFootClearance();
   PassengerAtSurface();

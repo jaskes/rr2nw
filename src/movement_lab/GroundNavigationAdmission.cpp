@@ -205,7 +205,16 @@ void ChassisWallDetour(MotionKind kind,bool parkedVehicle=false) {
     UnitId blocker=0;
     Require(world.ChassisHullClearance(spawn.body,4,body.chassis.slopeRadians,direct,&blocker) && blocker==parked.unit,
         "failed to identify the parked vehicle ahead");
-    Require(Route(mesh,world,body,stopped,goal).corners.size()==2,"static floor unexpectedly included parked vehicle");
+    const auto staticPath=Route(mesh,world,body,stopped,goal);
+    // Detour may emit a collinear corner on a tile seam. Check whether the
+    // uncarved path actually diverts around the truck on this flat floor.
+    double length=0;
+    for (std::size_t i=1;i<staticPath.corners.size();++i) {
+      const auto a=staticPath.corners[i-1],b=staticPath.corners[i];
+      length+=std::hypot(b.x-a.x,b.z-a.z);
+    }
+    Require(staticPath.status==GroundPathStatus::Full && staticPath.corners.size()>=2 &&
+        std::abs(length-std::hypot(goal.x-stopped.x,goal.z-stopped.z))<.001,"static floor unexpectedly included parked vehicle");
     settings.obstacles={parkedShape};
     detour=BakeGroundNavigation(scene,body,{0,0,6,6},settings);
   }
@@ -442,6 +451,31 @@ void ReversedMarkerOnGrade() {
   point.center.y+=2;
   GroundVehicleFollower wrongHeight(world,spawn.body,{point},3);
   Require(wrongHeight.Update()==VehicleFollowStatus::Driving && !wrongHeight.Next(),"accepted a different arrival height");
+}
+void WheeledNoseMarker() {
+  auto scene=Scene("wheel-steering-to-nose-marker");
+  scene->bounds={{0,-10,-80},{80,50,0}};
+  Floor(*scene,0,80,-80,0);
+  auto body=Chassis(MotionKind::Wheeled);
+  body.dimensions={3,.7,8};
+  body.mass=4500;
+  body.chassis.axles={{{2.9,-1.85,-7.1},.15,.77},
+      {{3.05,-.79,2.74},1.21,.36},{{.49,-.935,8.64},1.065,.39,true}};
+  body.chassis.trailingSupportAxles=1;
+  PhysicsWorld world(scene);
+  const auto spawn=world.Spawn(Request(body,{40,0,-40}));
+  BodyState state;
+  Require(spawn.status==SpawnStatus::Created && world.Read(spawn.body,state),"nose marker chassis spawn failed");
+  const auto start=state.pose.position;
+  const Point3 offset{0,2.3,-7.75};
+  const auto arm=RotateVector(state.pose.rotation,offset);
+  const Point3 target{start.x-arm.x+1.9,0,start.z-arm.z-4.05};
+  VehiclePathPoint point{{target.x,start.y,target.z+7.75},1.,.8,spawn.surface};
+  point.marker=VehicleRouteMarker{target,offset};
+  GroundVehicleFollower follower(world,spawn.body,{point},6);
+  auto status=VehicleFollowStatus::Driving;
+  for (unsigned i=0;i<1600 && (status=follower.Update())==VehicleFollowStatus::Driving;++i) world.Tick();
+  Require(status==VehicleFollowStatus::Arrived,"offset nose failed to reach the near reverse marker");
 }
 void WalkerTurnPastPost() {
   auto scene=Scene("walker-turn-past-post");
@@ -1112,6 +1146,7 @@ int main(int argc,char** argv) {
     WalkerTurnNearWall();
     WalkerTurnPastPost();
     ReversedMarkerOnGrade();
+    WheeledNoseMarker();
     PedestrianPassingPlace();
     WalkerPassingPlace();
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();

@@ -114,6 +114,7 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
     if (i>=p.trailingSupportAxles) drivenWheels+=p.axles[i].WheelCount();
   }
   const double referenceRadius=p.axles.back().radius;
+  const double wheelMass=.1*profile.mass/drivenWheels;
   JPH::VehicleConstraintSettings settings;
   settings.mUserData=profile.unit;
   settings.mMaxPitchRollAngle=JPH::DegreesToRadians(80);
@@ -121,13 +122,16 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
   auto* wv=tracked ? nullptr : new JPH::WheeledVehicleControllerSettings;
   settings.mController=tracked ? static_cast<JPH::VehicleControllerSettings*>(tv) : wv;
   auto& engine=tracked ? tv->mEngine : wv->mEngine;
-  // The tracked clutch limits track speed by engine RPM. Zero idle prevents
-  // torque from restarting a fully stopped track after changing direction.
-  engine.mMinRPM=100;
-  engine.mMaxRPM=10000;
+  // Wheel gearing below converts tyre surface speed to the speed of the
+  // reference wheel. In this direct drive the engine uses the same units.
+  engine.mMinRPM=tracked ? 100.f : 0.f;
+  const double ratedWheelRPM=std::max(p.speed,p.reverseSpeed)/referenceRadius*JPH::VehicleEngine::cAngularVelocityToRPM;
+  engine.mMaxRPM=tracked ? 10000.f : float(1.25*ratedWheelRPM);
   engine.mMaxTorque=float(profile.mass*p.acceleration*referenceRadius);
   engine.mNormalizedTorque.Clear();
-  engine.mNormalizedTorque.AddPoint(0,1); engine.mNormalizedTorque.AddPoint(1,1);
+  engine.mNormalizedTorque.AddPoint(0,1);
+  if (!tracked) engine.mNormalizedTorque.AddPoint(.8f,1);
+  engine.mNormalizedTorque.AddPoint(1,tracked ? 1.f : 0.f);
   auto& transmission=tracked ? tv->mTransmission : wv->mTransmission;
   transmission.mMode=JPH::ETransmissionMode::Manual;
   transmission.mGearRatios={1}; transmission.mReverseGearRatios={-1};
@@ -152,12 +156,14 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
       }
       else {
         auto* tire=static_cast<JPH::WheelSettingsWV*>(wheel);
-        tire->mMaxSteerAngle=axle+1==p.axles.size() ? float(p.steeringRadians) : 0;
-        tire->mMaxBrakeTorque=float(profile.mass*p.brakeAcceleration*geometry.radius/drivenWheels);
+        tire->mMaxSteerAngle=float(p.AxleSteerAngle(axle));
         if (axle<p.trailingSupportAxles) {
           tire->mLongitudinalFriction.Clear();
-          tire->mLateralFriction.Clear();
           tire->mMaxBrakeTorque=0;
+        } else {
+          // Solid cylinders with a combined rotating mass of ten percent of the vehicle mass.
+          tire->mInertia=float(.5*wheelMass*geometry.radius*geometry.radius);
+          tire->mMaxBrakeTorque=float(profile.mass*p.brakeAcceleration*geometry.radius/drivenWheels);
         }
       }
       settings.mWheels.push_back(wheel);

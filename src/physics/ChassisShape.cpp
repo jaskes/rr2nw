@@ -16,10 +16,16 @@ double SweptExtent(double a,double b,double angle) {
   return a*std::cos(at)+b*std::sin(at);
 }
 }
+double ChassisProfile::AxleSteerAngle(std::size_t index) const {
+  if (index+1==axles.size()) return steeringRadians;
+  if (index>=trailingSupportAxles) return 0;
+  const double lever=axles[index].attachment.z-axles[trailingSupportAxles].attachment.z;
+  return std::atan(lever*std::tan(steeringRadians)/SteeringWheelbase());
+}
 Point3 ChassisWheelSweptExtent(const BodyDefinition& definition,std::size_t index) {
   const auto& p=definition.chassis;
   const auto& axle=p.axles.at(index);
-  const double angle=definition.motion==MotionKind::Wheeled && index+1==p.axles.size() ? p.steeringRadians : 0;
+  const double angle=definition.motion==MotionKind::Wheeled ? std::abs(p.AxleSteerAngle(index)) : 0;
   return {SweptExtent(axle.width*.5,axle.radius,angle),axle.radius,
       SweptExtent(axle.radius,axle.width*.5,angle)};
 }
