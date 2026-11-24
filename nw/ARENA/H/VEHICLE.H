@@ -205,6 +205,13 @@ private:
     
 public:
     
+    // Observed hit on the active vessel, retained across its death or ejection.
+    // Session telemetry lives outside the persisted VehicleData.
+    struct DamageHit {
+        KR_ObjectID source=KR_ObjectID::NUL();
+        double time=-1,healthBefore=0,healthAfter=0;
+    } lastDamageHit;
+
     Vehicle() {  m_playingBriefingSound = false; m_dead = false; m_power = 9.0; m_damage = 1; m_attr = 0; m_panel = 0; m_vessel = 0; m_lpDL = 0; m_lpCE = 0; m_lpCannonCE = 0; m_backendEnginePlayback = 0; m_backendBriefingPlayback = 0; }
 
     virtual int  receiveEvent( KR_Event &event );

@@ -7,6 +7,8 @@
 class CGRPanel;
 #include "h/vehicle.h"
 #include "kernel/h/context.h"
+#include "message/unitmsg.h"
+#include <algorithm>
 #include <cmath>
 
 using namespace rr2nw::physics;
@@ -43,12 +45,55 @@ struct LegacyLevelMovement::Impl {
   LegacyPeopleMovement people;
   KR_ObjectID player;
   double lastTime;
+  std::vector<KR_ObjectID> insideSensors,nextInside;
   Impl(CViewScene& scene,SimulationContext& arena,const char* name,double time)
       :context(arena),geometry(scene),exported(ExportLegacyAnimatedWorld(scene,geometry,time,
           LegacyFlagSheetPolicy::DecorativeNonColliding)),definition(BuildLevelWorld(scene,exported,name)),
        session(definition,context),mechanisms(scene,geometry,exported.mapping,session.World(),time),
        people(definition,session),player(arena.searchObject("Vehicle.Default")),lastTime(time) {
     session.Publish(time);
+  }
+  void NotifyPlayerContact(const CFVector3& from,Vehicle& vehicle,double time) {
+    const auto to=vehicle.getPos(),travel=to-from;
+    const double length2=Abs2(travel);
+    ct_SubjectFindData nearby;
+    ct_Arena::findFirstSubject(nearby,from.x,from.z,to.x,to.z);
+    nextInside.clear();
+    KR_ObjectID first=KR_ObjectID::NUL();
+    bool firstStillInside=false;
+    double firstFraction=2;
+    for (int i=0;i<nearby.getCount();++i) {
+      const auto id=nearby[i];
+      auto* sensor=static_cast<IDynamicObject*>(context.queryInterface(id,IPlayerContactSphereIID));
+      if (!sensor) continue;
+      const auto center=sensor->getPos(),offset=from-center;
+      const double radius=sensor->getRadius()+vehicle.getRadius();
+      const bool endsInside=Abs2(to-center)<=radius*radius;
+      const double outside=Abs2(offset)-radius*radius;
+      if (outside<=0 && std::find(insideSensors.begin(),insideSensors.end(),id)!=insideSensors.end()) {
+        if (endsInside) nextInside.push_back(id);
+        continue;
+      }
+      double fraction=0;
+      if (outside>0) {
+        const double approach=-(offset*travel);
+        const double discriminant=approach*approach-length2*outside;
+        if (approach<=0 || discriminant<0) continue;
+        fraction=outside/(approach+std::sqrt(discriminant));
+      }
+      if (fraction<=1 && (fraction<firstFraction || (fraction==firstFraction && id.id<first.id))) {
+        firstFraction=fraction; first=id; firstStillInside=endsInside;
+      }
+    }
+    if (!first.isNUL()) {
+      // The next Arena dispatch can eject or change the level. Only the
+      // first newly entered sensor owns a transition on this accepted step.
+      KR_Event event(t_EV_ONCOLLISION,time,player,first);
+      event.data.open(EDO_WRITE).putObjectID(player).close();
+      context.addEvent(event);
+      if (firstStillInside) nextInside.push_back(first);
+    }
+    insideSensors.swap(nextInside);
   }
 };
 
@@ -114,6 +159,9 @@ bool LegacyLevelMovement::CanBoard(const Vehicle& player,const KR_ObjectID& taxi
 void LegacyLevelMovement::Board(Vehicle& player,const KR_ObjectID& taxi) { impl_->session.Board(player,taxi); }
 bool LegacyLevelMovement::Dismount(Vehicle& player,double time) { return impl_->session.Dismount(player,time); }
 bool LegacyLevelMovement::Eject(Vehicle& player,double time) { return impl_->session.Eject(player,time); }
+bool LegacyLevelMovement::PlaceAtExit(Vehicle& player,const CFVector3& viewpoint) {
+  return impl_->session.PlaceAtExit(player,{viewpoint.x,viewpoint.y,viewpoint.z});
+}
 void LegacyLevelMovement::StopRoute(People& actor) { impl_->people.Stop(actor.getObjectID().id); }
 void LegacyLevelMovement::Tick(double time) {
   if (!std::isfinite(time) || std::abs(time-impl_->lastTime-PhysicsWorld::TickSeconds)>1e-7)
@@ -126,6 +174,8 @@ void LegacyLevelMovement::Tick(double time) {
     auto* vehicle=dynamic_cast<Vehicle*>(object);
     if (!vehicle || (!vehicle->m_dead && (!binding || binding->slot!=impl_->player.getCachePos())))
       throw std::runtime_error("lost physical player before control");
+    CFVector3 start;
+    if (!vehicle->m_dead) start=vehicle->getPos();
     if (vehicle->m_dead) {
       if (binding) throw std::logic_error("deceased player retained a physical body");
     } else if (binding->parkedAttribute) impl_->session.ApplyDriverInput(*vehicle,time);
@@ -141,6 +191,7 @@ void LegacyLevelMovement::Tick(double time) {
     impl_->session.World().Tick();
     impl_->session.Publish(time);
     impl_->mechanisms.CommitTick();
+    if (!vehicle->m_dead) impl_->NotifyPlayerContact(start,*vehicle,time);
     impl_->lastTime=time;
   } catch (...) {
     impl_->mechanisms.FailTick();

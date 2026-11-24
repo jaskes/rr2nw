@@ -145,12 +145,17 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
                 "maps/01N/LEVEL.CFG")
         manifest["id"] = "rr2nw.test-damaged-garage"
     if encounter_s22:
-        starts = {"open": b"Init=2004.090 87.200 -2540.700", "covered": b"Init=2119.090 88.750 -2550.700"}
         overlay("Level.03N/LEVEL.CFG",
                 "088348ed0487ecf4e22f6d6fd36078ce4176cb9fda430c7a04ee78506e6cb52d",
-                ((b"Init=2462.448 64.157 -2635.833", starts[encounter_s22]),),
+                ((b"Init=2462.448 64.157 -2635.833", b"Init=2197.000 69.000 -2631.000"),),
                 "maps/03N/LEVEL.CFG")
         manifest["id"] = f"rr2nw.test-encounter-s22-{encounter_s22}"
+    if encounter_s22 in ("open", "covered"):
+        exits = {"open": b"[-182.910,19.200,90.300]", "covered": b"[-67.910,20.750,80.300]"}
+        overlay("Level.03N/Scinc/RECRCEN.SCI",
+                "9eac5741143951c5edfd34a9eda2bdccac08fed8517eda84bbcf9f992a5d624e",
+                ((b"SetRCEject(oRCID,oRCCP,[10,1,0])", b"SetRCEject(oRCID,oRCCP," + exits[encounter_s22] + b")"),),
+                "scripts/03N/RECRCEN.SCI")
     write_pack(destination, manifest, files)
 
 
@@ -161,6 +166,7 @@ if __name__ == "__main__":
     fixture = parser.add_mutually_exclusive_group()
     fixture.add_argument("--submarine-shoal", action="store_true", help="use 04D route nodes 174 through 180 for the regression")
     fixture.add_argument("--damaged-garage", action="store_true", help="start the 01N player beside the damaged mission tank")
-    fixture.add_argument("--encounter-s22", choices=("open", "covered"), help="place the 03N player in sight of the first S22 robot or behind cover")
+    fixture.add_argument("--encounter-s22", choices=("entry", "open", "covered"),
+                         help="stage a walk into the original 03N centre or an encounter at its scripted exit")
     arguments = parser.parse_args()
     build(arguments.retail, arguments.destination, arguments.submarine_shoal, arguments.damaged_garage, arguments.encounter_s22)

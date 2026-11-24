@@ -17,3 +17,4 @@ ICarrierIID        15
 IArtefactIID       16
 IPortalIID         17
 ICommanderIID	   18
+IPlayerContactSphereIID 20

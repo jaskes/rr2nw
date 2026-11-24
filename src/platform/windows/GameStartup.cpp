@@ -11,6 +11,7 @@
 #include "LevelSaveSlot.h"
 #include "RecoveredArenaSeanceRuntime.h"
 #include "RecoveredDrawableSceneRuntime.h"
+#include "RecoveredFramePreview.h"
 #include "RecoveredGameLevelRuntime.h"
 #include "RecoveredGameServicesRuntime.h"
 #include "RecoveredGameplayTuningRuntime.h"
@@ -53,6 +54,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -379,8 +381,9 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
       options->missionCombatSmoke = true;
     } else if (argument == L"--s22-encounter-smoke") {
       if (!ParseOptionValue(argc,argv,&index,L"--s22-encounter-smoke",&options->s22Encounter,failure)) return false;
-      if (options->s22Encounter!=L"open" && options->s22Encounter!=L"covered") {
-        *failure=L"--s22-encounter-smoke expects open or covered";
+      if (options->s22Encounter!=L"open" && options->s22Encounter!=L"covered" &&
+          options->s22Encounter!=L"entry" && options->s22Encounter!=L"exit") {
+        *failure=L"--s22-encounter-smoke expects open, covered, entry or exit";
         return false;
       }
       options->newMovement=true;
@@ -2224,7 +2227,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                 L"           --mission-reached-script-smoke |\n"
                 L"           --mission-combat-smoke |\n"
                 L"           --mission-natural-combat-smoke |\n"
-                 L"           --s22-encounter-smoke open|covered |\n"
+                 L"           --s22-encounter-smoke open|covered|entry|exit |\n"
                 L"           --mission-guide-route-smoke |\n"
                 L"           --mission-continuation-smoke |\n"
                  L"           --mission-result-smoke |\n"
@@ -4426,14 +4429,18 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
     loopFailed = !runCompleteFrame();
   if (!loopFailed && options.runtimeSmoke &&
       options.startupSaveSlot < 0 && options.startupLoadSlot < 0) {
-    loopFailed = !RecoveredGameServices_StageMissionMapProbe() ||
-                 !runCompleteFrame() ||
-                 !RecoveredGameServices_RequestDebugMapToggle() ||
-                 !runCompleteFrame() ||
-                 !RecoveredGameServices_VerifyMissionMapProbe() ||
-                 !RecoveredGameServices_ProbeDebugMapControls() ||
-                 !RecoveredGameServices_RequestDebugMapToggle() ||
-                 !RecoveredGameServices_ClearMissionMapProbe();
+    const auto checkMap=[&](bool ok,const char* step) {
+      if (!ok) log.Line(std::string("mission_map_probe_failure=")+step);
+      return ok;
+    };
+    loopFailed = !checkMap(RecoveredGameServices_StageMissionMapProbe(),"stage") ||
+                 !checkMap(runCompleteFrame(),"initial frame") ||
+                 !checkMap(RecoveredGameServices_RequestDebugMapToggle(),"open") ||
+                 !checkMap(runCompleteFrame(),"map frame") ||
+                 !checkMap(RecoveredGameServices_VerifyMissionMapProbe(),"verify") ||
+                 !checkMap(RecoveredGameServices_ProbeDebugMapControls(),"controls") ||
+                 !checkMap(RecoveredGameServices_RequestDebugMapToggle(),"close") ||
+                 !checkMap(RecoveredGameServices_ClearMissionMapProbe(),"clear");
   }
   if (!loopFailed && options.productionCadenceSmoke) {
     const std::uint64_t tickBefore = Session::m_simulationTick;
@@ -4560,7 +4567,19 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
   }
   if (!loopFailed && !options.s22Encounter.empty()) {
     try {
-      const auto result=RunS22EncounterSmoke(*g_super.m_context,options.s22Encounter==L"covered",runScheduledPresentation);
+      const auto scenario=options.s22Encounter==L"open" ? S22Encounter::Open :
+          options.s22Encounter==L"covered" ? S22Encounter::Covered :
+          options.s22Encounter==L"entry" ? S22Encounter::Entry : S22Encounter::Exit;
+      const auto result=RunS22EncounterSmoke(*g_super.m_context,scenario,runCompleteFrame);
+      std::vector<std::uint8_t> png;
+      SRecoveredFramePreviewSummary frame{};
+      std::string failure;
+      if (!RecoveredFramePreview_CapturePng(&png,&frame,&failure)) throw std::runtime_error(failure);
+      const auto image=JoinPath(options.diagnosticsDirectory,L"s22-encounter.png");
+      std::ofstream output(image.c_str(),std::ios::binary);
+      output.write(reinterpret_cast<const char*>(png.data()),static_cast<std::streamsize>(png.size()));
+      output.close();
+      if (!output) throw std::runtime_error("could not write the encounter frame");
       log.Line("s22_encounter="+result);
     } catch (const std::exception& error) {
       log.Line(std::string("s22_encounter_failure=")+error.what());

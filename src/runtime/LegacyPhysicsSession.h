@@ -63,6 +63,7 @@ public:
   void Board(Vehicle& player,const KR_ObjectID& taxi);
   bool Dismount(Vehicle& player,double time);
   bool Eject(Vehicle& player,double time,bool destroyed=true);
+  bool PlaceAtExit(Vehicle& player,Point3 viewpoint);
   void ApplyDriverInput(Vehicle& player,double time);
 private:
   void PublishDriver(Vehicle& player,LegacyBodyBinding& binding,const BodyState& state);

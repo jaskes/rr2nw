@@ -7,7 +7,9 @@
 
 enum
 {
-    IDynamicObjectIID = 1
+    IDynamicObjectIID = 1,
+    // Opt-in stationary gameplay sensor. Returns the same IDynamicObject interface.
+    IPlayerContactSphereIID = 20
 };
 
 class IDynamicObject

@@ -217,6 +217,37 @@ void CharacterEntry(MotionKind kind) {
   Require(nearest<edge+.2,"character did not reach the wheel guard");
 }
 
+void ScriptedExit(MotionKind kind) {
+  PhysicsWorld world(Scene());
+  auto request=Chassis(kind);
+  if (kind==MotionKind::Character) {
+    request.body.shape=ShapeKind::Capsule;
+    request.body.dimensions={.35,.55,.35};
+    request.body.mass=70;
+  }
+  const auto player=world.Spawn(request);
+  auto barrier=Block({8,1,0},1500);
+  barrier.body.dimensions={1,1.5,1};
+  Require(player.status==SpawnStatus::Created && world.Spawn(barrier).status==SpawnStatus::Created,
+      "scripted exit fixture failed");
+  Require(kind==MotionKind::Character ? world.MoveCharacter(player.body,{0,0,2}) : world.Drive(player.body,2,0),
+      "scripted exit movement refused");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  Require(Read(world,1).linearVelocity.z>.1,"scripted exit fixture never moved");
+  const auto moving=world.Capture();
+  Require(world.PlaceAtExit(player.body,{8,3,0},3)==SpawnStatus::Occupied && world.SamePhysicalState(moving),
+      "blocked script exit changed a live body");
+  Require(world.PlaceAtExit(player.body,{-7,3,0},3)==SpawnStatus::Created,"open script exit refused");
+  BodyState state;
+  const auto stopped=[](Point3 v){return v.x==0 && v.y==0 && v.z==0;};
+  Require(world.Read(player.body,state) && std::abs(state.pose.position.x+7)<.001 &&
+      std::abs(state.pose.position.z)<.001 && stopped(state.linearVelocity) && stopped(state.angularVelocity),
+      "script exit lost identity, placement or velocity reset");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  Require(world.Read(player.body,state) && std::hypot(state.pose.position.x+7,state.pose.position.z)<.05 &&
+      state.pose.position.y>0 && state.pose.position.y<2,"script exit retained motion or lost its support");
+}
+
 void PassengerAtSurface() {
   auto scene=Scene();
   auto ceiling=scene->scene.placements.front();
@@ -298,7 +329,9 @@ void CheckChassisUnitContacts() {
   DistantFall();
   PassengerAtSurface();
   PassengerExit();
+  ScriptedExit(MotionKind::Character);
   for (const auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) {
+    ScriptedExit(kind);
     SideEntry(kind);
     for (bool first:{false,true}) {
       Falling(kind,first,false); Falling(kind,first,true); MovingImpact(kind,first);

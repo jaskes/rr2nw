@@ -79,6 +79,7 @@ void Vehicle::addNotify()
         m_firePrimPress = false;
         m_fireSecPress  = false;
         m_playedBrief   = false;
+        lastDamageHit={};
         m_lastLeaveTime = -10;
         m_skipTime = -1;
         m_lastTime = Session::m_moment;
@@ -1414,7 +1415,7 @@ void  Vehicle::Restart()
 
 extern int g_godMode;
 
-void   Vehicle::setDamage( double d, const CFVector3 &/*pos*/, double ts, KR_ObjectID )
+void   Vehicle::setDamage( double d, const CFVector3 &/*pos*/, double ts, KR_ObjectID source )
 {
    if (g_godMode || m_dead)
 	return;
@@ -1423,7 +1424,9 @@ void   Vehicle::setDamage( double d, const CFVector3 &/*pos*/, double ts, KR_Obj
         return;
 
 
+   const double previousHealth=m_damage;
    m_damage -= d;
+   if (d>0) lastDamageHit={source,ts,previousHealth,m_damage};
    echo( "damage=%lg", m_damage);
    if(  m_damage <= 0  )
    {
@@ -1484,6 +1487,7 @@ bool	Vehicle::load(PIN_SaveFile & sf)
 
 void Vehicle::loadNotify()
 {
+        lastDamageHit={};
 	ct_Subject::loadNotify();
 	ICarrier::loadNotify();
 	m_player.loadNotify();

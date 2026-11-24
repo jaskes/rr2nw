@@ -20,6 +20,7 @@ public:
     void Board(Vehicle &player,const KR_ObjectID &taxi) override;
     bool Dismount(Vehicle &player,double time) override;
     bool Eject(Vehicle &player,double time) override;
+    bool PlaceAtExit(Vehicle &player,const CFVector3 &viewpoint) override;
     bool ReadBody(const KR_ObjectID &actor,rr2nw::physics::BodyHandle &handle,rr2nw::physics::BodyState &state) const;
     bool ReadBoatTrim(const KR_ObjectID &actor,rr2nw::physics::BoatTrim &trim) const;
     bool ReadContacts(const KR_ObjectID &actor,rr2nw::physics::BodyContacts &contacts) const;

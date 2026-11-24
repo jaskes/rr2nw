@@ -247,7 +247,7 @@ std::uint64_t NextHandleGeneration() {
 }
 struct UnitRecord {
   BodyDefinition definition; JPH::BodyID body;
-  std::uint64_t generation,createdTick;
+  std::uint64_t generation,poseResetTick;
   FlightIntent flight; BoatIntent boat; SwimIntent swim;
   bool swimming=false;
   float boatBuoyancy=0;
@@ -551,7 +551,7 @@ struct PhysicsWorld::Impl {
           {},UnitsOnly{},JPH::IgnoreSingleBodyFilter(unit.body));
       if (found.HadHit()) return true;
       for (const auto& other:chassis)
-        if (other.second->OverlapsWheels(shape,where,units.at(other.first).createdTick==tick)) return true;
+        if (other.second->OverlapsWheels(shape,where,units.at(other.first).poseResetTick==tick)) return true;
       return false;
     };
     if (unit.drumSpeed) {
@@ -904,7 +904,7 @@ struct PhysicsWorld::Impl {
   bool WheelsOccupied(const JPH::Shape& shape,const Pose& pose,UnitId ignore=0) const {
     const auto transform=RigidTransform(Q(pose.rotation),R(pose.position));
     for (const auto& entry:chassis) if (entry.first!=ignore &&
-        entry.second->OverlapsWheels(shape,transform,units.at(entry.first).createdTick==tick)) return true;
+        entry.second->OverlapsWheels(shape,transform,units.at(entry.first).poseResetTick==tick)) return true;
     return false;
   }
   bool Occupied(const JPH::Shape& shape,const Pose& pose,UnitId ignore=0,
@@ -1281,6 +1281,58 @@ SpawnResult PhysicsWorld::SpawnIgnoring(const SpawnRequest& request,UnitId ignor
   result.body={request.body.unit,record.generation};
   return result;
 }
+SpawnStatus PhysicsWorld::PlaceAtExit(BodyHandle handle,Point3 center,double supportCeiling) {
+  BodyState state;
+  if (impl_->failed || !Finite(center) || !Finite(supportCeiling) || !Read(handle,state)) return SpawnStatus::Invalid;
+  auto& unit=impl_->units.at(handle.unit);
+  SpawnRequest request;
+  request.body=unit.definition;
+  const auto kind=unit.definition.motion;
+  const auto forward=RotateVector(state.pose.rotation,{0,0,1});
+  const double yaw=std::atan2(forward.x,forward.z);
+  request.pose={center,{0,std::sin(yaw*.5),0,std::cos(yaw*.5)}};
+  if (kind==MotionKind::Boat) request.mode=SpawnMode::Waterborne;
+  else if (IsFlight(kind)) {
+    request.mode=SpawnMode::Airborne;
+    request.pose.rotation=state.pose.rotation;
+  } else {
+    request.supportMaximumY=supportCeiling;
+    if (kind==MotionKind::Character) request.maximumSlopeRadians=unit.definition.character.slopeRadians;
+    if (!SelectGroundLayer(request,false)) return SpawnStatus::NoSupport;
+  }
+  const auto placement=CheckPlacement(request);
+  if (placement.status!=SpawnStatus::Created) return placement.status;
+  const auto& p=placement.pose;
+  if (impl_->WheelsOccupied(*Shape(unit.definition),p,handle.unit)) return SpawnStatus::Occupied;
+  // A vehicle constraint caches its last road, suspension and transmission.
+  // Recreate it at this discrete transition, preserving the visible axle phase.
+  if (IsChassis(kind)) {
+    auto& old=impl_->chassis.at(handle.unit);
+    auto fresh=std::make_unique<ChassisMotion>(impl_->physics,unit.body,unit.definition,old->Hull());
+    const auto& wheels=old->Constraint().GetWheels();
+    for (std::size_t i=0;i<wheels.size();++i)
+      fresh->Constraint().GetWheels()[i]->SetRotationAngle(wheels[i]->GetRotationAngle());
+    old=std::move(fresh);
+  }
+  if (kind==MotionKind::Character) {
+    auto& walker=impl_->characters.at(handle.unit);
+    walker.character->SetPosition(R(p.position));
+    walker.character->SetLinearVelocity(JPH::Vec3::sZero());
+    walker.character->RefreshContacts({},CharacterQuery{},{},{},impl_->allocator);
+    walker.desired=walker.measuredVelocity={};
+  } else {
+    auto& bodies=impl_->physics.GetBodyInterface();
+    bodies.SetPositionRotationAndVelocity(unit.body,R(p.position),Q(p.rotation).Normalized(),JPH::Vec3::sZero(),JPH::Vec3::sZero());
+    bodies.InvalidateContactCache(unit.body);
+    bodies.ActivateBody(unit.body);
+  }
+  unit.poseResetTick=impl_->tick;
+  unit.swimming=impl_->Swimming(unit.definition,p,false);
+  unit.swim={}; unit.boat={}; unit.flight={{},p.rotation,IsFlight(kind)};
+  unit.drumSpeed=unit.drumSteer=0;
+  unit.drumSupports={}; unit.drumAngleStep={};
+  return SpawnStatus::Created;
+}
 bool PhysicsWorld::Remove(BodyHandle handle) {
   const auto* record=impl_->Resolve(handle);
   if (!record || impl_->failed) return false;
@@ -1495,7 +1547,7 @@ bool PhysicsWorld::Drive(BodyHandle handle,double speed,double steering,double s
 bool PhysicsWorld::ReadWheels(BodyHandle handle,std::vector<WheelState>& wheels) const {
   const auto* record=impl_->Resolve(handle);
   if (!record || !IsChassis(record->definition.motion)) return false;
-  impl_->chassis.at(handle.unit)->ReadWheels(wheels,record->createdTick==impl_->tick,impl_->statics);
+  impl_->chassis.at(handle.unit)->ReadWheels(wheels,record->poseResetTick==impl_->tick,impl_->statics);
   return true;
 }
 bool PhysicsWorld::ReadDrumSupports(BodyHandle handle,std::array<DrumSupport,2>& result) const {
@@ -1748,10 +1800,12 @@ bool PhysicsWorld::ReadContacts(BodyHandle handle,BodyContacts& contacts) const 
   contacts={};
   const auto* record=impl_->Resolve(handle);
   if (!record || record->body.IsInvalid()) return false;
+  if (record->poseResetTick==impl_->tick) return true;
   for (std::size_t i=0;i<impl_->statics.size();++i)
     if (impl_->physics.WereBodiesInContact(record->body,impl_->statics[i])) contacts.surfaces.push_back(SurfaceId(i+1));
   for (const auto& [id,other]:impl_->units)
-    if (id!=handle.unit && !other.body.IsInvalid() && impl_->physics.WereBodiesInContact(record->body,other.body)) contacts.units.push_back(id);
+    if (id!=handle.unit && other.poseResetTick!=impl_->tick && !other.body.IsInvalid() &&
+        impl_->physics.WereBodiesInContact(record->body,other.body)) contacts.units.push_back(id);
   return true;
 }
 bool PhysicsWorld::InspectHullOverlaps(BodyHandle handle,const Pose& pose,std::vector<HullOverlap>& contacts) const {
@@ -1940,7 +1994,7 @@ bool PhysicsWorld::TryAnimateSurfaces(const std::vector<RigidSurfaceUpdate>& rig
     if (!removesOnly)
       for (const auto& chassis : impl_->chassis)
         if (chassis.second->OverlapsWheels(swept,RigidTransform(rotation,center),
-              impl_->units.at(chassis.first).createdTick==impl_->tick)) return RefuseSurface(failure,Reason::Occupied,update.surface);
+              impl_->units.at(chassis.first).poseResetTick==impl_->tick)) return RefuseSurface(failure,Reason::Occupied,update.surface);
     prepared.push_back({accepted,shape});
   }
   // All validation and allocations precede the first mutation. SetShape also
@@ -2122,7 +2176,7 @@ bool PhysicsWorld::SamePhysicalState(const WorldSnapshot& snapshot) const {
   }
   for (const auto& expected : snapshot.data_->units) {
     const auto found=impl_->units.find(expected.definition.unit);
-    if (found==impl_->units.end() || found->second.body!=expected.body || found->second.createdTick!=expected.createdTick) return false;
+    if (found==impl_->units.end() || found->second.body!=expected.body || found->second.poseResetTick!=expected.poseResetTick) return false;
     const auto& a=found->second.definition;
     const auto& b=expected.definition;
     if (a.profile!=b.profile || a.shape!=b.shape || a.vehicleHull!=b.vehicleHull || a.mass!=b.mass || a.friction!=b.friction || a.motion!=b.motion ||

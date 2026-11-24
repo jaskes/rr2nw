@@ -17,6 +17,7 @@
 #include "enum/SpaceEnum.h"
 #include "h/light.h"
 #include "i/dynobj.i"
+#include "i/player.i"
 #include "kernel/h/context.h"
 #include "kernel/h/s_debug.h"
 #include "kernel/h/session.h"
@@ -1160,6 +1161,11 @@ class BoundedBullet : public ct_Subject
                 ++g_runtimeTelemetry.dynamicImpacts;
                 if (owner != NULL)
                     ++owner->dynamicImpacts;
+                if (context->queryInterface(impact.object, IPlayerIID) != NULL)
+                {
+                    ++g_runtimeTelemetry.playerImpacts;
+                    if (owner != NULL) ++owner->playerImpacts;
+                }
             }
             context->removeEvent(b_EVC_MOVING, getObjectID());
             const KR_ObjectID self = getObjectID();

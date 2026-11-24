@@ -173,6 +173,37 @@ void LegacyPhysicsSession::PublishReleasedPassenger(Vehicle& player,BodyHandle f
   seat.viewOffset={eye.x-walker.pose.position.x,eye.y-walker.pose.position.y,eye.z-walker.pose.position.z};
 }
 
+bool LegacyPhysicsSession::PlaceAtExit(Vehicle& player,Point3 viewpoint) {
+  const auto id=player.getObjectID();
+  const auto found=bindings_.find(id.id);
+  if (found==bindings_.end() || found->second.slot!=id.getCachePos() || player.m_dead ||
+      !ct_Arena::containsSubjectPosition({viewpoint.x,viewpoint.y,viewpoint.z})) return false;
+  auto& seat=found->second;
+  const auto handle=world_.Find(seat.unit);
+  const auto d=seat.viewOffset;
+  const Point3 center{viewpoint.x-d.x,viewpoint.y-d.y,viewpoint.z-d.z};
+  if (world_.PlaceAtExit(handle,center,viewpoint.y)!=SpawnStatus::Created) return false;
+  BodyState state;
+  if (!world_.Read(handle,state)) throw std::logic_error("lost player body at script exit");
+  player.Stop();
+  if (drivenBody_) {
+    PublishDriver(player,seat,state);
+    flightTarget_=state.pose.rotation;
+  } else {
+    CharacterSupport contact;
+    bool swimming=false;
+    if (!world_.ReadCharacterSupport(handle,contact) || !world_.ReadSwimming(handle,swimming))
+      throw std::logic_error("lost player support at script exit");
+    const auto p=state.pose.position;
+    player.PublishWalkingState({p.x,p.y,p.z},{0,0,0},contact.grounded,
+        contact.grounded ? CFVector3(contact.normal.x,contact.normal.y,contact.normal.z) : CFVector3(0,1,0),swimming);
+  }
+  const auto eye=player.Pos();
+  seat.published=true;
+  seat.publishedPosition={eye.x,eye.y,eye.z};
+  return true;
+}
+
 void LegacyPhysicsSession::ApplyDriverInput(Vehicle& player,double time) {
   const auto& body=*drivenBody_;
   const auto handle=world_.Find(body.unit);

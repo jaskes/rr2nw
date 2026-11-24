@@ -234,6 +234,9 @@ class PhysicsWorld {
   PhysicsWorld& operator=(const PhysicsWorld&)=delete;
 
   SpawnResult Spawn(const SpawnRequest& request);
+  // Intentional script exit. Keep the same live body and heading, fit the
+  // destination with its full profile, and clear motion only after admission.
+  SpawnStatus PlaceAtExit(BodyHandle handle,Point3 center,double supportCeiling);
   // Read-only geometry/support check. Created means feasible, without creating
   // a body or reserving capacity. An existing request.body.unit is ignored.
   PlacementResult CheckPlacement(const SpawnRequest& request) const;

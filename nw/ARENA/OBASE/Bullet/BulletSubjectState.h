@@ -45,6 +45,7 @@ struct BulletRuntimeTelemetry
     unsigned int collisionChecks;
     unsigned int sceneImpacts;
     unsigned int dynamicImpacts;
+    unsigned int playerImpacts;
     unsigned int waterlineSplashes;
     unsigned int impactEffectChildren;
     unsigned int groundRemovals;

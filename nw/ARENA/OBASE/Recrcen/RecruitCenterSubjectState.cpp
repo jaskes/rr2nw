@@ -1798,7 +1798,7 @@ class RecruitCenter : public ct_Subject, public IDynamicObject
     void *queryInterface(int iid) override
     {
         if (iid == IUnknownIID) return static_cast<KR_Object *>(this);
-        if (iid == IDynamicObjectIID)
+        if (iid == IDynamicObjectIID || iid == IPlayerContactSphereIID)
             return static_cast<IDynamicObject *>(this);
         return NULL;
     }
@@ -2047,14 +2047,18 @@ class RecruitCenter : public ct_Subject, public IDynamicObject
             return 0;
         }
 
-        // Retail called Restart/SetPos/Stop here. Restart also repairs and
-        // rebuilds unrelated vehicle state, which is not transactional yet.
-        // Preserve the proven Teleport ownership boundary instead: move both
-        // the vessel and ct_Subject caches, then stop at the authored eject.
-        g_vehicle->SetPos(target);
-        g_vehicle->setPosition(target);
-        g_vehicle->Stop();
-        ++m_ejections;
+        // The mission has committed. If another body occupies the exit,
+        // leave the player at the accepted entrance pose with the assignment.
+        if (context->movement) {
+            if (context->movement->PlaceAtExit(*g_vehicle,target)) ++m_ejections;
+            else echo("RecruitCenter %s: blocked player exit at %.2f %.2f %.2f",
+                      context->searchObject(getObjectID()),target.x,target.y,target.z);
+        } else {
+            g_vehicle->SetPos(target);
+            g_vehicle->setPosition(target);
+            g_vehicle->Stop();
+            ++m_ejections;
+        }
         m_previousVisitTime = (std::max)(timeStamp, Session::m_moment);
         m_working = false;
         return 1;
@@ -3120,6 +3124,12 @@ bool RecruitCenterSubjectState_StageMissionProbe(
             return false;
         }
         if (candidate.isNUL()) continue;
+
+        // This map fixture removes its mission after inspecting the UI. A
+        // legacy pose rollback cannot restore suspension, velocity or contacts.
+        // Stage the actual map objective without entering the physical centre.
+        if (context->movement)
+            return StageMissionForCenter(context,timeStamp,center,false,false,NULL,staged,summary);
 
         const int missionCount = player.m_missCnt;
         const int rejected = center->rejectedCollisions();

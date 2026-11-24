@@ -18,6 +18,7 @@ public:
     virtual void Board(Vehicle &player,const KR_ObjectID &taxi) = 0;
     virtual bool Dismount(Vehicle &player,double time) = 0;
     virtual bool Eject(Vehicle &player,double time) = 0;
+    virtual bool PlaceAtExit(Vehicle &player,const CFVector3 &viewpoint) = 0;
     virtual bool Show(People &actor) = 0;
     virtual void Place(Taxi &actor) = 0;
     virtual void Remove(const KR_ObjectID &object) = 0;
