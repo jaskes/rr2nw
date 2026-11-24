@@ -11,6 +11,7 @@ class CGRPanel;
 #include "kernel/h/context.h"
 #include "message/unitmsg.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <set>
 #include <tuple>
@@ -74,6 +75,7 @@ struct LegacyLevelMovement::Impl {
   KR_ObjectID player;
   const double initialTime;
   double lastTime;
+  LegacyLevelMovement::TickTimes timings;
   std::vector<KR_ObjectID> insideSensors,nextInside;
   Impl(CViewScene& scene,SimulationContext& arena,const char* name,double time)
       :context(arena),geometry(scene),exported(ExportLegacyAnimatedWorld(scene,geometry,time,
@@ -253,10 +255,14 @@ bool LegacyLevelMovement::PlaceAtExit(Vehicle& player,const CFVector3& viewpoint
   return impl_->session.PlaceAtExit(player,{viewpoint.x,viewpoint.y,viewpoint.z});
 }
 void LegacyLevelMovement::StopRoute(People& actor) { impl_->people.Stop(actor.getObjectID().id); }
+LegacyLevelMovement::TickTimes LegacyLevelMovement::LastTickTimes() const { return impl_->timings; }
 void LegacyLevelMovement::Tick(double time) {
   if (!std::isfinite(time) || std::abs(time-impl_->lastTime-PhysicsWorld::TickSeconds)>1e-7)
     throw std::logic_error("level movement requires a fixed simulation tick");
   try {
+    using Clock=std::chrono::steady_clock;
+    using Milliseconds=std::chrono::duration<double,std::milli>;
+    const auto startTick=Clock::now();
     impl_->mechanisms.PrepareTick();
     auto& world=impl_->session.World();
     const auto* binding=impl_->session.Binding(impl_->player.id);
@@ -278,11 +284,15 @@ void LegacyLevelMovement::Tick(double time) {
         throw std::runtime_error("walking player command refused");
     }
     impl_->people.Update();
+    const auto startPhysics=Clock::now();
     impl_->session.World().Tick();
+    const auto endPhysics=Clock::now();
     impl_->session.Publish(time);
     impl_->mechanisms.CommitTick();
     if (!vehicle->m_dead) impl_->NotifyPlayerContact(start,*vehicle,time);
     impl_->lastTime=time;
+    impl_->timings={Milliseconds(startPhysics-startTick).count(),Milliseconds(endPhysics-startPhysics).count(),
+        Milliseconds(Clock::now()-startTick).count()};
   } catch (...) {
     impl_->mechanisms.FailTick();
     throw;

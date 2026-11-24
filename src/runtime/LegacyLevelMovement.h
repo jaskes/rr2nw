@@ -14,9 +14,13 @@ namespace rr2nw::physics { struct LegacyRouteObservation; class LegacyPhysicsSes
 // tick. Destroy before clearing the Arena or releasing the drawable scene.
 class LegacyLevelMovement final : public ArenaMovement {
 public:
+    struct TickTimes {
+        double controlsMs=0,physicsMs=0,totalMs=0;
+    };
     LegacyLevelMovement(CViewScene& scene,SimulationContext& context,const char* level,double initialTime);
     ~LegacyLevelMovement() override;
     void Tick(double time);
+    TickTimes LastTickTimes() const;
     double NextTickTime() const;
     const rr2nw::physics::LegacyPhysicsSession& PhysicsSession() const;
     std::vector<std::uint8_t> CaptureArchive(const SActiveWorldSnapshot& arena,std::uint64_t build) const;
