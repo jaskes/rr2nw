@@ -228,8 +228,9 @@ JPH::BodyCreationSettings Settings(const BodyDefinition& body,const Pose& pose) 
   settings.mFriction=float(body.friction);
   settings.mMotionQuality=JPH::EMotionQuality::LinearCast;
   settings.mAllowSleeping=false;
+  // Suppress interior triangle-edge normals when a chassis grazes the road.
+  settings.mEnhancedInternalEdgeRemoval=IsChassis(body.motion) || body.motion==MotionKind::Drum;
   if (body.motion==MotionKind::Drum) {
-    settings.mEnhancedInternalEdgeRemoval=true;
     settings.mUseManifoldReduction=false; // Keep the support patches of the two drums distinct.
     settings.mLinearDamping=settings.mAngularDamping=0;
   }
