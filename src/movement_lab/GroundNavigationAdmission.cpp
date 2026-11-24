@@ -1341,6 +1341,26 @@ void FailureAndLifetimeCases() {
 }
 void PhysicalFollowerCases() {
   const auto body=Soldier();
+  {
+    auto quay=Scene("walking-braking-distance");
+    Floor(*quay,0,8,-16,0,1);
+    Floor(*quay,8,32,-16,0,-2);
+    PhysicsWorld pier(quay);
+    const auto walker=pier.Spawn(Request(body,{6,1,-8}));
+    Require(walker.status==SpawnStatus::Created,"pedestrian on pier could not spawn");
+    bool braked=false;
+    for (unsigned tick=0;tick<100;++tick) {
+      pier.Tick();
+      BodyState at;
+      CharacterSupport foot;
+      Require(pier.Read(walker.body,at) && pier.ReadCharacterSupport(walker.body,foot) && foot.grounded,
+          "pedestrian left the pier while braking");
+      braked|=!HasWalkingApproach(pier,walker.body,at,foot,{12,1,-8});
+      Require(pier.MoveCharacter(walker.body,braked ? Point3{} : Point3{body.character.speed,0,0}),"pier drive refused");
+      if (tick==99) Require(braked && at.pose.position.x>6.5 && at.pose.position.x<8 &&
+          std::abs(at.linearVelocity.x)<.01,"pedestrian failed to stop on supported ground before the drop");
+    }
+  }
   auto scene=Scene("physical-corner");
   Floor(*scene);
   Box(*scene,{12,0,-11},{18,4,-5});

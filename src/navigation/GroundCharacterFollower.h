@@ -9,6 +9,9 @@ struct GroundDestination {
 };
 enum class FollowStatus { Idle, Planning, Moving, Arrived, Stalled, Blocked, Partial, Rejected };
 
+bool HasWalkingApproach(const physics::PhysicsWorld& world,physics::BodyHandle walker,const physics::BodyState& state,
+    const physics::CharacterSupport& foot,Point3 target);
+
 struct GroundPassingPlace {
   Point3 via,destination,trafficDirection;
   double rearClearance;

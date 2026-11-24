@@ -205,6 +205,11 @@ std::optional<SpawnRequest> GroundSpawnAtLegacyMarker(const PhysicsWorld& world,
   if (taxi)
     floor+=source.modelRight.y*profile.modelCOM.x+source.modelUp.y*profile.soleY+source.modelBack.y*profile.modelCOM.z;
   auto request=GroundSpawnForLegacyModel(source,profile,floor-(taxi ? 3 : 5),floor+2);
+  if (source.motionSource=="People.ON_OBJ" && profile.body.motion==MotionKind::Character) {
+    // People::getPosition is the authored foot marker. The skin's centre
+    // offset and the vehicle search margin must not select an overhead roof.
+    request.supportMaximumY=source.subjectOrigin.y+profile.body.character.stepUp;
+  }
   if (taxi && IsChassis(profile.body.motion)) {
     // Bound the layer probe at all tyres or feet in the authored attitude.
     // A long stance spans several metres vertically on a moderate grade.

@@ -12,6 +12,33 @@ bool MissingGeometry(GroundReason reason) {
   return reason==GroundReason::NoPolygon || reason==GroundReason::UnknownCoverage;
 }
 }
+bool HasWalkingApproach(const PhysicsWorld& world,BodyHandle walker,const BodyState& state,
+    const CharacterSupport& foot,Point3 target) {
+  BodyDefinition body;
+  if (!world.ReadDefinition(walker,body) || body.motion!=MotionKind::Character || !foot.grounded || foot.normal.y<=0)
+    return false;
+  const auto p=state.pose.position;
+  const double dx=target.x-p.x,dz=target.z-p.z,length=std::hypot(dx,dz);
+  if (length<.001) return true;
+  const auto& gait=body.character;
+  const double speed=std::hypot(state.linearVelocity.x,state.linearVelocity.z);
+  const double radius=body.dimensions.x;
+  const double horizon=std::min(length,radius+speed*dt+speed*speed/(2*gait.acceleration));
+  // The contact lies uphill of the capsule centre on a slope. Begin on its
+  // actual support plane, then follow steps or a continuous walkable grade.
+  double floor=foot.point.y-((p.x-foot.point.x)*foot.normal.x+(p.z-foot.point.z)*foot.normal.z)/foot.normal.y;
+  const double grade=std::tan(gait.slopeRadians),up=std::cos(gait.slopeRadians);
+  const auto water=world.Definition()->scene.waterHeight;
+  for (double at=0;at<horizon;) {
+    const double next=std::min(horizon,at+radius),rise=(next-at)*grade;
+    if (!world.SampleDriveSurface(p.x+dx*next/length,p.z+dz*next/length,
+        floor-std::max(gait.stepDown,rise)-.025,floor+std::max(gait.stepUp,rise)+.025,floor,nullptr,0,false,up) ||
+        (!body.swim.enabled && water && floor<=*water)) return false;
+    at=next;
+  }
+  return true;
+}
+
 GroundCharacterFollower::GroundCharacterFollower(PhysicsWorld& world,const GroundNavMesh& mesh,BodyHandle body,
     const GroundNavMesh* localMesh)
     :world_(world),mesh_(mesh),localMesh_(localMesh),body_(body) {}
@@ -164,12 +191,14 @@ FollowStatus GroundCharacterFollower::Update() {
       retries_=0;
     }
   }
-  if (tick-progressTick_>=stallTicks) {
+  const bool noFloor=support.grounded && distance>radius &&
+      !HasWalkingApproach(world_,body_,state,support,{state.pose.position.x+dx,state.pose.position.y,state.pose.position.z+dz});
+  if (noFloor || tick-progressTick_>=stallTicks) {
     if (!firstStall_) {
       firstStall_=tick;
       stallPosition_=state.pose.position;
     }
-    Stop(retries_>=3 ? FollowStatus::Blocked : FollowStatus::Stalled);
+    Stop(retries_>=3 ? FollowStatus::Blocked : FollowStatus::Stalled,noFloor ? GroundReason::NoSupport : GroundReason::None);
     return status_;
   }
   Point3 intent{};

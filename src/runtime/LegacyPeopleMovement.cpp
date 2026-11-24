@@ -1009,6 +1009,12 @@ void LegacyPeopleMovement::Update() {
       const double ax=target.x-p.x,az=target.z-p.z,length=std::hypot(ax,az);
       double speed=0;
       if (!r.finished && length>.001) {
+        if (contact.grounded && !HasWalkingApproach(world,handle,state,contact,target)) {
+          if (r.trace) echo("Movement route trace %s stopping before unsupported approach to node %d at %.3f %.3f %.3f foot %.3f surface %u aiming %.3f %.3f %.3f",
+              r.source.name.c_str(),r.Next(),p.x,p.y,p.z,contact.point.y,contact.surface,target.x,target.y,target.z);
+          Retry(r,handle);
+          continue;
+        }
         if (!tracking) FaceCharacter(world,handle,state,ax,az,binding->turnRate);
         speed=(std::min)(r.speed,length/PhysicsWorld::TickSeconds)/length;
       }
