@@ -228,16 +228,21 @@ bool SelectorUxGate() {
 int main(int argc, char** argv) {
   if (argc != 2 || !CodecGate() || !SelectorUxGate())
     return Fail("codec or selector UX boundary failed");
-  const std::string root =
-      Join(argv[1], "case-" + std::to_string(GetCurrentProcessId()));
+  if (!MakeDirectory(argv[1])) return Fail("fixture parent creation failed");
+  const auto prefix = Join(argv[1], "case-" + std::to_string(GetCurrentProcessId()) + "-");
+  std::string root;
+  for (unsigned attempt = 0; ; ++attempt) {
+    root = prefix + std::to_string(attempt);
+    if (CreateDirectoryA(root.c_str(), nullptr)) break;
+    if (GetLastError() != ERROR_ALREADY_EXISTS) return Fail("fixture creation failed");
+  }
   const std::string base = Join(root, "base");
   const std::string core = Join(root, "core");
   const std::string addon = Join(root, "addon");
   const std::string coreFiles = Join(core, "localization");
   const std::string addonFiles = Join(addon, "localization");
   const std::string profile = Join(root, "mod-profiles.cfg");
-  if (!MakeDirectory(argv[1]) || !MakeDirectory(root) ||
-      !MakeDirectory(base) || !MakeDirectory(core) ||
+  if (!MakeDirectory(base) || !MakeDirectory(core) ||
       !MakeDirectory(addon) || !MakeDirectory(coreFiles) ||
       !MakeDirectory(addonFiles) ||
       !Write(Join(coreFiles, "core.txt"), "core") ||
