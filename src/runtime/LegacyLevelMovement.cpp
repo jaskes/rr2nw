@@ -9,6 +9,7 @@
 class CGRPanel;
 #include "h/vehicle.h"
 #include "kernel/h/context.h"
+#include "kernel/h/echo.h"
 #include "message/unitmsg.h"
 #include <algorithm>
 #include <chrono>
@@ -182,7 +183,9 @@ bool LegacyLevelMovement::RestoreArchive(const SActiveWorldSnapshot& arena,const
     std::optional<LegacyPeopleMovement::RestoredRoutes> controllers;
     if (!s.mechanisms.RestoreArchive(mechanisms,build,s.session.ProfilesForRestore(),[&](const PhysicsWorld& candidate) {
       owners=s.session.PrepareBindings(arena,bindings,candidate);
-      if (owners) controllers=s.people.PrepareRoutes(arena.worldFingerprint,routes,candidate,*owners);
+      if (!owners) { echo("Movement restore rejected its Arena bindings"); return false; }
+      controllers=s.people.PrepareRoutes(arena.worldFingerprint,routes,candidate,*owners);
+      if (!controllers) echo("Movement restore rejected its route controllers");
       return bool(controllers);
     })) return false;
     s.session.CommitBindings(std::move(*owners));

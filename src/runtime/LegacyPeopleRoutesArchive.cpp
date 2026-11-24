@@ -3,6 +3,7 @@
 #include "NavigationArchive.h"
 #include "obase/people/People.h"
 #include "kernel/h/context.h"
+#include "kernel/h/echo.h"
 #include <algorithm>
 #include <cstdlib>
 #include <limits>
@@ -81,6 +82,7 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
     std::uint64_t arenaFingerprint,const std::vector<std::uint8_t>& bytes,const PhysicsWorld& candidate,
     const LegacyPhysicsSession::RestoredBindings& bindings) const {
   using archive::Expect;
+  UnitId diagnosticUnit=0;
   try {
     auto in=archive::Reader::Open(bytes);
     RestoredRoutes result(this);
@@ -91,6 +93,7 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
     const auto count=in.Count(owners.size());
     for (unsigned i=0;i<count;++i) {
       const auto unit=in.Scalar<UnitId>();
+      diagnosticUnit=unit;
       const auto person=owners.find(unit);
       BodyDefinition body;
       Expect(person!=owners.end() && candidate.ReadDefinition(candidate.Find(unit),body));
@@ -141,7 +144,10 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
       r.path=r.vehicle && !r.passing ? r.vehicle->Path() : ReadPath(in);
       const auto nodes=in.Count(in.end-in.pos);
       for (unsigned n=0;n<nodes;++n) r.nodes.push_back(ReadIndex(in,original));
-      r.repeat=ReadIndex(in,r.path.size());
+      // Early RET1 writers could retain the authored repeat index while
+      // waiting after a failed detour bake. A retry discards that entire path.
+      const auto repeatLimit=!r.prepared && r.blocked ? (std::max)(r.path.size(),original+1) : r.path.size();
+      r.repeat=ReadIndex(in,repeatLimit);
       r.target=in.Count((std::max)(std::size_t(1),r.path.size()));
       if (r.prepared) {
         Expect(r.path.size()==r.nodes.size() && !r.path.empty() && (r.finished || r.target<r.path.size()));
@@ -173,8 +179,8 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
     }
     Expect(in.pos==in.end);
     return result;
-  } catch (const archive::BadArchive&) { return {}; }
-    catch (const std::runtime_error&) { return {}; }
+  } catch (const archive::BadArchive&) { echo("Movement route archive rejected unit %u",unsigned(diagnosticUnit)); return {}; }
+    catch (const std::runtime_error& e) { echo("Movement route archive rejected unit %u: %s",unsigned(diagnosticUnit),e.what()); return {}; }
 }
 
 void LegacyPeopleMovement::CommitRoutes(RestoredRoutes&& prepared) {

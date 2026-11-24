@@ -19,6 +19,7 @@
 #include "storage/h/strgdefs.h"
 
 #include <algorithm>
+#include <set>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -1208,6 +1209,22 @@ bool TankGroupState_MatchesStable(
         current[i].state=0; current[i].targets.clear(); current[i].timers.clear();
     }
     return current==expected;
+}
+
+bool TankGroupState_CollectObsoleteOwners(
+    SimulationContext *context, const std::vector<unsigned char> &target,
+    std::vector<KR_ObjectID> *obsolete)
+{
+    std::vector<StableTankGroupRecord> live, saved;
+    if (!obsolete || !obsolete->empty() || !CollectStableTankGroups(context, &live) ||
+        !DecodeStableTankGroups(target, &saved) || !ValidateStableTankGroups(saved))
+        return false;
+    std::set<std::string> retained;
+    for (const auto &record : saved) retained.insert(record.name);
+    for (const auto &record : live)
+        if (!retained.count(record.name))
+            obsolete->push_back(context->searchObject(record.name.c_str()));
+    return true;
 }
 
 bool TankGroupState_CreateStableOwners(

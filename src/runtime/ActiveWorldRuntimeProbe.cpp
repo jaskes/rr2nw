@@ -309,6 +309,18 @@ bool RestoreMissingRoutes(
   return true;
 }
 
+bool RestoreCommanderRoutes(SimulationContext* context,const std::vector<std::uint8_t>& payload,
+                            std::vector<KR_ObjectID>* created,std::string* failure) {
+  std::map<std::string,std::vector<double>> routes;
+  if (!CommanderState_RouteGeometry(payload,&routes)) return false;
+  std::vector<RouteRestoreRequirement> requirements;
+  for (auto& route:routes) {
+    const auto hash=PeopleActiveWorldState_RouteGeometryFingerprint(route.second.data(),route.second.size());
+    requirements.push_back({route.first,hash,"Commander",std::move(route.second)});
+  }
+  return RestoreMissingRoutes(context,requirements,created,failure);
+}
+
 bool RestoreMissingPeopleRoutes(
     SimulationContext* context, const std::vector<std::uint8_t>& payload,
     std::vector<KR_ObjectID>* created, std::string* failure) {
@@ -678,6 +690,7 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
     createdTankGroups_.clear();
     createdVehicles_.clear();
     createdMissionRoutes_.clear();
+    createdCommanderRoutes_.clear();
     createdPeopleRoutes_.clear();
     createdPeople_.clear();
     createdTanks_.clear();
@@ -770,16 +783,24 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
       return false;
     }
     const SActiveWorldSection* targetClock = nullptr;
-    for (const SActiveWorldSection& section : snapshot.sections)
-      if (section.kind == EActiveWorldSectionKind::Clock) {
-        targetClock = &section;
-        break;
-      }
+    const SActiveWorldSection* targetGroups = nullptr;
+    for (const SActiveWorldSection& section : snapshot.sections) {
+      if (section.kind == EActiveWorldSectionKind::Clock) targetClock = &section;
+      if (section.kind == EActiveWorldSectionKind::TankGroup) targetGroups = &section;
+    }
+    std::vector<KR_ObjectID> obsoleteGroups;
+    if (!targetGroups || !TankGroupState_CollectObsoleteOwners(context_,targetGroups->payload,&obsoleteGroups)) {
+      SetFailure(failure, "active-world group roster preflight failed");
+      PeopleActiveWorldState_ReleaseRouteReferences(context_, &heldPeopleRoutes_);
+      began_ = false;
+      return false;
+    }
     if (targetClock == nullptr || !ValidateOwnerCodec(*targetClock) ||
         !ClockActiveWorldState_MetadataMatches(
             targetClock->payload, snapshot.simulationTick,
             snapshot.simulationTime)) {
       SetFailure(failure, "active-world target clock is invalid");
+      PeopleActiveWorldState_ReleaseRouteReferences(context_, &heldPeopleRoutes_);
       began_ = false;
       return false;
     }
@@ -788,6 +809,7 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
     // Commit rebuilds the target queue, rollback rebuilds this exact backup.
     if (!ActiveWorldSemanticEvents_Clear(context_, failure)) {
       SetFailure(failure, "active-world live event detachment failed");
+      PeopleActiveWorldState_ReleaseRouteReferences(context_, &heldPeopleRoutes_);
       began_ = false;
       return false;
     }
@@ -820,6 +842,9 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
     replacedReplaceableOwners_ = true;
     // Detach carried artefacts before reconstructing their carrier owners.
     ArtefactActiveWorldState_RemoveStableOwners(context_, &liveArtefacts);
+    // A save from before accepting a mission omits the groups it created.
+    // Their scheduler events and commander membership end with their owners.
+    TankGroupState_RemoveStableOwners(context_, &obsoleteGroups);
     PeopleActiveWorldState_RemoveStableOwners(context_, &livePeople);
     TankActiveWorldState_RemoveStableOwners(context_, &liveTanks);
     HowitzerActiveWorldState_RemoveStableOwners(context_, &liveHowitzers);
@@ -843,7 +868,8 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
     bool created = false;
     switch (section.kind) {
       case EActiveWorldSectionKind::Commander:
-        created = CommanderState_CreateStableOwners(
+        created = RestoreCommanderRoutes(context_,section.payload,&createdCommanderRoutes_,failure) &&
+            CommanderState_CreateStableOwners(
             context_, section.payload, &createdCommanders_);
         break;
       case EActiveWorldSectionKind::TankGroup:
@@ -1250,6 +1276,8 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
       clean = ClockActiveWorldState_ApplyStableReferences(
                   clockBackup_) && clean;
       if (replacedReplaceableOwners_) {
+        std::vector<KR_ObjectID> restoredGroups;
+        clean = TankGroupState_CreateStableOwners(context_, tankGroupBackup_, &restoredGroups) && clean;
         std::vector<KR_ObjectID> restoredBullets;
         std::vector<KR_ObjectID> restoredExplosions;
         std::vector<KR_ObjectID> restoredSparks;
@@ -1302,8 +1330,15 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
                     context_, artefactBackup_, &restoredArtefacts) &&
                 clean;
       }
+      std::vector<KR_ObjectID> restoredCommanderRoutes;
+      clean = RestoreCommanderRoutes(context_,commanderBackup_,&restoredCommanderRoutes,&rollbackFailure_) && clean;
       clean = CommanderState_ApplyStableReferences(
                   context_, commanderBackup_) && clean;
+      for (const auto& id:createdCommanderRoutes_) if (context_->isExist(id)) {
+        auto* route=static_cast<IRouteObject*>(context_->queryInterface(id,IRouteObjectIID));
+        if (route && !route->GetRefCount()) context_->removeObject(id);
+      }
+      createdCommanderRoutes_.clear();
       clean = TankGroupState_ApplyStableReferences(
                   context_, tankGroupBackup_) && clean;
       clean = VehicleActiveWorldState_ApplyStableReferences(
@@ -1465,7 +1500,7 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
     return began_ && !committed_ && rolledBack_ && staged_.empty() &&
            rollbackClean_ && createdCommanders_.empty() &&
            createdTankGroups_.empty() && createdVehicles_.empty() &&
-            createdMissionRoutes_.empty() && createdPeopleRoutes_.empty() &&
+            createdMissionRoutes_.empty() && createdPeopleRoutes_.empty() && createdCommanderRoutes_.empty() &&
            createdPeople_.empty() && createdTanks_.empty() &&
            createdHowitzers_.empty() &&
            createdArtefacts_.empty() &&
@@ -1485,6 +1520,7 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
                             createdTankGroups_.size() +
                             createdVehicles_.size() +
                             createdMissionRoutes_.size() +
+                            createdCommanderRoutes_.size() +
                             createdPeopleRoutes_.size() +
                             createdPeople_.size() + createdTanks_.size() +
                             createdHowitzers_.size() +
@@ -1539,6 +1575,7 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
   std::vector<KR_ObjectID> createdVehicles_;
   std::vector<KR_ObjectID> createdMissionRoutes_;
   std::vector<KR_ObjectID> createdPeopleRoutes_;
+  std::vector<KR_ObjectID> createdCommanderRoutes_;
   std::vector<KR_ObjectID> createdPeople_;
   std::vector<KR_ObjectID> createdTanks_;
   std::vector<KR_ObjectID> createdHowitzers_;

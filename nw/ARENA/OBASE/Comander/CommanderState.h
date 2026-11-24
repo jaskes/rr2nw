@@ -3,6 +3,8 @@
 
 #include "kernel/h/krtypes.h"
 
+#include <map>
+#include <string>
 #include <vector>
 
 class SimulationContext;
@@ -29,6 +31,8 @@ bool CommanderState_MatchesStable(
 bool CommanderState_CreateStableOwners(
     SimulationContext *context, const std::vector<unsigned char> &bytes,
     std::vector<KR_ObjectID> *created);
+bool CommanderState_RouteGeometry(const std::vector<unsigned char>& bytes,
+                                  std::map<std::string,std::vector<double>>* routes);
 bool CommanderState_ApplyStableReferences(
     SimulationContext *context, const std::vector<unsigned char> &bytes);
 void CommanderState_RemoveStableOwners(

@@ -56,6 +56,7 @@ the Level is altered.
 | Arena scheduler | Dispatch order of simultaneous live events and delayed removals. Removal targets use the class, symbolic name and instance ordinal |
 | Input routing (v3) | Active subscriber slots in delivery order, their normal or exclusive modes, the exclusive owner, and pending subscription and mode changes. Owner names resolve against the newly constructed Level. |
 | Tank groups (TGRP v2) | Current AI state, locked targets and pending search, move and arrival events. A move timer includes its previous time argument. |
+| Commanders (CMDR v2) | Script-addressable member slots, ordered routes, route geometry, current route, node and patrol direction. Records with default slot order and no route orders can use v1. |
 
 
 The game rebuilds the Arena, reconnects its pending events, validates the
@@ -73,6 +74,13 @@ previous live session. The production executable saved and loaded a 03N slot
 in separate launches. The native dialog saved a second slot, and the 04D
 Portal advanced to 01D. Campaign completion and compatibility across different
 physics builds remain separate acceptance work.
+
+The G0 replay starts after the player walks from the 04D portal to the Actek
+briefing and boards the issued walker. A fresh process reproduced ticks
+2083–2182 with 142 physical bodies and 119 route controllers. This interval
+includes a commander advancing a group along its assigned route. The restored
+camera is published before visibility and sound queries, and each tyre recovers
+its native steering angle before the first movement query.
 
 The 02N campaign test completes Project2G02, admits ProjectA19, and saves the reward. An invalid destination exercises the rollback before the real portal opens 05D. A second process loads the 05D slot and compares its world fingerprint. The same test passed on 03N for ProjectS22 and ProjectA39 with the saved destination on 02D. Fresh Level entry initializes every vessel profile from its defaults before reading that Level's partial `vessels.cfg`. The 05D turtle then has the same physical suspension travel (0.65 m maximum) when reached by portal as on a cold start.
 

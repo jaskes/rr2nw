@@ -34,6 +34,9 @@ bool TankGroupState_MatchesStable(
 bool TankGroupState_CreateStableOwners(
     SimulationContext *context, const std::vector<unsigned char> &bytes,
     std::vector<KR_ObjectID> *created);
+bool TankGroupState_CollectObsoleteOwners(
+    SimulationContext *context, const std::vector<unsigned char> &target,
+    std::vector<KR_ObjectID> *obsolete);
 bool TankGroupState_ApplyStableReferences(
     SimulationContext *context, const std::vector<unsigned char> &bytes);
 void TankGroupState_RemoveStableOwners(

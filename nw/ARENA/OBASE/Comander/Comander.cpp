@@ -15,6 +15,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cmath>
+#include <tuple>
+#include <utility>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -701,17 +704,35 @@ ct_Object *com_CommanderTable::getObjectPTR( int index )
 
 namespace {
 
+struct SavedOrder {
+    std::string route;
+    std::vector<double> nodes;
+    int current=0, direction=1, patrol=0;
+    bool operator==(const SavedOrder& other) const {
+        return std::tie(route,nodes,current,direction,patrol)==std::tie(other.route,other.nodes,other.current,other.direction,other.patrol);
+    }
+};
+struct MemberPlan {
+    std::string member;
+    int current=0, patrol=0;
+    std::vector<SavedOrder> orders;
+    bool operator==(const MemberPlan& other) const {
+        return std::tie(member,current,patrol,orders)==std::tie(other.member,other.current,other.patrol,other.orders);
+    }
+};
+
 struct StableCommanderRecord
 {
     std::string name;
     std::vector<std::string> members;
+    std::vector<MemberPlan> plans;
     std::vector<std::string> hostile;
     std::vector<std::string> friendly;
 
     bool operator==(const StableCommanderRecord &other) const
     {
         return name == other.name && members == other.members &&
-               hostile == other.hostile && friendly == other.friendly;
+               hostile == other.hostile && friendly == other.friendly && plans == other.plans;
     }
 };
 
@@ -783,6 +804,32 @@ bool CollectStableRecords(SimulationContext *context,
             if (name.empty())
                 return false;
             record.members.push_back(name);
+            const GroupMember& group=commander->m_member[member];
+            if (group.m_routeCnt<0 || group.m_routeCnt>GROUP_MAX_ROUTE_NUM) return false;
+            MemberPlan plan;
+            plan.member=name;
+            plan.current=group.m_routeCnt ? group.m_curRoute : 0;
+            plan.patrol=group.m_routeCnt && group.m_patrol;
+            if (group.m_routeCnt && (plan.current<0 || plan.current>=group.m_routeCnt)) return false;
+            for (int j=0;j<group.m_routeCnt;++j) {
+                const auto& slot=group.m_route[j];
+                auto* route=static_cast<IRouteObject*>(context->queryInterface(slot.id,IRouteObjectIID));
+                if (!route || slot.nodeCnt!=route->GetNodeCnt() || slot.nodeCnt<2 || slot.nodeCnt>8192) return false;
+                SavedOrder order;
+                order.route=SymbolicName(context,slot.id);
+                order.current=slot.curNode;
+                order.direction=slot.dir;
+                order.patrol=slot.patrol!=0;
+                if (order.route.empty() || order.current<0 || order.current>=slot.nodeCnt ||
+                    (order.direction!=0 && order.direction!=1)) return false;
+                for (int n=0;n<slot.nodeCnt;++n) {
+                    const auto point=route->GetNode(n);
+                    if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z)) return false;
+                    order.nodes.insert(order.nodes.end(),{point.x,point.y,point.z});
+                }
+                plan.orders.push_back(std::move(order));
+            }
+            record.plans.push_back(std::move(plan));
         }
         for (int hostile = 0;
              hostile < commander->m_hostileCommanders.getCount(); ++hostile)
@@ -802,6 +849,10 @@ bool CollectStableRecords(SimulationContext *context,
                 return false;
             record.friendly.push_back(name);
         }
+        // Script commands address members by slot even before their first order.
+        if (std::is_sorted(record.members.begin(),record.members.end()) &&
+            std::none_of(record.plans.begin(),record.plans.end(),[](const MemberPlan& p){return !p.orders.empty();}))
+            record.plans.clear();
         std::sort(record.members.begin(), record.members.end());
         std::sort(record.hostile.begin(), record.hostile.end());
         std::sort(record.friendly.begin(), record.friendly.end());
@@ -889,6 +940,63 @@ bool GetStrings(const std::vector<unsigned char> &bytes, std::size_t *offset,
     return true;
 }
 
+void PutCoordinate(std::vector<unsigned char>* bytes,double coordinate) {
+    std::uint64_t bits;
+    std::memcpy(&bits,&coordinate,sizeof(bits));
+    PutU32(bytes,static_cast<std::uint32_t>(bits));
+    PutU32(bytes,static_cast<std::uint32_t>(bits>>32));
+}
+bool GetIndex(const std::vector<unsigned char>& bytes,std::size_t* offset,int limit,int* value) {
+    std::uint32_t index;
+    if (!GetU32(bytes,offset,&index) || index>static_cast<std::uint32_t>(limit)) return false;
+    *value=static_cast<int>(index);
+    return true;
+}
+bool PutPlans(std::vector<unsigned char>* bytes,const std::vector<MemberPlan>& plans) {
+    PutU32(bytes,static_cast<std::uint32_t>(plans.size()));
+    for (const auto& p:plans) {
+        if (!PutString(bytes,p.member)) return false;
+        PutU32(bytes,p.current); PutU32(bytes,p.patrol); PutU32(bytes,static_cast<std::uint32_t>(p.orders.size()));
+        for (const auto& order:p.orders) {
+            if (!PutString(bytes,order.route)) return false;
+            PutU32(bytes,order.current); PutU32(bytes,order.direction); PutU32(bytes,order.patrol);
+            PutU32(bytes,static_cast<std::uint32_t>(order.nodes.size()/3));
+            for (double coordinate:order.nodes) PutCoordinate(bytes,coordinate);
+        }
+    }
+    return true;
+}
+bool GetPlans(const std::vector<unsigned char>& bytes,std::size_t* offset,std::vector<MemberPlan>* plans) {
+    int count;
+    if (!GetIndex(bytes,offset,MAX_MEMBER,&count)) return false;
+    for (int i=0;i<count;++i) {
+        MemberPlan p;
+        int routes;
+        if (!GetString(bytes,offset,&p.member) || !GetIndex(bytes,offset,GROUP_MAX_ROUTE_NUM-1,&p.current) ||
+            !GetIndex(bytes,offset,1,&p.patrol) || !GetIndex(bytes,offset,GROUP_MAX_ROUTE_NUM,&routes) ||
+            (routes ? p.current>=routes : p.current!=0)) return false;
+        for (int j=0;j<routes;++j) {
+            SavedOrder order;
+            int nodes;
+            if (!GetString(bytes,offset,&order.route) || order.route.empty() || !GetIndex(bytes,offset,8191,&order.current) ||
+                !GetIndex(bytes,offset,1,&order.direction) || !GetIndex(bytes,offset,1,&order.patrol) ||
+                !GetIndex(bytes,offset,8192,&nodes) || nodes<2 || order.current>=nodes) return false;
+            for (int n=0;n<nodes*3;++n) {
+                std::uint32_t lo,hi;
+                if (!GetU32(bytes,offset,&lo) || !GetU32(bytes,offset,&hi)) return false;
+                const std::uint64_t bits=(std::uint64_t(hi)<<32)|lo;
+                double coordinate;
+                std::memcpy(&coordinate,&bits,sizeof(bits));
+                if (!std::isfinite(coordinate)) return false;
+                order.nodes.push_back(coordinate);
+            }
+            p.orders.push_back(std::move(order));
+        }
+        plans->push_back(std::move(p));
+    }
+    return true;
+}
+
 bool EncodeStableRecords(const std::vector<StableCommanderRecord> &records,
                          std::vector<unsigned char> *bytes)
 {
@@ -896,13 +1004,14 @@ bool EncodeStableRecords(const std::vector<StableCommanderRecord> &records,
         return false;
     bytes->clear();
     PutU32(bytes, 0x52444d43u); // CMDR, little endian
-    PutU32(bytes, 1u);
+    const bool routed=std::any_of(records.begin(),records.end(),[](const StableCommanderRecord& r){return !r.plans.empty();});
+    PutU32(bytes, routed ? 2u : 1u);
     PutU32(bytes, static_cast<std::uint32_t>(records.size()));
     for (std::size_t index = 0; index < records.size(); ++index)
         if (!PutString(bytes, records[index].name) ||
             !PutStrings(bytes, records[index].members) ||
             !PutStrings(bytes, records[index].hostile) ||
-            !PutStrings(bytes, records[index].friendly))
+            !PutStrings(bytes, records[index].friendly) || (routed && !PutPlans(bytes,records[index].plans)))
             return false;
     return true;
 }
@@ -915,7 +1024,7 @@ bool DecodeStableRecords(const std::vector<unsigned char> &bytes,
     if (records == NULL || !GetU32(bytes, &offset, &magic) ||
         !GetU32(bytes, &offset, &version) ||
         !GetU32(bytes, &offset, &count) || magic != 0x52444d43u ||
-        version != 1u || count > 512)
+        (version != 1u && version != 2u) || count > 512)
         return false;
     records->clear();
     for (std::uint32_t index = 0; index < count; ++index)
@@ -924,7 +1033,7 @@ bool DecodeStableRecords(const std::vector<unsigned char> &bytes,
         if (!GetString(bytes, &offset, &record.name) ||
             !GetStrings(bytes, &offset, &record.members) ||
             !GetStrings(bytes, &offset, &record.hostile) ||
-            !GetStrings(bytes, &offset, &record.friendly))
+            !GetStrings(bytes, &offset, &record.friendly) || (version==2u && !GetPlans(bytes,&offset,&record.plans)))
             return false;
         records->push_back(record);
     }
@@ -945,6 +1054,12 @@ bool ValidateStableRecords(const std::vector<StableCommanderRecord> &records)
     for (std::size_t index = 0; index < records.size(); ++index)
     {
         const StableCommanderRecord &record = records[index];
+        if (!record.plans.empty()) {
+            std::vector<std::string> names;
+            for (const auto& p:record.plans) names.push_back(p.member);
+            std::sort(names.begin(),names.end());
+            if (names!=record.members) return false;
+        }
         if (record.name.empty() ||
             (index != 0 && records[index - 1].name >= record.name) ||
             !StrictlyOrderedNames(record.members) ||
@@ -959,6 +1074,7 @@ struct ResolvedCommanderRecord
 {
     com_Commander *commander;
     std::vector<KR_ObjectID> members;
+    std::vector<GroupMember> groups;
     std::vector<KR_ObjectID> hostile;
     std::vector<KR_ObjectID> friendly;
 };
@@ -1079,7 +1195,7 @@ bool CommanderState_CaptureStable(
     SimulationContext *context, std::vector<unsigned char> *bytes)
 {
     std::vector<StableCommanderRecord> records;
-    return CollectStableRecords(context, &records) &&
+    return CollectStableRecords(context, &records) && ValidateStableRecords(records) &&
            EncodeStableRecords(records, bytes);
 }
 
@@ -1098,6 +1214,18 @@ bool CommanderState_MatchesStable(
     return CollectStableRecords(context, &current) &&
            DecodeStableRecords(bytes, &expected) &&
            ValidateStableRecords(expected) && current == expected;
+}
+
+bool CommanderState_RouteGeometry(const std::vector<unsigned char>& bytes,
+                                  std::map<std::string,std::vector<double>>* routes) {
+    std::vector<StableCommanderRecord> records;
+    if (!routes || !DecodeStableRecords(bytes,&records) || !ValidateStableRecords(records)) return false;
+    routes->clear();
+    for (const auto& record:records) for (const auto& p:record.plans) for (const auto& order:p.orders) {
+        const auto entry=routes->emplace(order.route,order.nodes);
+        if (!entry.second && entry.first->second!=order.nodes) return false;
+    }
+    return true;
 }
 
 bool CommanderState_CreateStableOwners(
@@ -1158,16 +1286,49 @@ bool CommanderState_ApplyStableReferences(
                                  &resolved[index].friendly))
             return false;
     }
+    // Resolve every route before changing ownership. Acquire the incoming
+    // references first because an old and new order may share the last route.
+    for (std::size_t index=0;index<records.size();++index) {
+        for (const auto& p:records[index].plans) {
+            GroupMember group;
+            group.m_id=context->searchObject(p.member.c_str());
+            group.m_curRoute=p.current; group.m_patrol=p.patrol;
+            for (const auto& order:p.orders) {
+                if (!context->isExist(order.route.c_str())) return false;
+                const auto id=context->searchObject(order.route.c_str());
+                auto* route=static_cast<IRouteObject*>(context->queryInterface(id,IRouteObjectIID));
+                if (!route || std::size_t(route->GetNodeCnt())*3!=order.nodes.size()) return false;
+                for (int n=0;n<route->GetNodeCnt();++n) {
+                    const auto point=route->GetNode(n);
+                    if (point.x!=order.nodes[3*n] || point.y!=order.nodes[3*n+1] || point.z!=order.nodes[3*n+2]) return false;
+                }
+                auto& slot=group.m_route[group.m_routeCnt++];
+                slot.id=id; slot.nodeCnt=route->GetNodeCnt(); slot.curNode=order.current;
+                slot.dir=order.direction; slot.patrol=order.patrol;
+            }
+            resolved[index].groups.push_back(group);
+        }
+    }
+    for (const auto& record:resolved) for (const auto& group:record.groups)
+        for (int j=0;j<group.m_routeCnt;++j)
+            static_cast<IRouteObject*>(context->queryInterface(group.m_route[j].id,IRouteObjectIID))->AddRef();
     for (std::size_t index = 0; index < resolved.size(); ++index)
     {
         com_Commander *commander = resolved[index].commander;
+        for (int i=0;i<commander->m_memberQnty;++i) {
+            const auto& group=commander->m_member[i];
+            for (int j=0;j<group.m_routeCnt;++j) {
+                auto* route=static_cast<IRouteObject*>(context->queryInterface(group.m_route[j].id,IRouteObjectIID));
+                if (route) route->DelRef();
+            }
+        }
         for (int member = 0; member < MAX_MEMBER; ++member)
             commander->m_member[member].reset();
         commander->m_memberQnty =
             static_cast<int>(resolved[index].members.size());
         for (int member = 0; member < commander->m_memberQnty; ++member)
-            commander->m_member[member].m_id =
-                resolved[index].members[member];
+            if (resolved[index].groups.empty()) commander->m_member[member].m_id=resolved[index].members[member];
+            else commander->m_member[member]=resolved[index].groups[member];
         commander->m_hostileCommanders.clr();
         for (std::size_t hostile = 0;
              hostile < resolved[index].hostile.size(); ++hostile)

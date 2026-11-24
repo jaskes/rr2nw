@@ -11,6 +11,7 @@
 #include <limits>
 #include <set>
 #include <sstream>
+#include <utility>
 
 namespace rr2nw::physics {
 using namespace navigation;
@@ -599,6 +600,9 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
         RouteMesh(body,RouteTiles(*level_,r.path,count,bake.tileSize,wholeCourse ? bake.tileSize : margin),bake);
     const auto goals=std::move(r.path);
     const auto nodes=std::move(r.nodes);
+    // The repeat index addresses the authored goals. Publish an index into
+    // the detour only once its corresponding marker has been appended.
+    const auto repeat=std::exchange(r.repeat,std::nullopt);
     r.path={goals.front()}; r.nodes={nodes.front()};
     if (retreat) { r.path.push_back(*retreat); r.nodes.push_back({}); }
     const auto resolve=[&](const GroundNavMesh& sector,std::size_t i) {
@@ -638,7 +642,6 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     };
     std::vector<GroundEndpoint> endpoints;
     for (std::size_t i=0;i<count;++i) endpoints.push_back(resolve(mesh,i));
-    const auto repeat=r.repeat;
     for (std::size_t i=1;i<count+(wholeCourse && repeat ? 1 : 0);++i) {
       const bool wrap=i==goals.size();
       const auto target=wrap ? *repeat : i;
