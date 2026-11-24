@@ -1,6 +1,9 @@
 #include "MissionEncounterSmoke.h"
 #include "RecoveredGameServicesRuntime.h"
 #include "obase/people/People.h"
+#include "obase/people/PeopleSubjectState.h"
+#include "message/peopmsg.h"
+#include "i/route.i"
 #include "obase/bullet/BulletSubjectState.h"
 #include "obase/Recrcen/RecruitCenterSubjectState.h"
 #include "obase/Vehicle/VehicleRuntimeState.h"
@@ -19,6 +22,13 @@ namespace rr2nw {
 namespace {
 void Require(bool value,const char* reason) {
   if (!value) throw std::runtime_error(reason);
+}
+
+void AdvanceEncounterFrame(SimulationContext& context,const std::function<bool()>& runFrame) {
+  const auto before=Session::m_simulationTick;
+  if (!runFrame()) throw std::runtime_error(RecoveredGameServices_LastFrameFailure());
+  Require(g_super.m_context==&context && Session::m_simulationTick==before+1,
+      "expected one full simulation tick on the encounter level");
 }
 
 // Input route from the original 03N viewpoint, around the buildings and onto
@@ -95,10 +105,7 @@ std::string RunS22EncounterSmoke(SimulationContext& context,S22Encounter scenari
   // Background presentation may draw without advancing the Arena clock.
   // Each observation, including one that opens a briefing, owns one physical step.
   const auto advance=[&] {
-    const auto before=Session::m_simulationTick;
-    if (!runFrame()) throw std::runtime_error(RecoveredGameServices_LastFrameFailure());
-    Require(g_super.m_context==&context && Session::m_simulationTick==before+1,
-        "expected one full simulation tick on the encounter level");
+    AdvanceEncounterFrame(context,runFrame);
     if (!RecoveredGameServices_VehicleApplicationActive()) ++backgroundTicks;
   };
   const unsigned entryTick=WalkIntoCenter(context,player,scenario==S22Encounter::Exit,advance,mission);
@@ -203,5 +210,78 @@ std::string RunS22EncounterSmoke(SimulationContext& context,S22Encounter scenari
   }
   return "covered walk_ticks="+std::to_string(entryTick)+" shooter="+shooterName+" observed_ticks="+std::to_string(observations)+
       " total_launches="+std::to_string(launches)+" background_ticks="+std::to_string(backgroundTicks);
+}
+
+std::string ObserveMissionGuideDeparture(SimulationContext& context,const std::vector<KR_ObjectID>& previousPeople,
+    const std::string& project,const std::function<bool()>& runFrame) {
+  std::vector<KR_ObjectID> people;
+  Require(PeopleSubjectState_ObjectIDs(&context,&people),"could not inspect mission actors");
+  KR_ObjectID guide=KR_ObjectID::NUL();
+  double departure=0;
+  for (const auto id:people) {
+    if (std::find(previousPeople.begin(),previousPeople.end(),id)!=previousPeople.end()) continue;
+    const auto* candidate=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(id,IUnknownIID)));
+    if (!candidate || candidate->m_startMoveDelay<=0) continue;
+    KR_Event pending[2];
+    const auto count=context.copyEvents(pe_EV_STARTMOVE,id,pending,2);
+    Require(count>=0 && count<=1,"invalid delayed movement schedule");
+    if (count && pending[0].timeStamp>Session::m_viewTime && (guide.isNUL() || id.id>guide.id)) {
+      guide=id;
+      departure=pending[0].timeStamp;
+    }
+  }
+  const bool rollerMission=project=="ProjectS22";
+  if (guide.isNUL()) {
+    Require(!rollerMission,"S22 did not schedule its roller");
+    return "no delayed mission actor";
+  }
+  const auto* registeredName=context.searchObject(guide);
+  Require(registeredName!=nullptr,"mission guide lost its registered name");
+  const std::string name=registeredName;
+  Require(!rollerMission || name=="i.unit.ms22.rl00","S22 delayed actor is not its roller");
+  auto* actor=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(guide,IUnknownIID)));
+  Require(actor && actor->m_startMoveDelay>0 && std::isfinite(departure),"invalid delayed mission actor");
+  const auto route=static_cast<IRouteObject*>(context.queryInterface(actor->m_routeID,IRouteObjectIID));
+  Require(route && actor->m_curNode>=0 && actor->m_curNode<route->GetNodeCnt(),"missing first route target");
+  const auto target=route->GetNode(actor->m_curNode);
+  const auto horizontal=[](CFVector3 a,CFVector3 b){return std::hypot(a.x-b.x,a.z-b.z);};
+  const double start=Session::m_viewTime,speed=actor->movementSpeed();
+  const auto initial=actor->getPosition();
+  auto previous=initial;
+  double waitingDrift=0,dispatchedAt=0;
+  bool seenWaiting=false;
+  for (unsigned tick=1;Session::m_viewTime<departure+8;++tick) {
+    const double before=Session::m_viewTime;
+    AdvanceEncounterFrame(context,runFrame);
+    Require(context.queryInterface(guide,IUnknownIID)==static_cast<KR_Object*>(actor),"lost mission guide while observing departure");
+    const auto position=actor->getPosition();
+    const double moved=horizontal(initial,position);
+    Require(std::isfinite(moved),"mission guide published a non-finite position");
+    const bool owned=context.movement->Owns(guide);
+    KR_Event pending[2];
+    const auto count=context.copyEvents(pe_EV_STARTMOVE,guide,pending,2);
+    if (Session::m_viewTime+1.e-8<departure) {
+      Require(count==1 && pending[0].timeStamp==departure,"guide started before its scheduled departure");
+      waitingDrift=(std::max)(waitingDrift,moved);
+      Require(waitingDrift<.35,"guide moved before its scheduled departure");
+      seenWaiting|=owned;
+    } else if (count==0) {
+      Require(owned && seenWaiting,"guide lost physical ownership at departure");
+      if (!dispatchedAt) {
+        dispatchedAt=Session::m_viewTime;
+        Require(dispatchedAt-departure<=Session::m_viewTime-before+1.e-8,"guide missed its scheduled departure");
+      }
+      Require(horizontal(previous,position)<=2*speed*(Session::m_viewTime-before)+.05,"guide jumped at departure");
+      if (horizontal(initial,target)-horizontal(position,target)>=1.) {
+        std::ostringstream report;
+        report<<"actor="<<name<<" delay_s="<<actor->m_startMoveDelay<<" event_time="<<departure<<" dispatch_time="<<dispatchedAt
+              <<" observed_s="<<Session::m_viewTime-start<<" ticks="<<tick<<" waiting_drift_m="<<waitingDrift
+              <<" displacement_m="<<moved;
+        return report.str();
+      }
+    }
+    previous=position;
+  }
+  throw std::runtime_error("mission guide failed to progress toward its first waypoint: "+name);
 }
 }

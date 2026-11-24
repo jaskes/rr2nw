@@ -4815,24 +4815,26 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                     ? "checkpoint-progression-skip"
                     : "loaded-progression-skip"));
     } else {
-    SPeopleRouteMotionProbeSummary guide = {};
-    const bool guideReady = PeopleSubjectState_ProbeNewestDelayedRoute(
-        g_super.m_context, &guide);
-    log.Line(std::string("mission_smoke_guide=") +
-             (guide.owner[0] == 0 ? "<none>" : guide.owner) + "/" +
-             std::to_string(guide.available) + "/" +
-             std::to_string(guide.phaseExact) + "/" +
-             std::to_string(guide.groundedRouteEvent) + "/" +
-             std::to_string(guide.finiteMotion) + "/" +
-             std::to_string(guide.movedTowardTarget) + "/" +
-             std::to_string(guide.boundedStep) + "/" +
-             std::to_string(guide.startNode) + "/" +
-             std::to_string(guide.targetNode) + "/" +
-             std::to_string(guide.backSpaceNode) + "/" +
-             std::to_string(guide.startMoveDelay) + "/" +
-             std::to_string(guide.elapsed) + "/" +
-             std::to_string(guide.displacement));
-    loopFailed = loopFailed || !guideReady;
+    if (!g_super.m_context->movement) {
+      SPeopleRouteMotionProbeSummary guide = {};
+      const bool guideReady = PeopleSubjectState_ProbeNewestDelayedRoute(
+          g_super.m_context, &guide);
+      log.Line(std::string("mission_smoke_guide=") +
+               (guide.owner[0] == 0 ? "<none>" : guide.owner) + "/" +
+               std::to_string(guide.available) + "/" +
+               std::to_string(guide.phaseExact) + "/" +
+               std::to_string(guide.groundedRouteEvent) + "/" +
+               std::to_string(guide.finiteMotion) + "/" +
+               std::to_string(guide.movedTowardTarget) + "/" +
+               std::to_string(guide.boundedStep) + "/" +
+               std::to_string(guide.startNode) + "/" +
+               std::to_string(guide.targetNode) + "/" +
+               std::to_string(guide.backSpaceNode) + "/" +
+               std::to_string(guide.startMoveDelay) + "/" +
+               std::to_string(guide.elapsed) + "/" +
+               std::to_string(guide.displacement));
+      loopFailed = loopFailed || !guideReady;
+    }
     SPeopleDynamicObstacleProbeSummary guideObstacle = {};
     const bool guideObstacleReady =
         PeopleSubjectState_ProbeDynamicObstacleCollision(
@@ -4876,6 +4878,16 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
              "/" + std::to_string(guideVehicleObstacle.rollbackExact) +
              "/" + std::to_string(guideVehicleObstacle.collisionTime));
     loopFailed = loopFailed || !guideVehicleObstacleReady;
+    if (!loopFailed && g_super.m_context->movement) {
+      try {
+        if (!preMissionPeopleReady) throw std::runtime_error("missing pre-mission actor roster");
+        log.Line("mission_smoke_physical_guide="+ObserveMissionGuideDeparture(
+            *g_super.m_context,preMissionPeople,mission.projectName,runCompleteFrame));
+      } catch (const std::exception& error) {
+        log.Line(std::string("mission_smoke_physical_guide_failure=")+error.what());
+        loopFailed=true;
+      }
+    }
     if (!loopFailed && options.missionGuideRouteSmoke) {
       std::vector<std::uint8_t> guideBaseline;
       std::vector<std::uint8_t> guideProgress;

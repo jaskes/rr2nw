@@ -1,9 +1,13 @@
 #pragma once
 #include <functional>
 #include <string>
+#include <vector>
 
 class SimulationContext;
+class KR_ObjectID;
 namespace rr2nw {
 enum class S22Encounter { Open,Covered,Entry,Exit };
 std::string RunS22EncounterSmoke(SimulationContext& context,S22Encounter scenario,const std::function<bool()>& runFrame);
+std::string ObserveMissionGuideDeparture(SimulationContext& context,const std::vector<KR_ObjectID>& previousPeople,
+    const std::string& project,const std::function<bool()>& runFrame);
 }
