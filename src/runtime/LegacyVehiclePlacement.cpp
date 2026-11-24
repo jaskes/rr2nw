@@ -734,10 +734,12 @@ LegacyMovementProfile PrepareLegacyCrawlerPlacement(SimulationContext& context,
   c.speed=LegacySourceValue(source,"m_speed"); c.reverseSpeed=.5*c.speed;
   c.pivotTurnRate=LegacySourceValue(source,"m_rollSpeed");
   c.suspensionMinimum=.04; c.suspensionMaximum=segmented ? 1.16 : .43; c.restCompression=segmented ? .32 : .13;
+  // Both crawlers bear on successive transverse members. Apply traction at
+  // their loaded contact points, including the moment needed to turn in place.
+  c.articulatedPads=true;
   if (segmented) {
     c.slopeRadians=1.0471975511965976;
     c.trackLateralFriction=2;
-    c.articulatedPads=true;
   }
   const double bottom=result.soleY-com.y;
   const double neutral=c.suspensionMaximum-c.restCompression;
@@ -759,6 +761,12 @@ LegacyMovementProfile PrepareLegacyCrawlerPlacement(SimulationContext& context,
   std::sort(c.axles.begin(),c.axles.end(),[](const ChassisAxle& a,const ChassisAxle& b) {
     return a.attachment.z<b.attachment.z;
   });
+  // Keep the uphill end of a crossbar within suspension reach while the
+  // downhill end carries weight. The COM must also stay over the frame.
+  if (rings) {
+    const double halfTrack=c.axles.front().attachment.x;
+    c.stanceLeanRadians=(std::min)(std::atan2(halfTrack,-bottom),std::atan2(c.restCompression,2*halfTrack));
+  }
   body.vehicleHull=PrepareVehicleHull(hulls);
   return result;
 }

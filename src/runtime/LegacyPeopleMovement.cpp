@@ -255,6 +255,16 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
           const auto q=state.pose.rotation;
           const auto& goal=route.path[route.vehicle->Next()];
           const auto center=goal.CenterAt(q);
+          const auto axis=RotateVector(q,{0,0,1});
+          const double heading=std::atan2(axis.x,axis.z),targetHeading=std::atan2(center.x-p.x,center.z-p.z);
+          BodyContacts collision;
+          if (world.ReadContacts(handle,collision)) {
+            std::ostringstream surfaces;
+            for (auto id:collision.surfaces) surfaces<<' '<<id;
+            echo("Movement route trace %s turn_error_deg %.2f yaw_rate %.3f hull_surfaces%s",
+                route.source.name.c_str(),std::remainder(targetHeading-heading,6.283185307179586)*57.295779513,
+                state.angularVelocity.y,surfaces.str().c_str());
+          }
           echo("Movement route trace %s body_up_y %.3f goal_dxz %.3f goal_dy %.3f radius %.2f surface %u terrain %d loaded supports [surface x z]%s",
               route.source.name.c_str(),1-2*(q.x*q.x+q.z*q.z),std::hypot(center.x-p.x,center.z-p.z),
               center.y-p.y,goal.radius,goal.requiredSurface,int(goal.terrainOnly),contact.str().c_str());

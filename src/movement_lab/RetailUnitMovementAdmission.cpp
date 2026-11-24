@@ -870,7 +870,7 @@ struct PatrolCourse {
   const char* project=nullptr;
   bool shallowSegment=false;
 };
-constexpr std::array<PatrolCourse,18> patrolCourses{{
+constexpr std::array<PatrolCourse,19> patrolCourses{{
     {"--runtime-four-legged-wall","03N confined robot","r.unit.rb37.1","People.ON_OBJ",56,32000,false},
     {"--runtime-oncoming-patrol","03N oncoming robot","r.unit.rb38.1","People.ON_OBJ",62,32000,false},
     {"--runtime-four-legged-corner","03N robot corner","r.unit.rb45.1","People.ON_OBJ",6,3000,false},
@@ -888,6 +888,7 @@ constexpr std::array<PatrolCourse,18> patrolCourses{{
     {"--runtime-air-patrol","air","E.Unit.05G.fly4","People.NO_LAND",19,7200,true},
     {"--runtime-walker-patrol","walker","E.Unit.01G.robt0","People.ON_OBJ",4,2000,false},
     {"--runtime-crawler-patrol","crawler","E.Unit.1G.msl0","People.ON_LAND",5,4800,false},
+    {"--runtime-ring-crawler-patrol","ring crawler","E.Unit.1G.cpil1","People.ON_LAND",40,24000,false},
     {"--runtime-ship-patrol","ship","k.unit.mdef.sh00","People.ON_WATER",50,40000,false}
 }};
 void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std::filesystem::path& directory,
