@@ -23,6 +23,7 @@
 #include <chrono>
 #include <charconv>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -899,7 +900,8 @@ struct PatrolCourse {
   const char* project=nullptr;
   bool shallowSegment=false;
 };
-constexpr std::array<PatrolCourse,20> patrolCourses{{
+constexpr std::array<PatrolCourse,21> patrolCourses{{
+    {"--runtime-biped-slope-patrol","03N biped hillside","r.unit.rb07","People.ON_OBJ",14,7000,false},
     {"--runtime-robot-third-patrol","03N two-legged robot","r.unit.rb24","People.ON_OBJ",24,16000,false},
     {"--runtime-four-legged-wall","03N confined robot","r.unit.rb37.1","People.ON_OBJ",56,32000,false},
     {"--runtime-oncoming-patrol","03N oncoming robot","r.unit.rb38.1","People.ON_OBJ",62,32000,false},
@@ -937,6 +939,8 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
   double lastTrim=0,transitionStart=0,deepest=0;
   const auto& profile=profiles.at(source.attribute).movement;
   const auto com=profile.modelCOM;
+  const bool traceFeet=std::getenv("RR2NW_FOOT_TRACE")!=nullptr;
+  std::vector<WheelState> feet;
   const double subjectOffset=source.modelOrigin.y-source.subjectOrigin.y;
   Point3 lastMovingPosition=previous;
   unsigned lastMovingTick=0;
@@ -951,6 +955,15 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
     auto* actor=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(id,IUnknownIID)));
     BodyHandle body; BodyState state;
     Require(actor && movement.ReadBody(id,body,state),"patrol lost its native body");
+    if (traceFeet && tick%5==0 && movement.PhysicsSession().World().ReadWheels(body,feet)) {
+      const auto up=RotateVector(state.pose.rotation,{0,1,0});
+      std::cout<<"foot-trace tick="<<tick<<" previous="<<last<<" center="; PrintPoint(state.pose.position);
+      std::cout<<" up="; PrintPoint(up);
+      std::cout<<" velocity="; PrintPoint(state.linearVelocity);
+      for (const auto& foot:feet)
+        std::cout<<" foot="<<foot.surface<<','<<foot.bearing<<','<<foot.contactY<<','<<foot.suspensionLength;
+      std::cout<<'\n';
+    }
     const auto v=actor->getPosition();
     const Point3 p{v.x,v.y,v.z};
     if (profile.fixedGuideway) {
@@ -1172,7 +1185,7 @@ int main(int argc,char** argv) {
               << "  --raw-parking-refusal, --player-start, --{walker,robot-third,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-{placement,course,course-from,trace-from,leg,sweep,overlaps,drive,bake,bake-leg,cook-poses,plan-leg}, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --physics-archive-{write,read}=file [--mod-dir path]\n"
               << "  --people-templates, --taxi-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,lorry,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
-              << "  --runtime-robot-third-patrol, --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat},\n"
+              << "  --runtime-{robot-third,biped-slope}-patrol, --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;
   }

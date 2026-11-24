@@ -326,18 +326,20 @@ bool ChassisMotion::PivotClear() const {
 void ChassisMotion::UpdateFootBalance() {
   JPH::Vec3 normal=JPH::Vec3::sZero();
   const auto rotation=vehicle->GetVehicleBody()->GetRotation();
-  loadedFeet_.clear();
+  contactFeet_.clear();
   for (const auto* foot:vehicle->GetWheels()) {
-    if (!foot->HasContact() || foot->GetContactNormal().GetY()<=0 || foot->GetSuspensionLambda()<=0) continue;
+    if (!foot->HasContact() || foot->GetContactNormal().GetY()<=0) continue;
     normal+=foot->GetSuspensionLambda()*foot->GetContactNormal();
-    if (profile.chassis.uprightOnFeet) {
+    // A damped leg can momentarily unload while its sole is still touching
+    // the slope within its stroke. It remains available for the next solve.
+    if (profile.chassis.uprightOnFeet && foot->GetSuspensionLength()<foot->GetSettings()->mSuspensionMaxLength) {
       const auto arm=rotation*foot->GetSettings()->mSuspensionForcePoint;
-      loadedFeet_.push_back({arm.GetX(),arm.GetY(),arm.GetZ()});
+      contactFeet_.push_back({arm.GetX(),arm.GetY(),arm.GetZ()});
     }
   }
   float limit=JPH::JPH_PI;
   if (profile.chassis.uprightOnFeet) {
-    if (SupportsProjectedCenter(loadedFeet_,supportPolygon_)) limit=0;
+    if (normal.GetY()>0 && SupportsProjectedCenter(contactFeet_,supportPolygon_)) limit=0;
   } else if (normal.GetY()>0) {
     const auto up=rotation*JPH::Vec3::sAxisY();
     const auto lean=JPH::Vec3(up.GetX(),0,up.GetZ()).NormalizedOr(JPH::Vec3::sZero());

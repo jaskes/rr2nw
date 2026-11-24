@@ -326,6 +326,18 @@ void UprightBipedCrossSlope() {
   for (unsigned tick=0;tick<80;++tick) world.Tick();
   Require(Read(world).pose.position.z>start.pose.position.z+3,"upright biped did not advance on the slope");
 
+  auto hillside=Scene(-8);
+  Quad(*hillside,Local(-8,-2,-10),Local(-8,-2,10),Local(8,2,10),Local(8,2,-10));
+  PhysicsWorld turn(hillside);
+  Require(turn.Spawn(request).status==SpawnStatus::Created,"biped hillside spawn failed");
+  Require(turn.Drive(turn.Find(1),1.5,1.),"biped hillside turn refused");
+  for (unsigned tick=0;tick<80;++tick) {
+    turn.Tick();
+    Require(Rotate(Read(turn).pose.rotation,{0,1,0}).y>.95,"biped fell during a supported hillside turn");
+  }
+  Require(std::abs(Rotate(Read(turn).pose.rotation,{0,0,1}).z-1)>.5,
+      "biped hillside test never changed heading");
+
   auto ledge=Scene(-4);
   Quad(*ledge,Local(1,0,-3),Local(1,0,3),Local(2,0,3),Local(2,0,-3));
   PhysicsWorld drop(ledge);

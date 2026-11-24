@@ -30,7 +30,7 @@ class ChassisMotion {
  private:
   JPH::RefConst<JPH::Shape> hull_;
   bool padTraction_=false;
-  std::vector<Point3> loadedFeet_,supportPolygon_;
+  std::vector<Point3> contactFeet_,supportPolygon_;
   bool TravelClear() const;
   void UpdateFootBalance();
   void DrivePads(float target,float yawRate,float seconds);
