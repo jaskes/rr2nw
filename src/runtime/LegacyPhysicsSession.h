@@ -8,6 +8,8 @@
 class ct_Subject;
 class Skin;
 class Vehicle;
+class People;
+struct SActiveWorldSnapshot;
 
 namespace rr2nw::physics {
 
@@ -52,6 +54,33 @@ public:
   PhysicsWorld& World() { return world_; }
   const PhysicsWorld& World() const { return world_; }
   PhysicsWorld::BodyProfileLookup ProfilesForRestore() const;
+  class RestoredBindings {
+    friend class LegacyPhysicsSession;
+    explicit RestoredBindings(const LegacyPhysicsSession* target):target(target) {}
+    const LegacyPhysicsSession* target;
+    struct Axles {
+      People* owner;
+      Skin* skin;
+      std::array<double,2> previous,current;
+      double previousWeight;
+    };
+    std::vector<Axles> axles;
+    std::map<std::int32_t,LegacyBodyBinding> bindings;
+    std::optional<BodyDefinition> drivenBody;
+    Quaternion flightTarget{};
+    UnitId nextUnit=0;
+    std::uint64_t tick=0;
+    double time=0;
+  public:
+    RestoredBindings(RestoredBindings&&)=default;
+    RestoredBindings& operator=(RestoredBindings&&)=default;
+  };
+  std::vector<std::uint8_t> CaptureBindings(const SActiveWorldSnapshot& arena) const;
+  // Resolve the reconstructed Arena owners against the staged physical world.
+  // Commit only after the paired world and the other level components validate.
+  std::optional<RestoredBindings> PrepareBindings(const SActiveWorldSnapshot& arena,
+      const std::vector<std::uint8_t>& bytes,const PhysicsWorld& candidate) const;
+  void CommitBindings(RestoredBindings&& prepared);
   // Apply one accepted spawn/despawn at the event boundary. Later spawns
   // reuse the immutable rest geometry captured when the level opened.
   bool Activate(const LegacyUnitProfile& source,bool waitForActor=false);

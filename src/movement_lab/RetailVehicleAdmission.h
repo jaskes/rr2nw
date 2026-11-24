@@ -1,8 +1,12 @@
 #pragma once
 #include "LegacyMovementProfiles.h"
+#include <filesystem>
 namespace rr2nw::physics { class LegacyPhysicsSession; }
 class People;
 void AuditRetailRoutes(SimulationContext& context,unsigned ticks);
+enum class BindingArchiveMode { Read, Write, Driver, Guide };
+void CheckRetailBindingArchive(SimulationContext& context,const rr2nw::physics::LegacyPhysicsSession& session,
+    const std::string& level,const std::filesystem::path& path,BindingArchiveMode mode);
 void CheckRetailBoarding(SimulationContext& context,const std::string& mode);
 void CheckRetailRollerAnimation(rr2nw::physics::LegacyPhysicsSession& session,People& actor,double start);
 
