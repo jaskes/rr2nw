@@ -1624,6 +1624,7 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,dou
     JPH::Vec3 direction;
     double walkable;
     double rollOverHeight=-std::numeric_limits<double>::infinity();
+    const JPH::Wheel* loadedTyre=nullptr;
     float fraction=1;
     JPH::BodyID hitBody;
     JPH::Vec3 hitNormal=JPH::Vec3::sZero();
@@ -1637,7 +1638,15 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,dou
       if (n.Dot(direction)>=-1e-6f) return;
       if (const auto surface=RegisteredSurface(surfaces,hit.mBodyID2)) {
         if (n.GetY()>=walkable) return;
-        if (origin.GetY()+hit.mContactPointOn2.GetY()-hit.mFraction*direction.GetY()<=rollOverHeight) return;
+        const double hitHeight=origin.GetY()+hit.mContactPointOn2.GetY()-hit.mFraction*direction.GetY();
+        if (hitHeight<=rollOverHeight) return;
+        // A loaded tyre can roll off its bank onto a level seam at tread
+        // height. Keep the hull, vertical faces and edges above the tread.
+        if (loadedTyre && hit.mBodyID2==loadedTyre->GetContactBodyID() &&
+            hitHeight<=loadedTyre->GetContactPosition().GetY()+kSkin) {
+          const auto* ground=system.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
+          if (ground->GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,origin+hit.mContactPointOn2).GetY()>0) return;
+        }
         // Adjoining drivable faces can produce a sideways separation axis on
         // their shared edge, including the transition from a ramp to a deck.
         // Keep vertical faces and contacts above the loaded suspension.
@@ -1683,6 +1692,7 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,dou
       // A tyre can roll over a small edge while the line from its centre
       // to the corner still makes a drivable contact angle.
       hits.rollOverHeight=pose.GetTranslation().GetY()-geometry->mRadius*walkable;
+      hits.loadedTyre=!from && wheel->HasContact() && wheel->GetSuspensionLambda()>0 ? wheel : nullptr;
       system.GetNarrowPhaseQuery().CastShape(travel,settings,transform.GetTranslation(),hits,{}, {},
           JPH::IgnoreSingleBodyFilter(record->body));
     }
@@ -1917,15 +1927,24 @@ bool PhysicsWorld::SelectGroundLayer(SpawnRequest& request,bool terrainOnly) con
 }
 const Bounds& PhysicsWorld::WorldBounds() const { return impl_->definition->bounds; }
 bool PhysicsWorld::SampleDriveSurface(double x,double z,double low,double high,double& height,SurfaceId* surface,
-    SurfaceId requiredSurface,bool terrainOnly) const {
-  if (!Finite(x) || !Finite(z) || !Finite(low) || !Finite(high) || high<=low) return false;
+    SurfaceId requiredSurface,bool terrainOnly,double minimumUp,double* surfaceUp) const {
+  if (!Finite(x) || !Finite(z) || !Finite(low) || !Finite(high) || high<=low ||
+      !(minimumUp>=0 && minimumUp<=1)) return false;
   const auto id=impl_->SurfaceBody(requiredSurface);
   if (requiredSurface && id.IsInvalid()) return false;
   const OnlySurface filter(id,impl_->statics,terrainOnly ? impl_->firstTerrainSurface : 0);
   const JPH::RRayCast ray({x,high,z},JPH::Vec3(0,float(low-high),0));
   JPH::RayCastResult hit;
   if (!impl_->physics.GetNarrowPhaseQuery().CastRay(ray,hit,{},StaticOnly{},filter)) return false;
-  height=ray.GetPointOnRay(hit.mFraction).GetY();
+  const auto point=ray.GetPointOnRay(hit.mFraction);
+  if (minimumUp>0 || surfaceUp) {
+    JPH::BodyLockRead lock(impl_->physics.GetBodyLockInterface(),hit.mBodyID);
+    if (!lock.Succeeded()) return false;
+    const double up=lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,point).GetY();
+    if (up<minimumUp) return false;
+    if (surfaceUp) *surfaceUp=up;
+  }
+  height=point.GetY();
   if (surface) *surface=impl_->Surface(hit.mBodyID);
   return true;
 }

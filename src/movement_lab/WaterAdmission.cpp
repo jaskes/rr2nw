@@ -1,5 +1,6 @@
 #include "PhysicsWorld.h"
 #include "WaterFollower.h"
+#include "GroundVehicleFollower.h"
 #include "PhysicsArchiveIO.h"
 #include <algorithm>
 #include <cmath>
@@ -420,8 +421,34 @@ void ShoreTransitions() {
   }
   std::cout << "PASS amphibian shore-both-directions continuous-motion transition-restore\n";
 }
+void FollowShoreCrossing() {
+  using namespace rr2nw::navigation;
+  for (const auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) {
+    auto scene=Lake();
+    for (unsigned row=0;row<16;++row) for (unsigned x=0;x<5;++x)
+      scene->terrain.samples[row*16+x]=x<3 ? 8 : 4;
+    PhysicsWorld world(scene);
+    auto request=Amphibian(41,kind,176);
+    request.mode=SpawnMode::Grounded;
+    request.supportMinimumY=7.9; request.supportMaximumY=8.1;
+    request.pose.rotation={0,-std::sqrt(.5),0,std::sqrt(.5)};
+    const auto unit=world.Spawn(request);
+    Require(unit.status==SpawnStatus::Created,"amphibian could not start on the bank");
+    const auto start=Read(world,unit.body).pose.position;
+    GroundVehicleFollower route(world,unit.body,{{{24,start.y,start.z},.5,.4}},4.);
+    auto status=VehicleFollowStatus::Driving;
+    bool swam=false;
+    for (int tick=0;tick<2400 && status==VehicleFollowStatus::Driving;++tick) {
+      status=route.Update();
+      world.Tick();
+      swam|=Swimming(world,unit.body);
+    }
+    Require(swam && status==VehicleFollowStatus::Arrived && !Swimming(world,unit.body),
+        "autonomous amphibian failed to drive between banks through water");
+  }
+}
 }
 int main() {
-  try { TerrainSampling(); Placement(); FlaredHull(); OccupiedPassage(); LongRiverBend(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShallowSubmergedPlacement(); ShoreTransitions(); return 0; }
+  try { TerrainSampling(); Placement(); FlaredHull(); OccupiedPassage(); LongRiverBend(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShallowSubmergedPlacement(); ShoreTransitions(); FollowShoreCrossing(); return 0; }
   catch (const std::exception& e) { std::cerr << "water FAIL " << e.what() << '\n'; return 1; }
 }

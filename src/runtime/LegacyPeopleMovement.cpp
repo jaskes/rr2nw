@@ -363,7 +363,7 @@ void LegacyPeopleMovement::SelectPassingPlace(Route& r,BodyHandle handle,const R
   r.passing=plan;
   r.trafficNode=driver.Next();
   r.passingLeg=0; r.retryTick=r.progressTick=world.TickNumber();
-  r.bestDistance=std::numeric_limits<double>::infinity();
+  if (!IsChassis(r.motion)) r.bestDistance=std::numeric_limits<double>::infinity();
   echo("Movement route %s unit %llu yielding to %s node %d at %.2f %.2f",r.source.name.c_str(),
       static_cast<unsigned long long>(handle.unit),driver.source.name.c_str(),r.trafficNode,
       plan->destination.x,plan->destination.z);
@@ -455,6 +455,16 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
     if (world.Read(handle,state) && world.ReadDefinition(handle,body) && world.ChassisHullClearance(handle,8,
         body.motion==MotionKind::Drum ? body.drum.slopeRadians : body.chassis.slopeRadians,gap,&blocker,&surface)) {
       const auto p=state.pose.position,t=route.path[route.vehicle->Next()].center;
+      if (body.motion==MotionKind::Wheeled) {
+        // Count repeated attempts at the same difficulty. A long detour can
+        // meet another obstacle near the marker after clearing the first one.
+        const auto goal=route.source.nodes.at(route.Next());
+        const double remaining=std::hypot(goal.x-p.x,goal.z-p.z);
+        if (remaining+body.chassis.SteeringWheelbase()<route.bestDistance) {
+          route.bestDistance=remaining;
+          route.detourAttempts=(std::min)(route.detourAttempts,1u);
+        }
+      }
       route.bumper=route.vehicle->Obstruction();
       if (!route.bumper.unit && !route.bumper.surface) route.bumper={blocker,0,false};
       // A unit can pin the side of a turning walker while its forward hull
@@ -730,25 +740,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       if (repeat && i==*repeat) r.repeat=r.path.size();
       r.path.push_back(goals[i]); r.nodes.push_back(nodes[i]);
     }
-    if (body.motion==MotionKind::Wheeled && r.detourAttempts>=2 && r.path.size()>1) {
-      // The road corridor determines which side of a building leads to the next
-      // marker. Rejoin it beyond the corner where the ordinary steering stalled.
-      const double radius=body.chassis.SteeringWheelbase()/std::tan(body.chassis.steeringRadians);
-      double walked=0;
-      std::size_t via=0;
-      auto previous=state.pose.position;
-      for (std::size_t i=1;i<r.path.size();++i) {
-        const auto& candidate=r.path[i];
-        if (candidate.use==VehiclePathUse::Retreat || candidate.use==VehiclePathUse::PullForward) continue;
-        const auto b=candidate.center;
-        walked+=std::hypot(b.x-previous.x,b.z-previous.z);
-        if (walked>3*radius) break;
-        via=i;
-        previous=b;
-        if (r.nodes[i]) break;
-      }
-      if (via) r.steeringSearch.emplace(world,handle,state,via);
-    }
+    BeginSteeringSearch(r,handle);
     if (r.detourAttempts && r.path.size()>goals.size()) ++r.detours;
   }
   if (r.trace && r.detourAttempts) for (std::size_t i=0;i<r.path.size() && (i<2 || !r.nodes[i-1]);++i) {
@@ -757,11 +749,36 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
   }
   if (body.motion!=MotionKind::Character && body.motion!=MotionKind::Hover && body.motion!=MotionKind::Boat)
     r.vehicle=std::make_unique<GroundVehicleFollower>(world,handle,r.path,r.speed,VehiclePathTraversal{1,r.repeat});
-  r.bestDistance=std::numeric_limits<double>::infinity();
+  if (body.motion!=MotionKind::Wheeled || !r.detourAttempts)
+    r.bestDistance=std::numeric_limits<double>::infinity();
   r.progressTick=world.TickNumber();
   r.prepared=true;
 }
 
+void LegacyPeopleMovement::BeginSteeringSearch(Route& r,BodyHandle handle) {
+  if (r.motion!=MotionKind::Wheeled || r.detourAttempts<2 || r.target>=r.path.size()) return;
+  // A hull touching the wall has no clearance to start a turning arc.
+  // Complete the straight retreat and fit the turn from its actual stopped pose.
+  const auto use=r.path[r.target].use;
+  if (use==VehiclePathUse::Retreat || use==VehiclePathUse::PullForward) return;
+  auto& world=session_.World();
+  BodyState state;
+  BodyDefinition body;
+  if (!world.Read(handle,state) || !world.ReadDefinition(handle,body)) throw std::runtime_error("steering search lost its vehicle");
+  const double radius=body.chassis.SteeringWheelbase()/std::tan(body.chassis.steeringRadians);
+  auto previous=state.pose.position;
+  std::size_t via=0;
+  double walked=0;
+  for (std::size_t i=r.target;i<r.path.size();++i) {
+    const auto b=r.path[i].center;
+    walked+=std::hypot(b.x-previous.x,b.z-previous.z);
+    if (walked>3*radius) break;
+    via=i;
+    previous=b;
+    if (r.nodes[i]) break;
+  }
+  if (via) r.steeringSearch.emplace(world,handle,state,via);
+}
 bool LegacyPeopleMovement::AdvanceSteeringSearch(Route& r,const LegacyBodyBinding& binding,BodyHandle handle) {
   auto& world=session_.World();
   BodyDefinition body;
@@ -777,15 +794,15 @@ bool LegacyPeopleMovement::AdvanceSteeringSearch(Route& r,const LegacyBodyBindin
   if (r.trace) echo("Movement route %s fitted %u steering arcs to corner %u at %.2f %.2f",
       r.source.name.c_str(),unsigned(arcs->size()),unsigned(via),r.path[via].center.x,r.path[via].center.z);
   if (!arcs->empty()) {
-    if (r.nodes[1]) ++r.detours;
-    r.path.erase(r.path.begin()+1,r.path.begin()+via);
-    r.nodes.erase(r.nodes.begin()+1,r.nodes.begin()+via);
-    r.path.insert(r.path.begin()+1,arcs->begin(),arcs->end());
-    r.nodes.insert(r.nodes.begin()+1,arcs->size(),std::nullopt);
-    if (r.repeat && *r.repeat>=via) *r.repeat=*r.repeat-via+1+arcs->size();
+    if (r.nodes[r.target]) ++r.detours;
+    r.path.erase(r.path.begin()+r.target,r.path.begin()+via);
+    r.nodes.erase(r.nodes.begin()+r.target,r.nodes.begin()+via);
+    r.path.insert(r.path.begin()+r.target,arcs->begin(),arcs->end());
+    r.nodes.insert(r.nodes.begin()+r.target,arcs->size(),std::nullopt);
+    if (r.repeat && *r.repeat>=via) *r.repeat=*r.repeat-via+r.target+arcs->size();
   }
   // The waiting interval belongs to planning, not to the new driver's progress deadline.
-  r.vehicle=std::make_unique<GroundVehicleFollower>(world,handle,r.path,r.speed,VehiclePathTraversal{1,r.repeat});
+  r.vehicle=std::make_unique<GroundVehicleFollower>(world,handle,r.path,r.speed,VehiclePathTraversal{r.target,r.repeat});
   return true;
 }
 
@@ -899,15 +916,16 @@ void LegacyPeopleMovement::Update() {
     };
     if (r.vehicle) {
       const auto status=r.vehicle->Update(walkerAim);
-      if (r.trace && r.detourAttempts && world.TickNumber()%20==0 && r.vehicle->Next()<r.path.size()) {
+      if (r.trace && world.TickNumber()%20==0 && r.vehicle->Next()<r.path.size()) {
         BodyState actual;
         if (world.Read(handle,actual)) {
           const auto p=actual.pose.position;
           const auto q=actual.pose.rotation;
           const double yaw=std::atan2(2*(q.x*q.z+q.w*q.y),1-2*(q.x*q.x+q.y*q.y));
           const auto speed=actual.linearVelocity.x*std::sin(yaw)+actual.linearVelocity.z*std::cos(yaw);
-          echo("Movement route trace %s tick %llu target %u x %.3f z %.3f yaw %.3f speed %.3f shunt %d",r.source.name.c_str(),
-              static_cast<unsigned long long>(world.TickNumber()),unsigned(r.vehicle->Next()),p.x,p.z,yaw,speed,int(r.vehicle->Shunting()));
+          echo("Movement route trace %s tick %llu target %u x %.3f z %.3f yaw %.3f speed %.3f shunt %d y %.3f node %d unit %llu",r.source.name.c_str(),
+              static_cast<unsigned long long>(world.TickNumber()),unsigned(r.vehicle->Next()),p.x,p.z,yaw,speed,int(r.vehicle->Shunting()),p.y,r.Next(),
+              static_cast<unsigned long long>(handle.unit));
           if (r.path[r.vehicle->Next()].step) {
             BodyContacts contacts;
             world.ReadContacts(handle,contacts);
@@ -927,6 +945,9 @@ void LegacyPeopleMovement::Update() {
       }
       r.finished=status==VehicleFollowStatus::Arrived;
       r.target=r.vehicle->Next();
+      if (before!=r.target && !r.finished &&
+          (r.path[before].use==VehiclePathUse::Retreat || r.path[before].use==VehiclePathUse::PullForward))
+        BeginSteeringSearch(r,handle);
     } else if (r.motion==MotionKind::Hover) {
       const auto loaded=r.hover.LoadedPassages();
       const auto status=r.hover.Update(world,handle,r.path[r.target].center,r.speed,binding->fixedGuideway,
@@ -986,6 +1007,7 @@ void LegacyPeopleMovement::Update() {
         if (r.blocker.unit) echo("Movement route %s reached node %d after obstruction by unit %llu",
             r.source.name.c_str(),r.Previous(),static_cast<unsigned long long>(r.blocker.unit));
         r.detourAttempts=0;
+        r.bestDistance=std::numeric_limits<double>::infinity();
         r.blockedBy.clear();
         r.blocker={};
         r.bumper={};

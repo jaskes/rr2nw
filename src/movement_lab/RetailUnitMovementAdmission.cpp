@@ -902,7 +902,7 @@ struct PatrolCourse {
   bool shallowSegment=false;
   bool closeLoop=false;
 };
-constexpr std::array<PatrolCourse,26> patrolCourses{{
+constexpr std::array<PatrolCourse,27> patrolCourses{{
     {"--runtime-deck-patrol","03N joined road slabs","r.unit.rb51.1","People.ON_OBJ",25,18000,false},
     {"--runtime-courtyard-patrol","03N courtyard","r.unit.rb50","People.ON_OBJ",11,16000,false},
     {"--runtime-actek-escort","04D Actek escort","A.Unit.pm0","People.ON_OBJ",38,30000,false,0,"A.Recr0","ProjectG0"},
@@ -923,6 +923,7 @@ constexpr std::array<PatrolCourse,26> patrolCourses{{
     {"--runtime-island-walk","islander","Peop.Auto","People.ON_OBJ",12,10000,false,56},
     {"--runtime-submarine-patrol","submarine","Peop.Auto","People.ON_WATER",204,145000,false,61},
     {"--runtime-lorry-patrol","lorry","Peop.Auto","People.ON_OBJ",37,19000,false,19},
+    {"--runtime-river-road-patrol","04D river road","Peop.Auto","People.ON_OBJ",52,42000,false,6},
     {"--runtime-knight-patrol","knight","MP.42","People.ON_OBJ",7,6000,false},
     {"--runtime-air-patrol","air","E.Unit.05G.fly4","People.NO_LAND",19,7200,true},
     {"--runtime-walker-patrol","walker","E.Unit.01G.robt0","People.ON_OBJ",4,2000,false},
@@ -947,6 +948,11 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
   double lastTrim=0,transitionStart=0,deepest=0;
   const auto& profile=profiles.at(source.attribute).movement;
   const auto com=profile.modelCOM;
+  const bool dryRoad=profile.body.motion==MotionKind::Wheeled && !profile.body.swim.enabled;
+  const auto& world=movement.PhysicsSession().World();
+  const auto water=world.Definition()->scene.waterHeight;
+  double minimumUp=1;
+  unsigned airborne=0,longestAirborne=0;
   const bool traceFeet=std::getenv("RR2NW_FOOT_TRACE")!=nullptr;
   const bool traceTraffic=std::getenv("RR2NW_TRAFFIC_TRACE")!=nullptr;
   std::vector<WheelState> feet;
@@ -983,14 +989,27 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
         std::cout<<" blocked="<<other.blocked<<" by="<<other.blocker<<" yielding="<<other.yielding<<'\n';
       }
     }
-    if (traceFeet && tick%5==0 && movement.PhysicsSession().World().ReadWheels(body,feet)) {
+    const bool inspectFeet=traceFeet && tick%5==0;
+    if (dryRoad) {
+      Require(world.ReadWheels(body,feet),"patrol lost wheel telemetry");
+      minimumUp=(std::min)(minimumUp,RotateVector(state.pose.rotation,{0,1,0}).y);
+      airborne=std::any_of(feet.begin(),feet.end(),[](const auto& foot){return foot.bearing;}) ? 0 : airborne+1;
+      longestAirborne=(std::max)(longestAirborne,airborne);
+      if (minimumUp<=.5 || (water && state.pose.position.y<*water)) {
+        std::ostringstream failure;
+        failure<<course.label<<" lost road footing on the way to node "<<actor->m_curNode
+               <<" at tick "<<tick<<" up_y="<<minimumUp<<" body_y="<<state.pose.position.y;
+        throw std::runtime_error(failure.str());
+      }
+    }
+    if (inspectFeet && (dryRoad || world.ReadWheels(body,feet))) {
       const auto up=RotateVector(state.pose.rotation,{0,1,0});
       std::cout<<"foot-trace tick="<<tick<<" previous="<<last<<" center="; PrintPoint(state.pose.position);
       std::cout<<" up="; PrintPoint(up);
       std::cout<<" velocity="; PrintPoint(state.linearVelocity);
       std::cout<<" health="<<actor->m_damage;
       for (const auto& foot:feet)
-        std::cout<<" foot="<<foot.surface<<','<<foot.bearing<<','<<foot.contactY<<','<<foot.suspensionLength<<','<<foot.steering<<','<<foot.angularVelocity;
+        std::cout<<" foot="<<foot.surface<<','<<foot.bearing<<','<<foot.contactPoint.y<<','<<foot.suspensionLength<<','<<foot.steering<<','<<foot.angularVelocity;
       std::cout<<'\n';
     }
     const auto v=actor->getPosition();
@@ -1057,6 +1076,7 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
         std::cout<<"submarine deepest_m="<<deepest<<'\n';
       }
       if (!course.air) preview();
+      if (dryRoad) std::cout<<"road minimum_up_y="<<minimumUp<<" longest_airborne_ticks="<<longestAirborne<<'\n';
       std::cout<<(movementOnly ? "movement-only-" : "game-")<<course.label<<"-patrol PASS legs="
                <<(closing ? route.nodes.size() : std::size_t(last))<<" ticks="<<tick<<'\n';
       return;
@@ -1282,7 +1302,7 @@ int main(int argc,char** argv) {
               << "  --physics-archive-{write,read}=file, --owner-archive-{write,read}=file, --{driver,s22}-archive-write=file [--mod-dir path]\n"
               << "  --movement-archive-{write,read}=file, --movement-{s22,s25}-archive-write=file [--mod-dir path] [--at-tick N for writers]\n"
               << "  --movement-actek-archive-write=file [--mod-dir path] records after the original G0 briefing and boarding\n"
-              << "  --people-templates, --taxi-templates, --tank-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,actek-submarine,lorry,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
+              << "  --people-templates, --taxi-templates, --tank-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,actek-submarine,lorry,river-road,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-{robot-third,rubble,biped-slope}-patrol, --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;

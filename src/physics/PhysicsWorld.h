@@ -209,7 +209,7 @@ struct WheelState {
   SurfaceId surface=0; // Zero without a registered world support.
   bool bearing=false;
   Point3 forceArm{}; // World-space lever arm of the native suspension force.
-  double contactY=0; // World height at the wheel contact, valid when contact is true.
+  Point3 contactPoint{}; // World-space tyre or foot contact, valid when contact is true.
 };
 // Registered traction contacts in the last native substep. Both IDs are
 // zero if this drum has no drive contact. The chassis can still be resting
@@ -341,9 +341,9 @@ class PhysicsWorld {
   bool SelectGroundLayer(SpawnRequest& request,bool terrainOnly) const;
   const Bounds& WorldBounds() const;
   // Highest world-surface hit below the top of an explicit vertical band.
-  // Unit bodies are excluded.
+  // Unit bodies are excluded. A positive minimumUp rejects steep top faces.
   bool SampleDriveSurface(double x,double z,double minimumY,double maximumY,double& height,SurfaceId* surface=nullptr,
-      SurfaceId requiredSurface=0,bool terrainOnly=false) const;
+      SurfaceId requiredSurface=0,bool terrainOnly=false,double minimumUp=0,double* surfaceUp=nullptr) const;
   SurfaceId SurfaceForBox(std::size_t box) const;
   bool ReadSurface(SurfaceId surface,BodyState& state) const;
   bool ReadSurfaceBox(SurfaceId surface,Point3& halfExtents) const;

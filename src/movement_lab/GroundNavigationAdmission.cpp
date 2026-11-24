@@ -310,6 +310,216 @@ void WalkerWallStep(bool ledge) {
   std::cout<<"PASS walker wall step ledge="<<ledge<<'\n';
 }
 
+void VehicleCrossing(MotionKind kind,bool bridge,bool amphibious=false,bool authored=false) {
+  auto scene=Scene("vehicle-crossing");
+  const double deck=amphibious ? 8. : 0.;
+  if (amphibious) {
+    scene->terrain.width=8; scene->terrain.height=4; scene->terrain.cellSize=4;
+    scene->terrain.heightRatio=.25; scene->terrain.samples.resize(32);
+    scene->scene.waterHeight=1.;
+  }
+  Floor(*scene,0,14,-16,0,deck);
+  Floor(*scene,18,32,-16,0,deck);
+  if (bridge) Floor(*scene,14,18,-10,-6,deck);
+  PhysicsWorld world(scene);
+  auto body=Chassis(kind);
+  body.swim.enabled=amphibious;
+  auto request=Request(body,{5,deck,-8});
+  request.pose.rotation={0,std::sin(kPi/4),0,std::cos(kPi/4)};
+  const auto unit=world.Spawn(request);
+  BodyState state;
+  Require(unit.status==SpawnStatus::Created && world.Read(unit.body,state),"crossing vehicle placement failed");
+  const double height=state.pose.position.y;
+  VehiclePathPoint goal{{26,height,-8},.4,.5};
+  if (authored) goal.marker=VehicleRouteMarker{goal.center,{0,0,0}};
+  GroundVehicleFollower route(world,unit.body,{goal},6.);
+  auto status=VehicleFollowStatus::Driving;
+  for (unsigned tick=0;tick<1000 && status==VehicleFollowStatus::Driving;++tick) {
+    status=route.Update();
+    world.Tick();
+    Require(world.Read(unit.body,state) && state.pose.position.y>height-.3,"chassis drove off a broken crossing");
+  }
+  for (int i=0;i<40;++i) world.Tick();
+  Require(world.Read(unit.body,state) && state.pose.position.y>height-.3,"chassis slid over the edge after braking");
+  Require(bridge ? status==VehicleFollowStatus::Arrived : status==VehicleFollowStatus::Stalled && state.pose.position.x<14.,
+      "crossing did not distinguish a supported road from the open channel");
+  if (authored && !bridge) Require(state.pose.position.x<5.25,"car left the departure road before requesting a detour");
+}
+
+void ParkBesideWall(MotionKind kind) {
+  auto scene=Scene("parking-beside-wall");
+  Floor(*scene);
+  Box(*scene,{20,0,-16},{21,4,0});
+  PhysicsWorld world(scene);
+  auto request=Request(Chassis(kind),{10,0,-8});
+  request.pose.rotation={0,std::sin(kPi/4),0,std::cos(kPi/4)};
+  const auto unit=world.Spawn(request);
+  BodyState state;
+  Require(unit.status==SpawnStatus::Created && world.Read(unit.body,state),"parking setup failed");
+  VehiclePathPoint goal{{18.43,state.pose.position.y,-8},.08,.2};
+  goal.marker=VehicleRouteMarker{goal.center,{0,0,0}};
+  GroundVehicleFollower pilot(world,unit.body,{goal},3.);
+  auto result=VehicleFollowStatus::Driving;
+  for (unsigned i=0;i<700 && result==VehicleFollowStatus::Driving;++i) {
+    result=pilot.Update();
+    world.Tick();
+  }
+  double gap=0;
+  Require(result==VehicleFollowStatus::Arrived && world.ChassisHullClearance(unit.body,1.,.6,gap) && gap>.02 && gap<.25,
+      "vehicle did not park with a measured bumper gap");
+}
+
+void AvoidSteepBankAtDeparture() {
+  auto scene=Scene("road-across-bank");
+  Floor(*scene,0,12);
+  // The far half of the lane has a one-to-one cross slope. The centreline
+  // remains level at z=-8, so longitudinal height samples alone cannot see it.
+  Quad(scene->scene.models[0].mesh,{12,-8,-16},{12,8,0},{26,8,0},{26,-8,-16});
+  Floor(*scene,26,32);
+  PhysicsWorld world(scene);
+  auto request=Request(Chassis(MotionKind::Wheeled),{5,0,-8});
+  request.pose.rotation={0,std::sin(kPi/4),0,std::cos(kPi/4)};
+  const auto unit=world.Spawn(request);
+  BodyState state;
+  Require(unit.status==SpawnStatus::Created && world.Read(unit.body,state),"bank setup failed");
+  VehiclePathPoint goal{{29,state.pose.position.y,-8},.4,.5};
+  goal.marker=VehicleRouteMarker{goal.center,{0,0,0}};
+  GroundVehicleFollower pilot(world,unit.body,{goal},4.);
+  auto status=VehicleFollowStatus::Driving;
+  for (int i=0;i<300 && status==VehicleFollowStatus::Driving;++i) {
+    status=pilot.Update();
+    world.Tick();
+  }
+  Require(status==VehicleFollowStatus::Stalled && world.Read(unit.body,state) && state.pose.position.x<5.25,
+      "car committed to a bank steeper than its chassis limit");
+}
+
+void DriveOverRoadCrest() {
+  auto scene=Scene("elevated-road-crest");
+  scene->bounds.maximum.x=64;
+  scene->terrain.width=16; scene->terrain.height=4; scene->terrain.cellSize=4;
+  scene->terrain.heightRatio=.25; scene->terrain.samples.resize(64);
+  auto& mesh=scene->scene.models[0].mesh;
+  Quad(mesh,{24,0,-16},{24,0,0},{36,2.5,0},{36,2.5,-16});
+  Floor(*scene,36,64,-16,0,2.5);
+  PhysicsWorld world(scene);
+  auto request=Request(Chassis(MotionKind::Wheeled),{5,0,-8});
+  request.pose.rotation={0,std::sin(kPi/4),0,std::cos(kPi/4)};
+  const auto unit=world.Spawn(request);
+  BodyState state;
+  Require(unit.status==SpawnStatus::Created && world.Read(unit.body,state),"crest setup failed");
+  VehiclePathPoint goal{{57,state.pose.position.y+2.5,-8},.4,.4,world.SurfaceForPlacement(0)};
+  GroundVehicleFollower driver(world,unit.body,{goal},8.);
+  double crossingSpeed=0;
+  auto status=VehicleFollowStatus::Driving;
+  for (int i=0;i<1600 && status==VehicleFollowStatus::Driving;++i) {
+    status=driver.Update();
+    world.Tick();
+    Require(world.Read(unit.body,state),"lost vehicle on the road crest");
+    if (state.pose.position.x>=34 && state.pose.position.x<=36)
+      crossingSpeed=std::max(crossingSpeed,std::abs(state.linearVelocity.x));
+  }
+  std::cout<<"road crest speed_mps="<<crossingSpeed<<'\n';
+  Require(status==VehicleFollowStatus::Arrived && crossingSpeed>0 && crossingSpeed<6.5,
+      "driver did not brake for the crest of a mesh road above flat terrain");
+}
+
+void TurnAwayFromRearDrop() {
+  auto scene=Scene("shelf-turn");
+  scene->bounds={{0,-10,-64},{64,50,0}};
+  Floor(*scene,0,64,-34,0);
+  Floor(*scene,30,64,-64,-34);
+  PhysicsWorld world(scene);
+  auto request=Request(Chassis(MotionKind::Wheeled),{24,0,-32});
+  const auto unit=world.Spawn(request);
+  BodyState state;
+  Require(unit.status==SpawnStatus::Created && world.Read(unit.body,state),"shelf departure failed");
+  VehiclePathPoint corner{{36,state.pose.position.y,-38},.4,.4,0,false,VehiclePathUse::PlannedDestination};
+  GroundVehicleFollower driver(world,unit.body,{corner},4.);
+  auto status=VehicleFollowStatus::Driving;
+  double furthestForward=state.pose.position.z;
+  for (int i=0;i<1600 && status==VehicleFollowStatus::Driving;++i) {
+    status=driver.Update();
+    world.Tick();
+    Require(world.Read(unit.body,state) && state.pose.position.y>corner.center.y-.3,"car reversed off its turning space");
+    furthestForward=std::max(furthestForward,state.pose.position.z);
+  }
+  Require(status==VehicleFollowStatus::Arrived && furthestForward>-31.,
+      "car did not use the forward turning room to reach the corner behind it");
+}
+void LeaveSteepContact() {
+  auto scene=Scene("tyres-straddling-bank");
+  Floor(*scene,0,12);
+  Quad(scene->scene.models[0].mesh,{12,0,-16},{12,0,0},{16,1.2,0},{16,1.2,-16});
+  Floor(*scene,16,32,-16,0,1.2);
+  PhysicsWorld world(scene);
+  auto car=Chassis(MotionKind::Wheeled);
+  car.chassis.slopeRadians=10*kPi/180;
+  auto request=Request(car,{19,1.2,-8});
+  request.pose.rotation={0,std::sin(kPi/4),0,std::cos(kPi/4)};
+  const auto unit=world.Spawn(request);
+  BodyState state;
+  Require(unit.status==SpawnStatus::Created && world.Read(unit.body,state),"bank recovery setup failed");
+  const auto levelY=state.pose.position.y;
+  for (int i=0;i<250 && state.pose.position.x>16.45;++i) {
+    world.Drive(unit.body,-1.,0); world.Tick(); world.Read(unit.body,state);
+  }
+  world.Drive(unit.body,0,0);
+  for (int i=0;i<40;++i) world.Tick();
+  std::vector<WheelState> wheels;
+  Require(world.ReadWheels(unit.body,wheels) &&
+      std::any_of(wheels.begin(),wheels.end(),[](const auto& w){return w.bearing && w.contactPoint.x<15.9;}) &&
+      std::any_of(wheels.begin(),wheels.end(),[](const auto& w){return w.bearing && w.contactPoint.x>16.1;}),
+      "expected one axle loaded on the bank and one on the level road");
+  auto stopped=world.Capture();
+  VehiclePathPoint goal{{24,levelY,-8},.4,.4,unit.surface};
+  goal.marker=VehicleRouteMarker{goal.center,{}};
+  GroundVehicleFollower driver(world,unit.body,{goal},3.);
+  auto status=VehicleFollowStatus::Driving;
+  for (int i=0;i<900 && status==VehicleFollowStatus::Driving;++i) {
+    status=driver.Update(); world.Tick();
+  }
+  Require(status==VehicleFollowStatus::Arrived,"a tyre already on a steep face could not return to level road");
+  Require(world.Restore(stopped),"could not repeat the bank departure");
+  // The other direction continues down the steep face beyond a wheelbase.
+  VehiclePathPoint downhill{{5,levelY-1.2,-8},.4,.4,unit.surface,false,VehiclePathUse::PlannedDestination};
+  const auto handle=world.Find(car.unit);
+  GroundVehicleFollower descent(world,handle,{downhill},3.);
+  status=VehicleFollowStatus::Driving;
+  for (int i=0;i<900 && status==VehicleFollowStatus::Driving;++i) {
+    status=descent.Update(); world.Tick();
+    Require(world.Read(handle,state) && state.pose.position.x>15.5,"recovery drove farther onto the steep bank");
+  }
+  Require(status==VehicleFollowStatus::Stalled,"steep lane was accepted without returning to legal grade");
+}
+void FitArrivalBeforeWall() {
+  auto scene=Scene("arrival-disc-at-wall");
+  Floor(*scene);
+  Box(*scene,{20,0,-16},{21,4,0});
+  PhysicsWorld world(scene);
+  const auto car=Chassis(MotionKind::Wheeled);
+  auto request=Request(car,{10,0,-8});
+  request.pose.rotation={0,std::sin(kPi/4),0,std::cos(kPi/4)};
+  const auto unit=world.Spawn(request);
+  BodyState state;
+  Require(unit.status==SpawnStatus::Created && world.Read(unit.body,state),"wall approach setup failed");
+  VehiclePathPoint goal{{18.6,state.pose.position.y,-8},1.2,.3,unit.surface,false,VehiclePathUse::PlannedDestination};
+  goal.marker=VehicleRouteMarker{goal.center,{}};
+  WheeledApproachSearch search(world,unit.body,state,1);
+  const auto path=search.Advance(world,unit.body,car,goal,false,1);
+  Require(path && path->size()==1,"straight approach could not end inside the arrival disc before the wall");
+  GroundVehicleFollower driver(world,unit.body,*path,3.);
+  auto status=VehicleFollowStatus::Driving;
+  for (int i=0;i<800 && status==VehicleFollowStatus::Driving;++i) {
+    status=driver.Update(); world.Tick();
+  }
+  double gap=0;
+  Require(status==VehicleFollowStatus::Arrived && world.Read(unit.body,state) &&
+      std::hypot(goal.center.x-state.pose.position.x,goal.center.z-state.pose.position.z)<=goal.radius &&
+      world.ChassisHullClearance(unit.body,2.,car.chassis.slopeRadians,gap) && gap>.1,
+      "fitted arrival lost the mission radius or touched the wall");
+}
+
 void WalkerLeavesOccupiedTurningCircle() {
   auto scene=Scene("walker-occupied-turning-circle");
   Floor(*scene);
@@ -1299,6 +1509,17 @@ int main(int argc,char** argv) {
     ChassisWallDetour(MotionKind::Wheeled); ChassisWallDetour(MotionKind::Tracked); EmptyMemory();
     ChassisWallDetour(MotionKind::Wheeled,true); ChassisWallDetour(MotionKind::Tracked,true); EmptyMemory();
     WalkerChecksDeparture(); WalkerWallStep(false); WalkerWallStep(true);
+    AvoidSteepBankAtDeparture();
+    DriveOverRoadCrest();
+    TurnAwayFromRearDrop();
+    LeaveSteepContact();
+    FitArrivalBeforeWall();
+    for (const auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) {
+      VehicleCrossing(kind,false); VehicleCrossing(kind,true);
+      VehicleCrossing(kind,false,true);
+      VehicleCrossing(kind,false,false,true); VehicleCrossing(kind,true,false,true);
+      ParkBesideWall(kind);
+    }
     WalkerSideStepAtEdge(false); WalkerSideStepAtEdge(true);
     WalkerLeavesOccupiedTurningCircle();
     WalkerCrossesNarrowPassage();

@@ -85,6 +85,7 @@ private:
   void CommitRoutes(RestoredRoutes&& prepared);
  private:
   void Prepare(Route& route,const LegacyBodyBinding& binding,BodyHandle handle);
+  void BeginSteeringSearch(Route& route,BodyHandle handle);
   bool AdvanceSteeringSearch(Route& route,const LegacyBodyBinding& binding,BodyHandle handle);
   void Retry(Route& route,BodyHandle handle);
   void WaitForPassage(Route& route,BodyHandle handle);

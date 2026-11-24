@@ -45,8 +45,22 @@ distances from the turn centre give signed curvature
 sideways as the vehicle backs out. The near-reverse regression exercises this
 case. Intermediate navigation corners continue to guide the body centre.
 
-On terrain the wheeled follower samples elevations ahead of the leading axle
-over the braking distance. At a convex crest, horizontal speed squared times
+Before committing to a straight mission leg, a wheeled or conventional
+tracked vehicle checks for a continuous drivable surface between it and the
+arrival disc. This gives the route planner a supported starting position
+when the straight line crosses a river or a bank steeper than the vehicle
+can climb. While driving, each loaded tyre or track probes its own lane over
+the braking distance. The probe follows the current support height across
+mesh joints, tests the face normal, and measures the last supported distance
+to 5 cm. Each lane starts at the native tyre or foot contact. When a loaded
+tyre already stands on a steep face, it may leave along a continuously
+supported lane that regains legal grade within one wheelbase. This also
+requires clearance for the tyre, chassis and other units. A vehicle with a swim drive can enter water when its surface is
+within suspension and grade reach from the previous sample.
+
+The wheeled follower samples elevations ahead of the leading axle over
+the braking distance. For a raised road it follows the ramp and deck at
+axle height. At a convex crest, horizontal speed squared times
 the downward second derivative of elevation gives the required downward
 acceleration. The controller limits approach speed for 1.5 m/s² and leaves the
 remaining distance available to brake. Suspension contacts determine whether
@@ -67,13 +81,18 @@ shares three of these operations per tick among waiting vehicles. A local
 search can expand 64 poses. On level roads it can estimate ride height while
 exploring. Before issuing controls it fits the suspension along the chosen
 path from the current vehicle pose at intervals of at most 0.5 m, sweeps the
-hull and checks the tyre lanes. A failed search returns control to the
+hull and checks the tyre lanes. If the bumper is touching a wall and the
+driver must back up, the search starts after the retreat from its measured
+stopped pose. A failed search returns control to the
 existing corridor follower. Saving during a search retains the candidate
 poses, costs, parent links and next operation.
 
 The driver follows the fitted arc by steering towards a point ahead of the
 fixed axle in the selected gear. It reserves steering travel to correct tyre
 slip, brakes before reversing and measures arrival at the original marker.
+If the full arc would touch a wall near a mission marker, the search also
+fits a shorter arc ending inside the marker's arrival disc. The same
+horizontal tolerance, height and support layer govern the script event.
 The physics solver supplies every pose. The tracking geometry follows the
 pure pursuit method. [Coulter, CMU-RI-TR-92-01](https://www.ri.cmu.edu/publication_view.html?pub_id=278)
 
@@ -107,9 +126,11 @@ No generic planner interface, crowd controller or second physics solver is added
 Geometry comes from the same decoded models, placement transforms and
 `BuildTerrainMesh` used by physics. Every triangle influencing a tile's padded
 bounds is rasterized, including unwalkable obstacle faces and geometry outside a
-selected sector. Span layers preserve bridges. Kinematic placements and resizing
-boxes are explicitly unsupported. Ground-only navigation excludes submerged
-support; it does not implement swimming or transitions between media.
+selected sector. Span layers preserve bridges. For kinematic placements
+and resizing boxes, the bake carves the current physical bounds out of
+affected spans. A changed footprint invalidates the cached sector.
+Ground navigation excludes submerged support. Amphibious shoreline
+transitions are handled by the vehicle controller.
 
 Endpoint resolution first checks the actual capsule with
 `PhysicsWorld::CheckPlacement` and the explicit support band/optional surface in

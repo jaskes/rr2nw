@@ -95,14 +95,23 @@ class WheelArc {
       travel=std::atan2(side*z-along*a,a*(a+side)+z*(z+along))/curvature;
     }
     if (std::abs(travel)>3*radius_ || (travel<0 && !request_.body.chassis.reverseSpeed)) return {};
-    const auto end=Advance(from,curvature,travel);
+    auto end=Advance(from,curvature,travel);
+    double tolerance=.5*goal.radius;
+    if (!end && goal.marker) {
+      // A script tests an arrival disc. A bumper can clear the wall inside
+      // that disc even when the arc to its mathematical centre cannot fit.
+      const double setback=.8*goal.radius;
+      if (std::abs(travel)<=setback) return {};
+      end=Advance(from,curvature,travel-std::copysign(setback,travel));
+      tolerance=goal.radius;
+    }
     if (!end || (goal.requiredSurface && end->surface!=goal.requiredSurface) ||
         (goal.terrainOnly && !world_.IsTerrainSurface(end->surface))) return {};
     const auto target=goal.CenterAt(end->body.rotation);
     const auto landed=end->body.position;
     const auto y=goal.ArrivalHeight(world_.Definition()->terrain,target);
     if (!y || std::abs(*y-landed.y)>goal.verticalTolerance ||
-        std::hypot(target.x-landed.x,target.z-landed.z)>.5*goal.radius) return {};
+        std::hypot(target.x-landed.x,target.z-landed.z)>tolerance) return {};
     auto result=goal;
     result.use=travel>0 ? VehiclePathUse::ForwardArc : VehiclePathUse::ReverseArc;
     result.arc=Guide(*end,curvature);
@@ -177,8 +186,8 @@ WheeledApproachSearch::WheeledApproachSearch(const PhysicsWorld& world,BodyHandl
   if (RotateVector(state.pose.rotation,{0,1,0}).y<.9999) return;
   std::vector<WheelState> wheels;
   if (!world.ReadWheels(vehicle,wheels) || wheels.empty()) return;
-  const double floor=wheels.front().contactY;
-  for (const auto& w:wheels) if (!w.bearing || std::abs(w.contactY-floor)>.02) return;
+  const double floor=wheels.front().contactPoint.y;
+  for (const auto& w:wheels) if (!w.bearing || std::abs(w.contactPoint.y-floor)>.02) return;
   flatFloor_=floor;
 }
 

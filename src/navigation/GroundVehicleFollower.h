@@ -96,6 +96,7 @@ class GroundVehicleFollower {
   std::vector<physics::WheelState> wheels_;
   physics::ChassisProfile chassis_;
   physics::MotionKind motion_=physics::MotionKind::Wheeled;
+  bool amphibious_=false;
   double turnRate_=0,brakeAcceleration_=0,slopeRadians_=0;
   physics::Point3 start_{};
   double cruise_=0;
@@ -103,8 +104,9 @@ class GroundVehicleFollower {
   double turnClearance_=0;
   Cursor cursor_;
   VehicleFollowStatus Stop(VehicleFollowStatus status);
-  double SupportedStepDistance(physics::Point3 tangent,double distance);
-  VehicleFollowStatus Drive(double target,double steering,double speed,double sideTarget=0);
+  bool CheckDepartureRoad(const physics::BodyState& state,physics::Point3 goal,double radius);
+  double SupportedStepDistance(const physics::BodyState& state,physics::Point3 tangent,double distance);
+  VehicleFollowStatus Drive(const physics::BodyState& state,double target,double steering,double speed,double sideTarget=0);
   bool Supported(const VehiclePathPoint& point,const physics::BodyState& state);
 };
 }

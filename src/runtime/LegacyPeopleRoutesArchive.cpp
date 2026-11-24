@@ -191,6 +191,7 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
         auto& r=found->second;
         Expect(r.prepared && !r.finished && !r.blocked && r.vehicle && r.motion==MotionKind::Wheeled && !r.steeringSearch);
         r.steeringSearch=WheeledApproachSearch::ReadState(in,r.path.size());
+        Expect(r.target<=r.steeringSearch->Target());
       }
     }
     Expect(in.pos==in.end);

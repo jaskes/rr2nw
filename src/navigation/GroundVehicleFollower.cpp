@@ -10,6 +10,43 @@ constexpr double lateralAcceleration=3;
 constexpr double crestAcceleration=1.5;
 // Leave time for the native transmission and tyres to reach the target speed.
 constexpr double approachDeceleration=1.5;
+bool AdvanceRoadSurface(const PhysicsWorld& world,const WorldDefinition& definition,bool amphibious,
+    double x,double z,double band,double& floor,double minimumUp=0,double* surfaceUp=nullptr) {
+  const double low=floor-band,high=floor+band;
+  const bool hit=world.SampleDriveSurface(x,z,low,high,floor,nullptr,0,false,minimumUp,surfaceUp);
+  const auto water=definition.scene.waterHeight;
+  if (amphibious && water && *water>=low && *water<=high && (!hit || floor<*water)) {
+    // A shore within reach can transfer the chassis to its swim drive.
+    double land=0;
+    if (SampleTerrainHeight(definition.terrain,x,z,land) && land<*water) {
+      floor=*water;
+      if (surfaceUp) *surfaceUp=1;
+      return true;
+    }
+  }
+  return hit && (amphibious || !water || floor>*water);
+}
+// A turn or a shove can leave one tyre on the steep side of a road seam.
+// Allow it to drive out only if the lane regains legal grade within the
+// wheelbase, with continuous support and no face steeper than the starting one.
+double RegainRoad(const PhysicsWorld& world,const WorldDefinition& definition,const ChassisProfile& chassis,
+    const WheelState& wheel,Point3 direction,double minimumUp,double& exitHeight) {
+  const auto p=wheel.contactPoint;
+  const double travel=chassis.suspensionMaximum;
+  double floor=0,initialUp=0;
+  if (minimumUp<=0 || !world.SampleDriveSurface(p.x,p.z,p.y-travel,p.y+travel,floor,nullptr,wheel.surface,
+      false,0,&initialUp) || initialUp>=minimumUp) return 0;
+  const double limit=chassis.SteeringWheelbase(),grade=std::tan(chassis.slopeRadians);
+  for (double d=0;d<limit;) {
+    const double next=std::min(d+.25,limit);
+    double up=0;
+    if (!AdvanceRoadSurface(world,definition,false,p.x+next*direction.x,p.z+next*direction.z,
+        travel+(next-d)*grade,floor,std::max(0.,initialUp-1.e-5),&up)) return 0;
+    if (up>=minimumUp) { exitHeight=floor; return next; }
+    d=next;
+  }
+  return 0;
+}
 double SteeringOnArc(const SteeringArc& arc,const Pose& pose,const ChassisProfile& chassis,bool reverse) {
   const auto axle=RotateVector(pose.rotation,{0,0,chassis.axles[chassis.trailingSupportAxles].attachment.z});
   const auto forward=RotateVector(pose.rotation,{0,0,1});
@@ -29,18 +66,30 @@ double SteeringOnArc(const SteeringArc& arc,const Pose& pose,const ChassisProfil
   const double bend=2*(std::cos(yaw)*x-std::sin(yaw)*z)/(std::max)(.01,x*x+z*z);
   return std::clamp(std::atan(wheelbase*bend)/chassis.steeringRadians,-1.,1.);
 }
-double TerrainSpeed(const LegacyTerrain& terrain,const ChassisProfile& chassis,const BodyState& state,double target) {
+double RoadSpeed(const PhysicsWorld& world,const ChassisProfile& chassis,const BodyState& state,double target,bool terrainOnly) {
+  const auto definition=world.Definition();
+  const auto& terrain=definition->terrain;
   const bool backing=target<0;
   const auto axis=RotateVector(state.pose.rotation,{0,0,backing ? -1. : 1.});
   const double horizontal=std::hypot(axis.x,axis.z);
-  if (horizontal<.1 || terrain.samples.empty()) return target;
-  const auto lead=backing ? -chassis.axles.front().attachment.z : chassis.axles.back().attachment.z;
-  const double step=std::clamp(.25*terrain.cellSize,.5,2.);
+  if (horizontal<.1 || (terrainOnly && terrain.samples.empty())) return target;
+  const auto& axle=backing ? chassis.axles.front() : chassis.axles.back();
+  const double lead=backing ? -axle.attachment.z : axle.attachment.z;
+  const double step=std::clamp(terrainOnly ? .25*terrain.cellSize : .5*chassis.SteeringWheelbase(),.5,2.);
   const double speed=std::max(std::abs(target),std::hypot(state.linearVelocity.x,state.linearVelocity.z));
   const double horizon=std::min(100.,speed*speed/(2*approachDeceleration)+step);
+  const auto sole=RotateVector(state.pose.rotation,{0,axle.attachment.y-chassis.suspensionMaximum+
+      chassis.restCompression-axle.radius,axle.attachment.z});
+  double floor=state.pose.position.y+sole.y;
+  const double band=step*std::tan(chassis.slopeRadians)+chassis.suspensionMaximum;
   const auto height=[&](double d,double& y) {
-    return SampleTerrainHeight(terrain,state.pose.position.x+axis.x*(d+lead)/horizontal,
-        state.pose.position.z+axis.z*(d+lead)/horizontal,y);
+    const double x=state.pose.position.x+axis.x*(d+lead)/horizontal,z=state.pose.position.z+axis.z*(d+lead)/horizontal;
+    if (terrainOnly) return SampleTerrainHeight(terrain,x,z,y);
+    // Follow the upper road from the leading axle through the ramp and deck.
+    // Sampling the terrain beneath a bridge hides the crest from the driver.
+    if (!world.SampleDriveSurface(x,z,floor-band,floor+band,floor)) return false;
+    y=floor;
+    return true;
   };
   double previous=0,current=0;
   if (!height(-step,previous) || !height(0,current)) return target;
@@ -182,6 +231,7 @@ GroundVehicleFollower::GroundVehicleFollower(PhysicsWorld& world,BodyHandle vehi
      traversal_(traversal),start_(start),cruise_(cruiseSpeed) {}
 bool GroundVehicleFollower::Configure(const BodyDefinition& profile) {
   motion_=profile.motion;
+  amphibious_=profile.swim.enabled;
   if (motion_!=MotionKind::Wheeled && motion_!=MotionKind::Tracked && motion_!=MotionKind::Drum) return false;
   const auto& traversal=traversal_;
   if (traversal.firstTarget>=path_->size() ||
@@ -222,43 +272,86 @@ VehicleFollowStatus GroundVehicleFollower::Stop(VehicleFollowStatus status) {
   world_.Drive(vehicle_,0,0);
   return cursor_.status=status;
 }
-double GroundVehicleFollower::SupportedStepDistance(Point3 tangent,double distance) {
-  BodyState state;
-  if (!world_.Read(vehicle_,state) || !world_.ReadWheels(vehicle_,wheels_)) return 0;
+bool GroundVehicleFollower::CheckDepartureRoad(const BodyState& state,Point3 goal,double radius) {
+  // Request a detour while still on the road. The far edge of a riverbank
+  // can be outside every drivable polygon even if the car brakes there.
+  if (!world_.ReadWheels(vehicle_,wheels_)) return false;
+  const auto loaded=std::find_if(wheels_.begin(),wheels_.end(),[](const auto& w){return w.bearing && w.surface;});
+  if (loaded==wheels_.end()) return true; // Try again when the suspension has taken the load.
+  cursor_.checkDeparture=false;
+  const auto p=state.pose.position;
+  const auto definition=world_.Definition();
+  const double grade=std::tan(slopeRadians_),up=std::cos(slopeRadians_);
+  double floor=loaded->contactPoint.y;
+  const double reach=std::hypot(loaded->contactPoint.x-p.x,loaded->contactPoint.z-p.z)*grade+chassis_.suspensionMaximum;
+  if (!world_.SampleDriveSurface(p.x,p.z,floor-reach,floor+reach,floor)) return true;
+  const double dx=goal.x-p.x,dz=goal.z-p.z,distance=std::hypot(dx,dz);
+  for (double d=0;d<distance-radius;) {
+    const double next=std::min(d+1.,distance-radius);
+    if (!AdvanceRoadSurface(world_,*definition,false,p.x+dx*next/distance,p.z+dz*next/distance,
+        chassis_.suspensionMaximum+(next-d)*grade,floor,up)) return false;
+    d=next;
+  }
+  return true;
+}
+double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point3 tangent,double distance) {
+  bool swimming=false;
+  if (amphibious_ && world_.ReadSwimming(vehicle_,swimming) && swimming) return distance;
+  if (!world_.ReadWheels(vehicle_,wheels_)) return 0;
   const auto direction=RotateVector(state.pose.rotation,tangent);
-  // Sweep the body first, then check the height of the deck beneath each
-  // loaded foot along the braking distance. Adjacent terrain tiles can differ.
+  // Check the road beneath loaded tyres, tracks or feet along the braking
+  // distance. Each lane can cross between terrain and a separate bridge.
   const double grade=std::tan(slopeRadians_);
+  const double minimumUp=chassis_.articulatedPads ? 0. : std::cos(slopeRadians_);
+  const auto definition=world_.Definition();
   std::array<bool,2> supported{};
   for (std::size_t i=0;i<wheels_.size();++i) {
     const auto& foot=wheels_[i];
     if (!foot.bearing) continue;
     if (!foot.surface) return 0;
-    const double x=state.pose.position.x+foot.forceArm.x,z=state.pose.position.z+foot.forceArm.z;
-    double floor=foot.contactY;
+    const auto [x,contactY,z]=foot.contactPoint;
+    double floor=contactY;
     for (double d=0;d<distance;) {
       const double next=std::min(d+1.,distance);
-      const double band=chassis_.suspensionMaximum+(next-d)*grade;
       // A road may be built from separate slabs. Follow the loaded foot's
       // height band across their joints and onto adjoining terrain.
       // Supported() checks the requested layer at the destination.
-      if (!world_.SampleDriveSurface(x+next*direction.x,z+next*direction.z,floor-band,floor+band,floor)) {
+      const auto sample=[&](double at,double previous,double& y) {
+        return AdvanceRoadSurface(world_,*definition,amphibious_,x+at*direction.x,z+at*direction.z,
+            chassis_.suspensionMaximum+(at-previous)*grade,y,minimumUp);
+      };
+      double y=floor;
+      if (!sample(next,d,y)) {
+        if (d==0) {
+          const double recovered=RegainRoad(world_,*definition,chassis_,foot,direction,minimumUp,y);
+          if (recovered>0) { d=recovered; floor=y; continue; }
+        }
+        // Keep the supported fraction of the last metre. Losing the entire
+        // sample interval can stop a slow vehicle outside its arrival radius.
+        double high=next;
+        while (high-d>.05) {
+          const double mid=(d+high)*.5;
+          y=floor;
+          if (sample(mid,d,y)) { d=mid; floor=y; }
+          else high=mid;
+        }
         distance=d;
         break;
       }
+      floor=y;
       d=next;
     }
     supported[i%2]=true;
   }
   return supported[0] && supported[1] ? distance : 0;
 }
-VehicleFollowStatus GroundVehicleFollower::Drive(double target,double steering,double speed,double sideTarget) {
+VehicleFollowStatus GroundVehicleFollower::Drive(const BodyState& state,double target,double steering,double speed,double sideTarget) {
   // Probe at least a reaction interval plus braking distance at the current
   // speed. Keep a small hull-to-wall gap even when starting from rest.
   const double deceleration=std::min(3.,brakeAcceleration_);
   const auto& point=(*path_)[cursor_.next];
   const bool plannedStep=point.step && !cursor_.repeating;
-  const double reserve=(plannedStep ? .05 : .35)+PhysicsWorld::TickSeconds*speed;
+  double reserve=(plannedStep ? .05 : .35)+PhysicsWorld::TickSeconds*speed;
   const double horizon=std::min(100.,reserve+.5+speed*speed/(2*deceleration));
   double clearance=0;
   double requested=std::hypot(target,sideTarget);
@@ -286,7 +379,7 @@ VehicleFollowStatus GroundVehicleFollower::Drive(double target,double steering,d
       double room=0;
       if (world_.ChassisHullClearance(vehicle_,{horizon*tangent.x,0,horizon*tangent.z},slopeRadians_,
           room,&next.unit,&next.surface) && room>clearance+.05) {
-        const double supported=SupportedStepDistance(tangent,room);
+        const double supported=SupportedStepDistance(state,tangent,room);
         if (supported>clearance+.05) {
           sideTarget=side; target=forward; requested=along; steering=0;
           obstacle=supported==room ? next : VehicleObstruction{};
@@ -297,11 +390,21 @@ VehicleFollowStatus GroundVehicleFollower::Drive(double target,double steering,d
     }
   }
   obstacle.behind=target<0;
-  if (requested && !supportChecked && (plannedStep || (chassis_.articulatedPads && sideTarget!=0))) {
-    const double supported=SupportedStepDistance({sideTarget/requested,0,target/requested},clearance);
+  if (requested && !supportChecked && IsChassis(motion_)) {
+    const double supported=SupportedStepDistance(state,{sideTarget/requested,0,target/requested},clearance);
     if (supported<clearance) { clearance=supported; obstacle={}; }
   }
   cursor_.obstacle=requested && clearance<horizon ? obstacle : VehicleObstruction{};
+  if (IsChassis(motion_) && point.marker && !obstacle.unit && clearance<horizon && !cursor_.shunting) {
+    // The cruising gap can itself cover an otherwise reachable marker.
+    // Creep the last few centimetres only with a swept gap beyond arrival.
+    const auto goal=point.CenterAt(state.pose.rotation);
+    const auto p=state.pose.position;
+    const double remaining=std::hypot(goal.x-p.x,goal.z-p.z)-point.radius;
+    const double closeGap=.05+PhysicsWorld::TickSeconds*speed;
+    if (remaining>=0 && remaining<chassis_.SteeringWheelbase() && remaining+closeGap<clearance)
+      reserve=closeGap;
+  }
   if (chassis_.articulatedPads && point.marker && !plannedStep && speed<.15 && clearance<=reserve &&
       cursor_.obstacle.surface && !world_.IsTerrainSurface(cursor_.obstacle.surface))
     return Stop(VehicleFollowStatus::Stalled);
@@ -351,8 +454,8 @@ bool GroundVehicleFollower::Supported(const VehiclePathPoint& point,const BodySt
     if (!wheel.surface) return false;
     if (allowed(wheel.surface)) onLayer=true;
     else otherLayer=true;
-    lowest=std::min(lowest,wheel.contactY);
-    highest=std::max(highest,wheel.contactY);
+    lowest=std::min(lowest,wheel.contactPoint.y);
+    highest=std::max(highest,wheel.contactPoint.y);
     bearingSide[i%2]=true;
     supports.push_back(wheel.forceArm);
   }
@@ -451,6 +554,9 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   if (horizontal<.1) return Stop(VehicleFollowStatus::Stalled);
   const double gx=goal.x-p.x,gz=goal.z-p.z;
   const double side=(gx*fz-gz*fx)/horizontal,ahead=(gx*fx+gz*fz)/horizontal;
+  if (cursor_.checkDeparture && IsChassis(motion_) && !chassis_.articulatedPads && !amphibious_ &&
+      point.marker && point.use==VehiclePathUse::Destination && !CheckDepartureRoad(state,goal,point.radius))
+    return Stop(VehicleFollowStatus::Stalled);
   if (cursor_.checkDeparture && chassis_.articulatedPads) {
     const auto departure=cursor_.previous ? (*path_)[*cursor_.previous].CenterAt(q) : start_;
     if (std::hypot(p.x-departure.x,p.z-departure.z)>turnClearance_+point.radius)
@@ -491,16 +597,16 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     }
     const double x=stepTarget.x-p.x,z=stepTarget.z-p.z,span=std::hypot(x,z);
     const double gain=span>cruise_ ? cruise_/span : 1.;
-    return Drive(gain*(x*fx+z*fz)/horizontal,steering,speed,gain*(x*fz-z*fx)/horizontal);
+    return Drive(state,gain*(x*fx+z*fz)/horizontal,steering,speed,gain*(x*fz-z*fx)/horizontal);
   }
   if (point.use==VehiclePathUse::Retreat || point.use==VehiclePathUse::PullForward) {
     const double limit=std::min(2.,std::sqrt(2*approachDeceleration*(distance-.5*point.radius)));
-    return Drive(point.use==VehiclePathUse::Retreat ? -limit : limit,0,speed);
+    return Drive(state,point.use==VehiclePathUse::Retreat ? -limit : limit,0,speed);
   }
   if (turnRate_) {
     if (weaponAim) {
       const double gain=std::min(1.,cruise_/distance);
-      return Drive(gain*ahead,weaponAim->steering,speed,gain*side);
+      return Drive(state,gain*ahead,weaponAim->steering,speed,gain*side);
     }
     const double angle=std::atan2(side,ahead);
     if (chassis_.articulatedPads && (point.marker || point.use==VehiclePathUse::Transit)) {
@@ -515,7 +621,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
       }
       if (sidestep) {
         const double gain=std::min(1.,cruise_/distance);
-        return Drive(gain*ahead,0,speed,gain*side);
+        return Drive(state,gain*ahead,0,speed,gain*side);
       }
     }
     const double steer=std::clamp(2*angle/turnRate_,-1.,1.);
@@ -531,12 +637,12 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
       const double bend=std::max(contacts[0].normalChangePerMetre,contacts[1].normalChangePerMetre);
       if (bend>0) target=std::min(target,std::sqrt(crestAcceleration/bend));
     }
-    return Drive(target,steer,speed);
+    return Drive(state,target,steer,speed);
   }
   if (point.arc) {
     const bool reverse=point.use==VehiclePathUse::ReverseArc;
     const double limit=std::min({cruise_,2.,std::sqrt(2*approachDeceleration*(distance-.5*point.radius))});
-    return Drive(reverse ? -limit : limit,SteeringOnArc(*point.arc,state.pose,chassis_,reverse),speed);
+    return Drive(state,reverse ? -limit : limit,SteeringOnArc(*point.arc,state.pose,chassis_,reverse),speed);
   }
   const auto segmentStart=cursor_.previous ? (*path_)[*cursor_.previous].center : start_;
   const double sx=goal.x-segmentStart.x,sz=goal.z-segmentStart.z;
@@ -559,7 +665,21 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     const double t=std::clamp((along+wheelbase+.35*speed)/length,0.,1.);
     aim.x=segmentStart.x+t*sx; aim.z=segmentStart.z+t*sz;
   }
-  if (cursor_.chooseGear) { cursor_.reverse=ahead<0 && chassis_.reverseSpeed>0; cursor_.chooseGear=false; }
+  if (cursor_.chooseGear) {
+    cursor_.reverse=ahead<0 && chassis_.reverseSpeed>0;
+    if (cursor_.reverse) {
+      // A target behind the axle does not guarantee room to back toward it.
+      // At a bank, take the forward arc if the rear lane ends before a wheelbase.
+      const double reach=std::min(wheelbase,distance);
+      const auto room=[&](double sign) {
+        double clear=0;
+        if (!world_.ChassisHullClearance(vehicle_,sign*reach,slopeRadians_,clear)) return 0.;
+        return SupportedStepDistance(state,{0,0,sign},clear);
+      };
+      if (room(-1)<reach && room(1)>=reach) cursor_.reverse=false;
+    }
+    cursor_.chooseGear=false;
+  }
   const double radius=wheelbase/std::tan(chassis_.steeringRadians);
   const double required=std::abs(targetCurvature);
   const double alignment=(cursor_.reverse ? -ahead : ahead)/(std::max)(.01,distance);
@@ -587,7 +707,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     const bool forward=cursor_.reverse!=cursor_.alternateShunt;
     const double limit=(std::min)({2.5,cruise_,forward ? chassis_.speed : chassis_.reverseSpeed});
     const double steering=cursor_.alternateShunt ? -cursor_.shuntSteer : cursor_.shuntSteer;
-    return Drive(forward ? limit : -limit,aligned ? 0 : steering,speed);
+    return Drive(state,forward ? limit : -limit,aligned ? 0 : steering,speed);
   }
   if (distance<2*radius) aim=goal;
   const double dx=aim.x-p.x,dz=aim.z-p.z;
@@ -604,7 +724,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
       std::max(0.,distance-.5*point.radius)));
   limit=(std::min)(limit,cursor_.reverse ? chassis_.reverseSpeed : chassis_.speed);
   double target=cursor_.reverse ? -limit : limit;
-  if (point.terrainOnly) target=TerrainSpeed(world_.Definition()->terrain,chassis_,state,target);
-  return Drive(target,steer,speed);
+  target=RoadSpeed(world_,chassis_,state,target,point.terrainOnly);
+  return Drive(state,target,steer,speed);
 }
 }
