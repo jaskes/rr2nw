@@ -7,6 +7,16 @@ campaign saves and Portals are pending.
 
 ## Route markers and ground contact
 
+The ground follower checkpoints its original departure, path, active waypoint,
+braking and reversing state, and detected obstruction. On load it resolves the
+stable body ID in the staged world and rebuilds corner speeds from the original
+departure. A cyclic vehicle ran another 1,200 ticks from a saved turn, crossed
+at least three markers, and reproduced the original physics and cursor bytes.
+The water follower retains its intermediate berths and requested immersion.
+Hover saves also retain the next pose and the search frontier for a narrow
+opening. In the waterway and inclined-flight checks, the restored pilot
+reached the goal on the same tick with the same physical state.
+
 A mission marker refers to the model origin. To steer the physical body to it,
 the follower rotates the local offset to the centre of mass by the current body
 orientation. Arrival is measured at the model origin on the requested layer.

@@ -1,4 +1,5 @@
 #include "WheeledPathFollower.h"
+#include "PhysicsArchiveIO.h"
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -140,6 +141,36 @@ void Run() {
     }
     Require(loop.Next()!=expected,"cyclic leg timed out");
   }
+  for (unsigned frame=0;frame<17;++frame) { loop.Update(); world.Tick(); }
+  const auto savedRoute=[&](const GroundVehicleFollower& follower) {
+    archive::Writer out; follower.WriteState(out); return out.Seal();
+  };
+  const auto course=savedRoute(loop);
+  const auto physical=world.CaptureArchive(1);
+  PhysicsWorld receiver(def);
+  std::unique_ptr<GroundVehicleFollower> restored;
+  const auto restore=[&](UnitId expected) {
+    return receiver.RestoreArchive(physical,1,[&](std::uint32_t,std::uint64_t){return r.body;},[&](const PhysicsWorld& candidate) {
+      try {
+        auto in=archive::Reader::Open(course);
+        restored=GroundVehicleFollower::ReadState(in,receiver,candidate,expected);
+        return in.pos==in.end;
+      } catch (const archive::BadArchive&) { return false; }
+    });
+  };
+  Require(!restore(2) && receiver.UnitCount()==0,"wrong route owner replaced the target world");
+  Require(restore(1) && savedRoute(*restored)==course,"cyclic route did not restore at its exact cursor");
+  unsigned crossings=0;
+  for (unsigned frame=0;frame<1200;++frame) {
+    const auto previous=loop.Next();
+    const auto first=loop.Update(),second=restored->Update();
+    Require(first==WheelFollowStatus::Driving && second==first && loop.Next()==restored->Next(),
+        "restored cyclic steering changed its target");
+    crossings+=previous!=loop.Next();
+    world.Tick(); receiver.Tick();
+  }
+  Require(crossings>=3 && world.CaptureArchive(1)==receiver.CaptureArchive(1) && savedRoute(loop)==savedRoute(*restored),
+      "restored ground follower diverged on subsequent physical legs");
   Require(world.Remove(world.Find(1)),"tracked course setup failed");
   r.body.motion=MotionKind::Tracked;
   const auto tracked=world.Spawn(r);

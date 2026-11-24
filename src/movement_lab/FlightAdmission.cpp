@@ -1,5 +1,6 @@
 #include "PhysicsWorld.h"
 #include "HoverFollower.h"
+#include "PhysicsArchiveIO.h"
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -230,8 +231,25 @@ void InclinedPassage() {
   GuidewayPassage passage({end,slope},request.pose.position,8.25);
   std::vector<Pose> path;
   auto search=GuidewayPassage::Result::Searching;
-  for (unsigned tick=0;tick<200 && search==GuidewayPassage::Result::Searching;++tick)
+  search=passage.Advance(world,vehicle.body,request.pose,path);
+  Require(search==GuidewayPassage::Result::Searching,"fixture connected before the search could be checkpointed");
+  archive::Writer frontier;
+  passage.WriteState(frontier);
+  const auto frontierBytes=frontier.Seal();
+  auto frontierIn=archive::Reader::Open(frontierBytes);
+  auto resumed=GuidewayPassage::ReadState(frontierIn);
+  Require(frontierIn.pos==frontierIn.end,"trailing guideway search data");
+  std::vector<Pose> resumedPath;
+  for (unsigned tick=0;tick<200 && search==GuidewayPassage::Result::Searching;++tick) {
     search=passage.Advance(world,vehicle.body,request.pose,path);
+    Require(resumed.Advance(world,vehicle.body,request.pose,resumedPath)==search,"loaded search advanced on a different tick");
+  }
+  Require(path.size()==resumedPath.size(),"loaded search returned a different manoeuvre");
+  for (std::size_t i=0;i<path.size();++i) {
+    archive::Writer a,b;
+    a(path[i].position,path[i].rotation); b(resumedPath[i].position,resumedPath[i].rotation);
+    Require(a.bytes==b.bytes,"loaded aperture search chose a different pose");
+  }
   Require(search==GuidewayPassage::Result::Connected && !path.empty() && path.back().position.z==end.z,
       "backwards search did not connect the incline to its target");
   auto from=request.pose;
@@ -251,12 +269,28 @@ void InclinedPassage() {
     from=pose;
   }
   HoverFollower pilot;
+  PhysicsWorld receiver(level);
+  std::optional<HoverFollower> restored;
   for (unsigned tick=0;tick<900;++tick) {
+    if (tick==25) {
+      Require(receiver.Restore(world.Capture()),"could not load flight world");
+      archive::Writer out; pilot.WriteState(out);
+      const auto bytes=out.Seal();
+      auto in=archive::Reader::Open(bytes);
+      restored=HoverFollower::ReadState(in,request.body.flight,{});
+      Require(in.pos==in.end,"trailing hover course data");
+    }
     const auto status=pilot.Update(world,vehicle.body,marker,10,true,com);
     Require(status!=HoverStatus::Invalid,"pitched hover intent rejected");
+    if (restored) {
+      Require(restored->Update(receiver,receiver.Find(request.body.unit),marker,10,true,com)==status,
+          "loaded hover changed its arrival tick");
+      receiver.Tick();
+    }
     world.Tick();
     const auto state=Read(world,vehicle.body);
     if (status==HoverStatus::Arrived) {
+      Require(restored && receiver.SamePhysicalState(world.Capture()),"loaded inclined flight diverged");
       const auto actual=RotateVector(state.pose.rotation,com);
       const auto p=state.pose.position;
       Require(std::hypot(p.x-actual.x-marker.x,p.y-actual.y-marker.y,p.z-actual.z-marker.z)<.55,

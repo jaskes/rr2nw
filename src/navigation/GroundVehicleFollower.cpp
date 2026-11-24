@@ -109,13 +109,25 @@ std::optional<VehiclePathPoint> FindVehicleRetreat(const PhysicsWorld& world,Bod
 }
 GroundVehicleFollower::GroundVehicleFollower(PhysicsWorld& world,BodyHandle vehicle,
     std::vector<VehiclePathPoint> points,double cruiseSpeed,VehiclePathTraversal traversal)
-    :world_(world),vehicle_(vehicle),path_(std::make_shared<const std::vector<VehiclePathPoint>>(std::move(points))),
-     traversal_(traversal),cruise_(cruiseSpeed) {
+    :GroundVehicleFollower(world,vehicle,std::move(points),cruiseSpeed,traversal,{}) {
   BodyState state;
   BodyDefinition profile;
-  if (!world_.ReadDefinition(vehicle_,profile) || !world_.Read(vehicle_,state)) return;
+  if (!world.ReadDefinition(vehicle,profile) || !world.Read(vehicle,state)) return;
+  start_=state.pose.position;
+  if (!Configure(profile)) { world.Drive(vehicle,0,0); return; }
+  cursor_.next=traversal.firstTarget;
+  cursor_.progressTick=world.TickNumber();
+  cursor_.bestDistance=std::numeric_limits<double>::infinity();
+  cursor_.status=VehicleFollowStatus::Driving;
+}
+GroundVehicleFollower::GroundVehicleFollower(PhysicsWorld& world,BodyHandle vehicle,
+    std::vector<VehiclePathPoint> points,double cruiseSpeed,VehiclePathTraversal traversal,Point3 start)
+    :world_(world),vehicle_(vehicle),path_(std::make_shared<const std::vector<VehiclePathPoint>>(std::move(points))),
+     traversal_(traversal),start_(start),cruise_(cruiseSpeed) {}
+bool GroundVehicleFollower::Configure(const BodyDefinition& profile) {
   motion_=profile.motion;
-  if (motion_!=MotionKind::Wheeled && motion_!=MotionKind::Tracked && motion_!=MotionKind::Drum) return;
+  if (motion_!=MotionKind::Wheeled && motion_!=MotionKind::Tracked && motion_!=MotionKind::Drum) return false;
+  const auto& traversal=traversal_;
   if (traversal.firstTarget>=path_->size() ||
       (traversal.repeatFrom && *traversal.repeatFrom>=path_->size()-1) || !std::isfinite(cruise_) || cruise_<=0 ||
       std::any_of(path_->begin(),path_->end(),[&](const VehiclePathPoint& point) {
@@ -124,14 +136,13 @@ GroundVehicleFollower::GroundVehicleFollower(PhysicsWorld& world,BodyHandle vehi
             point.verticalTolerance<0 || !finite(point.center) ||
             (point.step && (!profile.chassis.articulatedPads || !std::isfinite(point.step->heading) || !finite(point.step->center))) ||
             (point.marker && (!finite(point.marker->position) || !finite(point.marker->localOffsetToCenter)));
-      })) { world_.Drive(vehicle_,0,0); return; }
+      })) return false;
   chassis_=profile.chassis;
   if (const auto bounds=GroundVehicleBounds(profile)) {
     halfWidth_=std::max(-bounds->minimum.x,bounds->maximum.x);
     turnClearance_=std::hypot(halfWidth_,std::max(-bounds->minimum.z,bounds->maximum.z));
   }
   slopeRadians_=motion_==MotionKind::Drum ? profile.drum.slopeRadians : chassis_.slopeRadians;
-  start_=state.pose.position;
   brakeAcceleration_=chassis_.brakeAcceleration;
   if (motion_==MotionKind::Wheeled)
     PlanSpeeds(*path_,start_,traversal,chassis_,cruise_,cornerSpeedSquared_,repeatSpeedSquared_);
@@ -143,10 +154,7 @@ GroundVehicleFollower::GroundVehicleFollower(PhysicsWorld& world,BodyHandle vehi
     turnRate_=chassis_.pivotTurnRate;
     cruise_=std::min(cruise_,chassis_.speed);
   }
-  cursor_.next=traversal.firstTarget;
-  cursor_.progressTick=world_.TickNumber();
-  cursor_.bestDistance=std::numeric_limits<double>::infinity();
-  cursor_.status=VehicleFollowStatus::Driving;
+  return true;
 }
 GroundVehicleFollower::~GroundVehicleFollower() {
   if (cursor_.status==VehicleFollowStatus::Driving) world_.Drive(vehicle_,0,0);

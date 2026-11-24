@@ -1,5 +1,6 @@
 #include "PhysicsWorld.h"
 #include "WaterFollower.h"
+#include "PhysicsArchiveIO.h"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -176,9 +177,25 @@ void OccupiedPassage() {
   Require(!lake.ClearWaterLeg(boat.body,occupied,occupied,0) && !lake.ClearWaterLeg(boat.body,start,beyond,0),
       "pilot admitted a course through a moored hull");
   WaterFollower pilot;
+  PhysicsWorld receiver(lake.Definition());
+  std::optional<WaterFollower> restored;
   for (unsigned tick=0;tick<2400;++tick) {
+    if (tick==25) {
+      BoatTrim trim;
+      Require(receiver.Restore(lake.Capture()) && receiver.ReadBoatTrim(receiver.Find(boat.body.unit),trim),
+          "could not load the occupied waterway");
+      archive::Writer out; pilot.WriteState(out);
+      const auto bytes=out.Seal();
+      auto in=archive::Reader::Open(bytes);
+      restored=WaterFollower::ReadState(in,trim);
+      Require(in.pos==in.end,"trailing water course data");
+    }
     const auto status=pilot.Update(lake,boat.body,{beyond,.3,.5},4);
+    if (restored)
+      Require(restored->Update(receiver,receiver.Find(boat.body.unit),{beyond,.3,.5},4)==status,
+          "loaded boat changed its arrival tick");
     if (status==VehicleFollowStatus::Arrived) {
+      Require(restored && receiver.SamePhysicalState(lake.Capture()),"loaded boat changed its course around the mooring");
       Require(lake.Remove(moored.body) && lake.PassageObstacleBounds(channel,boat.body.unit).empty() &&
           lake.ClearWaterLeg(boat.body,start,beyond,0),"channel stayed occupied after the moored hull departed");
       std::cout<<"PASS pilot sailed around occupied waterway\n";
@@ -186,6 +203,7 @@ void OccupiedPassage() {
     }
     Require(status==VehicleFollowStatus::Driving,"pilot stalled beside moored hull");
     lake.Tick();
+    if (restored) receiver.Tick();
     BodyContacts contact;
     Require(lake.ReadContacts(boat.body,contact) && contact.units.empty(),"helm struck the moored hull");
   }

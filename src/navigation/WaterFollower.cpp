@@ -1,4 +1,5 @@
 #include "WaterFollower.h"
+#include "NavigationArchive.h"
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -112,6 +113,22 @@ VehicleFollowStatus SailTo(physics::PhysicsWorld& world,physics::BodyHandle hand
   return reached ? VehicleFollowStatus::Arrived : VehicleFollowStatus::Driving;
 }
 } // namespace
+void WaterFollower::WriteState(physics::archive::Writer& out) const {
+  out(bool(goal_));
+  if (goal_) out(*goal_);
+  WritePath(out,waypoints_);
+  out.Count(next_);
+  out(depth_);
+}
+WaterFollower WaterFollower::ReadState(physics::archive::Reader& in,const physics::BoatTrim& trim) {
+  WaterFollower result;
+  if (in.Scalar<bool>()) result.goal_=in.Scalar<physics::Point3>();
+  result.waypoints_=ReadPath(in);
+  result.next_=in.Count(result.waypoints_.size());
+  in(result.depth_);
+  physics::archive::Expect(result.depth_>=0 && result.depth_<=trim.maximum);
+  return result;
+}
 VehicleFollowStatus WaterFollower::Update(physics::PhysicsWorld& world,physics::BodyHandle unit,
     const VehiclePathPoint& goal,double speed) {
   physics::BodyState state;

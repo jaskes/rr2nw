@@ -1,0 +1,55 @@
+#include "NavigationArchive.h"
+#include "PhysicsFingerprint.h"
+#include <limits>
+
+namespace rr2nw::navigation {
+using namespace physics;
+void GroundVehicleFollower::WriteState(archive::Writer& out) const {
+  BodyDefinition body;
+  if (cursor_.status==VehicleFollowStatus::Invalid || !world_.ReadDefinition(vehicle_,body))
+    throw std::logic_error("cannot save an invalid ground follower");
+  out(vehicle_.unit,world_.TickNumber(),BodyProfileFingerprint(body),start_,cruise_);
+  WritePath(out,*path_);
+  out.Count(traversal_.firstTarget); WriteIndex(out,traversal_.repeatFrom);
+  const auto& c=cursor_;
+  out.Count(c.next); WriteIndex(out,c.previous);
+  out(c.progressTick,bool(c.updated)); if (c.updated) out(*c.updated);
+  out(std::isfinite(c.bestDistance)); if (std::isfinite(c.bestDistance)) out(c.bestDistance);
+  out(c.shuntSteer,c.bestPivotError,c.bestShuntAngle,c.shuntPosition,c.shuntTick,c.alternateShunt,c.checkDeparture,
+      c.reverse,c.chooseGear,c.shunting,c.repeating,c.obstacle.unit,c.obstacle.surface,c.obstacle.behind,std::uint8_t(c.status));
+}
+
+std::unique_ptr<GroundVehicleFollower> GroundVehicleFollower::ReadState(archive::Reader& in,
+    PhysicsWorld& owner,const PhysicsWorld& candidate,UnitId expected) {
+  using archive::Expect;
+  const auto handle=candidate.Find(expected);
+  BodyDefinition body;
+  const auto tick=candidate.TickNumber();
+  Expect(candidate.ReadDefinition(handle,body) && in.Scalar<UnitId>()==expected &&
+      in.Scalar<std::uint64_t>()==tick && in.Scalar<std::uint64_t>()==BodyProfileFingerprint(body));
+  const auto start=in.Scalar<Point3>();
+  const auto cruise=in.Scalar<double>();
+  auto path=ReadPath(in);
+  const auto n=path.size();
+  const VehiclePathTraversal traversal{in.Count(n),ReadIndex(in,n)};
+  Cursor c;
+  c.next=in.Count(n); c.previous=ReadIndex(in,n);
+  in(c.progressTick); if (in.Scalar<bool>()) c.updated=in.Scalar<std::uint64_t>();
+  c.bestDistance=in.Scalar<bool>() ? in.Scalar<double>() : std::numeric_limits<double>::infinity();
+  in(c.shuntSteer,c.bestPivotError,c.bestShuntAngle,c.shuntPosition,c.shuntTick,c.alternateShunt,c.checkDeparture,
+      c.reverse,c.chooseGear,c.shunting,c.repeating,c.obstacle.unit,c.obstacle.surface,c.obstacle.behind);
+  const auto status=in.Scalar<std::uint8_t>();
+  Expect(status<=std::uint8_t(VehicleFollowStatus::Stalled) &&
+      (c.next==n)==(status==std::uint8_t(VehicleFollowStatus::Arrived)) &&
+      (!c.repeating || traversal.repeatFrom) && c.progressTick<=tick && c.shuntTick<=tick &&
+      (!c.updated || *c.updated<=tick) && c.bestDistance>=0 && std::abs(c.shuntSteer)<=1);
+  c.status=VehicleFollowStatus(status);
+  // Recompute immutable corner speeds from the original departure, even when
+  // restoring halfway around a loop. No control command is issued here.
+  auto result=std::unique_ptr<GroundVehicleFollower>(
+      new GroundVehicleFollower(owner,handle,std::move(path),cruise,traversal,start));
+  Expect(result->Configure(body));
+  result->cursor_=c;
+  return result;
+}
+}

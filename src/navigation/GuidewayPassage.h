@@ -2,6 +2,7 @@
 #include "PhysicsWorld.h"
 #include <vector>
 
+namespace rr2nw::physics::archive { struct Writer; struct Reader; }
 namespace rr2nw::navigation {
 
 physics::Quaternion GuidewayAttitude(double yaw,double pitch);
@@ -14,7 +15,11 @@ public:
   enum class Result { Searching, Connected, Exhausted };
   Result Advance(const physics::PhysicsWorld& world,physics::BodyHandle unit,physics::Pose start,
       std::vector<physics::Pose>& path);
+  void WriteState(physics::archive::Writer& out) const;
+  static GuidewayPassage ReadState(physics::archive::Reader& in);
 private:
+  GuidewayPassage()=default;
+  static constexpr unsigned layers=12,samplesPerLayer=675;
   struct Node { physics::Pose pose; unsigned parent; double yaw,pitch; };
   bool Connect(const physics::PhysicsWorld& world,physics::BodyHandle unit,physics::Pose start,
       unsigned node,std::vector<physics::Pose>& path) const;

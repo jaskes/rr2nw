@@ -21,7 +21,11 @@ public:
   // its centre of mass as the vehicle rotates. Other goals refer to the COM.
   HoverStatus Update(physics::PhysicsWorld& world,physics::BodyHandle unit,physics::Point3 goal,double speed,
       bool fixedGuideway=false,physics::Point3 localMarkerToCenter={0,0,0});
+  void WriteState(physics::archive::Writer& out) const;
+  static HoverFollower ReadState(physics::archive::Reader& in,const physics::FlightProfile& flight,
+      std::filesystem::path directory,GuidewayFileSource packaged={});
 private:
+  static constexpr unsigned headings=180,ringSamples=8,passSize=headings*(1+2*ringSamples);
   unsigned Plan(const physics::PhysicsWorld& world,physics::BodyHandle unit,const physics::BodyState& state,
       physics::Point3 goal,std::optional<double> stableHeading,bool fixedGuideway);
   unsigned PlanGuideway(const physics::PhysicsWorld& world,physics::BodyHandle unit,physics::Point3 start,physics::Point3 goal,

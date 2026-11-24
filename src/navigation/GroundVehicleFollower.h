@@ -1,6 +1,7 @@
 #pragma once
 #include "PhysicsWorld.h"
 
+namespace rr2nw::physics::archive { struct Writer; struct Reader; }
 namespace rr2nw::navigation {
 enum class VehiclePathUse { Destination, Transit, Retreat, PullForward, PlannedDestination };
 struct VehicleRouteMarker {
@@ -69,12 +70,20 @@ class GroundVehicleFollower {
   GroundVehicleFollower(const GroundVehicleFollower&)=delete;
   VehicleFollowStatus Update(std::optional<WalkerAim> weaponAim={});
   std::size_t Next() const { return cursor_.next; }
+  const std::vector<VehiclePathPoint>& Path() const { return *path_; }
   bool Shunting() const { return cursor_.shunting; }
   VehicleObstruction Obstruction() const { return cursor_.obstacle; }
   Checkpoint Capture() const;
   // Restore the paired world snapshot first. Rebind this course to its UnitId.
   bool Restore(const Checkpoint& checkpoint);
+  void WriteState(physics::archive::Writer& out) const;
+  // Resolve the saved UnitId in the candidate before the owning world swaps it in.
+  static std::unique_ptr<GroundVehicleFollower> ReadState(physics::archive::Reader& in,
+      physics::PhysicsWorld& owner,const physics::PhysicsWorld& candidate,physics::UnitId expected);
  private:
+  GroundVehicleFollower(physics::PhysicsWorld& owner,physics::BodyHandle vehicle,
+      std::vector<VehiclePathPoint> points,double cruise,VehiclePathTraversal traversal,physics::Point3 start);
+  bool Configure(const physics::BodyDefinition& profile);
   physics::PhysicsWorld& world_;
   physics::BodyHandle vehicle_;
   std::shared_ptr<const std::vector<VehiclePathPoint>> path_;

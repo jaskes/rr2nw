@@ -80,10 +80,11 @@ GuidewayPassage::Result GuidewayPassage::Advance(const PhysicsWorld& world,BodyH
   constexpr double heights[]={0,-.3,.3,-.6,.6};
   constexpr double sides[]={0,-.24,.24};
   constexpr unsigned samples=std::size(grades)*std::size(turns)*std::size(heights)*std::size(sides);
+  static_assert(samples==samplesPerLayer);
   const auto root=nodes_.front();
   for (unsigned budget=0;budget<48;++budget) {
     if (sample_==samples) {
-      if (nodes_.size()==last_ || ++layer_>12) return Result::Exhausted;
+      if (nodes_.size()==last_ || ++layer_>layers) return Result::Exhausted;
       first_=last_; last_=unsigned(nodes_.size()); sample_=0;
     }
     unsigned n=sample_++;

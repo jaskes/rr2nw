@@ -6,6 +6,8 @@ class WaterFollower {
  public:
   VehicleFollowStatus Update(physics::PhysicsWorld& world,physics::BodyHandle handle,
       const VehiclePathPoint& goal,double cruiseSpeed);
+  void WriteState(physics::archive::Writer& out) const;
+  static WaterFollower ReadState(physics::archive::Reader& in,const physics::BoatTrim& trim);
  private:
   std::optional<physics::Point3> goal_;
   std::vector<VehiclePathPoint> waypoints_;

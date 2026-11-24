@@ -245,8 +245,6 @@ unsigned HoverFollower::PlanGuideway(const PhysicsWorld& world,BodyHandle unit,P
     exits[0]=clearance.Pivot(p,goal,heading,diagonal,false,1);
     if (flight.reverseSpeed>0) exits[1]=clearance.Pivot(p,goal,heading,diagonal,false,-1);
   }
-  constexpr unsigned headings=180,ringSamples=8;
-  constexpr unsigned passSize=headings*(1+2*ringSamples);
   const double spanToGoal=std::hypot(goal.x-p.x,goal.y-p.y,goal.z-p.z);
   const auto alongRoute=[&](Quaternion rotation) {
     const auto axis=RotateVector(rotation,{0,0,1});
