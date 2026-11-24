@@ -1,5 +1,6 @@
 #include "LegacyPeopleMovement.h"
 #include "LegacyUnitProfilesInternal.h"
+#include "RecoveredModRuntime.h"
 #include "obase/people/People.h"
 #include "kernel/h/context.h"
 #include "kernel/h/echo.h"
@@ -43,6 +44,15 @@ GroundTileRect RouteTiles(const WorldDefinition& level,const std::vector<Vehicle
   x1=(std::min)(columns-1,x1); z1=(std::min)(rows-1,z1);
   return {unsigned(x0),unsigned(z0),unsigned(x1-x0+1),unsigned(z1-z0+1)};
 }
+}
+
+GuidewayFileSource LevelGuidewayFiles(const std::filesystem::path& level) {
+  return [directory=level/"Navigation"](const std::filesystem::path& name) {
+    char resolved[4096]{};
+    const auto requested=(directory/name).string();
+    return RecoveredModRuntime_ResolveBaseReadPath(requested.c_str(),resolved,sizeof(resolved)) ?
+        std::filesystem::path(resolved) : std::filesystem::path{};
+  };
 }
 
 LegacyPeopleMovement::LegacyPeopleMovement(std::shared_ptr<const WorldDefinition> level,LegacyPhysicsSession& session)
@@ -259,7 +269,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
   if (!world.ReadDefinition(handle,body) || !world.Read(handle,state))
     throw std::runtime_error("route owner lost its physical body");
   r.motion=body.motion;
-  if (binding.fixedGuideway) r.hover.SetPassageDirectory(archive_.Directory());
+  if (binding.fixedGuideway) r.hover.SetPassageDirectory(archive_.Directory(),false,LevelGuidewayFiles(level_->identity));
   r.speed=r.actor->movementSpeed();
   const auto com=binding.modelCOM;
   const double rideHeight=com.y-binding.soleY;

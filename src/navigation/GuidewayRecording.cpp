@@ -58,9 +58,10 @@ bool GuidewayRecording::Simplify(const PhysicsWorld& world,BodyHandle unit,Pose 
   stops=std::move(path);
   return true;
 }
-bool ReadGuidewayRecording(const std::filesystem::path& directory,Point3 marker,Pose start,GuidewayRecording& recording) {
-  if (directory.empty()) return false;
-  std::ifstream in(RecordingFile(directory,marker,start.rotation),std::ios::binary|std::ios::ate);
+namespace {
+bool ReadRecordingFile(const std::filesystem::path& file,Pose start,GuidewayRecording& recording) {
+  if (file.empty()) return false;
+  std::ifstream in(file,std::ios::binary|std::ios::ate);
   if (!in || in.tellg()>64*1024) return false;
   in.seekg(0);
   GuidewayRecording result;
@@ -76,6 +77,13 @@ bool ReadGuidewayRecording(const std::filesystem::path& directory,Point3 marker,
   if (!in.eof()) return false;
   recording=std::move(result);
   return true;
+}
+}
+bool ReadGuidewayRecording(const std::filesystem::path& directory,Point3 marker,Pose start,GuidewayRecording& recording,
+    const GuidewayFileSource& packaged) {
+  const auto name=RecordingFile({},marker,start.rotation);
+  if (packaged && ReadRecordingFile(packaged(name),start,recording)) return true;
+  return !directory.empty() && ReadRecordingFile(directory/name,start,recording);
 }
 bool WriteGuidewayRecording(const std::filesystem::path& directory,Point3 marker,const GuidewayRecording& recording) {
   if (directory.empty() || recording.stops.empty() || recording.stops.size()>64) return false;

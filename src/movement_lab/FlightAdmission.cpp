@@ -281,10 +281,15 @@ void CookedGuideway() {
   GuidewayRecording loaded;
   Require(ReadGuidewayRecording(directory,finish.position,start,loaded) && loaded.stops.size()==2 &&
       !ReadGuidewayRecording(directory,finish.position,{{3,20,0},{}},loaded),"guideway approach mismatch");
+  const GuidewayFileSource bundled=[&](const std::filesystem::path& name){ return directory/name; };
+  Require(ReadGuidewayRecording({},finish.position,start,loaded,bundled) &&
+      !ReadGuidewayRecording({},finish.position,{{3,20,0},{}},loaded,bundled),"packaged guideway lost its approach check");
+  Require(ReadGuidewayRecording(directory,finish.position,start,loaded,[](const auto&){return std::filesystem::path{};}),
+      "missing Level guideway hid a valid local recording");
   PhysicsWorld world(Scene());
   const auto aircraft=world.Spawn(Aircraft(7,MotionKind::Hover));
   HoverFollower pilot;
-  pilot.SetPassageDirectory(directory);
+  pilot.SetPassageDirectory({},false,bundled);
   Require(pilot.Update(world,aircraft.body,finish.position,8,true)==HoverStatus::Moving && pilot.LoadedPassages()==1,
       "follower did not use the cooked manoeuvre");
   auto blocker=Aircraft(8,MotionKind::Hover);

@@ -110,8 +110,9 @@ HoverStatus FollowHoverPose(PhysicsWorld& world,BodyHandle unit,const Pose& targ
 HoverFollower::Leg HoverFollower::Aligned(Point3 end,double heading) {
   return {end,Steering::AlignFirst,GuidewayAttitude(heading,0)};
 }
-void HoverFollower::SetPassageDirectory(std::filesystem::path directory,bool bake) {
+void HoverFollower::SetPassageDirectory(std::filesystem::path directory,bool bake,GuidewayFileSource packaged) {
   passageDirectory_=std::move(directory);
+  packaged_=std::move(packaged);
   bake_=bake;
   triedRecording_=false;
   recording_.reset(); plannedStops_.clear();
@@ -415,15 +416,15 @@ HoverStatus HoverFollower::Update(PhysicsWorld& world,BodyHandle unit,Point3 goa
   if (!count_) {
     next_=0;
     const bool settled=steady || (fixedGuideway && std::hypot(w.x,w.y,w.z)<.01);
-    if (fixedGuideway && settled && !triedRecording_ && !passageDirectory_.empty()) {
+    if (fixedGuideway && settled && !triedRecording_ && (packaged_ || !passageDirectory_.empty())) {
       triedRecording_=true;
       GuidewayRecording hint;
       BodyDefinition body;
-      if (ReadGuidewayRecording(passageDirectory_,goal,state.pose,hint) && world.ReadDefinition(unit,body) &&
+      if (ReadGuidewayRecording(passageDirectory_,goal,state.pose,hint,packaged_) && world.ReadDefinition(unit,body) &&
           body.flight.reverseSpeed>0 && body.flight.strafeSpeed>0) {
         const auto last=hint.stops.back();
         const auto expected=CenterForAttitude(goal,markerOffset_,last.rotation);
-        if (std::hypot(last.position.x-expected.x,last.position.y-expected.y,last.position.z-expected.z)<.54 &&
+        if (std::hypot(last.position.x-expected.x,last.position.y-expected.y,last.position.z-expected.z)<GuidewayRecording::GoalTolerance &&
             world.ClearHoverMotion(unit,state.pose,hint.stops.front())) {
           path_.clear();
           for (const auto& pose:hint.stops) path_.push_back({pose.position,Steering::TurnInTransit,pose.rotation});

@@ -487,7 +487,7 @@ python tools/physics/build_03n_placement_pack.py $retail $pack
 $data = 'E:/Games/The Next Worlds'
 $out = [IO.Path]::GetFullPath('build/physics-admission')
 $lab = './build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
-$pack = Join-Path $out 'rr2nw.campaign-placement-1.4.3'
+$pack = Join-Path $out 'distribution/rr2nw.campaign-placement-1.5.0'
 python tools/physics/build_campaign_placement_pack.py $data $pack
 python tools/physics/build_campaign_placement_pack.py $data "$out/03n-four-legged-corner" --four-legged-corner
 & $lab "$data/Level.03N" --runtime-four-legged-corner --mod-dir "$out/03n-four-legged-corner" --preview "$out/corner.png"
@@ -704,13 +704,13 @@ Windows хранит построенные тайлы в `%LOCALAPPDATA%\RR2NW\
 
 Одиночный рейс с начала карты дошёл до 105-го из 156 исходных узлов за 42 318 тиков при подготовке и за 40 829 тиков при повторном запуске с подготовленными записями. В обоих случаях вагон остановился перед 106-м узлом. В повторном запуске 99-й процентиль времени контроллера составил 17,30 мс, максимум 76,36 мс (`rail-pair-course.log`, `rail-pair-playback.log`). В штатном `rr2nw.exe` на 01N проверены выбор задания `Mission`, отрисовка кадра и штатное закрытие игры. Полный рейс и завершение кампании остаются открытыми.
 
-Для узла 106 проверены 3720 сочетаний курса и наклона на исходных координатах. Все они дали пересечение. В пределах допуска маркера нашлись 13 свободных поз на трёх окружностях радиусом 0,25, 0,45 и 0,53 м. Проверка охватывает ориентации через 3°, восемь направлений смещения и нулевой дополнительный зазор. Возможность провести корпус от узла 105 до одной из этих поз остаётся открытой (`rail-pair-106-ring.log`).
+Для узла 106 проверены 3720 сочетаний курса и наклона на исходных координатах. Все они дали пересечение. В пределах допуска маркера нашлись 13 свободных поз на трёх окружностях радиусом 0,25, 0,45 и 0,53 м. Проверка охватывает ориентации через 3°, восемь направлений смещения и нулевой дополнительный зазор. Этот замер проверял свободные конечные позы (`rail-pair-106-ring.log`).
 
-В населённом городе штатный планировщик провёл вагон через узел 105 за 40 756 тиков. Отклонение от маркера составило 2,6 мм. Перед узлом 106 движение прекратилось (`rail-v2-city.log`). Диагностика `--guideway-overlaps` указывает, с чем пересекается корпус. В горизонтальной позе на маркере это грунт (1,914 м) и рама модели 39, экземпляр 1832 (0,207 м). При развороте на 180° и наклоне на 15° остаётся пересечение с рамой на 0,183 м. Смещение на 0,45 м вдоль −X в этой позе освобождает корпус. Это проверка конечной позы. Непрерывный проезд от предыдущего узла предстоит подтвердить.
+В населённом городе штатный планировщик провёл вагон через узел 105 за 40 756 тиков. Отклонение от маркера составило 2,6 мм. Перед узлом 106 движение прекратилось (`rail-v2-city.log`). Диагностика `--guideway-overlaps` указывает, с чем пересекается корпус. В горизонтальной позе на маркере это грунт (1,914 м) и рама модели 39, экземпляр 1832 (0,207 м). При развороте на 180° и наклоне на 15° остаётся пересечение с рамой на 0,183 м. Смещение на 0,45 м вдоль −X в этой позе освобождает корпус. Эти измерения описывают положение вагона в раме.
 
 ```powershell
 $data = 'E:/Games/The Next Worlds'
-$pack = 'build/physics-admission/rr2nw.campaign-placement-1.4.3'
+$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.5.0'
 python tools/physics/build_campaign_placement_pack.py $data $pack
 $lab = './build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
 foreach ($level in '01D','01N') {
@@ -736,6 +736,20 @@ $start100 | & $lab "$data/Level.01N" --guideway-leg --mod-dir $pack
 & $lab "$data/Level.01N" --guideway-bake --mod-dir $pack
 & $lab "$data/Level.01N" --guideway-course --mod-dir $pack
 
+```
+
+Пакет 1.5.0 поставляет для 01N три рассчитанных манёвра. Они нужны на спуске к точке 32, между двумя рамами около точки 100 и на длинном спуске к точке 106. Для каждого исходный файл содержит номер штатной метки, начальную позу и промежуточные остановки. При подготовке инструмент фактически проводит корпус от остановки до остановки и проверяет прибытие к исходной метке. При игре контроллер читает запись через обычный механизм модов, проверяет исходную позу и каждую часть траектории в действующем физическом мире. Движение остаётся под управлением тяги. Дополнительные остановки существуют только внутри одного отрезка миссии.
+
+Воспроизведение из зафиксированной позы у точки 105 требует только пакета и оригинального уровня. Для проверки происхождения данных можно указать пустой каталог кэша. В отдельном прогоне вагон достиг точки 106 за 581 тик с отклонением 0,450 м. Максимальное время вызова пилота на этом отрезке составило 7,52 мс на проверенном ПК. При загрузке города вместе со всеми его участниками измеряется также очередность штатных событий маршрута.
+
+```powershell
+$env:RR2NW_NAV_CACHE = Join-Path (Resolve-Path build/physics-admission) 'clean-playback'
+$start106 = '106 911.51891263463722 140.81233985814882 -1540.3119334296036 0.045162007212638855 -0.93637913465499878 -0.13116239011287689 -0.32241445779800415'
+$start106 | & $lab "$data/Level.01N" --guideway-leg --mod-dir $pack
+$start106 | & $lab "$data/Level.01N" --guideway-course-from --mod-dir $pack
+# Отдельно пересобрать запись по заданным позам.
+$env:RR2NW_NAV_CACHE = Join-Path (Resolve-Path build/physics-admission) 'rebuilt-guideway'
+Get-Content tools/physics/fixtures/01N-wagon-long-descent.poses | & $lab "$data/Level.01N" --guideway-cook-poses --mod-dir $pack
 ```
 
 Для отдельного маркера режим `--guideway-bake-leg` принимает ту же строку, что и `--guideway-leg`. Счётчик `baked` означает запись после фактического прибытия. Счётчик `loaded` означает выбор записи, а итог `PASS` дополнительно требует прибытия. Для исследования геометрии `--guideway-sweep` принимает со стандартного ввода зазор в метрах, затем пары поз. Каждая поза содержит три координаты центра масс в метрах, курс и продольный наклон в радианах. Вывод содержит 1 или 0 для каждой пары.
@@ -764,7 +778,7 @@ $start100 | & $lab "$data/Level.01N" --guideway-leg --mod-dir $pack
 
 ```powershell
 $data = 'E:/Games/The Next Worlds'
-$pack = 'build/physics-admission/rr2nw.campaign-placement-1.4.3'
+$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.5.0'
 python tools/physics/build_campaign_placement_pack.py $data $pack
 $lab = './build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
 foreach ($level in '02D','02N') {
@@ -799,7 +813,7 @@ foreach ($level in '02D','02N') {
 
 ```powershell
 $data = 'E:/Games/The Next Worlds'
-$pack = 'build/physics-admission/rr2nw.campaign-placement-1.4.3'
+$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.5.0'
 $lab = './build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
 python tools/physics/build_campaign_placement_pack.py $data $pack
 foreach ($level in '04D','05D') {

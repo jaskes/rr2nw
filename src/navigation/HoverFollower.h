@@ -14,7 +14,7 @@ HoverStatus FollowHoverPose(physics::PhysicsWorld& world,physics::BodyHandle uni
 // Follows one spatial goal. Only the mission owner advances the original route.
 class HoverFollower {
 public:
-  void SetPassageDirectory(std::filesystem::path directory,bool bake=false);
+  void SetPassageDirectory(std::filesystem::path directory,bool bake=false,GuidewayFileSource packaged={});
   unsigned LoadedPassages() const { return loadedPassages_; }
   unsigned BakedPassages() const { return bakedPassages_; }
   // Guideway goals refer to the model origin. The body-space offset locates
@@ -38,6 +38,7 @@ private:
   std::optional<physics::Pose> passageDestination_;
   std::optional<GuidewayPassage> passage_;
   std::filesystem::path passageDirectory_;
+  GuidewayFileSource packaged_;
   std::optional<GuidewayRecording> recording_;
   std::vector<physics::Pose> plannedStops_;
   bool bake_=false,triedRecording_=false,recordUseful_=false;

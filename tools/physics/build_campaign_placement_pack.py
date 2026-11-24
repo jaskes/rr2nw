@@ -10,7 +10,20 @@ from build_03n_placement_pack import placement_03n, write_pack
 def build(retail: Path, destination: Path, submarine_shoal: bool = False, damaged_garage: bool = False,
           encounter_s22: str | None = None, four_legged_corner: bool = False) -> None:
     manifest, files = placement_03n(retail)
-    manifest.update(id="rr2nw.campaign-placement", version="1.4.3")
+    manifest.update(id="rr2nw.campaign-placement", version="1.5.0")
+
+    # Fixed guideway geometry is authored per Level. Each recording has been
+    # physically driven by the movement lab against this retail route.
+    train_route = retail / "Level.01N/Route/Pwr_Def/train_01.rt"
+    if hashlib.sha256(train_route.read_bytes()).hexdigest() != "b37d47c62b72b3ce97fe244d86177dd3597acdb16a2201251c4b82b2022f7472":
+        raise ValueError(f"unrecognized retail route {train_route}")
+    recordings = sorted((Path(__file__).parent / "guideways" / "01N").glob("guideway-v2-*.poses"))
+    if not recordings:
+        raise FileNotFoundError("missing cooked 01N guideway recordings")
+    for track in recordings:
+        source = f"maps/01N/Navigation/{track.name}"
+        files[source] = track.read_text(encoding="ascii").encode("ascii")
+        manifest["files"].append({"source": source, "target": f"Level.01N/Navigation/{track.name}"})
 
     def overlay(target: str, expected: str, moves: tuple, source: str) -> None:
         data = (retail / target).read_bytes()

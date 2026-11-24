@@ -10,6 +10,7 @@
 
 class People;
 namespace rr2nw::physics {
+navigation::GuidewayFileSource LevelGuidewayFiles(const std::filesystem::path& level);
 class LegacyPeopleMovement {
 public:
   LegacyPeopleMovement(std::shared_ptr<const WorldDefinition> level,LegacyPhysicsSession& session);
