@@ -419,7 +419,8 @@ void  Fountain::addBranch( double time0 )
          br.rC = context->rnd_f( m_attr->m_minrC, m_attr->m_maxrC );
 
          br.m_timeOfLife = context->rnd_f(m_attr->m_minLifeTime, m_attr->m_maxLifeTime);
-         br.m_color = m_attr->m_color[context->rnd_i()&3];
+         br.m_colorIndex = context->rnd_i() & 3;
+         br.m_color = m_attr->m_color[br.m_colorIndex];
     }
 }
 

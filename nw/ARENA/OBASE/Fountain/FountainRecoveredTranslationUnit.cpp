@@ -35,10 +35,14 @@ bool FountainClassTable_CapturePortalArabesk(SimulationContext& context,SPortalF
   for (auto* b=f->m_branchList.m_next;b!=&f->m_branchList;b=b->m_next) {
     if (state.branches.size()>=Fountain::MAX_BRANCH) return false;
     const auto* colors=f->m_attr->m_color;
-    const auto* color=std::find(colors,colors+AttributeFountain::MAX_COLOR,b->m_color);
-    if (color==colors+AttributeFountain::MAX_COLOR) return false;
+    int index=b->m_colorIndex;
+    if (index<0) {
+      const auto* match=std::find(colors,colors+AttributeFountain::MAX_COLOR,b->m_color);
+      index=int(match-colors);
+    }
+    if (index>=AttributeFountain::MAX_COLOR) return false;
     state.branches.push_back({b->m_phase,b->xT,b->yT,b->zT,b->rA,b->rB,b->rC,b->m_timeOfLife,
-        static_cast<unsigned>(color-colors)});
+        static_cast<unsigned>(index)});
   }
   return state.branches.size()==static_cast<unsigned>(f->m_branchCnt);
 }
@@ -58,6 +62,7 @@ bool FountainClassTable_RestorePortalArabesk(SimulationContext& context,const SP
     auto* b=f->addBranch(); // Allocates a list node without consuming gameplay RNG.
     b->m_phase=it->phase; b->xT=it->xVelocity; b->yT=it->yVelocity; b->zT=it->zVelocity;
     b->rA=it->radiusA; b->rB=it->radiusB; b->rC=it->radiusC; b->m_timeOfLife=it->lifetime;
+    b->m_colorIndex=int(it->colorIndex);
     b->m_color=f->m_attr->m_color[it->colorIndex];
   }
   f->m_fountainPosition=CFVector3(state.position[0],state.position[1],state.position[2]);

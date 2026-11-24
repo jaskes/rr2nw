@@ -62,7 +62,7 @@ The game rebuilds the Arena, reconnects its pending events, validates the
 physical world and controllers together, then resumes the fixed 40 Hz clock.
 Portable smoke particles obtain their palette handles from the current
 renderer. An active 04D portal fountain restores its branches, light and both
-timers, preserving subsequent simulation RNG draws.
+timers, preserving subsequent simulation RNG draws. Each new fountain branch keeps the palette index chosen by that RNG draw. Distinct indices may map to the same renderer handle, so the handle cannot identify which entry the simulation selected.
 
 On Windows 10 LTSC, two independent processes compared each of the next 100
 scheduled ticks on all nine retail Levels and from tick 900 of the populated

@@ -26,6 +26,7 @@ bool FountBranch::load(PIN_SaveFile &sf)
 		prefix.m_Type != PIN_SaveItemPrefix::IP_BRANCH)
 		return false;
 
+	m_colorIndex = -1;
 	if (!sf.GetData((char *)&m_phase, sizeof(FountBranchData)))
 		return false;
 

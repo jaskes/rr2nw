@@ -47,6 +47,7 @@ class FountBranch : public FountBranchData
      FountBranch *m_next;
      FountBranch *m_prev;
      FountBranch *deleteCommand;
+     int m_colorIndex = -1; // Stable selection; legacy PIN stores only the renderer handle.
 
     FountBranch()
     {
