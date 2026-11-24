@@ -7,6 +7,7 @@
 #include "obase/people/People.h"
 #include "obase/taxi/Taxi.h"
 #include "obase/tank/Tank.h"
+#include "obase/group/group.h"
 class CGRPanel;
 #include "h/vehicle.h"
 #include "kernel/h/context.h"
@@ -290,8 +291,62 @@ void LegacyLevelMovement::Remove(const KR_ObjectID& object) {
 }
 void LegacyLevelMovement::StartRoute(People& actor) { impl_->people.Start(actor); }
 void LegacyLevelMovement::Place(Tank& actor,const CFVector3& marker,double time) {
+  impl_->people.Stop(actor.getObjectID().id);
   impl_->session.PlaceTank(actor,ReadLiveUnitProfile(impl_->context,actor.getObjectID(),LegacyUnitFamily::Tank),
       {marker.x,marker.y,marker.z},time);
+}
+GroupMotion LegacyLevelMovement::MoveGroup(TankGroup& group,bool newOrder) {
+  struct Member { Tank* tank; UnitId unit; std::optional<Point3> destination; };
+  std::vector<Member> members;
+  CFVector3 center(0,0,0);
+  CFVector3 assigned(0,0,0);
+  bool assignSlots=newOrder;
+  for (int i=0;i<group.m_members.getCount();++i) {
+    const auto id=group.m_members[i];
+    if (!impl_->context.isExist(id)) { group.m_members.del(i--); continue; }
+    auto* actor=dynamic_cast<Tank*>(static_cast<KR_Object*>(impl_->context.queryInterface(id,IUnknownIID)));
+    if (!actor || !Owns(id)) return GroupMotion::Legacy;
+    center+=actor->getPos();
+    const auto unit=impl_->session.Binding(id.id)->unit;
+    const auto destination=impl_->people.OrderedDestination(unit);
+    if (destination) assigned+=CFVector3(destination->x,destination->y,destination->z);
+    else assignSlots=true;
+    members.push_back({actor,unit,destination});
+  }
+  if (members.empty()) return GroupMotion::Legacy;
+  group.m_position=center/double(members.size());
+  const auto goal=group.d_mov.m_crd;
+  const Point3 anchor{goal.x,goal.y,goal.z};
+  // A casualty can leave valid individual orders whose centre no longer
+  // matches the commander's marker. Re-form once, then keep the saved places.
+  if (Abs(assigned/double(members.size())-goal)>.001) assignSlots=true;
+  if (members.size()==1) members.front().destination=anchor;
+  else if (assignSlots) {
+    const double dx=goal.x-group.m_position.x,dz=goal.z-group.m_position.z;
+    const double distance=std::hypot(dx,dz);
+    const Point3 lateral=distance>.001 ? Point3{-dz/distance,0,dx/distance} : Point3{1,0,0};
+    const auto side=[&](const Member& m) {
+      const auto p=m.tank->getPos();
+      return std::make_pair(p.x*lateral.x+p.z*lateral.z,m.unit);
+    };
+    std::sort(members.begin(),members.end(),[&](const Member& a,const Member& b){return side(a)<side(b);});
+    double spacing=0;
+    const auto& world=impl_->session.World();
+    for (const auto& member:members) {
+      GroundObstacle footprint;
+      if (!world.ReadObstacle(world.Find(member.unit),footprint)) throw std::logic_error("formation member has no footprint");
+      const auto a=footprint.base[0],b=footprint.base[2];
+      spacing=(std::max)(spacing,1.+std::hypot(a.x-b.x,a.z-b.z));
+    }
+    for (std::size_t i=0;i<members.size();++i) {
+      const double offset=(double(i)-.5*(members.size()-1))*spacing;
+      members[i].destination=Point3{goal.x+lateral.x*offset,goal.y,goal.z+lateral.z*offset};
+    }
+  }
+  bool arrived=true;
+  for (const auto& member:members)
+    if (!impl_->people.DriveTo(*member.tank,*member.destination,group.m_attr->m_reachedDelta,group.m_attr->m_speed)) arrived=false;
+  return arrived ? GroupMotion::Arrived : GroupMotion::Moving;
 }
 bool LegacyLevelMovement::CanBoard(const Vehicle& player,const KR_ObjectID& taxi) const { return impl_->session.CanBoard(player,taxi); }
 void LegacyLevelMovement::Board(Vehicle& player,const KR_ObjectID& taxi) { impl_->session.Board(player,taxi); }
@@ -340,7 +395,7 @@ void LegacyLevelMovement::Tick(double time) {
           !world.MoveCharacter(handle,{velocity.x,velocity.y,velocity.z}))
         throw std::runtime_error("walking player command refused");
     }
-    impl_->session.ApplyTankOrders();
+    impl_->session.ApplyTankOrders([&](UnitId unit){return impl_->people.HasOrder(unit);});
     impl_->people.Update();
     const auto startPhysics=Clock::now();
     impl_->session.World().Tick();

@@ -196,13 +196,14 @@ std::optional<LegacyPhysicsSession::RestoredBindings> LegacyPhysicsSession::Prep
     catch (const std::runtime_error&) { return {}; }
 }
 
-std::map<UnitId,LegacyPhysicsSession::RestoredBindings::Person> LegacyPhysicsSession::RestoredBindings::RouteOwners() const {
+std::map<UnitId,LegacyPhysicsSession::RestoredBindings::RouteOwner> LegacyPhysicsSession::RestoredBindings::RouteOwners() const {
   if (!target) throw std::logic_error("physical owner bindings have already been committed");
-  std::map<UnitId,Person> result;
+  std::map<UnitId,RouteOwner> result;
   for (const auto& [id,binding]:bindings) {
-    if (binding.family!=LegacyUnitFamily::People) continue;
-    auto& actor=static_cast<People&>(target->ResolveOwner(id,binding));
-    result.emplace(binding.unit,Person{&actor,binding.fixedGuideway});
+    if (binding.family==LegacyUnitFamily::People)
+      result.emplace(binding.unit,RouteOwner{static_cast<People*>(&target->ResolveOwner(id,binding)),nullptr,binding.fixedGuideway});
+    else if (binding.family==LegacyUnitFamily::Tank)
+      result.emplace(binding.unit,RouteOwner{nullptr,static_cast<Tank*>(&target->ResolveOwner(id,binding)),false});
   }
   return result;
 }

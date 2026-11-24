@@ -52,6 +52,7 @@ the Level is altered.
 | --- | --- |
 | Movement and mechanisms | Physical tick, authored mechanism phases, Jolt world, saved commands and player contact sensors |
 | Arena bindings (BND2) | Body-to-instance identity, last published pose, occupied vehicle and roller axle angles. Command-group tanks resolve through their saved Tank section. The BND1 reader retains the original owner order. |
+| Group orders (RET2) | Extends the patrol route stream with each commanded tank’s departure, destination and arrival radius. Each member restores its own follower and temporary obstruction state. Sessions with only ordinary patrols still emit RET1. |
 | Route controllers | Patrol markers, waypoint cursor, retry and yield state, obstacle observations, water steering and hover passage search |
 | Arena scheduler | Dispatch order of simultaneous live events and delayed removals. Removal targets use the class, symbolic name and instance ordinal |
 | Input routing (v3) | Active subscriber slots in delivery order, their normal or exclusive modes, the exclusive owner, and pending subscription and mode changes. Owner names resolve against the newly constructed Level. |

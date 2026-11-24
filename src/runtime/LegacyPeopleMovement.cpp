@@ -2,6 +2,7 @@
 #include "LegacyUnitProfilesInternal.h"
 #include "RecoveredModRuntime.h"
 #include "obase/people/People.h"
+#include "obase/tank/Tank.h"
 #include "kernel/h/context.h"
 #include "kernel/h/echo.h"
 #include <algorithm>
@@ -60,6 +61,56 @@ GuidewayFileSource LevelGuidewayFiles(const std::filesystem::path& level) {
 LegacyPeopleMovement::LegacyPeopleMovement(std::shared_ptr<const WorldDefinition> level,LegacyPhysicsSession& session)
     :level_(std::move(level)),archive_(level_,GroundTileArchive::UserDirectory()),session_(session) {}
 
+KR_ObjectID LegacyPeopleMovement::Route::Owner() const { return actor ? actor->getObjectID() : tank->getObjectID(); }
+int LegacyPeopleMovement::Route::Previous() const { return actor ? actor->m_previousRouteNode : (finished ? 1 : 0); }
+int LegacyPeopleMovement::Route::Next() const { return actor ? actor->m_curNode : 1; }
+
+std::optional<Point3> LegacyPeopleMovement::OrderedDestination(UnitId unit) const {
+  const auto entry=routes_.find(unit);
+  if (entry==routes_.end() || !entry->second.tank) return {};
+  return entry->second.source.nodes.back();
+}
+
+bool LegacyPeopleMovement::DriveTo(Tank& tank,Point3 destination,double radius,double groupSpeed) {
+  const auto id=tank.getObjectID();
+  const auto& binding=*session_.Binding(id.id);
+  const auto p=tank.getPos();
+  const auto distance=std::hypot(destination.x-p.x,destination.z-p.z);
+  const bool fixed=tank.FixedMount();
+  const double cruise=fixed ? 0. : (std::min)(groupSpeed,.5*tank.m_attr->maxSpeed);
+  if (!fixed && cruise<=0) { Stop(id.id); return false; }
+  auto order=routes_.find(binding.unit);
+  if (order!=routes_.end()) {
+    const auto& r=order->second;
+    const auto goal=r.source.nodes.back();
+    const bool same=r.tank==&tank && goal.x==destination.x && goal.y==destination.y && goal.z==destination.z &&
+        r.arrivalRadius==radius && r.speed==cruise;
+    if (same && !fixed) {
+      if (!r.finished) return false;
+      if (distance<=radius && r.vehicle && r.vehicle->AtDestination()) return true;
+    }
+    if (!same || !fixed) { Stop(id.id); order=routes_.end(); }
+  }
+  if (order==routes_.end()) {
+    Route r;
+    r.tank=&tank;
+    r.source.name=legacy_profiles::Name(*g_arena.getContext(),id);
+    r.source.nodes={{p.x,p.y,p.z},destination};
+    r.source.next=1;
+    r.arrivalRadius=radius;
+    r.speed=cruise;
+    if (fixed) r.motion=MotionKind::Fixed;
+    if (const auto* name=std::getenv("RR2NW_ROUTE_TRACE")) r.trace=r.source.name==name;
+    order=routes_.emplace(binding.unit,std::move(r)).first;
+  }
+  if (!fixed) return false;
+  double terrain=0,floor=0;
+  order->second.finished=distance<=radius && SampleTerrainHeight(level_->terrain,destination.x,destination.z,terrain) &&
+      session_.World().SampleDriveSurface(destination.x,destination.z,terrain-.1,(std::max)(terrain+.1,destination.y+2.),floor) &&
+      std::abs(p.y+binding.soleY*tank.m_normal.y-floor)<=.8;
+  return order->second.finished;
+}
+
 void LegacyPeopleMovement::Start(People& actor) {
   const auto id=actor.getObjectID();
   Stop(id.id);
@@ -84,7 +135,7 @@ void LegacyPeopleMovement::Stop(std::int32_t owner) {
     BodyState state;
     if (session_.World().Read(handle,state)) session_.World().Fly(handle,{{},state.pose.rotation,true});
   }
-  else session_.World().Drive(handle,0,0);
+  else if (found->second.motion!=MotionKind::Fixed) session_.World().Drive(handle,0,0);
   routes_.erase(found);
 }
 
@@ -100,8 +151,8 @@ std::vector<LegacyRouteObservation> LegacyPeopleMovement::ObserveRoutes() const 
   for (const auto& [unit,r]:routes_) {
     BodyState state;
     if (!world.Read(world.Find(unit),state)) throw std::runtime_error("route observation lost its physical body");
-    observed.push_back({r.actor->getObjectID(),unit,r.blocker.unit,r.bumper.surface,r.source.name,
-        r.actor->m_previousRouteNode,r.actor->m_curNode,state.pose.position,r.finished,r.blocked,bool(r.passing)});
+    observed.push_back({r.Owner(),unit,r.blocker.unit,r.bumper.surface,r.source.name,
+        r.Previous(),r.Next(),state.pose.position,r.finished,r.blocked,bool(r.passing)});
   }
   return observed;
 }
@@ -201,7 +252,7 @@ void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
   BodyDefinition body;
   if (!world.Read(handle,state) || !world.ReadDefinition(handle,body))
     throw std::runtime_error("waiting route lost its physical body");
-  const auto a=state.pose.position,b=r.source.nodes.at(r.actor->m_curNode);
+  const auto a=state.pose.position,b=r.source.nodes.at(r.Next());
   const auto bounds=GroundVehicleBounds(body);
   const double margin=bounds ? std::hypot(bounds->maximum.x-bounds->minimum.x,bounds->maximum.z-bounds->minimum.z) :
       2*body.dimensions.x;
@@ -250,8 +301,8 @@ bool LegacyPeopleMovement::OfferPassingPlace(Route& yielding,BodyHandle handle,c
 void LegacyPeopleMovement::SelectPassingPlace(Route& r,BodyHandle handle,const Route& driver,
     const GroundObstacle& footprint,bool turning) {
   auto& world=session_.World();
-  const auto from=driver.source.nodes.at(driver.actor->m_previousRouteNode);
-  const auto to=driver.source.nodes.at(driver.actor->m_curNode);
+  const auto from=driver.source.nodes.at(driver.Previous());
+  const auto to=driver.source.nodes.at(driver.Next());
   const Point3 direction{to.x-from.x,0,to.z-from.z};
   std::vector<Point3> lane;
   if (r.walkingChassis || r.motion==MotionKind::Wheeled) {
@@ -260,7 +311,7 @@ void LegacyPeopleMovement::SelectPassingPlace(Route& r,BodyHandle handle,const R
     // Include turns inside the meeting area, even when several short original
     // markers define one corner. Stop after one circuit or after leaving it.
     const double horizon=4*std::hypot(bounds.maximum.x-bounds.minimum.x,bounds.maximum.z-bounds.minimum.z);
-    auto index=std::size_t(driver.actor->m_curNode);
+    auto index=std::size_t(driver.Next());
     double distance=0;
     for (std::size_t i=0;i<driver.source.nodes.size() && distance<horizon;++i) {
       const auto point=driver.source.nodes[index];
@@ -277,7 +328,7 @@ void LegacyPeopleMovement::SelectPassingPlace(Route& r,BodyHandle handle,const R
     BodyState state;
     GroundObstacle own;
     if (!world.Read(handle,state) || !world.ReadObstacle(handle,own)) return;
-    const auto* binding=session_.Binding(r.actor->getObjectID().id);
+    const auto* binding=session_.Binding(r.Owner().id);
     const double span=std::hypot(direction.x,direction.z);
     if (span<.01 || !binding) return;
     const auto shoulder=FindWheeledPassingPlace(world,handle,footprint,lane,r.bumper.behind,binding->terrainOnly);
@@ -310,7 +361,7 @@ void LegacyPeopleMovement::SelectPassingPlace(Route& r,BodyHandle handle,const R
     r.vehicle=std::make_unique<GroundVehicleFollower>(world,handle,std::move(steps),r.speed);
   }
   r.passing=plan;
-  r.trafficNode=driver.actor->m_curNode;
+  r.trafficNode=driver.Next();
   r.passingLeg=0; r.retryTick=r.progressTick=world.TickNumber();
   r.bestDistance=std::numeric_limits<double>::infinity();
   echo("Movement route %s unit %llu yielding to %s node %d at %.2f %.2f",r.source.name.c_str(),
@@ -329,7 +380,7 @@ bool LegacyPeopleMovement::YieldToVehicle(Route& r,BodyHandle handle) {
   // The priority vehicle may turn at its next marker before its rear clears
   // the pedestrian. If that turn is blocked by this pedestrian, move again.
   const auto& driver=owner->second;
-  const bool newLeg=driver.actor->m_curNode!=r.trafficNode;
+  const bool newLeg=driver.Next()!=r.trafficNode;
   if (newLeg || world.TickNumber()%20==0) {
     // A priority vehicle can turn away before its rear crosses the original
     // meeting plane. Its new leg can no longer conflict if its entire body is
@@ -337,7 +388,7 @@ bool LegacyPeopleMovement::YieldToVehicle(Route& r,BodyHandle handle) {
     GroundObstacle own;
     if (world.ReadObstacle(handle,own)) {
       const auto center=traffic.Envelope();
-      const auto target=driver.source.nodes.at(driver.actor->m_curNode);
+      const auto target=driver.source.nodes.at(driver.Next());
       const double dx=target.x-.5*(center.minimum.x+center.maximum.x);
       const double dz=target.z-.5*(center.minimum.z+center.maximum.z);
       const double span=std::hypot(dx,dz);
@@ -416,7 +467,7 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
             const auto other=routes_.find(route.bumper.unit);
             if (other!=routes_.end())
               echo("Movement route %s touching unit %llu on %s at node %d",route.source.name.c_str(),
-                  static_cast<unsigned long long>(other->first),other->second.source.name.c_str(),other->second.actor->m_curNode);
+                  static_cast<unsigned long long>(other->first),other->second.source.name.c_str(),other->second.Next());
           }
         }
       }
@@ -461,13 +512,13 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
   route.vehicle.reset();
   if (route.motion==MotionKind::Character) world.MoveCharacter(handle,{});
   route.prepared=false;
-  route.source.previous=route.actor->m_previousRouteNode;
-  route.source.next=route.actor->m_curNode;
+  route.source.previous=route.Previous();
+  route.source.next=route.Next();
   route.path.clear(); route.nodes.clear(); route.repeat.reset(); route.target=1;
   route.retryTick=world.TickNumber()+(fixedWallStop ? 1 : 40);
   if (++route.detourAttempts>3) {
     WaitForPassage(route,handle);
-    echo("Movement route %s blocked at node %d after three detours",route.source.name.c_str(),route.actor->m_curNode);
+    echo("Movement route %s blocked at node %d after three detours",route.source.name.c_str(),route.Next());
   }
 }
 
@@ -480,7 +531,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
   r.motion=body.motion;
   r.walkingChassis=body.chassis.articulatedPads;
   if (binding.fixedGuideway) r.hover.SetPassageDirectory(archive_.Directory(),false,LevelGuidewayFiles(level_->identity));
-  r.speed=r.actor->movementSpeed();
+  if (r.actor) r.speed=r.actor->movementSpeed();
   const auto com=binding.modelCOM;
   const double rideHeight=com.y-binding.soleY;
   r.path.push_back({state.pose.position,1,.8});
@@ -512,7 +563,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       else if (!world.SampleDriveSurface(x,z,land-.1,(std::max)(land+.1,marker.y+2),floor,&support))
         throw GroundNavigationError(GroundReason::NoSupport,"route node has no support");
       const bool terrain=binding.terrainOnly || world.IsTerrainSurface(support);
-      r.path.push_back({{x,floor+rideHeight,z},body.motion==MotionKind::Character ? .35 : 1.,.8,
+      r.path.push_back({{x,floor+rideHeight,z},body.motion==MotionKind::Character ? .35 : r.arrivalRadius,.8,
           terrain ? 0 : support,terrain});
       if (body.motion!=MotionKind::Character)
         r.path.back().marker=VehicleRouteMarker{marker,LegacyModelToPhysicsLocal(com)};
@@ -531,7 +582,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     const auto began=std::chrono::steady_clock::now();
     approach=FindWalkerWallApproach(world,handle,body,state,r.path[1]);
     if (r.trace) echo("Movement route %s walker approach node %d found %d time_ms %.2f",r.source.name.c_str(),
-        r.actor->m_curNode,int(bool(approach)),std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-began).count());
+        r.Next(),int(bool(approach)),std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-began).count());
   }
   if (approach) {
     r.path[1].step=approach->arrival;
@@ -540,7 +591,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     if (r.repeat && *r.repeat>=1) ++*r.repeat;
     ++r.detours;
     if (r.trace) echo("Movement route %s turning at %.2f %.2f for node %d heading %.3f",r.source.name.c_str(),
-        approach->turnSite.center.x,approach->turnSite.center.z,r.actor->m_curNode,approach->arrival.heading);
+        approach->turnSite.center.x,approach->turnSite.center.z,r.Next(),approach->arrival.heading);
   } else if (body.motion==MotionKind::Drum || r.detourAttempts) {
     GroundBakeSettings bake;
     bake.cellSize=.25; bake.cellHeight=.1;
@@ -752,16 +803,18 @@ void LegacyPeopleMovement::Update() {
   const auto steeringTurn=steeringQueue.empty() ? UnitId{} : steeringQueue[world.TickNumber()%steeringQueue.size()];
   for (auto& entry:routes_) {
     auto& r=entry.second;
-    const auto* binding=session_.Binding(r.actor->getObjectID().id);
+    const auto* binding=session_.Binding(r.Owner().id);
     if (!binding || binding->unit!=entry.first) throw std::logic_error("route lost its physical binding");
     const auto handle=world.Find(entry.first);
+    if (r.motion==MotionKind::Fixed) continue;
+    if (r.tank && r.tank->TurningToFire()) { r.progressTick=world.TickNumber(); continue; }
     if (!r.passing && waitingForShoulder.count(entry.first)) {
       if (!world.Drive(handle,0,0)) throw std::runtime_error("priority vehicle could not wait for its lane");
       continue;
     }
     CFVector3 aim;
     bool hold=false;
-    const bool tracking=(r.motion==MotionKind::Character || r.walkingChassis) && r.actor->trackPhysicalTarget(aim,hold);
+    const bool tracking=r.actor && (r.motion==MotionKind::Character || r.walkingChassis) && r.actor->trackPhysicalTarget(aim,hold);
     std::optional<WalkerAim> walkerAim;
     if (tracking) {
       BodyState state;
@@ -815,8 +868,8 @@ void LegacyPeopleMovement::Update() {
       r.waitingObstacles.clear();
       r.blocked=false; r.prepared=false; r.detourAttempts=(carMoved || wasYielding || r.motion==MotionKind::Boat) ? 0 : 1;
       if (carMoved || wasYielding) { r.blocker={}; r.bumper={}; }
-      r.source.previous=r.actor->m_previousRouteNode;
-      r.source.next=r.actor->m_curNode;
+      r.source.previous=r.Previous();
+      r.source.next=r.Next();
       r.path.clear(); r.nodes.clear(); r.repeat.reset(); r.target=1;
     }
     if (!r.prepared) {
@@ -879,14 +932,14 @@ void LegacyPeopleMovement::Update() {
       const auto status=r.hover.Update(world,handle,r.path[r.target].center,r.speed,binding->fixedGuideway,
           binding->fixedGuideway ? LegacyModelToPhysicsLocal(binding->modelCOM) : Point3{0,0,0});
       if (r.hover.LoadedPassages()!=loaded)
-        echo("Movement route %s using cooked guideway to node %d",r.source.name.c_str(),r.actor->m_curNode);
+        echo("Movement route %s using cooked guideway to node %d",r.source.name.c_str(),r.Next());
       if (status==HoverStatus::Invalid) throw std::runtime_error("invalid airborne route owner");
       if (status==HoverStatus::Arrived) advance();
     } else if (r.motion==MotionKind::Boat) {
       const auto status=r.ship.Update(world,handle,r.path[r.target],r.speed);
       if (status==VehicleFollowStatus::Stalled) {
         WaitForPassage(r,handle);
-        echo("Movement route %s blocked: no water passage to node %d",r.source.name.c_str(),r.actor->m_curNode);
+        echo("Movement route %s blocked: no water passage to node %d",r.source.name.c_str(),r.Next());
         continue;
       }
       if (status==VehicleFollowStatus::Invalid) throw std::runtime_error("ship drive refused");
@@ -923,21 +976,21 @@ void LegacyPeopleMovement::Update() {
     }
     if (before!=r.target || r.finished) {
       if (r.nodes[before]) {
-        r.actor->m_previousRouteNode=int(*r.nodes[before]);
+        if (r.actor) r.actor->m_previousRouteNode=int(*r.nodes[before]);
         if (r.blocker.unit) echo("Movement route %s reached node %d after obstruction by unit %llu",
-            r.source.name.c_str(),r.actor->m_previousRouteNode,static_cast<unsigned long long>(r.blocker.unit));
+            r.source.name.c_str(),r.Previous(),static_cast<unsigned long long>(r.blocker.unit));
         r.detourAttempts=0;
         r.blockedBy.clear();
         r.blocker={};
         r.bumper={};
       }
-      if (!r.finished && r.target<r.nodes.size()) {
+      if (r.actor && !r.finished && r.target<r.nodes.size()) {
         auto next=r.target;
         while (!r.nodes[next]) {
           if (++next==r.nodes.size()) next=r.repeat.value();
         }
         r.actor->m_curNode=int(*r.nodes[next]);
-        const auto p=r.source.nodes[r.actor->m_curNode];
+        const auto p=r.source.nodes[r.Next()];
         r.actor->m_stateNextNode[0]=r.actor->m_nextNode=CFVector3(p.x,p.y,p.z);
       }
     }

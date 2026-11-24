@@ -3,6 +3,7 @@
 class People;
 class Taxi;
 class Tank;
+class TankGroup;
 class ICannon;
 class Vehicle;
 class KR_ObjectID;
@@ -10,6 +11,8 @@ class CFVector3;
 
 // Optional movement owner for one open Arena. The script still owns actor
 // lifetimes, route orders and combat events. No renderer calls enter here.
+enum class GroupMotion { Legacy, Moving, Arrived };
+
 class ArenaMovement {
 public:
     virtual ~ArenaMovement() = default;
@@ -28,6 +31,7 @@ public:
     virtual bool Show(People &actor) = 0;
     virtual void Place(Taxi &actor) = 0;
     virtual void Place(Tank &actor,const CFVector3& marker,double time) = 0;
+    virtual GroupMotion MoveGroup(TankGroup &group,bool newOrder) = 0;
     virtual void Remove(const KR_ObjectID &object) = 0;
     virtual void StartRoute(People &actor) = 0;
     virtual void StopRoute(People &actor) = 0;

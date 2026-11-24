@@ -2,6 +2,7 @@
 #include "LegacyMovementProfiles.h"
 #include "kernel/h/Krtypes.h"
 #include <map>
+#include <functional>
 #include <optional>
 #include <stdexcept>
 
@@ -75,8 +76,8 @@ public:
   public:
     RestoredBindings(RestoredBindings&&)=default;
     RestoredBindings& operator=(RestoredBindings&&)=default;
-    struct Person { People* actor; bool guideway; };
-    std::map<UnitId,Person> RouteOwners() const;
+    struct RouteOwner { People* actor; Tank* tank; bool guideway; };
+    std::map<UnitId,RouteOwner> RouteOwners() const;
   };
   std::vector<std::uint8_t> CaptureBindings(const SActiveWorldSnapshot& arena) const;
   // Resolve the reconstructed Arena owners against the staged physical world.
@@ -88,7 +89,7 @@ public:
   // reuse the immutable rest geometry captured when the level opened.
   bool Activate(const LegacyUnitProfile& source,bool waitForActor=false);
   void PlaceTank(Tank& actor,LegacyUnitProfile source,Point3 marker,double time);
-  void ApplyTankOrders();
+  void ApplyTankOrders(const std::function<bool(UnitId)>& hasRoute);
   bool Remove(std::int32_t liveOwner);
   // Publish all accepted poses at one fixed-tick boundary, after validating
   // every current Arena owner. A freshly spawned owner has no prior pose.

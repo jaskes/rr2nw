@@ -256,8 +256,9 @@ void GotoMemberPos( com_Commander *com,double ts,KR_ObjectID memID, const CFVect
                    .descend( VECTOR_LAND, 0 )
                      .putDouble(node.x)
                      .putDouble(node.z)
-                   .ascend()
-              .close();
+                   .ascend();
+    if (com->context->movement) event.data.putDouble(node.y);
+    event.data.close();
     //}}END_OF_PUT_EVENT(tg_EVCMD_GO_TO)
     com->context->sendEventNow( event );
 }

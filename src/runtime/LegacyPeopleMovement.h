@@ -25,6 +25,9 @@ class LegacyPeopleMovement {
 public:
   LegacyPeopleMovement(std::shared_ptr<const WorldDefinition> level,LegacyPhysicsSession& session);
   void Start(People& actor);
+  bool DriveTo(Tank& actor,Point3 destination,double radius,double groupSpeed);
+  std::optional<Point3> OrderedDestination(UnitId unit) const;
+  bool HasOrder(UnitId unit) const { return routes_.count(unit)!=0; }
   void Stop(std::int32_t owner);
   void Update();
   unsigned Detours(std::int32_t owner) const;
@@ -33,6 +36,11 @@ public:
 private:
   struct Route {
     People* actor=nullptr;
+    Tank* tank=nullptr;
+    double arrivalRadius=1.;
+    KR_ObjectID Owner() const;
+    int Previous() const;
+    int Next() const;
     LegacyPeopleRoute source;
     std::vector<navigation::VehiclePathPoint> path;
     std::vector<std::optional<std::size_t>> nodes;

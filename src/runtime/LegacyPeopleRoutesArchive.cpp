@@ -2,6 +2,7 @@
 #include "LegacyUnitProfilesInternal.h"
 #include "NavigationArchive.h"
 #include "obase/people/People.h"
+#include "obase/tank/Tank.h"
 #include "kernel/h/context.h"
 #include "kernel/h/echo.h"
 #include <algorithm>
@@ -11,7 +12,7 @@
 namespace rr2nw::physics {
 using namespace navigation;
 namespace {
-constexpr std::uint32_t magic=0x31544552; // RET1
+constexpr std::uint32_t patrolMagic=0x31544552,orderMagic=0x32544552; // RET1, RET2
 constexpr std::uint32_t steeringExtension=0x31435241; // ARC1
 std::uint64_t CourseFingerprint(const LegacyPeopleRoute& source) {
   archive::Writer out;
@@ -38,10 +39,13 @@ bool ValidBounds(const Bounds& b) {
 std::vector<std::uint8_t> LegacyPeopleMovement::CaptureRoutes(std::uint64_t arenaFingerprint) const {
   if (!arenaFingerprint) throw std::logic_error("route checkpoint requires its Arena");
   archive::Writer out;
-  out(magic,arenaFingerprint,session_.World().TickNumber());
+  const bool hasOrders=std::any_of(routes_.begin(),routes_.end(),[](const auto& entry){return entry.second.tank!=nullptr;});
+  out(hasOrders ? orderMagic : patrolMagic,arenaFingerprint,session_.World().TickNumber());
   out.Count(routes_.size());
   for (const auto& [unit,r]:routes_) {
-    out(unit,CourseFingerprint(r.source),r.source.previous,r.source.next,r.actor->m_previousRouteNode,r.actor->m_curNode);
+    out(unit);
+    if (r.tank) out(r.source.nodes.front(),r.source.nodes.back(),r.arrivalRadius);
+    out(CourseFingerprint(r.source),r.source.previous,r.source.next,r.Previous(),r.Next());
     out(std::uint8_t(r.motion),r.walkingChassis);
     Timing(out,r);
     out(std::isfinite(r.bestDistance)); if (std::isfinite(r.bestDistance)) out(r.bestDistance);
@@ -87,7 +91,8 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
     auto in=archive::Reader::Open(bytes);
     RestoredRoutes result(this);
     result.tick=candidate.TickNumber();
-    Expect(in.Scalar<std::uint32_t>()==magic && arenaFingerprint && in.Scalar<std::uint64_t>()==arenaFingerprint &&
+    const auto format=in.Scalar<std::uint32_t>();
+    Expect((format==patrolMagic || format==orderMagic) && arenaFingerprint && in.Scalar<std::uint64_t>()==arenaFingerprint &&
         in.Scalar<std::uint64_t>()==result.tick);
     const auto owners=bindings.RouteOwners();
     const auto count=in.Count(owners.size());
@@ -99,16 +104,25 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
       Expect(person!=owners.end() && candidate.ReadDefinition(candidate.Find(unit),body));
       Route r;
       r.actor=person->second.actor;
-      r.source=legacy_profiles::PeopleRoute(*g_arena.getContext(),*r.actor);
+      r.tank=person->second.tank;
+      if (r.tank) {
+        Expect(format==orderMagic && (IsChassis(body.motion) || body.motion==MotionKind::Fixed));
+        r.source.name=legacy_profiles::Name(*g_arena.getContext(),r.tank->getObjectID());
+        r.source.nodes.resize(2);
+        in(r.source.nodes.front(),r.source.nodes.back(),r.arrivalRadius);
+        Expect(r.arrivalRadius>0);
+      } else r.source=legacy_profiles::PeopleRoute(*g_arena.getContext(),*r.actor);
       Expect(in.Scalar<std::uint64_t>()==CourseFingerprint(r.source));
       const auto original=r.source.nodes.size();
       in(r.source.previous,r.source.next);
-      Expect(std::size_t(r.source.previous)<original && std::size_t(r.source.next)<original &&
-          in.Scalar<int>()==r.actor->m_previousRouteNode && in.Scalar<int>()==r.actor->m_curNode);
+      Expect(std::size_t(r.source.previous)<original && std::size_t(r.source.next)<original);
+      Expect(!r.tank || (r.source.previous==0 && r.source.next==1));
+      const int previous=in.Scalar<int>(),next=in.Scalar<int>();
       if (const auto* trace=std::getenv("RR2NW_ROUTE_TRACE")) r.trace=r.source.name==trace;
       r.motion=MotionKind(in.Scalar<std::uint8_t>());
       in(r.walkingChassis);
       Timing(in,r);
+      Expect(previous==r.Previous() && next==r.Next());
       Expect((r.motion==body.motion || (!r.prepared && r.motion==MotionKind::Rigid)) &&
           (!r.walkingChassis || body.chassis.articulatedPads) && r.progressTick<=result.tick && r.speed>=0);
       r.bestDistance=in.Scalar<bool>() ? in.Scalar<double>() : std::numeric_limits<double>::infinity();
@@ -149,6 +163,8 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
       const auto repeatLimit=!r.prepared && r.blocked ? (std::max)(r.path.size(),original+1) : r.path.size();
       r.repeat=ReadIndex(in,repeatLimit);
       r.target=in.Count((std::max)(std::size_t(1),r.path.size()));
+      if (body.motion==MotionKind::Fixed) Expect(r.tank && r.motion==body.motion && !r.prepared && !r.blocked &&
+          !r.vehicle && r.path.empty() && r.nodes.empty() && !r.repeat && !r.passing && r.speed==0);
       if (r.prepared) {
         Expect(r.path.size()==r.nodes.size() && !r.path.empty() && (r.finished || r.target<r.path.size()));
         const auto first=r.nodes.begin()+r.repeat.value_or(r.nodes.size()-1);

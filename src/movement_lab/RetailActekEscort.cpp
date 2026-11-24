@@ -1,11 +1,14 @@
 #include "RetailVehicleAdmission.h"
 #include "LegacyLevelMovement.h"
+#include "LegacyPeopleMovement.h"
 #include "LegacyPhysicsSession.h"
 #include "RecoveredGameServicesRuntime.h"
 #include "obase/Recrcen/RecruitCenterSubjectState.h"
 #include "obase/bullet/BulletSubjectState.h"
+#include "obase/group/group.h"
 #include "obase/people/People.h"
 #include "obase/tank/Tank.h"
+#include "i/route.i"
 #include "obase/vehicle/VehicleRuntimeState.h"
 #include "hardware.h"
 class CGRPanel;
@@ -31,7 +34,11 @@ SRecoveredVehicleRuntimeState Inspect(SimulationContext& context,KR_ObjectID pla
   return s;
 }
 void ApplyInput(SimulationContext& context,int action,double value) {
-  Check(VehicleRuntimeState_ApplyControl(&context,action,value),"04D player control rejected");
+  if (!VehicleRuntimeState_ApplyControl(&context,action,std::clamp(value,-1.,1.))) {
+    std::ostringstream error;
+    error<<"04D player control "<<action<<" rejected input "<<value;
+    throw std::runtime_error(error.str());
+  }
 }
 template<class Arrived> unsigned Walk(SimulationContext& context,KR_ObjectID player,const CFVector3& target,double radius,Arrived arrived) {
   unsigned tick=0;
@@ -127,10 +134,7 @@ void CheckRetailActekSupport(SimulationContext& context) {
   std::size_t next=3;
   struct Target { std::string name; KR_ObjectID id; double radius; };
   std::vector<Target> enemies;
-  BodyHandle walker; BodyState initial; BodyDefinition chassis;
-  Check(movement.ReadBody(player,walker,initial) && world.ReadDefinition(walker,chassis) && chassis.chassis.strafeSpeed,
-      "issued walker lacks lateral control");
-  bool securedApproach=false;
+  constexpr std::size_t riverApproach=28;
   for (unsigned tick=0;tick<24000;++tick) {
     const auto driver=Inspect(context,player);
     BodyHandle own; BodyState pose;
@@ -158,22 +162,17 @@ void CheckRetailActekSupport(SimulationContext& context) {
     }
     const auto up=driver.direction.Row(1),forward=-driver.direction.Row(2),right=driver.direction.Row(0);
     const auto muzzle=p-up*.7;
-    // Clear the single-lane bridge ahead of the slow escort. Its last
-    // route marker is off the deck, on the far bank.
-    const auto center=pose.pose.position;
-    while (next+1<path.nodes.size()) {
-      const bool narrow=next>=31 && next<=35;
-      const double dx=path.nodes[next].x-(narrow ? center.x : p.x);
-      const double dz=path.nodes[next].z-(narrow ? center.z : p.z);
-      if (std::hypot(dx,dz)>=(narrow ? .9 : 6.)) break;
+    while (next<riverApproach) {
+      if (std::hypot(path.nodes[next].x-p.x,path.nodes[next].z-p.z)>=6.) break;
       ++next;
     }
     auto waypoint=path.nodes[next];
-    // Clear the approach from the eastern bank before entering the narrow deck.
-    const bool covering=next==31 && !securedApproach;
+    // The hill east of the road overlooks the water and leaves the bridge
+    // approach free for the convoy. Keep watch while the escort crosses.
+    const bool covering=next==riverApproach;
     if (covering) {
-      waypoint.x=1620.;
-      waypoint.z=-3250.;
+      waypoint.x=1647.;
+      waypoint.z=-3125.;
     }
     const CFVector3 travel(waypoint.x-p.x,0,waypoint.z-p.z);
     CFVector3 delta=travel;
@@ -198,29 +197,16 @@ void CheckRetailActekSupport(SimulationContext& context) {
       const auto velocity=tank.linearVelocity;
       delta=aim+CFVector3(velocity.x,velocity.y+4.9*flight,velocity.z)*flight;
     }
-    if (covering && !selected && std::hypot(travel.x,travel.z)<3.) securedApproach=true;
     const auto yaw=std::atan2(delta*right,delta*forward);
     const auto pitch=std::atan2(delta*up,std::hypot(delta*right,delta*forward));
     const bool fire=selected && std::hypot(yaw,pitch)<angularTolerance;
-    const bool parked=next+1==path.nodes.size() && Abs(travel)<1.;
+    const bool parked=covering && Abs(travel)<1.;
     ApplyInput(context,TURN_RIGHT,parked && !selected ? 0. : std::clamp(3*yaw,-1.,1.));
     ApplyInput(context,LOOK_DOWN,selected ? std::clamp(3*pitch,-1.,1.) : 0.);
     const double travelScale=(std::max)(5.,Abs(travel));
     const bool hold=parked || (selected && closest<35.);
     ApplyInput(context,MOVE_FORWARD,hold ? 0. : (travel*forward)/travelScale);
     ApplyInput(context,STRAFE_RIGHT,hold ? 0. : (travel*right)/travelScale);
-    if (!covering && next>=31 && next<=35) {
-      // The gun rotates with the hull. Centre the feet and face down the
-      // deck before entering, then keep the hull parallel to its railings.
-      const auto f=RotateVector(pose.pose.rotation,{0,0,1}),r=RotateVector(pose.pose.rotation,{1,0,0});
-      const double headingError=std::atan2(r.x,-f.x);
-      const double dx=std::clamp(waypoint.x-center.x,-4.,4.);
-      const double dz=std::clamp(2*(waypoint.z-center.z),-2.,2.);
-      const double vx=next>31 && (std::abs(headingError)>.12 || std::abs(waypoint.z-center.z)>.6) ? 0. : dx;
-      ApplyInput(context,TURN_RIGHT,std::clamp(3*headingError,-1.,1.));
-      ApplyInput(context,MOVE_FORWARD,(vx*f.x+dz*f.z)/chassis.chassis.speed);
-      ApplyInput(context,STRAFE_RIGHT,-(vx*r.x+dz*r.z)/ *chassis.chassis.strafeSpeed);
-    }
     ApplyInput(context,FIRE_PRIMARY,fire ? 1. : 0.);
     Frame(context);
     if (tick%200==0) {
@@ -419,4 +405,98 @@ void CheckRetailActekTanks(SimulationContext& context) {
     Check(sample.travelled>4.,"G0 group orders never moved a physical Tank");
     Check(sample.supported>760,"mission Tank did not stay on its supports");
   }
+}
+
+void CheckRetailActekGroupOrders(SimulationContext& context,bool movementOnly) {
+  const auto groupId=context.searchObject("A.Group.m0g0"),member=context.searchObject("A.Unit.m0g0");
+  auto* group=dynamic_cast<TankGroup*>(static_cast<KR_Object*>(context.queryInterface(groupId,IUnknownIID)));
+  auto* actor=static_cast<IDynamicObject*>(context.queryInterface(member,IDynamicObjectIID));
+  Check(actor && group && group->m_members.getCount()==1 && group->m_members[0]==member,"missing single-vehicle G0 group");
+  auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+  auto* route=static_cast<IRouteObject*>(context.queryInterface(context.searchObject("m1.route.g0"),IRouteObjectIID));
+  Check(route && route->GetNodeCnt()==23,"missing G0 commander's approach route");
+  const unsigned required=movementOnly ? unsigned(route->GetNodeCnt()-1) : 3;
+  unsigned arrived=0,lastProgress=0;
+  auto lastPosition=actor->getPos();
+  for (unsigned tick=0;tick<required*1600;++tick) {
+    Check(context.isExist(groupId) && context.isExist(member),"G0 group or vehicle left the scene");
+    const bool commandActive=group->m_currentState==1;
+    const auto goal=movementOnly ? route->GetNode(arrived+1) : group->d_mov.m_crd;
+    const auto position=actor->getPos();
+    bool reached=false;
+    if (movementOnly) {
+      const bool newOrder=tick==0 || Abs(group->d_mov.m_crd-goal)>.01;
+      group->d_mov.m_crd=goal;
+      const auto status=movement.MoveGroup(*group,newOrder);
+      Check(status!=GroupMotion::Legacy,"G0 tank lost physical navigation");
+      reached=status==GroupMotion::Arrived;
+      movement.Tick(movement.NextTickTime());
+    } else {
+      Frame(context);
+      Check(context.isExist(groupId) && context.isExist(member),"G0 unit was removed before the requested group arrivals");
+      reached=commandActive && (group->m_currentState!=1 || Abs(group->d_mov.m_crd-goal)>.01);
+    }
+    if (reached) {
+      const double distance=std::hypot(position.x-goal.x,position.z-goal.z);
+      std::cout<<"G0 group arrival "<<arrived+1<<" tick="<<tick<<" destination="<<goal.x<<','<<goal.z
+               <<" remaining="<<distance<<" tolerance="<<group->m_attr->m_reachedDelta<<std::endl;
+      Check(distance<=group->m_attr->m_reachedDelta+.001,"commander advanced before the physical vehicle reached its waypoint");
+      lastProgress=tick;
+      if (++arrived==required) {
+        std::cout<<(movementOnly ? "movement-only" : "game")<<"-actek-group PASS legs="<<arrived<<std::endl;
+        return;
+      }
+    }
+    if (Abs(position-lastPosition)>2.) { lastProgress=tick; lastPosition=position; }
+    if (tick-lastProgress>=1600) {
+      auto* tank=dynamic_cast<Tank*>(static_cast<KR_Object*>(context.queryInterface(member,IUnknownIID)));
+      std::ostringstream error;
+      error<<"G0 group stationary for 40 seconds after "<<arrived<<" waypoints, at "<<position.x<<','<<position.z
+           <<" toward "<<goal.x<<','<<goal.z;
+      if (tank) error<<" state="<<tank->m_currentState<<" heading="<<tank->m_angle<<" requested="<<tank->m_needAng;
+      throw std::runtime_error(error.str());
+    }
+  }
+  throw std::runtime_error("G0 physical group stopped after "+std::to_string(arrived)+" confirmed waypoints");
+}
+
+void CheckRetailActekFormation(SimulationContext& context) {
+  AdvanceRetailTicks(1);
+  auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+  const auto groupId=context.searchObject("A.Group.m0g0");
+  auto* group=dynamic_cast<TankGroup*>(static_cast<KR_Object*>(context.queryInterface(groupId,IUnknownIID)));
+  Check(group && group->m_members.getCount()==1,"missing G0 formation leader");
+  const auto first=group->m_members[0],second=context.searchObject("C.Unit.m0g2");
+  auto tank=[&](KR_ObjectID id) {
+    auto* vehicle=dynamic_cast<Tank*>(static_cast<KR_Object*>(context.queryInterface(id,IUnknownIID)));
+    Check(vehicle && movement.Owns(id),"missing G0 formation vehicle");
+    return vehicle;
+  };
+  auto* leader=tank(first);
+  auto* wing=tank(second);
+  // Exercise a two-member order with real bodies. Only the movement clock
+  // advances while the fixture borrows a tank from another mission group.
+  movement.Place(*leader,{1640.,60.,-3125.},movement.NextTickTime());
+  movement.Place(*wing,{1660.,60.,-3125.},movement.NextTickTime());
+  group->m_members.add(second);
+  group->d_mov.m_crd={1650.,60.,-3145.};
+  const auto goal=group->d_mov.m_crd;
+  const auto miss=[&](CFVector3 position){return std::hypot(position.x-goal.x,position.z-goal.z);};
+  const auto settle=[&](bool newOrder) {
+    for (unsigned tick=0;tick<2400;++tick) {
+      const auto motion=movement.MoveGroup(*group,newOrder && tick==0);
+      Check(motion!=GroupMotion::Legacy,"formation lost physical navigation");
+      if (motion==GroupMotion::Arrived) return tick;
+      movement.Tick(movement.NextTickTime());
+    }
+    throw std::runtime_error("formation did not reach its places");
+  };
+  const auto formed=settle(true);
+  const auto a=leader->getPos(),b=wing->getPos();
+  Check(miss((a+b)*.5)<=group->m_attr->m_reachedDelta && std::hypot(a.x-b.x,a.z-b.z)>5.,
+      "two tanks did not form around the commander's destination");
+  context.removeObject(second);
+  const auto regrouped=settle(false);
+  std::cout<<"formation pair_ticks="<<formed<<" survivor_ticks="<<regrouped<<" miss_m="<<miss(leader->getPos())<<std::endl;
+  Check(miss(leader->getPos())<=group->m_attr->m_reachedDelta,"surviving tank kept the removed member's formation offset");
 }

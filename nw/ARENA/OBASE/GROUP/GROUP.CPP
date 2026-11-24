@@ -428,11 +428,12 @@ void TankGroup::gotoF( KR_Event &event )
                    .descend( VECTOR_LAND, 0 )
                      .getDouble(vecx)
                      .getDouble(vecz)
-                   .ascend()
-              .close();
-    //}}END_OF_GET_EVENT(tg_EVCMD_GO_TO)
-    d_mov.m_crd = CFVector3(vecx,0,vecz);
-
+                   .ascend();
+    double height=0;
+    if (event.data.remaining()>0) event.data.getDouble(height);
+    event.data.close();
+    d_mov.m_crd = CFVector3(vecx,height,vecz);
+    if (context->movement) context->movement->MoveGroup(*this,true);
     gotoMOVING( event );
 }
 
@@ -475,6 +476,9 @@ void TankGroup::move_ReachedF( KR_Event &event )
     //{{PUT_EVENT(com_EV_GROUP_REACHED)
     //}}END_OF_PUT_EVENT(com_EV_GROUP_REACHED)
     issueEvent( event );
+
+    // The shared follower brakes at the real marker and holds until a new order.
+    if (context->movement && context->movement->MoveGroup(*this,false)!=GroupMotion::Legacy) return;
 
     CFVector2 memCoord;
     //dc_CreateCross(0,m_position,10,0,0,1,1,0,"WAIT");

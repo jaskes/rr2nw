@@ -222,19 +222,19 @@ void LegacyPhysicsSession::PlaceTank(Tank& actor,LegacyUnitProfile source,Point3
   binding.publishedPosition={position.x,position.y,position.z};
 }
 
-void LegacyPhysicsSession::ApplyTankOrders() {
+void LegacyPhysicsSession::ApplyTankOrders(const std::function<bool(UnitId)>& hasRoute) {
   for (const auto& [id,binding]:bindings_) {
     if (binding.family!=LegacyUnitFamily::Tank) continue;
     const auto& actor=static_cast<const Tank&>(ResolveOwner(id,binding));
+    if (!actor.FixedMount() && hasRoute(binding.unit) && !actor.TurningToFire()) continue;
     const auto handle=world_.Find(binding.unit);
     // Arena headings increase from +X towards +Z. Positive physical yaw
     // turns from +Z towards +X.
     const double error=std::remainder(actor.m_angle-actor.m_needAng,2*3.14159265358979323846);
     const double rate=actor.m_attr->rotSpeed;
     const double yaw=std::clamp(2.*error,-rate,rate);
-    const bool placedGun=actor.m_attr->m_isCannon && actor.m_attr->maxSpeed==0;
     const double speed=.5*actor.m_attr->maxSpeed*std::clamp(actor.m_needPow,0.,1.)*(std::max)(0.,std::cos(error));
-    if (!(placedGun ? world_.TurnFixedMount(handle,yaw) : world_.Drive(handle,speed,rate>0 ? yaw/rate : 0)))
+    if (!(actor.FixedMount() ? world_.TurnFixedMount(handle,yaw) : world_.Drive(handle,speed,rate>0 ? yaw/rate : 0)))
       throw std::runtime_error("physical Tank rejected its motion order");
   }
 }

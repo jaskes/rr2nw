@@ -375,6 +375,14 @@ bool GroundVehicleFollower::Supported(const VehiclePathPoint& point,const BodySt
   }
   return SupportsProjectedCenter(std::move(supports));
 }
+bool GroundVehicleFollower::AtDestination() {
+  BodyState state;
+  if (cursor_.status!=VehicleFollowStatus::Arrived || !world_.Read(vehicle_,state)) return false;
+  const auto& point=path_->back();
+  const auto goal=point.CenterAt(state.pose.rotation),p=state.pose.position;
+  const auto y=point.ArrivalHeight(world_.Definition()->terrain,goal);
+  return y && std::hypot(p.x-goal.x,p.z-goal.z)<=point.radius && std::abs(p.y-*y)<=point.verticalTolerance && Supported(point,state);
+}
 VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weaponAim) {
   if (weaponAim && (!chassis_.articulatedPads || !std::isfinite(weaponAim->steering) || std::abs(weaponAim->steering)>1))
     return Stop(VehicleFollowStatus::Invalid);

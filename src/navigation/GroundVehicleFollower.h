@@ -74,6 +74,7 @@ class GroundVehicleFollower {
   VehicleFollowStatus Update(std::optional<WalkerAim> weaponAim={});
   std::size_t Next() const { return cursor_.next; }
   const std::vector<VehiclePathPoint>& Path() const { return *path_; }
+  bool AtDestination();
   bool Shunting() const { return cursor_.shunting; }
   VehicleObstruction Obstruction() const { return cursor_.obstacle; }
   Checkpoint Capture() const;

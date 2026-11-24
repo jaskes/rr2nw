@@ -5,6 +5,7 @@
  */
 #include "draw.h"
 #include "group.h"
+#include "kernel/h/ArenaMovement.h"
 #include "kernel/h/echo.h"
 #include "kernel/h/s_debug.h"
 #include "message/groupmsg.h"
@@ -121,7 +122,9 @@ bool TankGroup::moveToPosition(
     double    dist = Abs(destPos - groupCenter);
     KR_Event  event; 
 
-    if(  dist <= m_attr->m_reachedDelta  )
+    const auto motion=context->movement ? context->movement->MoveGroup(*this,false) : GroupMotion::Legacy;
+    if (motion==GroupMotion::Moving) return true;
+    if (motion==GroupMotion::Arrived || dist<=m_attr->m_reachedDelta)
     {
          event.label       = tg_EV_REACHED;
          event.source      = getObjectID();

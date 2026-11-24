@@ -14,6 +14,8 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode);
 void CheckRetailActekDeparture(SimulationContext& context);
 void CheckRetailActekSupport(SimulationContext& context);
 void CheckRetailActekTanks(SimulationContext& context);
+void CheckRetailActekGroupOrders(SimulationContext& context,bool movementOnly);
+void CheckRetailActekFormation(SimulationContext& context);
 void CheckRetailActekRelations(SimulationContext& context);
 void CheckRetailActekBridge(SimulationContext& context);
 void CheckRetailActekGunnery(SimulationContext& context,bool covered,bool checkpoint=false);

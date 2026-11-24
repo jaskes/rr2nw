@@ -1216,7 +1216,8 @@ int main(int argc,char** argv) {
   const bool detour=mode=="--runtime-detour-s25" || soldierDetour;
   const bool walk=mode=="--runtime-walk";
   const bool actek=mode=="--runtime-actek-departure" || mode=="--runtime-actek-support" ||
-      mode=="--runtime-actek-tanks" || mode=="--runtime-actek-bridge" ||
+      mode=="--runtime-actek-tanks" || mode=="--runtime-actek-group-orders" || mode=="--movement-only-actek-group-patrol" ||
+      mode=="--movement-only-actek-formation" || mode=="--runtime-actek-bridge" ||
       mode=="--runtime-actek-cannon-open" || mode=="--runtime-actek-cannon-covered" || mode=="--runtime-actek-relations";
   const bool death=mode=="--runtime-death";
   const bool levelStart=mode=="--runtime-level-start";
@@ -1260,7 +1261,7 @@ int main(int argc,char** argv) {
   const int previewArg=withPack ? 5 : 3;
   const bool atTick=saveMovement && !readMovement && argc==previewArg+2 && std::string(argv[previewArg])=="--at-tick";
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && !routeAudit && !physicsArchive && !saveOwners && std::string(argv[previewArg])=="--preview";
-  if ((movementOnly && !nativePatrol) || (argc!=3 && !(argc==5 && withPack) && !preview && !atTick)) {
+  if ((movementOnly && !nativePatrol && !actek) || (argc!=3 && !(argc==5 && withPack) && !preview && !atTick)) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path]\n"
               << "  --runtime-actek-escort [--mod-dir path] includes the mission's combat and scheduler\n"
@@ -1268,6 +1269,7 @@ int main(int argc,char** argv) {
               << "  --runtime-actek-cannon-{open,covered}, --movement-actek-shot-archive-write=file verify group gunnery\n"
               << "  --runtime-actek-bridge crosses the 04D deck with the issued walker\n"
               << "  --runtime-actek-tanks [--mod-dir path] checks all five G0 command-group bodies for 800 ticks\n"
+              << "  --runtime-actek-group-orders checks actual commander arrivals; --movement-only-actek-{group-patrol,formation} exercises the complete course and a two-member order\n"
               << "  --runtime-actek-support, --runtime-actek-support-from=file defend the G0 escort from boarding or after a verified load\n"
               << "  --movement-only-<patrol> runs the physical population after the first marker, e.g. --movement-only-actek-escort\n"
               << "  --raw-parking-refusal, --player-start, --{walker,robot-third,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-{placement,course,course-from,trace-from,leg,sweep,overlaps,drive,bake,bake-leg,cook-poses,plan-leg}, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
@@ -1391,9 +1393,11 @@ int main(int argc,char** argv) {
         CheckRetailActekGunnery(*g_super.m_context,mode=="--runtime-actek-cannon-covered");
         return 0;
       }
-      if (mode=="--runtime-actek-tanks") {
+      if (mode=="--runtime-actek-tanks" || mode=="--runtime-actek-group-orders" || movementOnly) {
         StageMission("A.Recr0","ProjectG0");
-        CheckRetailActekTanks(*g_super.m_context);
+        if (mode=="--runtime-actek-tanks") CheckRetailActekTanks(*g_super.m_context);
+        else if (mode=="--movement-only-actek-formation") CheckRetailActekFormation(*g_super.m_context);
+        else CheckRetailActekGroupOrders(*g_super.m_context,movementOnly);
         return 0;
       }
       CheckRetailActekDeparture(*g_super.m_context);

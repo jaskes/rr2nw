@@ -400,6 +400,8 @@ class Tank : public ct_Subject,
     void from_STAY__to__STAY_SHOOTING__F_attack    ( KR_Event &event );
     void movingFC                                  ( KR_Event &event );
     enum { TurnToFireMoving=4, TurnToFireStationary=5 };
+    bool TurningToFire() const { return m_currentState==TurnToFireMoving || m_currentState==TurnToFireStationary; }
+    bool FixedMount() const { return m_attr->m_isCannon && m_attr->maxSpeed==0; }
     void checkRotate                               ( KR_Event &event );
     void correctDirFC_hidden                       ( KR_Event &event );
     void rotateAndShooting                         ( KR_Event &event );
