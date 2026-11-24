@@ -393,7 +393,7 @@ void Tank::attack( const KR_ObjectID &enemyID, KR_Event &event)
 
                    double vAngle, hAngle;
                    double l = CalcCannonParam(m_attr->m_bulletSpeed, enemyPos,myPos,hAngle, vAngle,
-                                   dobj->getMoveDir()*getMoveSpeed() );
+                                   dobj->getMoveDir()*dobj->getMoveSpeed() );
 
                    if(  l > 200 )//FIXME
                    {

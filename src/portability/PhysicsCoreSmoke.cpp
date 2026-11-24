@@ -62,6 +62,17 @@ int main() {
   }
   g_godMode = 0;
 
+  // One game second of lateral motion at this range moves the target a
+  // few metres. Reversing its patrol should reverse the lead symmetrically.
+  double yaw = 0.0, pitch = 0.0;
+  for (const double lateral : {-4.0, 0.0, 4.0}) {
+    CalcCannonParam(100.0, {100.0,3.5,0.0}, {0.0,0.0,0.0}, yaw, pitch, {0.0,0.0,lateral});
+    const double lead = 100.0 * std::tan(yaw);
+    if (std::abs(lead - lateral) > .05 || pitch <= 0.0) {
+      return Fail("tank aim missed the moving game target");
+    }
+  }
+
   if (!Near(interpolateAngle(0.0, 1.0, 0.25, 2.0), 0.5) ||
       !Near(interpolateAngle(0.0, 0.1, 1.0, 1.0), 0.1) ||
       !Near(interpolateAngle(3.0, -3.0, 0.2, 1.0), -3.083185307179586)) {

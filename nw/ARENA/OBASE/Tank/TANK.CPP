@@ -939,7 +939,7 @@ void Tank::checkRotate( KR_Event &event )
               {
                    enemyPos = dobj->getPos();
                    CalcCannonParam(m_attr->m_bulletSpeed,enemyPos,getPosition(),
-                       save_hAngle, save_vAngle,dobj->getMoveDir()*getMoveSpeed());
+                       save_hAngle, save_vAngle,dobj->getMoveDir()*dobj->getMoveSpeed());
                    m_needAng = save_hAngle;
               }
          }

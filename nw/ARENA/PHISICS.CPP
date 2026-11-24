@@ -514,38 +514,29 @@ void  GetMatrixByAngles( CFMatrix3x4 &m, CFVector3 & normal, double angle)
 }
 
 
-double CalcCannonParam(const double v,const CFVector3 &enemyPos,const CFVector3 &myPos,
-                       double &hAngle, double &vAngle,
-                       const CFVector3 &eDir)
+#endif
+
+#ifndef RR2NW_PHYSICS_MATH_EXTERNAL
+double CalcCannonParam(double speed,const CFVector3 &enemyPos,const CFVector3 &myPos,
+                       double &hAngle,double &vAngle,const CFVector3 &targetVelocity)
 {
-    //double v = tank.m_attr->m_bulletSpeed;
-    double l = Abs(enemyPos-myPos);
-    
-    hAngle = atan2(enemyPos.z-myPos.z,enemyPos.x-myPos.x);
-    vAngle = 0;
+    const CFVector3 offset = enemyPos-myPos;
+    const double distance = Abs(offset);
+    const double horizontal = hypot(offset.x,offset.z);
+    hAngle = atan2(offset.z,offset.x);
+    vAngle = 0.0;
+    if (speed <= 0.01 || horizontal == 0.0)
+        return distance;
 
-    if(  v >0.01  )
-    {
-         double x = hypot(enemyPos.x-myPos.x,enemyPos.z-myPos.z);
-         double y = enemyPos.y - myPos.y-3.5; // Немного ниже
-         double g = 9.8;
-         double a = g*x*x/(2*v*v);
-         double b = -x;
-         double c = y+g*x*x/(2*v*v);
-         double D = b*b-4*a*c;
-         if(  D>=0 && a>0.001  )
-         {
-              vAngle = atan2((-b-sqrt(D)), (2*a));
-         }
-         double flyT = x/cos(vAngle)*v;
-         
-         CFVector3 ePos = enemyPos+flyT*eDir;
-         hAngle = atan2(ePos.z-myPos.z,ePos.x-myPos.x);
-         
-    }
-
-//    vAngle = atan2(enemyPos.y-myPos.y,l)
-//                    +asin(l*9.8/(v*v))/2;
-    return l;
+    // Preserve the original Tank's muzzle height and low firing arc.
+    const double drop = 9.8*horizontal*horizontal/(2*speed*speed);
+    const double height = offset.y-3.5;
+    const double discriminant = horizontal*horizontal-4*drop*(height+drop);
+    if (discriminant >= 0.0 && drop > 0.001)
+        vAngle = atan2(horizontal-sqrt(discriminant),2*drop);
+    const double flightSeconds = horizontal/(speed*cos(vAngle));
+    const CFVector3 predicted = offset+targetVelocity*flightSeconds;
+    hAngle = atan2(predicted.z,predicted.x);
+    return distance;
 }
 #endif
