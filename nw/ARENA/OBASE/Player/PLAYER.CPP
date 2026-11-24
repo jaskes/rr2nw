@@ -263,15 +263,16 @@ PlayerMission &Player::getMiss(int i)
 
 void Player::SetHostility (KR_ObjectID commander)
 {	
-	for(int i = 0; i < m_sideQnty; ++i)	
-	{
-		ICommander * icommander = (ICommander*)(g_arena.getContext()->queryInterface(commander,ICommanderIID));
-		
-		if (icommander->isHostile(m_playerStatus[i].m_masterID))
-		{
-			m_playerStatus[i].m_isRenegat = 1;
-		}
-	}
+	auto* side=static_cast<ICommander*>(g_arena.getContext()->queryInterface(commander,ICommanderIID));
+    if (!side) return;
+    for (int i=0;i<m_sideQnty;++i) {
+        auto& status=m_playerStatus[i];
+        if (!side->isHostile(status.m_masterID)) continue;
+        // attackUnit derives hostility from this score after each hit.
+        if (status.m_damageDiff>=g_levelAttr.m_renegatThreshold)
+            status.m_damageDiff=g_levelAttr.m_renegatThreshold-.1;
+        status.m_isRenegat=1;
+    }
 
 	// Fail All Missions for sides, where we are renegats
 
@@ -329,7 +330,7 @@ void Player::BetrayFor (KR_ObjectID commander)
 			 m_playerStatus[i].m_damageDiff = - m_playerStatus[i].m_damageDiff;			 
 		 }
 
-		 if (m_playerStatus[i].m_damageDiff > g_levelAttr.m_renegatThreshold)
+		 if (m_playerStatus[i].m_damageDiff >= g_levelAttr.m_renegatThreshold)
 			 m_playerStatus[i].m_damageDiff = g_levelAttr.m_renegatThreshold - 0.1;
 	 }
    }
@@ -344,7 +345,7 @@ void Player::BetrayFor (KR_ObjectID commander)
    {
 	   if (icommander->isFriendly(m_playerStatus[i].m_masterID))
 	   {
-            m_playerStatus[i].m_damageDiff = g_levelAttr.m_minRating;
+            m_playerStatus[i].m_damageDiff = g_levelAttr.m_renegatThreshold;
 			m_playerStatus[i].m_isRenegat = 0;
 	   }
    }  

@@ -318,6 +318,19 @@ void CheckRetailActekGunnery(SimulationContext& context,bool covered,bool checkp
   Check(covered && visibleTicks==0 && lockedTicks==0 && lastShot==0,"G0 firing lane did not meet the selected condition");
 }
 
+void CheckRetailActekRelations(SimulationContext& context) {
+  auto& player=g_vehicle->player();
+  const auto enemy=context.searchObject("Colony"),ally=context.searchObject("Actek");
+  Check(player.isRenegat(enemy) && !player.isRenegat(ally),"briefing did not establish G0 sides");
+  player.attackUnit(enemy,.01);
+  Check(player.isRenegat(enemy) && !player.isRenegat(ally),"damaging an enemy cancelled the hostility declared at briefing");
+  player.BetrayFor(enemy);
+  player.SetHostility(enemy);
+  Check(!player.isRenegat(enemy) && player.isRenegat(ally),"changing sides did not switch the G0 factions");
+  player.attackUnit(ally,.01);
+  Check(!player.isRenegat(enemy) && player.isRenegat(ally),"first hit after changing sides made the player's new allies hostile");
+}
+
 void CheckRetailActekBridge(SimulationContext& context) {
   const auto& session=dynamic_cast<const LegacyLevelMovement&>(*context.movement).PhysicsSession();
   PhysicsWorld world(session.World().Definition());

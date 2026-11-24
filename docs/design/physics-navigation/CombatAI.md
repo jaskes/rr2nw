@@ -141,3 +141,10 @@ foreach ($case in 'entry','exit','open','covered') {
 & $lab "$data/Level.04D" "--movement-actek-shot-archive-write=$audit/g0-shot.branch" --mod-dir $pack
 & $lab "$data/Level.04D" "--movement-archive-read=$audit/g0-shot.branch" --mod-dir $pack
 ```
+
+
+Репутация игрока хранит числовое отношение каждой стороны и признак враждебности. После повреждения любого юнита Arena пересчитывает этот признак из числового отношения. Брифинг теперь меняет оба значения. При смене стороны новые союзники получают минимальное дружественное отношение. В G0 проверка с исходной стороной Actek и после перехода к Colony подтверждает, что урон в 0,01 единицы противнику сохраняет отношения обеих сторон.
+
+```powershell
+& $lab "$data/Level.04D" --runtime-actek-relations --mod-dir $pack
+```

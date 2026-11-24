@@ -1217,7 +1217,7 @@ int main(int argc,char** argv) {
   const bool walk=mode=="--runtime-walk";
   const bool actek=mode=="--runtime-actek-departure" || mode=="--runtime-actek-support" ||
       mode=="--runtime-actek-tanks" || mode=="--runtime-actek-bridge" ||
-      mode=="--runtime-actek-cannon-open" || mode=="--runtime-actek-cannon-covered";
+      mode=="--runtime-actek-cannon-open" || mode=="--runtime-actek-cannon-covered" || mode=="--runtime-actek-relations";
   const bool death=mode=="--runtime-death";
   const bool levelStart=mode=="--runtime-level-start";
   const std::string auditPrefix="--runtime-route-audit";
@@ -1379,6 +1379,11 @@ int main(int argc,char** argv) {
       return missing ? 1 : 0;
     }
     if (actek) {
+      if (mode=="--runtime-actek-relations") {
+        StageMission("A.Recr0","ProjectG0",true);
+        CheckRetailActekRelations(*g_super.m_context);
+        return 0;
+      }
       if (mode=="--runtime-actek-bridge") { CheckRetailActekBridge(*g_super.m_context); return 0; }
       if (mode=="--runtime-actek-cannon-open" || mode=="--runtime-actek-cannon-covered") {
         StageMission("A.Recr0","ProjectG0",true);
