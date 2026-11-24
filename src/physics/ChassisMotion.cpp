@@ -451,6 +451,17 @@ void ChassisMotion::ApplyTrackInput(double target,float velocity,float sign,bool
   controller->SetDriverInput(brake>0 ? 0.f : throttle*sign,left,right,brake);
 }
 
+void ChassisMotion::RestoreWheelSteering() {
+  if (profile.motion!=MotionKind::Wheeled) return;
+  // Jolt saves the controller input but derives wheel angles in PreCollide.
+  // Navigation sweeps the tyres before the first solver step after a load.
+  const auto* controller=static_cast<const JPH::WheeledVehicleController*>(vehicle->GetController());
+  for (auto* base:vehicle->GetWheels()) {
+    auto* wheel=static_cast<JPH::WheelWV*>(base);
+    wheel->SetSteerAngle(-controller->GetRightInput()*wheel->GetSettings()->mMaxSteerAngle);
+  }
+}
+
 void ChassisMotion::PrepareStep(bool groundDrive,float seconds) {
   const auto& p=profile.chassis;
   const auto* body=vehicle->GetVehicleBody();

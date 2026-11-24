@@ -379,10 +379,15 @@ void ChassisMotionTest() {
               << " turn_qy=" << turning.pose.rotation.y << " turn_vx=" << turning.linearVelocity.x
               << " turn_vz=" << turning.linearVelocity.z << '\n';
     Require(turning.pose.rotation.y>0.01,"positive steering did not turn toward positive X");
+    std::vector<WheelState> beforeLoad;
+    Require(world.ReadWheels(spawned.body,beforeLoad),"cannot inspect wheels during a turn");
     const auto saved=world.Capture();
     for (unsigned i=0; i<80; ++i) world.Tick();
     const auto expected=world.Capture();
     Require(world.Remove(spawned.body) && world.Restore(saved),"chassis topology restore failed");
+    Require(world.ReadWheels(world.Find(spawned.body.unit),wheels) && wheels.size()==beforeLoad.size(),"restored wheels unavailable");
+    for (std::size_t i=0;i<wheels.size();++i)
+      Require(wheels[i].steering==beforeLoad[i].steering,"load changed a tyre angle before the first driving query");
     for (unsigned i=0; i<80; ++i) world.Tick();
     Require(world.SamePhysicalState(expected),"chassis continuation differs after topology restore");
     Require(world.Restore(firstFrame),"pre-tick chassis restore failed");

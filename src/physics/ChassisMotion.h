@@ -17,6 +17,7 @@ class ChassisMotion {
   ChassisMotion(const ChassisMotion&)=delete;
   ChassisMotion& operator=(const ChassisMotion&)=delete;
   void PrepareStep(bool groundDrive,float seconds);
+  void RestoreWheelSteering();
   void ReadWheels(std::vector<WheelState>& output,bool beforeFirstTick,
       const std::vector<JPH::BodyID>& surfaces={}) const;
   // Query a shape at its world COM transform against the actual wheel volumes.

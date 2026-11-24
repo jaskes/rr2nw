@@ -2195,6 +2195,7 @@ bool PhysicsWorld::Restore(const WorldSnapshot& snapshot,const RestoreCheck& bef
   JPH::StateRecorderImpl stream;
   stream.WriteBytes(data.backend.data(),data.backend.size()); stream.Rewind();
   if (!replacement->physics.RestoreState(stream) || stream.IsFailed()) return false;
+  for (auto& entry:replacement->chassis) entry.second->RestoreWheelSteering();
   for (const auto& character : data.characters) {
     auto& destination=replacement->characters.at(character.unit);
     destination.desired=character.desired;
