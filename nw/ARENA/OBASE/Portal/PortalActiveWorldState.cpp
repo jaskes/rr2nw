@@ -392,12 +392,31 @@ bool GetVector(const std::vector<unsigned char> &bytes, std::size_t *offset,
          GetDouble(bytes, offset, &value->z);
 }
 
+template<class State,class Visit> bool FountainFields(State& state, Visit visit) {
+  for (auto& component:state.position) if (!visit(component)) return false;
+  return visit(state.lastMove) && visit(state.brightness) && visit(state.slipPeriod) &&
+         visit(state.nextMove) && visit(state.nextBranch);
+}
+template<class Branch,class Visit> bool BranchFields(Branch& branch, Visit visit) {
+  return visit(branch.phase) && visit(branch.xVelocity) && visit(branch.yVelocity) && visit(branch.zVelocity) &&
+         visit(branch.radiusA) && visit(branch.radiusB) && visit(branch.radiusC) && visit(branch.lifetime);
+}
+bool ValidFountain(const SPortalFountain& f) {
+  return f.visible<=1 && f.audible<=1 && f.lastMove>=.1 && f.nextMove>=f.lastMove && f.nextBranch>=.1 &&
+         f.slipPeriod>=0 && f.branches.size()<=2000;
+}
+
+bool HasFullPortal(const std::vector<StablePortalRecord>& records) {
+  return std::any_of(records.begin(),records.end(),
+      [](const StablePortalRecord& portal){return portal.occupied==portal.slots;});
+}
+
 bool Encode(const std::vector<StablePortalRecord> &records,
-            std::vector<unsigned char> *bytes) {
+            std::vector<unsigned char> *bytes, const SPortalFountain* fountain=nullptr) {
   if (bytes == NULL || records.size() > kMaximumPortals) return false;
   bytes->clear();
   PutU32(bytes, kPortalMagic);
-  PutU32(bytes, kPortalVersion);
+  PutU32(bytes, fountain ? 2u : kPortalVersion);
   PutU32(bytes, static_cast<std::uint32_t>(records.size()));
   for (std::size_t index = 0; index < records.size(); ++index) {
     if (!ValidRecord(records[index]) ||
@@ -409,17 +428,27 @@ bool Encode(const std::vector<StablePortalRecord> &records,
     PutU32(bytes, static_cast<std::uint32_t>(records[index].slots));
     PutU32(bytes, static_cast<std::uint32_t>(records[index].occupied));
   }
+  if (fountain) {
+    const auto number=[&](double v){PutDouble(bytes,v);return std::isfinite(v);};
+    if (!ValidFountain(*fountain) || !FountainFields(*fountain,number)) return false;
+    PutU32(bytes,fountain->visible); PutU32(bytes,fountain->audible);
+    PutU32(bytes,static_cast<std::uint32_t>(fountain->branches.size()));
+    for (const auto& branch:fountain->branches) {
+      if (!BranchFields(branch,number) || branch.colorIndex>=4) return false;
+      PutU32(bytes,branch.colorIndex);
+    }
+  }
   return true;
 }
 
 bool Decode(const std::vector<unsigned char> &bytes,
-            std::vector<StablePortalRecord> *records) {
+            std::vector<StablePortalRecord> *records, SPortalFountain* fountain=nullptr) {
   std::size_t offset = 0;
   std::uint32_t magic = 0, version = 0, count = 0;
   if (records == NULL || !GetU32(bytes, &offset, &magic) ||
       !GetU32(bytes, &offset, &version) ||
       !GetU32(bytes, &offset, &count) || magic != kPortalMagic ||
-      version != kPortalVersion || count > kMaximumPortals) return false;
+      (version != kPortalVersion && version != 2u) || count > kMaximumPortals) return false;
   records->clear();
   for (std::uint32_t index = 0; index < count; ++index) {
     StablePortalRecord record;
@@ -434,6 +463,17 @@ bool Decode(const std::vector<unsigned char> &bytes,
     if (!ValidRecord(record) ||
         (index != 0 && SameIdentity(records->back(), record))) return false;
     records->push_back(record);
+  }
+  if (version==2u) {
+    if (HasFullPortal(*records)) return false;
+    SPortalFountain f{};
+    const auto number=[&](double& v){return GetDouble(bytes,&offset,&v) && std::isfinite(v);};
+    if (!FountainFields(f,number) || !GetU32(bytes,&offset,&f.visible) || !GetU32(bytes,&offset,&f.audible) ||
+        !GetU32(bytes,&offset,&count) || count>2000 || !ValidFountain(f)) return false;
+    f.branches.resize(count);
+    for (auto& branch:f.branches)
+      if (!BranchFields(branch,number) || !GetU32(bytes,&offset,&branch.colorIndex) || branch.colorIndex>=4) return false;
+    if (fountain) *fountain=std::move(f);
   }
   return offset == bytes.size();
 }
@@ -612,7 +652,11 @@ bool PortalActiveWorldState_CaptureStable(
   std::vector<StablePortalRecord> records;
   for (std::size_t index = 0; index < roster.entries.size(); ++index)
     records.push_back(CaptureRecord(roster.entries[index]));
-  return Encode(records, bytes) || Fail("Portal state encoding failed");
+  SPortalFountain fountain{};
+  const bool hasFountain=!HasFullPortal(records) && context->isExist(kPortalArabesk)!=0;
+  if (hasFountain && !FountainClassTable_CapturePortalArabesk(*context,fountain))
+    return Fail("Portal fountain is outside its simulation boundary");
+  return Encode(records, bytes, hasFountain ? &fountain : nullptr) || Fail("Portal state encoding failed");
 }
 
 bool PortalActiveWorldState_ValidateStable(
@@ -624,9 +668,11 @@ bool PortalActiveWorldState_ValidateStable(
 bool PortalActiveWorldState_MatchesStable(
     SimulationContext *context, const std::vector<unsigned char> &bytes) {
   std::vector<unsigned char> current;
-  return PortalActiveWorldState_ValidateStable(bytes) &&
-         PortalActiveWorldState_CaptureStable(context, &current) &&
-         current == bytes;
+  if (!PortalActiveWorldState_ValidateStable(bytes) || !PortalActiveWorldState_CaptureStable(context, &current))
+    return false;
+  if (current==bytes) return true;
+  std::vector<StablePortalRecord> records;
+  return bytes[4]==kPortalVersion && Decode(current,&records) && Encode(records,&current) && current==bytes;
 }
 
 bool PortalActiveWorldState_PrepareStableOwners(
@@ -641,12 +687,14 @@ bool PortalActiveWorldState_ApplyStableReferences(
     SimulationContext *context, const std::vector<unsigned char> &bytes) {
   std::vector<StablePortalRecord> records;
   Roster roster = {};
-  if (!Decode(bytes, &records) || !CollectRoster(context, &roster) ||
+  SPortalFountain fountain{};
+  if (!Decode(bytes, &records,&fountain) || !CollectRoster(context, &roster) ||
       !RosterMatches(roster, records))
     return Fail("Portal authored roster does not match the saved Level");
   for (std::size_t index = 0; index < records.size(); ++index)
     roster.entries[index].portal->m_occupiedSlotCnt = records[index].occupied;
   return (ReconcilePortalArabesk(context, roster) &&
+          (bytes[4]!=2u || FountainClassTable_RestorePortalArabesk(*context,fountain)) &&
           PortalActiveWorldState_MatchesStable(context, bytes)) ||
          Fail("Portal occupancy reconstruction failed");
 }

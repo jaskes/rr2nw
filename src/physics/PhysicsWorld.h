@@ -234,7 +234,8 @@ class WorldSnapshot {
 // No legacy pointers, Jolt types or unrestricted SetPosition escape this API.
 class PhysicsWorld {
  public:
-  static constexpr double TickSeconds=1.0/40.0;
+  static constexpr unsigned TicksPerSecond=40;
+  static constexpr double TickSeconds=1.0/TicksPerSecond;
   explicit PhysicsWorld(std::shared_ptr<const WorldDefinition> definition, WorldLimits limits={});
   ~PhysicsWorld();
   PhysicsWorld(const PhysicsWorld&)=delete;

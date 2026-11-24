@@ -120,6 +120,7 @@ class SimulationContext : public SimulationContextData
                                     KR_ObjectID   destination
                                    );
       int          eventCount     () const;
+      bool         reorderSimultaneousEvents(const int *indices, int count);
       int          eventFreeCount () const;
       int          objectFreeCount() const;
       KR_ObjectID  addObject       (

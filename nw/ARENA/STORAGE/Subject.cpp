@@ -544,7 +544,10 @@ void ct_Arena::render( const CFVector3 &plPos, double radius, CViewDynamicList &
  {
     double radius2 = radius*radius;
     m_renderList = NULL;
-    double startViewTime = Session::m_realTimer->GetTime();
+    // Draw the committed simulation pose on an externally stepped Level.
+    // Reading the legacy timer here also updates its host-clamp counters.
+    const double startViewTime = getContext() && getContext()->movement
+        ? Session::m_viewTime : Session::m_realTimer->GetTime();
     ct_Subject *next = NULL;
 
     for(

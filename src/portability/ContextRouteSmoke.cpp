@@ -133,6 +133,11 @@ bool ExerciseContext() {
   context.addEvent(equal_second);
   KR_Event all[3];
   KR_Event destination[2];
+  const int duplicate[]={0,0}, swap[]={1,0};
+  if (context.reorderSimultaneousEvents(duplicate,2) ||
+      !context.reorderSimultaneousEvents(swap,2) || context.copyAllEvents(all,3)!=2 ||
+      all[0].label!=kEqualFirstEvent || all[1].label!=kEqualSecondEvent ||
+      !context.reorderSimultaneousEvents(swap,2)) return false;
   if (context.eventCount() != 2 || context.eventFreeCount() != 6 ||
       context.copyAllEvents(all, 3) != 2 ||
       all[0].label != kEqualSecondEvent ||

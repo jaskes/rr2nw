@@ -1012,7 +1012,7 @@ namespace {
 const unsigned long long kSmokeSubjectHashOffset = 14695981039346656037ull;
 const unsigned long long kSmokeSubjectHashPrime = 1099511628211ull;
 const std::uint32_t kSmokeActiveWorldMagic = 0x314b4d53u; // SMK1
-const std::uint32_t kSmokeActiveWorldVersion = 1u;
+const std::uint32_t kSmokeActiveWorldVersion = 2u;
 const std::size_t kMaximumActiveWorldSmokes = 4096;
 const std::size_t kMaximumActiveWorldString = MAX_SYMBOLIC_LENGHT - 1;
 
@@ -1021,7 +1021,6 @@ std::string g_smokeActiveWorldFailure;
 struct StableSmokeBlob
 {
     double phase;
-    std::uint32_t color;
     int u0;
     int v0;
     int u1;
@@ -1046,7 +1045,7 @@ struct StableSmokeBlob
     double spline3;
 
     StableSmokeBlob()
-        : phase(0.0), color(0), u0(0), v0(0), u1(0), v1(0),
+        : phase(0.0), u0(0), v0(0), u1(0), v1(0),
           startPosition(0.0, 0.0, 0.0), position(0.0, 0.0, 0.0),
           direction(0.0, 0.0, 0.0), offsetDirection(0.0, 0.0, 0.0),
           directionIncrement(0.0), maximumTimeLife(0.0), radius(0.0),
@@ -1170,7 +1169,6 @@ StableSmokeBlob CaptureStableSmokeBlob(const SmokeBlob &source)
 {
     StableSmokeBlob blob;
     blob.phase = source.m_phase;
-    blob.color = static_cast<std::uint32_t>(source.m_color);
     blob.u0 = source.u0;
     blob.v0 = source.v0;
     blob.u1 = source.u1;
@@ -1197,11 +1195,12 @@ StableSmokeBlob CaptureStableSmokeBlob(const SmokeBlob &source)
 }
 
 void ApplyStableSmokeBlob(const StableSmokeBlob &source,
-                          GR_HTEXTURE texture, SmokeBlob *blob)
+                          const AttributeSmoke &attribute, SmokeBlob *blob)
 {
     *blob = SmokeBlob();
     blob->m_phase = source.phase;
-    blob->m_color = source.color;
+    // The software renderer represents a color by a process-local palette table.
+    blob->m_color = attribute.m_cacheColor;
     blob->u0 = source.u0;
     blob->v0 = source.v0;
     blob->u1 = source.u1;
@@ -1214,7 +1213,7 @@ void ApplyStableSmokeBlob(const StableSmokeBlob &source,
     blob->m_maxTimeLife = source.maximumTimeLife;
     blob->m_radius = source.radius;
     blob->m_alpha = source.alpha;
-    blob->m_ref = texture;
+    blob->m_ref = attribute.m_cacheImage;
     blob->rA = source.radiusA;
     blob->rB = source.radiusB;
     blob->rC = source.radiusC;
@@ -1380,7 +1379,6 @@ void SmokePutBlob(std::vector<unsigned char> *bytes,
                   const StableSmokeBlob &blob)
 {
     SmokePutDouble(bytes, blob.phase);
-    SmokePutU32(bytes, blob.color);
     SmokePutU32(bytes, static_cast<std::uint32_t>(blob.u0));
     SmokePutU32(bytes, static_cast<std::uint32_t>(blob.v0));
     SmokePutU32(bytes, static_cast<std::uint32_t>(blob.u1));
@@ -1406,11 +1404,11 @@ void SmokePutBlob(std::vector<unsigned char> *bytes,
 }
 
 bool SmokeGetBlob(const std::vector<unsigned char> &bytes,
-                  std::size_t *offset, StableSmokeBlob *blob)
+                  std::size_t *offset, StableSmokeBlob *blob, std::uint32_t version)
 {
     std::uint32_t color = 0, u0 = 0, v0 = 0, u1 = 0, v1 = 0, alpha = 0;
     if (blob == NULL || !SmokeGetDouble(bytes, offset, &blob->phase) ||
-        !SmokeGetU32(bytes, offset, &color) ||
+        (version == 1u && !SmokeGetU32(bytes, offset, &color)) ||
         !SmokeGetU32(bytes, offset, &u0) ||
         !SmokeGetU32(bytes, offset, &v0) ||
         !SmokeGetU32(bytes, offset, &u1) ||
@@ -1434,7 +1432,6 @@ bool SmokeGetBlob(const std::vector<unsigned char> &bytes,
         !SmokeGetDouble(bytes, offset, &blob->spline2) ||
         !SmokeGetDouble(bytes, offset, &blob->spline3))
         return false;
-    blob->color = color;
     blob->u0 = static_cast<int>(static_cast<std::int32_t>(u0));
     blob->v0 = static_cast<int>(static_cast<std::int32_t>(v0));
     blob->u1 = static_cast<int>(static_cast<std::int32_t>(u1));
@@ -1461,7 +1458,7 @@ bool SmokePutRecord(std::vector<unsigned char> *bytes,
 }
 
 bool SmokeGetRecord(const std::vector<unsigned char> &bytes,
-                    std::size_t *offset, StableSmokeRecord *record)
+                    std::size_t *offset, StableSmokeRecord *record, std::uint32_t version)
 {
     std::uint32_t view = 0, remove = 0, count = 0;
     if (record == NULL ||
@@ -1482,7 +1479,7 @@ bool SmokeGetRecord(const std::vector<unsigned char> &bytes,
     for (std::uint32_t index = 0; index < count; ++index)
     {
         StableSmokeBlob blob;
-        if (!SmokeGetBlob(bytes, offset, &blob))
+        if (!SmokeGetBlob(bytes, offset, &blob, version))
             return false;
         record->blobs.push_back(blob);
     }
@@ -1517,14 +1514,14 @@ bool DecodeStableSmokeRecords(
         !SmokeGetU32(bytes, &offset, &version) ||
         !SmokeGetU32(bytes, &offset, &count) ||
         magic != kSmokeActiveWorldMagic ||
-        version != kSmokeActiveWorldVersion ||
+        (version != 1u && version != kSmokeActiveWorldVersion) ||
         count > kMaximumActiveWorldSmokes)
         return false;
     records->clear();
     for (std::uint32_t index = 0; index < count; ++index)
     {
         StableSmokeRecord record;
-        if (!SmokeGetRecord(bytes, &offset, &record) ||
+        if (!SmokeGetRecord(bytes, &offset, &record, version) ||
             (!records->empty() && records->back().name > record.name))
             return false;
         records->push_back(record);
@@ -1885,8 +1882,12 @@ bool SmokeActiveWorldState_MatchesStable(
     SimulationContext *context, const std::vector<unsigned char> &bytes)
 {
     std::vector<unsigned char> current;
-    return SmokeActiveWorldState_CaptureStable(context, &current) &&
-           current == bytes;
+    std::vector<StableSmokeRecord> saved;
+    std::vector<unsigned char> canonical;
+    return DecodeStableSmokeRecords(bytes, &saved) &&
+           EncodeStableSmokeRecords(saved, &canonical) &&
+           SmokeActiveWorldState_CaptureStable(context, &current) &&
+           current == canonical;
 }
 
 bool SmokeActiveWorldState_CollectStableOwners(
@@ -2002,7 +2003,7 @@ bool SmokeActiveWorldState_ApplyStableReferences(
         object->m_viewObj.m_z = 0;
         for (int blob = 0; blob < object->m_cnt; ++blob)
             ApplyStableSmokeBlob(record.blobs[blob],
-                                 attributes[index]->m_cacheImage,
+                                 *attributes[index],
                                  &object->m_blob[blob]);
         KR_Event moving;
         moving.label = fou_EVC_MOVING;

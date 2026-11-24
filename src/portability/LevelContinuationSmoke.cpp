@@ -81,6 +81,30 @@ int main() {
     return Fail("LCN1 canonical round trip diverged");
 
   const std::uint64_t decodedFingerprint = decoded.fingerprint;
+  if (encoded[4] != 1 || !decoded.movement.empty())
+    return Fail("legacy continuation changed format");
+  SLevelContinuation physical = continuation;
+  physical.movement = {0x4d, 0x4f, 0x56, 0x31, 0x00, 0xff};
+  physical.eventOrder.ranks = {2,0,1};
+  physical.eventOrder.removals.push_back({75.0, "People", "Intro.Robot.04", 3});
+  std::vector<std::uint8_t> movementBytes;
+  SLevelContinuation loaded;
+  if (!LevelContinuation_Encode(physical, &movementBytes) ||
+      movementBytes[4] != 2 || !LevelContinuation_Decode(movementBytes, &loaded) ||
+      loaded.activeWorld != continuation.activeWorld || loaded.movement != physical.movement ||
+      loaded.eventOrder.ranks != physical.eventOrder.ranks ||
+      loaded.eventOrder.removals.size()!=1 || loaded.eventOrder.removals[0].name!="Intro.Robot.04" ||
+      loaded.eventOrder.removals[0].ordinal!=3 || loaded.eventOrder.removals[0].time!=75.0 ||
+      VehicleControlJournal_Fingerprint(loaded.controlJournal) != VehicleControlJournal_Fingerprint(journal))
+    return Fail("movement continuation lost a member");
+  const auto movementFingerprint = loaded.fingerprint;
+  for (const auto offset : {std::size_t(4), std::size_t(16), movementBytes.size() - 9}) {
+    auto damaged = movementBytes;
+    damaged[offset] ^= 0xff;
+    if (LevelContinuation_Decode(damaged, &loaded) ||
+        loaded.fingerprint != movementFingerprint || loaded.movement != physical.movement)
+      return Fail("damaged movement continuation replaced the decode destination");
+  }
   std::vector<std::uint8_t> corrupt = encoded;
   corrupt[corrupt.size() / 2u] ^= 0x40u;
   if (LevelContinuation_Decode(corrupt, &decoded) ||

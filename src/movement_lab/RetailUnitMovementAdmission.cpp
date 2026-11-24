@@ -1150,7 +1150,10 @@ int main(int argc,char** argv) {
   const std::string ownerWrite="--owner-archive-write=",ownerRead="--owner-archive-read=",driverWrite="--driver-archive-write=";
   const bool saveDriver=mode.rfind(driverWrite,0)==0;
   const bool saveGuide=mode.rfind("--s22-archive-write=",0)==0;
-  const bool saveOwners=saveDriver || saveGuide || mode.rfind(ownerWrite,0)==0 || mode.rfind(ownerRead,0)==0;
+  const bool readMovement=mode.rfind("--movement-archive-read=",0)==0;
+  const bool guideMovement=mode.rfind("--movement-s22-archive-write=",0)==0;
+  const bool saveMovement=readMovement || guideMovement || mode.rfind("--movement-archive-write=",0)==0;
+  const bool saveOwners=saveMovement || saveDriver || saveGuide || mode.rfind(ownerWrite,0)==0 || mode.rfind(ownerRead,0)==0;
   const bool parkedDetour=mode=="--runtime-patrol-s25-parked";
   const bool longPatrol=mode=="--runtime-patrol-s22" || mode=="--runtime-patrol-s25" || parkedDetour;
   const bool soldierDetour=mode=="--runtime-detour-soldier";
@@ -1193,12 +1196,14 @@ int main(int argc,char** argv) {
   const bool walkerRouteFit=mode.rfind(fitPrefix,0)==0 && mode.size()>fitPrefix.size();
   const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || templates || missionFooting || walkerRouteFit || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) && std::string(argv[3])=="--mod-dir";
   const int previewArg=withPack ? 5 : 3;
+  const bool atTick=saveMovement && !readMovement && argc==previewArg+2 && std::string(argv[previewArg])=="--at-tick";
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && !routeAudit && !physicsArchive && !saveOwners && std::string(argv[previewArg])=="--preview";
-  if (argc!=3 && !(argc==5 && withPack) && !preview) {
+  if (argc!=3 && !(argc==5 && withPack) && !preview && !atTick) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path]\n"
               << "  --raw-parking-refusal, --player-start, --{walker,robot-third,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-{placement,course,course-from,trace-from,leg,sweep,overlaps,drive,bake,bake-leg,cook-poses,plan-leg}, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --physics-archive-{write,read}=file, --owner-archive-{write,read}=file, --{driver,s22}-archive-write=file [--mod-dir path]\n"
+              << "  --movement-archive-{write,read}=file, --movement-s22-archive-write=file [--mod-dir path] [--at-tick N for writers]\n"
               << "  --people-templates, --taxi-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,lorry,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-{robot-third,rubble,biped-slope}-patrol, --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
@@ -1258,8 +1263,19 @@ int main(int argc,char** argv) {
       auto& context=*g_super.m_context;
       const auto& movement=dynamic_cast<const LegacyLevelMovement&>(*context.movement);
       if (saveDriver && directory.filename()=="Level.01N") StageMission("Recruit.Outsider","Mission");
-      if (saveGuide) StageGuideMission(false);
-      if (saveOwners) CheckRetailBindingArchive(context,movement.PhysicsSession(),directory.filename().string(),archivePath,
+      if (saveGuide || guideMovement) StageGuideMission(false);
+      if (saveMovement) {
+        unsigned tick=guideMovement ? 900 : 60;
+        if (atTick) {
+          const std::string value=argv[previewArg+1];
+          Require(!value.empty() && value.find_first_not_of("0123456789")==std::string::npos,"invalid checkpoint tick");
+          tick=std::stoul(value);
+          Require(tick>0,"checkpoint must follow a completed tick");
+        }
+        CheckRetailMovementArchive(context,directory.filename().string(),archivePath,
+            readMovement ? BindingArchiveMode::Read : BindingArchiveMode::Write,tick);
+      }
+      else if (saveOwners) CheckRetailBindingArchive(context,movement.PhysicsSession(),directory.filename().string(),archivePath,
           saveDriver ? BindingArchiveMode::Driver : saveGuide ? BindingArchiveMode::Guide :
           mode.rfind(ownerRead,0)==0 ? BindingArchiveMode::Read : BindingArchiveMode::Write);
       else CheckRetailPhysicsArchive(archivePath,archiveWrite,movement.PhysicsSession());

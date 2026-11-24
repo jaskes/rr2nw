@@ -1,4 +1,6 @@
 #include "LegacyLevelMovement.h"
+#include "ActiveWorldSave.h"
+#include "PhysicsArchiveIO.h"
 #include "LegacyAnimatedClock.h"
 #include "LegacyPhysicsSession.h"
 #include "LegacyPeopleMovement.h"
@@ -10,10 +12,36 @@ class CGRPanel;
 #include "message/unitmsg.h"
 #include <algorithm>
 #include <cmath>
+#include <set>
+#include <tuple>
 
 using namespace rr2nw::physics;
 
 namespace {
+constexpr std::uint32_t movementArchiveMagic=0x31564f4d; // MOV1
+using SensorKey=std::tuple<std::string,double,double,double,double>;
+std::optional<SensorKey> ContactSensor(SimulationContext& context,KR_ObjectID id) {
+  auto* sensor=static_cast<IDynamicObject*>(context.queryInterface(id,IPlayerContactSphereIID));
+  if (!sensor) return {};
+  const char* name=context.searchObject(id);
+  if (!name || !*name) throw std::runtime_error("campaign contact sensor has no symbolic name");
+  const auto p=sensor->getPos();
+  return SensorKey{name,p.x,p.y,p.z,sensor->getRadius()};
+}
+KR_ObjectID FindSensor(SimulationContext& context,const SensorKey& key) {
+  const auto& [name,x,y,z,radius]=key;
+  ct_SubjectFindData nearby;
+  ct_Arena::findFirstSubject(nearby,x,z,x,z);
+  auto result=KR_ObjectID::NUL();
+  for (int i=0;i<nearby.getCount();++i) {
+    const auto found=ContactSensor(context,nearby[i]);
+    if (!found || *found!=key) continue;
+    archive::Expect(result.isNUL());
+    result=nearby[i];
+  }
+  archive::Expect(!result.isNUL());
+  return result;
+}
 std::shared_ptr<const WorldDefinition> BuildLevelWorld(CViewScene& scene,
     LegacyAnimatedWorldGeometry& exported,const char* level) {
   auto* source=scene.GetTerrain();
@@ -44,13 +72,14 @@ struct LegacyLevelMovement::Impl {
   LegacyAnimatedClock mechanisms;
   LegacyPeopleMovement people;
   KR_ObjectID player;
+  const double initialTime;
   double lastTime;
   std::vector<KR_ObjectID> insideSensors,nextInside;
   Impl(CViewScene& scene,SimulationContext& arena,const char* name,double time)
       :context(arena),geometry(scene),exported(ExportLegacyAnimatedWorld(scene,geometry,time,
           LegacyFlagSheetPolicy::DecorativeNonColliding)),definition(BuildLevelWorld(scene,exported,name)),
        session(definition,context),mechanisms(scene,geometry,exported.mapping,session.World(),time),
-       people(definition,session),player(arena.searchObject("Vehicle.Default")),lastTime(time) {
+       people(definition,session),player(arena.searchObject("Vehicle.Default")),initialTime(time),lastTime(time) {
     session.Publish(time);
   }
   void NotifyPlayerContact(const CFVector3& from,Vehicle& vehicle,double time) {
@@ -104,6 +133,63 @@ LegacyLevelMovement::LegacyLevelMovement(CViewScene& scene,SimulationContext& co
 }
 LegacyLevelMovement::~LegacyLevelMovement() { impl_->context.movement=nullptr; }
 const LegacyPhysicsSession& LegacyLevelMovement::PhysicsSession() const { return impl_->session; }
+double LegacyLevelMovement::NextTickTime() const {
+  return impl_->initialTime+double(impl_->session.World().TickNumber()+1)/PhysicsWorld::TicksPerSecond;
+}
+std::vector<std::uint8_t> LegacyLevelMovement::CaptureArchive(const SActiveWorldSnapshot& arena,std::uint64_t build) const {
+  const auto& s=*impl_;
+  if (std::abs(arena.simulationTime-s.lastTime)>1.e-7) throw std::logic_error("movement is outside the saved Arena tick");
+  archive::Writer out;
+  out(movementArchiveMagic,arena.worldFingerprint,s.lastTime);
+  std::set<SensorKey> inside;
+  for (auto id:s.insideSensors) {
+    const auto key=ContactSensor(s.context,id);
+    if (key && !inside.insert(*key).second) throw std::logic_error("ambiguous campaign contact sensor");
+  }
+  out.Count(inside.size());
+  for (const auto& [name,x,y,z,radius]:inside) { out.Blob(name); out(x,y,z,radius); }
+  out.Blob(s.mechanisms.CaptureArchive(build));
+  out.Blob(s.session.CaptureBindings(arena));
+  out.Blob(s.people.CaptureRoutes(arena.worldFingerprint));
+  return out.Seal();
+}
+bool LegacyLevelMovement::RestoreArchive(const SActiveWorldSnapshot& arena,const std::vector<std::uint8_t>& bytes,
+    std::uint64_t build) {
+  auto& s=*impl_;
+  try {
+    auto in=archive::Reader::Open(bytes);
+    archive::Expect(in.Scalar<std::uint32_t>()==movementArchiveMagic && arena.worldFingerprint &&
+        in.Scalar<std::uint64_t>()==arena.worldFingerprint);
+    const double time=in.Scalar<double>();
+    archive::Expect(std::abs(time-arena.simulationTime)<=1.e-7);
+    auto player=s.context.searchObject("Vehicle.Default");
+    archive::Expect(!player.isNUL());
+    std::vector<KR_ObjectID> inside;
+    const auto count=in.Count((in.end-in.pos)/(1+sizeof(std::uint32_t)+4*sizeof(double)));
+    for (unsigned i=0;i<count;++i) {
+      auto name=in.Blob();
+      double x,y,z,radius;
+      in(x,y,z,radius);
+      const auto id=FindSensor(s.context,{name,x,y,z,radius});
+      archive::Expect(std::find(inside.begin(),inside.end(),id)==inside.end());
+      inside.push_back(id);
+    }
+    const auto mechanisms=in.Bytes(),bindings=in.Bytes(),routes=in.Bytes();
+    archive::Expect(in.pos==in.end);
+    std::optional<LegacyPhysicsSession::RestoredBindings> owners;
+    std::optional<LegacyPeopleMovement::RestoredRoutes> controllers;
+    if (!s.mechanisms.RestoreArchive(mechanisms,build,s.session.ProfilesForRestore(),[&](const PhysicsWorld& candidate) {
+      owners=s.session.PrepareBindings(arena,bindings,candidate);
+      if (owners) controllers=s.people.PrepareRoutes(arena.worldFingerprint,routes,candidate,*owners);
+      return bool(controllers);
+    })) return false;
+    s.session.CommitBindings(std::move(*owners));
+    s.people.CommitRoutes(std::move(*controllers));
+    s.player=player; s.lastTime=time;
+    s.insideSensors.swap(inside); s.nextInside.clear();
+    return true;
+  } catch (const archive::BadArchive&) { return false; }
+}
 bool LegacyLevelMovement::Owns(const KR_ObjectID& object) const {
   const auto* owner=impl_->session.Binding(object.id);
   return owner && owner->slot==object.getCachePos();

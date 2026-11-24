@@ -1,4 +1,5 @@
 #include "kernel/h/context.h"
+#include <vector>
 
 // Context.cpp owns the queue layout. Repeating the tagged definition here
 // keeps the legacy source byte-for-byte intact while allowing modern,
@@ -28,6 +29,32 @@ int SimulationContext::copyAllEvents(KR_Event *events, int capacity) const
         ++count;
     }
     return count;
+}
+
+// Reconnect existing queue nodes without copying a payload or changing the
+// free list. The permutation may only exchange events with equal timestamps.
+bool SimulationContext::reorderSimultaneousEvents(const int *indices, int count)
+{
+    if (count != eventCount() || (count && !indices)) return false;
+    std::vector<KR_EventID> nodes;
+    nodes.reserve(count);
+    for (auto node = m_eventQueue; node != kEndList; node = m_eventIndex[node].next)
+        nodes.push_back(node);
+    std::vector<bool> used(count);
+    for (int i = 0; i < count; ++i) {
+        const int from = indices[i];
+        if (from < 0 || from >= count || used[from] ||
+            m_eventPool[nodes[i]].timeStamp != m_eventPool[nodes[from]].timeStamp)
+            return false;
+        used[from] = true;
+    }
+    if (count) {
+        m_eventQueue = nodes[indices[0]];
+        for (int i = 1; i < count; ++i)
+            m_eventIndex[nodes[indices[i-1]]].next = nodes[indices[i]];
+        m_eventIndex[nodes[indices[count-1]]].next = kEndList;
+    }
+    return true;
 }
 
 int SimulationContext::copyEventsTo(KR_EventLabel label,

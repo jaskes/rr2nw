@@ -74,6 +74,8 @@ public:
   public:
     RestoredBindings(RestoredBindings&&)=default;
     RestoredBindings& operator=(RestoredBindings&&)=default;
+    struct Person { People* actor; bool guideway; };
+    std::map<UnitId,Person> RouteOwners() const;
   };
   std::vector<std::uint8_t> CaptureBindings(const SActiveWorldSnapshot& arena) const;
   // Resolve the reconstructed Arena owners against the staged physical world.

@@ -7,11 +7,17 @@
 #include "kernel/h/context.h"
 #include "obase/howitzer/HowitzerActiveWorldState.h"
 #include "obase/people/PeopleActiveWorldState.h"
+#include "obase/smoke/SmokeActiveWorldState.h"
+#include "obase/portal/PortalActiveWorldState.h"
+#include <exception>
+#include <cmath>
+#include <cstring>
 
 namespace {
 
 const std::uint32_t kMagic = 0x314e434cu;  // LCN1
 const std::uint32_t kVersion = 1u;
+const std::uint32_t kMovementVersion = 2u;
 const std::size_t kMaximumPartBytes = 64u * 1024u * 1024u;
 const std::uint64_t kHashOffset = 14695981039346656037ull;
 const std::uint64_t kHashPrime = 1099511628211ull;
@@ -41,6 +47,10 @@ struct Writer {
   }
   void Bytes(const std::vector<std::uint8_t>& value) {
     bytes->insert(bytes->end(), value.begin(), value.end());
+  }
+  void Name(const std::string& name) {
+    U32(static_cast<std::uint32_t>(name.size()));
+    bytes->insert(bytes->end(),name.begin(),name.end());
   }
 };
 
@@ -73,6 +83,13 @@ struct Reader {
     value->assign(bytes.begin() + offset, bytes.begin() + offset + count);
     offset += count;
     return true;
+  }
+  bool Name(std::string& name) {
+    std::uint32_t n;
+    if (!U32(&n) || !n || n>=MAX_SYMBOLIC_LENGHT || n>bytes.size()-offset) return false;
+    name.assign(reinterpret_cast<const char*>(bytes.data()+offset),n);
+    offset+=n;
+    return name.find('\0')==std::string::npos;
   }
 };
 
@@ -111,6 +128,7 @@ void PublishSummary(const SLevelContinuation& continuation,
   summary->focusRecords = statistics.focusRecords;
   summary->activeWorldBytes = continuation.activeWorld.size();
   summary->controlJournalBytes = journalBytes.size();
+  summary->movementBytes = continuation.movement.size();
   summary->containerBytes = containerBytes;
   summary->simulationTick = world.simulationTick;
   summary->simulationTime = world.simulationTime;
@@ -131,6 +149,8 @@ bool NormalizeCompatibleSectionMigrations(
   bool peopleMigrated = false;
   bool missionMigrated = false;
   bool howitzerMigrated = false;
+  bool smokeMigrated = false;
+  bool portalMigrated = false;
   for (std::size_t index = 0; index < source.sections.size(); ++index) {
     const SActiveWorldSection& expected = source.sections[index];
     SActiveWorldSection& actual = normalized.sections[index];
@@ -163,6 +183,14 @@ bool NormalizeCompatibleSectionMigrations(
       // so HWZ1 v2+ stores it explicitly.  The owner verifier has proved the
       // restored v2 graph is semantically identical to the legacy payload.
       howitzerMigrated = true;
+    } else if (expected.kind == EActiveWorldSectionKind::Smoke &&
+               !smokeMigrated &&
+               SmokeActiveWorldState_MatchesStable(context, expected.payload)) {
+      // SMK1 v1 included a renderer palette handle in each particle.
+      smokeMigrated = true;
+    } else if (expected.kind == EActiveWorldSectionKind::Portal && !portalMigrated &&
+               PortalActiveWorldState_MatchesStable(context,expected.payload)) {
+      portalMigrated = true;
     } else {
       return false;
     }
@@ -171,7 +199,7 @@ bool NormalizeCompatibleSectionMigrations(
     // to prove every other boundary remained identical.
     actual.payload = expected.payload;
   }
-  if (!peopleMigrated && !missionMigrated && !howitzerMigrated) return false;
+  if (!peopleMigrated && !missionMigrated && !howitzerMigrated && !smokeMigrated && !portalMigrated) return false;
   *normalizedFingerprint =
       ActiveWorldSave_ComputeWorldFingerprint(normalized);
   return true;
@@ -184,6 +212,7 @@ bool LevelContinuation_Encode(
     std::vector<std::uint8_t>* bytes) {
   if (bytes == nullptr || continuation.activeWorld.empty() ||
       continuation.activeWorld.size() > kMaximumPartBytes ||
+      continuation.movement.size() > kMaximumPartBytes ||
       !VehicleControlJournal_Validate(continuation.controlJournal) ||
       !continuation.controlJournal.sealed)
     return false;
@@ -195,15 +224,40 @@ bool LevelContinuation_Encode(
                                     &journalBytes) ||
       journalBytes.empty() || journalBytes.size() > kMaximumPartBytes)
     return false;
+  const bool hasMovement=!continuation.movement.empty();
+  const auto& order=continuation.eventOrder;
+  std::uint64_t scheduleSize=16+4ull*order.ranks.size();
+  for (const auto& timer:order.removals) {
+    if (!std::isfinite(timer.time) || timer.time<.1 || timer.name.empty() || timer.table.empty() ||
+        timer.name.size()>=MAX_SYMBOLIC_LENGHT || timer.table.size()>=MAX_SYMBOLIC_LENGHT ||
+        timer.name.find('\0')!=std::string::npos || timer.table.find('\0')!=std::string::npos) return false;
+    scheduleSize+=20+timer.name.size()+timer.table.size();
+  }
+  if (scheduleSize>kMaximumPartBytes ||
+      (hasMovement && scheduleSize+continuation.activeWorld.size()+journalBytes.size()+continuation.movement.size()+28>2*kMaximumPartBytes))
+    return false;
 
   bytes->clear();
   Writer writer = {bytes};
   writer.U32(kMagic);
-  writer.U32(kVersion);
+  writer.U32(hasMovement ? kMovementVersion : kVersion);
   writer.U32(static_cast<std::uint32_t>(continuation.activeWorld.size()));
   writer.U32(static_cast<std::uint32_t>(journalBytes.size()));
+  if (hasMovement) writer.U32(static_cast<std::uint32_t>(continuation.movement.size()));
   writer.Bytes(continuation.activeWorld);
   writer.Bytes(journalBytes);
+  if (hasMovement) {
+    writer.Bytes(continuation.movement);
+    writer.U64(order.identity);
+    writer.U32(static_cast<std::uint32_t>(order.ranks.size()));
+    for (auto rank : order.ranks) writer.U32(rank);
+    writer.U32(static_cast<std::uint32_t>(order.removals.size()));
+    for (const auto& timer:order.removals) {
+      std::uint64_t bits;
+      std::memcpy(&bits,&timer.time,sizeof(bits));
+      writer.U64(bits); writer.Name(timer.table); writer.Name(timer.name); writer.U32(timer.ordinal);
+    }
+  }
   std::uint64_t fingerprint = kHashOffset;
   HashBytes(&fingerprint, bytes->data(), bytes->size());
   writer.U64(fingerprint);
@@ -219,16 +273,36 @@ bool LevelContinuation_Decode(
   std::uint32_t version = 0;
   std::uint32_t activeWorldSize = 0;
   std::uint32_t journalSize = 0;
+  std::uint32_t movementSize = 0;
   SLevelContinuation candidate;
   std::vector<std::uint8_t> journalBytes;
   if (!reader.U32(&magic) || !reader.U32(&version) || magic != kMagic ||
-      version != kVersion || !reader.U32(&activeWorldSize) ||
+      (version != kVersion && version != kMovementVersion) || !reader.U32(&activeWorldSize) ||
       !reader.U32(&journalSize) || activeWorldSize == 0u ||
       journalSize == 0u || activeWorldSize > kMaximumPartBytes ||
       journalSize > kMaximumPartBytes ||
+      (version==kMovementVersion && (bytes.size()>2*kMaximumPartBytes || !reader.U32(&movementSize) ||
+          !movementSize || movementSize>kMaximumPartBytes)) ||
       !reader.Bytes(activeWorldSize, &candidate.activeWorld) ||
-      !reader.Bytes(journalSize, &journalBytes))
+      !reader.Bytes(journalSize, &journalBytes) ||
+      (movementSize && !reader.Bytes(movementSize,&candidate.movement)))
     return false;
+  if (movementSize) {
+    std::uint32_t count;
+    if (!reader.U64(&candidate.eventOrder.identity) || !reader.U32(&count) ||
+        count>kMaximumPartBytes/4 || (bytes.size()-reader.offset)/4<count) return false;
+    candidate.eventOrder.ranks.resize(count);
+    for (auto& rank : candidate.eventOrder.ranks) if (!reader.U32(&rank)) return false;
+    if (!reader.U32(&count) || count>(bytes.size()-reader.offset)/22) return false;
+    for (unsigned i=0;i<count;++i) {
+      auto& timer=candidate.eventOrder.removals.emplace_back();
+      std::uint64_t bits;
+      if (!reader.U64(&bits) || !reader.Name(timer.table) || !reader.Name(timer.name) || !reader.U32(&timer.ordinal))
+        return false;
+      std::memcpy(&timer.time,&bits,sizeof(bits));
+      if (!std::isfinite(timer.time) || timer.time<.1) return false;
+    }
+  }
   const std::size_t fingerprintOffset = reader.offset;
   std::uint64_t storedFingerprint = 0;
   if (!reader.U64(&storedFingerprint) || reader.offset != bytes.size())
@@ -252,7 +326,7 @@ bool LevelContinuation_Capture(
     const std::string& level,
     const SVehicleControlJournal& liveJournal,
     std::vector<std::uint8_t>* bytes,
-    SLevelContinuationSummary* summary, std::string* failure) {
+    SLevelContinuationSummary* summary, std::string* failure,const LevelMovementCapture& captureMovement) {
   if (context == nullptr || bytes == nullptr || summary == nullptr ||
       level.empty() || !VehicleControlJournal_Validate(liveJournal)) {
     SetFailure(failure, "level continuation capture arguments are invalid");
@@ -270,6 +344,17 @@ bool LevelContinuation_Capture(
   if (!ActiveWorldSave_Decode(continuation.activeWorld, &world, &status)) {
     SetFailure(failure, status.detail);
     return false;
+  }
+  if (captureMovement) {
+    try {
+      continuation.eventOrder=LevelEventOrder_Capture(*context);
+      continuation.movement=captureMovement(world);
+    }
+    catch (const std::exception& error) { SetFailure(failure,error.what()); return false; }
+    if (continuation.movement.empty()) {
+      SetFailure(failure,"active movement capture returned an empty checkpoint");
+      return false;
+    }
   }
   continuation.controlJournal = liveJournal;
   if ((!continuation.controlJournal.sealed &&
@@ -312,7 +397,7 @@ bool LevelContinuation_RestoreWorld(
     std::uint64_t expectedContentFingerprint,
     const std::string& expectedLevel,
     SVehicleControlJournal* restoredJournal,
-    SLevelContinuationSummary* summary, std::string* failure) {
+    SLevelContinuationSummary* summary, std::string* failure,const LevelMovementRestore& restoreMovement) {
   if (context == nullptr || expectedContentFingerprint == 0 ||
       expectedLevel.empty() || restoredJournal == nullptr ||
       summary == nullptr) {
@@ -323,6 +408,10 @@ bool LevelContinuation_RestoreWorld(
   SLevelContinuation continuation;
   if (!LevelContinuation_Decode(bytes, &continuation)) {
     SetFailure(failure, "LCN1 decoding failed");
+    return false;
+  }
+  if (bool(restoreMovement)!=!continuation.movement.empty()) {
+    SetFailure(failure,"saved movement mode differs from the running level");
     return false;
   }
   SActiveWorldSnapshot sourceWorld;
@@ -336,11 +425,31 @@ bool LevelContinuation_RestoreWorld(
     return false;
   }
   SActiveWorldRuntimeProbeSummary restoreSummary;
-  if (!ActiveWorldRuntime_Restore(context, continuation.activeWorld,
-                                  &restoreSummary, failure)) {
-    if (failure != nullptr)
-      *failure = "LCN1 world transaction failed: " + *failure;
-    return false;
+  {
+    // AWS1 reconstructs the Arena owners before their movement references
+    // are rebound. Object lifecycle callbacks must not reach their old bodies.
+    struct Lease {
+      SimulationContext& context;
+      ArenaMovement* saved;
+      ~Lease() { context.movement=saved; }
+    } lease{*context,context->movement};
+    if (restoreMovement) context->movement=nullptr;
+    if (!ActiveWorldRuntime_Restore(context, continuation.activeWorld,&restoreSummary, failure)) {
+      if (failure != nullptr) *failure = "LCN1 world transaction failed: " + *failure;
+      return false;
+    }
+  }
+  if (restoreMovement) {
+    try {
+      if (!LevelEventOrder_Restore(*context,continuation.eventOrder)) {
+        SetFailure(failure,"reconstructed Arena has incompatible event targets or order");
+        return false;
+      }
+      if (!restoreMovement(sourceWorld,continuation.movement)) {
+        SetFailure(failure,"movement checkpoint is incompatible with the reconstructed Arena");
+        return false;
+      }
+    } catch (const std::exception& error) { SetFailure(failure,error.what()); return false; }
   }
 
   std::vector<std::uint8_t> recapturedBytes;

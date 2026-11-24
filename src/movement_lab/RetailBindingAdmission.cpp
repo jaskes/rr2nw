@@ -1,5 +1,7 @@
 #include "RetailVehicleAdmission.h"
 #include "LegacyPhysicsSession.h"
+#include "LegacyLevelMovement.h"
+#include "LegacyPeopleMovement.h"
 #include "PhysicsArchiveFiles.h"
 #include "PhysicsArchiveIO.h"
 #include "ActiveWorldRuntimeProbe.h"
@@ -19,6 +21,12 @@ void Frames(unsigned count) {
     if (!RecoveredGameServices_RunScheduledPresentation(PhysicsWorld::TickSeconds))
       throw std::runtime_error(RecoveredGameServices_LastFrameFailure());
 }
+struct MovementLease {
+  SimulationContext& context;
+  ArenaMovement* owner;
+  explicit MovementLease(SimulationContext& arena):context(arena),owner(arena.movement) { context.movement=nullptr; }
+  ~MovementLease() { context.movement=owner; }
+};
 }
 
 void CheckRetailBindingArchive(SimulationContext& context,const LegacyPhysicsSession& session,
@@ -71,12 +79,7 @@ void CheckRetailBindingArchive(SimulationContext& context,const LegacyPhysicsSes
       snapshot.contentFingerprint==build,"wrong Arena fixture");
   // Arena destroys and rebuilds its owners. The old movement controller
   // must receive no callbacks into those objects during reconstruction.
-  struct MovementLease {
-    SimulationContext& context;
-    ArenaMovement* owner;
-    ~MovementLease() { context.movement=owner; }
-  } lease{context,context.movement};
-  context.movement=nullptr;
+  MovementLease lease(context);
   if (!ActiveWorldRuntime_Restore(&context,arena,&summary,&failure)) throw std::runtime_error(failure);
   std::optional<LegacyPhysicsSession::RestoredBindings> prepared;
   const auto initial=receiver.World().Capture();
@@ -112,4 +115,95 @@ void CheckRetailBindingArchive(SimulationContext& context,const LegacyPhysicsSes
   }
   std::cout<<"retail binding archive PASS tick="<<snapshot.simulationTick<<" bodies="<<count
       <<" sections="<<snapshot.sections.size()<<" events="<<snapshot.events.size()<<" dismounted="<<occupied<<'\n';
+}
+
+void CheckRetailMovementArchive(SimulationContext& context,const std::string& level,
+    const std::filesystem::path& path,BindingArchiveMode mode,unsigned saveTick) {
+  using namespace rr2nw::physics;
+  using namespace rr2nw::lab;
+  auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+  SLevelContinuationSummary summary;
+  constexpr unsigned replayTicks=100;
+  const auto fullCheck=[](unsigned step){return step==1 || step==10 || step==replayTicks;};
+  const auto capture=[&] {
+    std::vector<std::uint8_t> bytes;
+    if (!RecoveredGameServices_CaptureLevelContinuation(&bytes,&summary))
+      throw std::runtime_error(RecoveredGameServices_LastLevelContinuationError());
+    Require(summary.ready && summary.movementBytes,"continuation omitted live movement");
+    return bytes;
+  };
+  if (mode!=BindingArchiveMode::Read) {
+    Frames(saveTick);
+    archive::Writer out;
+    out.Blob(capture());
+    for (unsigned step=1;step<=replayTicks;++step) {
+      Frames(1);
+      const auto bytes=capture();
+      out(summary.containerFingerprint);
+      if (fullCheck(step)) out.Blob(bytes);
+    }
+    WriteArchiveFile(path,out.Seal());
+    std::cout<<"movement branch recorded through tick "<<summary.simulationTick<<'\n';
+    return;
+  }
+  Frames(7);
+  const auto file=ReadArchiveFile(path);
+  auto in=archive::Reader::Open(file);
+  const auto checkpoint=in.Bytes();
+  SLevelContinuation incoming;
+  SActiveWorldSnapshot snapshot;
+  SActiveWorldSaveStatus status;
+  Require(LevelContinuation_Decode(checkpoint,&incoming) &&
+      ActiveWorldSave_Decode(incoming.activeWorld,&snapshot,&status) && snapshot.level==level &&
+      !incoming.movement.empty(),"wrong movement branch fixture");
+
+  // A well-formed container with a damaged movement member goes through the
+  // production rollback, including rebuilding the previous Arena and controls.
+  const auto before=capture();
+  incoming.movement.back()^=1;
+  std::vector<std::uint8_t> damaged;
+  Require(LevelContinuation_Encode(incoming,&damaged),"could not encode the damaged fixture");
+  Require(!RecoveredGameServices_RestoreLevelContinuation(damaged,&summary),"damaged movement was adopted");
+  Require(capture()==before,"movement rejection did not restore the target session");
+  if (!RecoveredGameServices_RestoreLevelContinuation(checkpoint,&summary))
+    throw std::runtime_error(RecoveredGameServices_LastLevelContinuationError());
+  Require(capture()==checkpoint,"loaded continuation differs before its first control tick");
+  const auto count=movement.ObserveRoutes().size();
+  for (unsigned step=1;step<=replayTicks;++step) {
+    Frames(1);
+    const auto replay=capture();
+    const auto fingerprint=in.Scalar<std::uint64_t>();
+    if (!fullCheck(step)) {
+      if (fingerprint!=summary.containerFingerprint)
+        throw std::runtime_error("scheduled continuation first diverged at tick "+std::to_string(summary.simulationTick));
+      continue;
+    }
+    const auto expected=in.Bytes();
+    if (replay==expected) {
+      Require(fingerprint==summary.containerFingerprint,"inconsistent continuation fingerprint");
+      continue;
+    }
+    WriteArchiveFile(path.string()+".actual",replay);
+    WriteArchiveFile(path.string()+".expected",expected);
+    SLevelContinuation a,b;
+    Require(LevelContinuation_Decode(expected,&a) && LevelContinuation_Decode(replay,&b),"invalid final continuation");
+    std::cerr<<"branch comparison arena="<<(a.activeWorld==b.activeWorld)<<" movement="<<(a.movement==b.movement)
+        <<" controls="<<(VehicleControlJournal_Fingerprint(a.controlJournal)==VehicleControlJournal_Fingerprint(b.controlJournal))<<'\n';
+    SActiveWorldSnapshot first,second;
+    Require(ActiveWorldSave_Decode(a.activeWorld,&first,&status) && ActiveWorldSave_Decode(b.activeWorld,&second,&status),
+        "invalid final Arena");
+    for (std::size_t i=0;i<first.sections.size() && i<second.sections.size();++i) {
+      const auto& left=first.sections[i].payload;
+      const auto& right=second.sections[i].payload;
+      if (left!=right) {
+        const auto pair=std::mismatch(left.begin(),left.end(),right.begin(),right.end());
+        std::cerr<<"section "<<int(first.sections[i].kind)<<" first difference at "<<(pair.first-left.begin())
+            <<" sizes "<<left.size()<<" / "<<right.size()<<'\n';
+      }
+    }
+    throw std::runtime_error("scheduled continuation diverged at tick "+std::to_string(summary.simulationTick));
+  }
+  Require(in.pos==in.end,"trailing movement branch data");
+  std::cout<<"retail movement branch PASS tick="<<summary.simulationTick<<" routes="<<count
+      <<" bodies="<<movement.PhysicsSession().World().UnitCount()<<'\n';
 }

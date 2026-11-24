@@ -37,6 +37,50 @@ both must identify the same simulation RNG algorithm. Restore additionally
 requires the current Level identity and retail content fingerprint to match
 the snapshot before any world mutation.
 
+## Physical campaign sessions (version 2)
+
+With `--new-movement`, the same slot UI writes `LCN1` version 2. The header
+adds the byte count for `MOV1` after the two existing counts. After the world
+and controls come the movement bytes, the Arena scheduler data and the final
+container fingerprint. The originating and receiving processes use the same
+executable, retail Level and mod stack. A mode mismatch is rejected before
+the Level is altered.
+
+| Owner | State at the completed tick |
+| --- | --- |
+| Movement and mechanisms | Physical tick, authored mechanism phases, Jolt world, saved commands and player contact sensors |
+| Arena bindings | Body-to-instance identity, last published pose, occupied vehicle and roller axle angles |
+| Route controllers | Patrol markers, waypoint cursor, retry and yield state, obstacle observations, water steering and hover passage search |
+| Arena scheduler | Dispatch order of simultaneous live events and delayed removals. Removal targets use the class, symbolic name and instance ordinal |
+
+The game rebuilds the Arena, reconnects its pending events, validates the
+physical world and controllers together, then resumes the fixed 40 Hz clock.
+Portable smoke particles obtain their palette handles from the current
+renderer. An active 04D portal fountain restores its branches, light and both
+timers, preserving subsequent simulation RNG draws.
+
+On Windows 10 LTSC, two independent processes compared each of the next 100
+scheduled ticks on all nine retail Levels and from tick 900 of the populated
+S22 mission. The lab compares complete container fingerprints each tick and
+the complete bytes immediately after loading and at steps 1, 10 and 100. It
+also tests rejection of a corrupted movement component and recovery of the
+previous live session. The production executable saved and loaded a 03N slot
+in separate launches. The native dialog saved a second slot, and the 04D
+Portal advanced to 01D. Campaign completion and compatibility across different
+physics builds remain separate acceptance work.
+
+Run both commands against the same binary and placement pack. The S22 writer
+activates the mission before recording. Use `--movement-archive-write` for
+an ordinary Level start.
+
+```powershell
+$lab = 'build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
+$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.8.0'
+$level = 'E:/Games/The Next Worlds/Level.03N'
+& $lab $level '--movement-s22-archive-write=build/physics-admission/s22-branch.bin' --mod-dir $pack
+& $lab $level '--movement-archive-read=build/physics-admission/s22-branch.bin' --mod-dir $pack
+```
+
 ## Capture boundary
 
 Production capture differs from the admission probe:

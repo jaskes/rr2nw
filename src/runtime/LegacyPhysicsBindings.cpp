@@ -186,6 +186,17 @@ std::optional<LegacyPhysicsSession::RestoredBindings> LegacyPhysicsSession::Prep
     catch (const std::runtime_error&) { return {}; }
 }
 
+std::map<UnitId,LegacyPhysicsSession::RestoredBindings::Person> LegacyPhysicsSession::RestoredBindings::RouteOwners() const {
+  if (!target) throw std::logic_error("physical owner bindings have already been committed");
+  std::map<UnitId,Person> result;
+  for (const auto& [id,binding]:bindings) {
+    if (binding.family!=LegacyUnitFamily::People) continue;
+    auto& actor=static_cast<People&>(target->ResolveOwner(id,binding));
+    result.emplace(binding.unit,Person{&actor,binding.fixedGuideway});
+  }
+  return result;
+}
+
 void LegacyPhysicsSession::CommitBindings(RestoredBindings&& state) {
   if (state.target!=this || world_.TickNumber()!=state.tick || world_.UnitCount()!=state.bindings.size())
     throw std::logic_error("prepared bindings do not belong to the restored physical world");

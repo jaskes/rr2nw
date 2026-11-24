@@ -57,6 +57,22 @@ private:
     double bestDistance=0;
   };
   using Routes=std::map<UnitId,Route>;
+ public:
+  class RestoredRoutes {
+    friend class LegacyPeopleMovement;
+    explicit RestoredRoutes(const LegacyPeopleMovement* target):target(target) {}
+    const LegacyPeopleMovement* target;
+    std::uint64_t tick=0;
+    Routes routes;
+   public:
+    RestoredRoutes(RestoredRoutes&&)=default;
+    RestoredRoutes& operator=(RestoredRoutes&&)=default;
+  };
+  std::vector<std::uint8_t> CaptureRoutes(std::uint64_t arenaFingerprint) const;
+  std::optional<RestoredRoutes> PrepareRoutes(std::uint64_t arenaFingerprint,const std::vector<std::uint8_t>& bytes,
+      const PhysicsWorld& candidate,const LegacyPhysicsSession::RestoredBindings& bindings) const;
+  void CommitRoutes(RestoredRoutes&& prepared);
+ private:
   void Prepare(Route& route,const LegacyBodyBinding& binding,BodyHandle handle);
   void Retry(Route& route,BodyHandle handle);
   void WaitForPassage(Route& route,BodyHandle handle);

@@ -1,0 +1,169 @@
+#include "LegacyPeopleMovement.h"
+#include "LegacyUnitProfilesInternal.h"
+#include "NavigationArchive.h"
+#include "obase/people/People.h"
+#include "kernel/h/context.h"
+#include <algorithm>
+#include <cstdlib>
+#include <limits>
+
+namespace rr2nw::physics {
+using namespace navigation;
+namespace {
+constexpr std::uint32_t magic=0x31544552; // RET1
+std::uint64_t CourseFingerprint(const LegacyPeopleRoute& source) {
+  archive::Writer out;
+  out.Blob(source.name);
+  out.Count(source.nodes.size());
+  for (const auto& point:source.nodes) out(point);
+  WriteIndex(out,source.repeatFrom);
+  return archive::Checksum(out.bytes,out.bytes.size());
+}
+template<class IO,class Route> void Obstruction(IO& io,Route& r) {
+  io(r.bumper.unit,r.bumper.surface,r.bumper.behind,r.waitingRegion.minimum,r.waitingRegion.maximum);
+}
+template<class IO,class Course> void Passing(IO& io,Course& p) {
+  io(p.via,p.destination,p.trafficDirection,p.rearClearance);
+}
+template<class IO,class Route> void Timing(IO& io,Route& r) {
+  io(r.detourAttempts,r.detours,r.prepared,r.finished,r.blocked,r.retryTick,r.progressTick,r.speed);
+}
+bool ValidBounds(const Bounds& b) {
+  return b.minimum.x<=b.maximum.x && b.minimum.y<=b.maximum.y && b.minimum.z<=b.maximum.z;
+}
+}
+
+std::vector<std::uint8_t> LegacyPeopleMovement::CaptureRoutes(std::uint64_t arenaFingerprint) const {
+  if (!arenaFingerprint) throw std::logic_error("route checkpoint requires its Arena");
+  archive::Writer out;
+  out(magic,arenaFingerprint,session_.World().TickNumber());
+  out.Count(routes_.size());
+  for (const auto& [unit,r]:routes_) {
+    out(unit,CourseFingerprint(r.source),r.source.previous,r.source.next,r.actor->m_previousRouteNode,r.actor->m_curNode);
+    out(std::uint8_t(r.motion),r.walkingChassis);
+    Timing(out,r);
+    out(std::isfinite(r.bestDistance)); if (std::isfinite(r.bestDistance)) out(r.bestDistance);
+    out(r.blocker.unit);
+    Obstruction(out,r);
+    out.Count(r.blockedBy.size());
+    for (const auto& [other,box]:r.blockedBy) {
+      out(other,box.top);
+      for (const auto& corner:box.base) out(corner);
+    }
+    out.Count(r.waitingObstacles.size());
+    for (const auto& box:r.waitingObstacles) out(box.minimum,box.maximum);
+    out(bool(r.passing));
+    if (r.passing) {
+      Passing(out,*r.passing);
+      out(r.trafficOwner,r.trafficNode,r.passingLeg);
+    }
+    out(bool(r.vehicle));
+    if (r.vehicle) r.vehicle->WriteState(out);
+    // The ordinary ground follower owns a copy of the mission path. A
+    // temporary yielding follower instead owns only its steps to the shoulder.
+    if (!r.vehicle || r.passing) WritePath(out,r.path);
+    out.Count(r.nodes.size());
+    for (const auto index:r.nodes) WriteIndex(out,index);
+    WriteIndex(out,r.repeat); out.Count(r.target);
+    if (r.motion==MotionKind::Hover) r.hover.WriteState(out);
+    if (r.motion==MotionKind::Boat) r.ship.WriteState(out);
+  }
+  return out.Seal();
+}
+
+std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::PrepareRoutes(
+    std::uint64_t arenaFingerprint,const std::vector<std::uint8_t>& bytes,const PhysicsWorld& candidate,
+    const LegacyPhysicsSession::RestoredBindings& bindings) const {
+  using archive::Expect;
+  try {
+    auto in=archive::Reader::Open(bytes);
+    RestoredRoutes result(this);
+    result.tick=candidate.TickNumber();
+    Expect(in.Scalar<std::uint32_t>()==magic && arenaFingerprint && in.Scalar<std::uint64_t>()==arenaFingerprint &&
+        in.Scalar<std::uint64_t>()==result.tick);
+    const auto owners=bindings.RouteOwners();
+    const auto count=in.Count(owners.size());
+    for (unsigned i=0;i<count;++i) {
+      const auto unit=in.Scalar<UnitId>();
+      const auto person=owners.find(unit);
+      BodyDefinition body;
+      Expect(person!=owners.end() && candidate.ReadDefinition(candidate.Find(unit),body));
+      Route r;
+      r.actor=person->second.actor;
+      r.source=legacy_profiles::PeopleRoute(*g_arena.getContext(),*r.actor);
+      Expect(in.Scalar<std::uint64_t>()==CourseFingerprint(r.source));
+      const auto original=r.source.nodes.size();
+      in(r.source.previous,r.source.next);
+      Expect(std::size_t(r.source.previous)<original && std::size_t(r.source.next)<original &&
+          in.Scalar<int>()==r.actor->m_previousRouteNode && in.Scalar<int>()==r.actor->m_curNode);
+      if (const auto* trace=std::getenv("RR2NW_ROUTE_TRACE")) r.trace=r.source.name==trace;
+      r.motion=MotionKind(in.Scalar<std::uint8_t>());
+      in(r.walkingChassis);
+      Timing(in,r);
+      Expect((r.motion==body.motion || (!r.prepared && r.motion==MotionKind::Rigid)) &&
+          (!r.walkingChassis || body.chassis.articulatedPads) && r.progressTick<=result.tick && r.speed>=0);
+      r.bestDistance=in.Scalar<bool>() ? in.Scalar<double>() : std::numeric_limits<double>::infinity();
+      Expect(r.bestDistance>=0);
+      const auto blocker=in.Scalar<UnitId>();
+      r.blocker=candidate.Find(blocker);
+      // A waiting route may still observe a vehicle removed late in the saved
+      // tick. Its first lookup must fail and wake the route in the usual way.
+      if (blocker && !r.blocker.unit) r.blocker={blocker,0};
+      Obstruction(in,r);
+      Expect(ValidBounds(r.waitingRegion));
+      const auto blocked=in.Count((in.end-in.pos)/(sizeof(UnitId)+13*sizeof(double)));
+      for (unsigned n=0;n<blocked;++n) {
+        const auto other=in.Scalar<UnitId>();
+        GroundObstacle box;
+        in(box.top);
+        for (auto& corner:box.base) { in(corner); Expect(corner.y<=box.top); }
+        Expect(other && other!=unit && r.blockedBy.emplace(other,box).second);
+      }
+      const auto waiting=in.Count((in.end-in.pos)/(6*sizeof(double)));
+      for (unsigned n=0;n<waiting;++n) {
+        auto& box=r.waitingObstacles.emplace_back(); in(box.minimum,box.maximum);
+        Expect(ValidBounds(box));
+      }
+      if (in.Scalar<bool>()) {
+        auto& place=r.passing.emplace();
+        Passing(in,place); in(r.trafficOwner,r.trafficNode,r.passingLeg);
+        Expect(r.blocked && r.trafficOwner && r.trafficOwner==blocker && r.passingLeg<=2 && place.rearClearance>0 &&
+            std::abs(std::hypot(place.trafficDirection.x,place.trafficDirection.z)-1)<1.e-6);
+      }
+      if (in.Scalar<bool>()) r.vehicle=GroundVehicleFollower::ReadState(in,session_.World(),candidate,unit);
+      Expect(!r.passing || !r.walkingChassis || r.vehicle);
+      r.path=r.vehicle && !r.passing ? r.vehicle->Path() : ReadPath(in);
+      const auto nodes=in.Count(in.end-in.pos);
+      for (unsigned n=0;n<nodes;++n) r.nodes.push_back(ReadIndex(in,original));
+      r.repeat=ReadIndex(in,r.path.size());
+      r.target=in.Count((std::max)(std::size_t(1),r.path.size()));
+      if (r.prepared) {
+        Expect(r.path.size()==r.nodes.size() && !r.path.empty() && (r.finished || r.target<r.path.size()));
+        const auto first=r.nodes.begin()+r.repeat.value_or(r.nodes.size()-1);
+        Expect(std::any_of(first,r.nodes.end(),[](auto n){return n.has_value();}));
+      }
+      if (r.motion==MotionKind::Hover) {
+        const bool guide=person->second.guideway;
+        r.hover=HoverFollower::ReadState(in,body.flight,guide ? archive_.Directory() : std::filesystem::path{},
+            guide ? LevelGuidewayFiles(level_->identity) : GuidewayFileSource{});
+      }
+      if (r.motion==MotionKind::Boat) {
+        BoatTrim trim;
+        Expect(candidate.ReadBoatTrim(candidate.Find(unit),trim));
+        r.ship=WaterFollower::ReadState(in,trim);
+      }
+      Expect(result.routes.emplace(unit,std::move(r)).second);
+    }
+    Expect(in.pos==in.end);
+    return result;
+  } catch (const archive::BadArchive&) { return {}; }
+    catch (const std::runtime_error&) { return {}; }
+}
+
+void LegacyPeopleMovement::CommitRoutes(RestoredRoutes&& prepared) {
+  if (prepared.target!=this || session_.World().TickNumber()!=prepared.tick)
+    throw std::logic_error("route checkpoint belongs to a different level boundary");
+  prepared.target=nullptr;
+  routes_.swap(prepared.routes);
+}
+}

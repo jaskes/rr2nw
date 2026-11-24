@@ -252,7 +252,7 @@ std::vector<std::uint8_t> LegacyAnimatedClock::CaptureArchive(std::uint64_t buil
 }
 
 bool LegacyAnimatedClock::RestoreArchive(const std::vector<std::uint8_t>& bytes,std::uint64_t buildIdentity,
-    const PhysicsWorld::BodyProfileLookup& lookup) {
+    const PhysicsWorld::BodyProfileLookup& lookup,const PhysicsWorld::RestoreCheck& beforeCommit) {
   auto& s=*impl_;
   if (!RecoveredStaticMechanism_ClockValid(s.lease)) return false;
   try {
@@ -279,7 +279,7 @@ bool LegacyAnimatedClock::RestoreArchive(const std::vector<std::uint8_t>& bytes,
         const auto phase=ProposeLegacyAnimatedPlacement(s.geometry,s.mapping,s.placements[i],times[i]);
         if (!MatchesMechanism(candidate,phase)) return false;
       }
-      return true;
+      return !beforeCommit || beforeCommit(candidate);
     })) return false;
     s.PublishRestored(steps,times);
     return true;

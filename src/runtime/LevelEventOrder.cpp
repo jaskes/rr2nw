@@ -1,0 +1,179 @@
+#include "LevelEventOrder.h"
+#include "kernel/h/context.h"
+#include "message/strgmsg.h"
+#include "storage/h/subject.h"
+#include <algorithm>
+#include <cstring>
+#include <map>
+#include <numeric>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+
+namespace {
+using Owner = std::pair<std::string,long>;
+using EventKey = std::tuple<int,Owner,Owner>;
+
+KR_ObjectID RemovalTarget(KR_Event& event) {
+  if (event.data.size()!=sizeof(KR_ObjectID))
+    throw std::runtime_error("invalid Storage deletion payload");
+  KR_ObjectID target;
+  event.data.open(EDO_READ).getObjectID(target).close();
+  return target;
+}
+
+struct NamedInstances {
+  SimulationContext& context;
+  const std::string& name;
+  std::vector<KR_ObjectID> ids;
+  static bool Collect(KR_ObjectID id,void* user) {
+    auto& roster=*static_cast<NamedInstances*>(user);
+    const char* name=roster.context.searchObject(id);
+    if (name && name==roster.name) roster.ids.push_back(id);
+    return true;
+  }
+  NamedInstances(SimulationContext& context,const std::string& table,const std::string& name)
+      :context(context),name(name) {
+    g_arena.userFind(table.c_str(),Collect,this);
+    std::sort(ids.begin(),ids.end(),[](auto a,auto b){return a.id<b.id;});
+  }
+};
+
+SLevelStorageTimer DescribeRemoval(SimulationContext& context,KR_ObjectID target,double time) {
+  const auto* obj=static_cast<KR_Object*>(context.queryInterface(target,IUnknownIID));
+  const char* name=context.searchObject(target);
+  if (!obj || !obj->m_tableName || !name) throw std::runtime_error("Storage deletion has no named target");
+  SLevelStorageTimer timer{time,obj->m_tableName,name,0};
+  NamedInstances roster(context,timer.table,timer.name);
+  const auto found=std::find(roster.ids.begin(),roster.ids.end(),target);
+  if (found==roster.ids.end()) throw std::runtime_error("Storage deletion target is outside its Arena roster");
+  timer.ordinal=static_cast<unsigned>(found-roster.ids.begin());
+  return timer;
+}
+
+bool RestoreRemovals(SimulationContext& context,const std::vector<SLevelStorageTimer>& saved) {
+  const auto storage=g_arena.getObjectID();
+  if (!context.isExist(storage)) return false;
+  std::vector<KR_ObjectID> targets;
+  for (const auto& timer:saved) {
+    NamedInstances roster(context,timer.table,timer.name);
+    if (timer.ordinal>=roster.ids.size()) return false;
+    targets.push_back(roster.ids[timer.ordinal]);
+  }
+  if (int(saved.size())>context.eventFreeCount()+context.copyEventsTo(STORAGE_DEL_OBJECT_AFTER_TIME,storage,nullptr,0))
+    return false;
+  context.removeEventsTo(STORAGE_DEL_OBJECT_AFTER_TIME,storage);
+  // addEvent puts a new equal-time entry at the front.
+  for (auto i=targets.size();i>0;--i) g_arena.delObject(targets[i-1],saved[i-1].time);
+  return true;
+}
+
+struct QueueOrder {
+  SLevelEventOrder saved;
+  std::vector<int> slots;
+  std::vector<int> canonical;
+  std::vector<int> groupEnds;
+  int queueSize = 0;
+};
+
+void HashNumber(std::uint64_t& hash, std::uint64_t value) {
+  for (unsigned i=0; i<8; ++i, value>>=8)
+    hash = (hash ^ (value & 255)) * 1099511628211ull;
+}
+void HashOwner(std::uint64_t& hash, const Owner& owner) {
+  HashNumber(hash,owner.first.size());
+  for (unsigned char c : owner.first) hash = (hash ^ c) * 1099511628211ull;
+  HashNumber(hash,owner.second);
+}
+
+QueueOrder Inspect(SimulationContext& context) {
+  QueueOrder order;
+  order.queueSize = context.eventCount();
+  std::vector<KR_Event> events(order.queueSize);
+  context.copyAllEvents(events.data(),order.queueSize);
+  std::vector<bool> relevant(order.queueSize);
+  const auto storage=g_arena.getObjectID();
+  for (int i=0;i<order.queueSize;++i) {
+    auto& event=events[i];
+    relevant[i]=context.isExist(event.destination)!=0;
+    if (event.label!=STORAGE_DEL_OBJECT_AFTER_TIME || event.destination!=storage) continue;
+    const auto target=RemovalTarget(event);
+    relevant[i]=context.isExist(target)!=0;
+    if (relevant[i]) order.saved.removals.push_back(DescribeRemoval(context,target,event.timeStamp));
+  }
+  for (int first=0, end; first<order.queueSize; first=end) {
+    end=first+1;
+    while (end<order.queueSize && events[end].timeStamp==events[first].timeStamp) ++end;
+    if (end-first<2) continue;
+    std::vector<int> live;
+    for (int i=first; i<end; ++i)
+      if (relevant[i]) live.push_back(i);
+    if (live.size()<2) continue;
+
+    // Saved Arena families restore duplicate symbolic names in instance
+    // order. Only the ordinal leaves the process, never an Arena object ID.
+    std::map<std::string,std::vector<long>> ids;
+    const auto owner=[&](KR_ObjectID id) -> Owner {
+      const char* name=context.searchObject(id);
+      return {name ? name : "",name ? id.id : 0};
+    };
+    std::vector<EventKey> keys;
+    for (int i : live) {
+      auto source=owner(events[i].source), destination=owner(events[i].destination);
+      ids[source.first].push_back(source.second);
+      ids[destination.first].push_back(destination.second);
+      keys.emplace_back(events[i].label,source,destination);
+    }
+    for (auto& [name,values] : ids) {
+      std::sort(values.begin(),values.end());
+      values.erase(std::unique(values.begin(),values.end()),values.end());
+    }
+    const auto ordinal=[&](Owner& o) {
+      const auto& values=ids.at(o.first);
+      o.second=static_cast<long>(std::lower_bound(values.begin(),values.end(),o.second)-values.begin());
+    };
+    for (auto& [label,src,dest] : keys) { ordinal(src); ordinal(dest); }
+    std::vector<int> sorted(live.size());
+    std::iota(sorted.begin(),sorted.end(),0);
+    std::stable_sort(sorted.begin(),sorted.end(),[&](int a,int b){return keys[a]<keys[b];});
+    std::uint64_t timeBits;
+    std::memcpy(&timeBits,&events[first].timeStamp,sizeof(timeBits));
+    auto& hash=order.saved.identity;
+    HashNumber(hash,timeBits); HashNumber(hash,live.size());
+    const auto start=order.slots.size();
+    order.saved.ranks.resize(start+live.size());
+    for (unsigned rank=0; rank<sorted.size(); ++rank) {
+      const auto offset=sorted[rank];
+      const auto& [label,src,dest]=keys[offset];
+      HashNumber(hash,label); HashOwner(hash,src); HashOwner(hash,dest);
+      order.canonical.push_back(live[offset]);
+      order.saved.ranks[start+offset]=rank;
+    }
+    order.slots.insert(order.slots.end(),live.begin(),live.end());
+    order.groupEnds.push_back(static_cast<int>(order.slots.size()));
+  }
+  return order;
+}
+}
+
+SLevelEventOrder LevelEventOrder_Capture(SimulationContext& context) {
+  return Inspect(context).saved;
+}
+
+bool LevelEventOrder_Restore(SimulationContext& context,const SLevelEventOrder& saved) {
+  if (!RestoreRemovals(context,saved.removals)) return false;
+  const auto order=Inspect(context);
+  if (saved.identity!=order.saved.identity || saved.ranks.size()!=order.slots.size()) return false;
+  if (saved.ranks==order.saved.ranks) return true;
+  std::vector<int> sequence(order.queueSize);
+  std::iota(sequence.begin(),sequence.end(),0);
+  int first=0;
+  for (int end : order.groupEnds) {
+    for (int i=first; i<end; ++i) {
+      if (saved.ranks[i]>=static_cast<unsigned>(end-first)) return false;
+      sequence[order.slots[i]]=order.canonical[first+saved.ranks[i]];
+    }
+    first=end;
+  }
+  return context.reorderSimultaneousEvents(sequence.data(),order.queueSize);
+}

@@ -56,7 +56,7 @@ class LegacyAnimatedClock {
   // accepts restored clocks only if the staged physical surfaces match them.
   std::vector<std::uint8_t> CaptureArchive(std::uint64_t buildIdentity) const;
   bool RestoreArchive(const std::vector<std::uint8_t>& bytes,std::uint64_t buildIdentity,
-      const PhysicsWorld::BodyProfileLookup& lookup);
+      const PhysicsWorld::BodyProfileLookup& lookup,const PhysicsWorld::RestoreCheck& beforeCommit={});
 
  private:
   struct Impl;

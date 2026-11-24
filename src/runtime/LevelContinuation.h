@@ -2,12 +2,17 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
 #include "VehicleControlJournal.h"
+#include "LevelEventOrder.h"
 
 class SimulationContext;
+struct SActiveWorldSnapshot;
+using LevelMovementCapture=std::function<std::vector<std::uint8_t>(const SActiveWorldSnapshot&)>;
+using LevelMovementRestore=std::function<bool(const SActiveWorldSnapshot&,const std::vector<std::uint8_t>&)>;
 
 struct SLevelContinuationSummary {
   bool ready = false;
@@ -23,6 +28,7 @@ struct SLevelContinuationSummary {
   std::uint32_t focusRecords = 0;
   std::size_t activeWorldBytes = 0;
   std::size_t controlJournalBytes = 0;
+  std::size_t movementBytes = 0;
   std::size_t containerBytes = 0;
   std::uint64_t simulationTick = 0;
   double simulationTime = 0.0;
@@ -36,6 +42,8 @@ struct SLevelContinuation {
   std::vector<std::uint8_t> activeWorld;
   SVehicleControlJournal controlJournal;
   std::uint64_t fingerprint = 0;
+  std::vector<std::uint8_t> movement;
+  SLevelEventOrder eventOrder;
 };
 
 bool LevelContinuation_Encode(
@@ -50,7 +58,8 @@ bool LevelContinuation_Capture(
     const std::string& level,
     const SVehicleControlJournal& liveJournal,
     std::vector<std::uint8_t>* bytes,
-    SLevelContinuationSummary* summary, std::string* failure);
+    SLevelContinuationSummary* summary, std::string* failure,
+    const LevelMovementCapture& captureMovement={});
 
 // Restores the admitted world and proves it by a non-mutating recapture. The
 // decoded sealed journal is returned for the platform control owner to adopt.
@@ -61,4 +70,5 @@ bool LevelContinuation_RestoreWorld(
     std::uint64_t expectedContentFingerprint,
     const std::string& expectedLevel,
     SVehicleControlJournal* restoredJournal,
-    SLevelContinuationSummary* summary, std::string* failure);
+    SLevelContinuationSummary* summary, std::string* failure,
+    const LevelMovementRestore& restoreMovement={});

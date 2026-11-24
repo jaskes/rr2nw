@@ -1235,6 +1235,27 @@ bool ExplicitWorldCommandPending();
 
 void Report(unsigned int issue) { g_issues |= issue; }
 
+#ifdef RR2NW_GAME_MOVEMENT
+// PHW1 contains the native solver's state. A renamed or relocated executable
+// can read its own snapshots. Different solver builds must validate afresh.
+std::uint64_t MovementBuildIdentity() {
+  static const auto identity=[] {
+    std::vector<wchar_t> path(32768);
+    const DWORD n=GetModuleFileNameW(nullptr,path.data(),static_cast<DWORD>(path.size()));
+    if (!n || n>=path.size()) throw std::runtime_error("cannot locate the running movement build");
+    std::unique_ptr<FILE,decltype(&std::fclose)> file(_wfopen(path.data(),L"rb"),&std::fclose);
+    if (!file) throw std::runtime_error("cannot read the running movement build");
+    std::array<unsigned char,32768> buffer;
+    std::uint64_t hash=14695981039346656037ull;
+    while (const auto count=std::fread(buffer.data(),1,buffer.size(),file.get()))
+      for (std::size_t i=0;i<count;++i) hash=(hash^buffer[i])*1099511628211ull;
+    if (std::ferror(file.get()) || !hash) throw std::runtime_error("movement build fingerprint failed");
+    return hash;
+  }();
+  return identity;
+}
+#endif
+
 std::uint64_t ContinuationContentFingerprint() {
   const SRecoveredRetailScriptManifestSummary* manifest =
       RecoveredRetailScriptManifest_IsReady()
@@ -6303,11 +6324,11 @@ bool RecoveredGameServices_CaptureLevelContinuation(
     std::vector<std::uint8_t>* bytes,
     SLevelContinuationSummary* summary) {
   g_levelContinuationFailure.clear();
+  LevelMovementCapture captureMovement;
 #ifdef RR2NW_GAME_MOVEMENT
-  if (g_levelMovement) {
-    g_levelContinuationFailure="LCN1 cannot encode the active physics world and route cursors";
-    return false;
-  }
+  if (g_levelMovement) captureMovement=[](const SActiveWorldSnapshot& arena) {
+    return g_levelMovement->CaptureArchive(arena,MovementBuildIdentity());
+  };
 #endif
   SVehicleControlJournal journal;
   if (!g_vehicleControlReady || g_super.m_context == nullptr ||
@@ -6319,17 +6340,17 @@ bool RecoveredGameServices_CaptureLevelContinuation(
   return LevelContinuation_Capture(
       g_super.m_context, ContinuationContentFingerprint(),
       ContinuationLevelIdentity(), journal, bytes, summary,
-      &g_levelContinuationFailure);
+      &g_levelContinuationFailure,captureMovement);
 }
 
 bool RecoveredGameServices_RestoreLevelContinuation(
     const std::vector<std::uint8_t>& bytes,
     SLevelContinuationSummary* summary) {
+  LevelMovementRestore restoreMovement;
 #ifdef RR2NW_GAME_MOVEMENT
-  if (g_levelMovement) {
-    g_levelContinuationFailure="LCN1 cannot restore a level with an active physics world";
-    return false;
-  }
+  if (g_levelMovement) restoreMovement=[](const SActiveWorldSnapshot& arena,const std::vector<std::uint8_t>& state) {
+    return g_levelMovement->RestoreArchive(arena,state,MovementBuildIdentity());
+  };
 #endif
   if (!g_vehicleControlReady || g_super.m_context == nullptr ||
       summary == nullptr) {
@@ -6352,6 +6373,10 @@ bool RecoveredGameServices_RestoreLevelContinuation(
           incoming.controlJournal)) {
     g_levelContinuationFailure =
         "LCN1 journal cannot bind to the live Vehicle controller";
+    return false;
+  }
+  if (bool(restoreMovement)!=!incoming.movement.empty()) {
+    g_levelContinuationFailure="saved movement mode differs from the running level";
     return false;
   }
 
@@ -6378,7 +6403,7 @@ bool RecoveredGameServices_RestoreLevelContinuation(
   g_failNextRestoredGameplayAuthorityForTesting = false;
   const bool worldRestored = LevelContinuation_RestoreWorld(
       g_super.m_context, bytes, contentFingerprint, level,
-      &restoredJournal, &restoredSummary, &failure);
+      &restoredJournal, &restoredSummary, &failure,restoreMovement);
   const bool controlsAdopted = worldRestored &&
       g_vehicleControlInput.AdoptControlJournal(restoredJournal);
   bool authorityReady = controlsAdopted &&
@@ -6426,7 +6451,7 @@ bool RecoveredGameServices_RestoreLevelContinuation(
   const bool rolledBack = LevelContinuation_RestoreWorld(
       g_super.m_context, backupBytes, contentFingerprint, level,
       &backupJournal,
-      &rolledBackSummary, &rollbackFailure);
+      &rolledBackSummary, &rollbackFailure,restoreMovement);
   const bool controlRolledBack = rolledBack &&
       g_vehicleControlInput.AdoptControlJournal(backupJournal) &&
       RestoredGameplayAuthorityReady(
@@ -9226,11 +9251,16 @@ static int RunFrameInternal(const double* explicitSimulationTime,
     if (presentationElapsedSeconds != nullptr)
       targetTime = &scheduledTimes[step];
 #ifdef RR2NW_GAME_MOVEMENT
-    const double nextTick=Session::m_viewTime+ProductionCadenceConfig().fixedStepSeconds;
-    if (g_levelMovement && targetTime==nullptr) targetTime=&nextTick;
-    if (g_levelMovement && std::abs(*targetTime-nextTick)>1e-7) {
-      g_lastFrameFailure="physical simulation requires a fixed step";
-      return FALSE;
+    double nextTick=0;
+    if (g_levelMovement) {
+      // The renderer can restart its cadence at a saved tick. All Arena event
+      // timestamps still use the original Level origin and integer tick index.
+      nextTick=g_levelMovement->NextTickTime();
+      if (targetTime && std::abs(*targetTime-nextTick)>1e-7) {
+        g_lastFrameFailure="physical simulation requires a fixed step";
+        return FALSE;
+      }
+      targetTime=&nextTick;
     }
 #endif
     bool vehicleFrame = g_vehicleControlReady;

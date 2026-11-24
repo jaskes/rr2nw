@@ -48,7 +48,7 @@ target_compile_definitions(rr2nw_unit_profile_adapter PRIVATE
   __NT__ _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS)
 add_library(rr2nw_movement_profile_adapter STATIC ../runtime/LegacyMovementProfiles.cpp ../runtime/LegacyVehiclePlacement.cpp
   ../runtime/LegacyPhysicsSession.cpp ../runtime/LegacyPhysicsBindings.cpp ../runtime/LegacyPhysicsPublication.cpp ../runtime/LegacyPassengerMovement.cpp
-  ../runtime/LegacyLevelMovement.cpp ../runtime/LegacyPeopleMovement.cpp)
+  ../runtime/LegacyLevelMovement.cpp ../runtime/LegacyPeopleMovement.cpp ../runtime/LegacyPeopleRoutesArchive.cpp)
 target_compile_definitions(rr2nw_movement_profile_adapter PRIVATE
   __NT__ _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(rr2nw_movement_profile_adapter PUBLIC rr2nw_physics rr2nw_unit_profile_adapter

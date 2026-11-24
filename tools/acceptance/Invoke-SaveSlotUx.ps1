@@ -1,10 +1,12 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$DataRoot,
-    [ValidateSet("Debug", "Release")][string[]]$Configuration = @("Release"),
+    [ValidateSet("Debug", "Release", "RelWithDebInfo")][string[]]$Configuration = @("Release"),
     [string]$Level = "Level.05D",
     [ValidateRange(10, 180)][int]$TimeoutSeconds = 60,
-    [string]$OutputRoot
+    [string]$OutputRoot,
+    [switch]$NewMovement,
+    [string]$ModDirectory
 )
 
 Set-StrictMode -Version Latest
@@ -12,6 +14,9 @@ $ErrorActionPreference = "Stop"
 
 $repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
 $dataPath = [IO.Path]::GetFullPath($DataRoot)
+$movementArguments = @()
+if ($NewMovement) { $movementArguments += "--new-movement" }
+if ($ModDirectory) { $movementArguments += @("--mod-dir", (Resolve-Path -LiteralPath $ModDirectory).Path) }
 if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
     $stamp = [DateTime]::UtcNow.ToString("yyyyMMdd-HHmmss")
     $OutputRoot = Join-Path $repositoryRoot "manual-logs\save-slot-ux-$stamp"
@@ -46,7 +51,7 @@ function Invoke-BoundedGame(
     $nativeArguments = @($Arguments | ForEach-Object { Quote-NativeArgument $_ })
     $process = Start-Process -FilePath $Executable `
         -ArgumentList $nativeArguments -WorkingDirectory $WorkingDirectory `
-        -WindowStyle Minimized -PassThru
+        -WindowStyle Hidden -PassThru
     if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
         Stop-Process -Id $process.Id -Force
         $process.WaitForExit()
@@ -140,12 +145,13 @@ foreach ($configurationName in $Configuration) {
         -Path $saveDirectory,$fixtureDiagnostics,$uxDiagnostics | Out-Null
 
     Write-Host "[$configurationName] create preview fixture"
-    $fixtureExit = Invoke-BoundedGame $executable @(
+    $fixtureArguments = $movementArguments + @(
         "--runtime-smoke", "--data-dir", $dataPath,
         "--start-level", $Level,
         "--save-slot", "8", "--save-dir", $saveDirectory,
         "--diagnostics-dir", $fixtureDiagnostics
-    ) $repositoryRoot
+    )
+    $fixtureExit = Invoke-BoundedGame $executable $fixtureArguments $repositoryRoot
     if ($fixtureExit -ne 0 -or
         -not (Test-Path -LiteralPath (
             Join-Path $saveDirectory "Slot7.rr2save") -PathType Leaf)) {
@@ -153,22 +159,22 @@ foreach ($configurationName in $Configuration) {
     }
 
     Write-Host "[$configurationName] exercise load preview and editable save metadata"
-    $arguments = @(
+    $arguments = @($movementArguments + @(
         "--data-dir", $dataPath, "--start-level", $Level,
         "--save-dir", $saveDirectory,
         "--diagnostics-dir", $uxDiagnostics,
         "--native-diagnostic-menu",
         "--skip-level-briefing"
-    ) | ForEach-Object { Quote-NativeArgument $_ }
+    )) | ForEach-Object { Quote-NativeArgument $_ }
     $game = Start-Process -FilePath $executable `
-        -ArgumentList $arguments -WorkingDirectory $repositoryRoot -PassThru
+        -ArgumentList $arguments -WorkingDirectory $repositoryRoot -WindowStyle Hidden -PassThru
     try {
         $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
         $mainWindow = [IntPtr]::Zero
         do {
             Start-Sleep -Milliseconds 100
             $game.Refresh()
-            $mainWindow = $game.MainWindowHandle
+            $mainWindow = Find-ProcessWindow $game.Id "Russian Roulette II: The Next Worlds"
         } while ($mainWindow -eq [IntPtr]::Zero -and
                  [DateTime]::UtcNow -lt $deadline)
         if ($mainWindow -eq [IntPtr]::Zero) {
