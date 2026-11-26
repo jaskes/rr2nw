@@ -26,7 +26,8 @@ const std::uint32_t kMissionRouteGeometryVersion = 2u;
 const std::uint32_t kMissionArtefactVersion = 3u;
 const std::uint32_t kMissionProjectRosterVersion = 4u;
 const std::uint32_t kMissionCheckpointVersion = 5u;
-const std::uint32_t kMissionVersion = kMissionCheckpointVersion;
+const std::uint32_t kMissionObjectiveBindingVersion = 6u;
+const std::uint32_t kMissionVersion = kMissionObjectiveBindingVersion;
 const std::size_t kMaximumMissions = 6;
 const std::size_t kMaximumProjects = 200;
 const int kMaximumProjectTreeNode = 1024 * 1024;
@@ -36,7 +37,8 @@ const char kProbeName[] = "Active World Mission Probe";
 
 enum ReferenceKind {
   kReferenceTombstone = 0,
-  kReferenceSymbolic = 1
+  kReferenceSymbolic = 1,
+  kReferenceExpiredObjective = 2
 };
 
 struct StableReference {
@@ -114,6 +116,7 @@ struct ResolvedMission {
 
 struct Writer {
   std::vector<unsigned char> *bytes;
+  std::uint32_t version;
 
   void U32(std::uint32_t value) {
     for (int shift = 0; shift < 32; shift += 8)
@@ -138,6 +141,7 @@ struct Writer {
 struct Reader {
   const std::vector<unsigned char> &bytes;
   std::size_t offset;
+  std::uint32_t version = 0;
 
   explicit Reader(const std::vector<unsigned char> &source)
       : bytes(source), offset(0) {}
@@ -216,12 +220,12 @@ std::string ObjectName(SimulationContext *context,
 }
 
 bool CaptureReference(SimulationContext *context, const KR_ObjectID &object,
-                      StableReference *reference) {
+                      StableReference *reference, bool objective = false) {
   if (context == NULL || reference == NULL)
     return false;
   reference->name.clear();
   if (IsNul(object) || !context->isExist(object)) {
-    reference->kind = kReferenceTombstone;
+    reference->kind = objective && !IsNul(object) ? kReferenceExpiredObjective : kReferenceTombstone;
     return true;
   }
   reference->name = ObjectName(context, object);
@@ -257,6 +261,12 @@ bool ResolveReference(SimulationContext *context,
                       KR_ObjectID *object) {
   if (context == NULL || object == NULL)
     return false;
+  if (reference.kind == kReferenceExpiredObjective) {
+    // Arena slots are nonnegative. Slot -1 means never bound, while any
+    // other negative slot cannot resolve even if the old index is reused.
+    *object = KR_ObjectID(-2, -2);
+    return true;
+  }
   if (reference.kind == kReferenceTombstone) {
     *object = KR_ObjectID::NUL();
     return true;
@@ -284,7 +294,7 @@ bool CaptureReferenceSet(SimulationContext *context, const KR_SetOfID &set,
   references->clear();
   for (int index = 0; index < set.getCount(); ++index) {
     StableReference reference;
-    if (!CaptureReference(context, set[index], &reference))
+    if (!CaptureReference(context, set[index], &reference, true))
       return false;
     references->push_back(reference);
   }
@@ -300,7 +310,7 @@ bool CaptureReachedSet(SimulationContext *context, const KR_SetOfID &set,
   references->clear();
   for (int index = 0; index < set.getCount(); ++index) {
     StableReached reached;
-    if (!CaptureReference(context, set[index], &reached.object) ||
+    if (!CaptureReference(context, set[index], &reached.object, true) ||
         !Finite(positions[index].x) || !Finite(positions[index].y) ||
         !Finite(radii[index]) || radii[index] < 0.0)
       return false;
@@ -432,8 +442,10 @@ bool CaptureState(SimulationContext *context, StableState *state) {
 bool EncodeReference(Writer *writer, const StableReference &reference) {
   if (writer == NULL)
     return false;
-  writer->U32(static_cast<std::uint32_t>(reference.kind));
-  return reference.kind == kReferenceTombstone ||
+  const auto kind = writer->version < kMissionObjectiveBindingVersion && reference.kind == kReferenceExpiredObjective
+      ? kReferenceTombstone : reference.kind;
+  writer->U32(static_cast<std::uint32_t>(kind));
+  return kind != kReferenceSymbolic ||
          writer->String(reference.name, kMaximumSymbolic);
 }
 
@@ -469,7 +481,7 @@ bool EncodeStateVersion(const StableState &state, std::uint32_t version,
       version > kMissionVersion)
     return false;
   bytes->clear();
-  Writer writer = {bytes};
+  Writer writer = {bytes, version};
   writer.U32(kMissionMagic);
   writer.U32(version);
   if (!writer.String(state.vehicle, kMaximumSymbolic))
@@ -539,11 +551,11 @@ bool EncodeState(const StableState &state, std::vector<unsigned char> *bytes) {
 bool DecodeReference(Reader *reader, StableReference *reference) {
   std::uint32_t kind = 0;
   if (reader == NULL || reference == NULL || !reader->U32(&kind) ||
-      kind > kReferenceSymbolic)
+      kind > (reader->version >= kMissionObjectiveBindingVersion ? kReferenceExpiredObjective : kReferenceSymbolic))
     return false;
   reference->kind = static_cast<ReferenceKind>(kind);
   reference->name.clear();
-  return reference->kind == kReferenceTombstone ||
+  return reference->kind != kReferenceSymbolic ||
          reader->String(&reference->name, kMaximumSymbolic);
 }
 
@@ -576,8 +588,9 @@ bool DecodeReachedSet(Reader *reader,
   return true;
 }
 
-bool ValidateReference(const StableReference &reference) {
-  return (reference.kind == kReferenceTombstone && reference.name.empty()) ||
+bool ValidateReference(const StableReference &reference, bool objective = false) {
+  return ((reference.kind == kReferenceTombstone || (objective && reference.kind == kReferenceExpiredObjective)) &&
+          reference.name.empty()) ||
          (reference.kind == kReferenceSymbolic && !reference.name.empty() &&
           reference.name.size() <= kMaximumSymbolic);
 }
@@ -587,7 +600,7 @@ bool ValidateReferenceSet(
   if (references.size() > kMaximumReferences)
     return false;
   for (std::size_t index = 0; index < references.size(); ++index)
-    if (!ValidateReference(references[index]))
+    if (!ValidateReference(references[index], true))
       return false;
   return true;
 }
@@ -596,7 +609,7 @@ bool ValidateReachedSet(const std::vector<StableReached> &references) {
   if (references.size() > kMaximumReferences)
     return false;
   for (std::size_t index = 0; index < references.size(); ++index)
-    if (!ValidateReference(references[index].object) ||
+    if (!ValidateReference(references[index].object, true) ||
         !Finite(references[index].position.x) ||
         !Finite(references[index].position.y) ||
         !Finite(references[index].radius) || references[index].radius < 0.0)
@@ -678,6 +691,7 @@ bool DecodeState(const std::vector<unsigned char> &bytes,
       !reader.I32(&state->totalMissionCount) || !reader.U32(&count) ||
       count > kMaximumMissions)
     return false;
+  reader.version = version;
   state->missions.resize(count);
   for (std::size_t index = 0; index < state->missions.size(); ++index) {
     StableMission &mission = state->missions[index];
@@ -1013,23 +1027,16 @@ bool MissionActiveWorldState_ValidateStable(
 bool MissionActiveWorldState_ProbeLegacyVersionCompatibility(
     SimulationContext *context) {
   StableState state;
-  std::vector<unsigned char> version1;
-  std::vector<unsigned char> version2;
-  std::vector<unsigned char> version3;
-  std::vector<unsigned char> version4;
-  return CaptureState(context, &state) && ValidateState(state) &&
-         EncodeStateVersion(state, kMissionLegacyVersion, &version1) &&
-         EncodeStateVersion(state, kMissionRouteGeometryVersion, &version2) &&
-         EncodeStateVersion(state, kMissionArtefactVersion, &version3) &&
-         EncodeStateVersion(state, kMissionProjectRosterVersion, &version4) &&
-         MissionActiveWorldState_ValidateStable(version1) &&
-         MissionActiveWorldState_ValidateStable(version2) &&
-         MissionActiveWorldState_ValidateStable(version3) &&
-         MissionActiveWorldState_ValidateStable(version4) &&
-         MissionActiveWorldState_MatchesStable(context, version1) &&
-         MissionActiveWorldState_MatchesStable(context, version2) &&
-         MissionActiveWorldState_MatchesStable(context, version3) &&
-         MissionActiveWorldState_MatchesStable(context, version4);
+  if (!CaptureState(context, &state) || !ValidateState(state))
+    return false;
+  std::vector<unsigned char> bytes;
+  for (auto version = kMissionLegacyVersion; version < kMissionVersion; ++version) {
+    if (!EncodeStateVersion(state, version, &bytes) ||
+        !MissionActiveWorldState_ValidateStable(bytes) ||
+        !MissionActiveWorldState_MatchesStable(context, bytes))
+      return false;
+  }
+  return true;
 }
 
 bool MissionActiveWorldState_RouteRequirements(

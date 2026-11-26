@@ -493,7 +493,7 @@ bool LevelContinuation_RestoreWorld(
         return false;
       }
       if (!restoreMovement(sourceWorld,continuation.movement)) {
-        SetFailure(failure,"movement checkpoint is incompatible with the reconstructed Arena");
+        SetFailure(failure,"movement checkpoint is incompatible with this game build or the reconstructed level");
         return false;
       }
     } catch (const std::exception& error) { SetFailure(failure,error.what()); return false; }

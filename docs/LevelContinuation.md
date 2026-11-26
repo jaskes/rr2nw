@@ -195,6 +195,16 @@ Level resources and derived renderer/audio caches are reloaded, not serialized.
 Live owner families outside that admitted set require their own section before
 they may cross a public save boundary.
 
+MSH1 version 6 distinguishes an objective whose owner was destroyed from an
+objective that has yet to bind. A saved S22 encounter can therefore keep two
+completed kills while the remaining robots are still active. The reader
+restores an expired reference with a reserved negative Arena slot. A pending
+reference retains the ordinary null ID. This applies to kill, survival and
+destination conditions on both the success and failure branches. Versions
+1–5 used the same value for both states. Their ambiguous references retain
+the previous pending behaviour. Physical slots additionally require the
+executable that wrote the native solver state.
+
 Mission Routes are reloaded resources but their object identity is mutable
 mission state. MSH1 version 3 stores the symbolic identity, node-geometry
 fingerprint and reward flag; version 4 adds the complete ProjectTable roster.
