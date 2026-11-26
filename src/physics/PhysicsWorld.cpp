@@ -549,8 +549,20 @@ struct PhysicsWorld::Impl {
     }
     if (unit.drumSteer) {
       const auto radial=JPH::Vec3::sMax(bounds.mMin.Abs(),bounds.mMax.Abs());
-      const JPH::CylinderShape sweep(bounds.GetExtent().GetY(),std::hypot(radial.GetX(),radial.GetZ())+.05f,0);
-      if (overlaps(sweep,{0,bounds.GetCenter().GetY(),0})) unit.permittedSteer=0;
+      const float radius=std::hypot(radial.GetX(),radial.GetZ());
+      const auto up=transform.Multiply3x3(JPH::Vec3::sAxisY());
+      const double yaw=std::abs(physics.GetBodyInterface().GetAngularVelocity(unit.body).Dot(up));
+      const auto& drive=unit.definition.drum;
+      // Reserve the angle through braking plus one control step. A neighbour
+      // beside a long drum need not block the first few degrees of a pivot.
+      const double angle=std::min(3.141592653589793,yaw*yaw/drive.angularBrake+
+          (2*kSubstep)*std::max(yaw,std::abs(unit.drumSteer)*drive.turnRate));
+      const float pad=.05f+2*radius*float(std::sin(.5*angle));
+      const JPH::BoxShape sweep(bounds.GetExtent()+JPH::Vec3(pad,0,pad),0);
+      if (overlaps(sweep,bounds.GetCenter())) {
+        const JPH::CylinderShape circle(bounds.GetExtent().GetY(),radius+.05f,0);
+        if (overlaps(circle,{0,bounds.GetCenter().GetY(),0})) unit.permittedSteer=0;
+      }
     }
   }
   void MeasureDrumRotation(UnitRecord& unit) const {

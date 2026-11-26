@@ -215,6 +215,23 @@ void YieldAndBackAway() {
   for (unsigned i=0;i<60;++i) world.Tick();
   Require(Read(world).pose.position.z<stopped.pose.position.z-2,"unit ahead prevented backing away");
 }
+void PivotBesideUnit() {
+  PhysicsWorld world(Course(Road::Flat));
+  const auto roller=world.Spawn(Vehicle());
+  SpawnRequest neighbour;
+  neighbour.body.unit=2; neighbour.body.mass=80; neighbour.body.dimensions={.4,.8,.4};
+  neighbour.pose.position={3.4,0,-2}; neighbour.supportMinimumY=-.1; neighbour.supportMaximumY=.1;
+  const auto other=world.Spawn(neighbour);
+  Require(roller.status==SpawnStatus::Created && other.status==SpawnStatus::Created &&
+      world.Drive(roller.body,0,-1),"side pivot fixture rejected");
+  for (unsigned i=0;i<160;++i) world.Tick();
+  const auto s=Read(world);
+  const auto direction=RotateVector(s.pose.rotation,{0,0,1});
+  BodyState beside;
+  Require(direction.x<-.15,"unit outside the swept turn prevented steering");
+  Require(world.Read(other.body,beside) && std::hypot(beside.pose.position.x-3.4,beside.pose.position.z+2)<.03 &&
+      std::abs(s.angularVelocity.y)<.04,"drum failed to yield before swinging into a neighbour");
+}
 void RoadWithUprightFace() {
   auto scene=Course(Road::Flat);
   auto& mesh=scene->scene.models[0].mesh;
@@ -236,7 +253,7 @@ void RoadWithUprightFace() {
 int main() {
   try {
     for (Road r:{Road::Flat,Road::Lip,Road::Ramp}) Traverse(r);
-    UnsupportedAndTurn(); MovingRoad(); UnitIsNotRoad(); YieldAndBackAway(); ParkedMotorIsolation(); RoadWithUprightFace();
+    UnsupportedAndTurn(); MovingRoad(); UnitIsNotRoad(); YieldAndBackAway(); PivotBesideUnit(); ParkedMotorIsolation(); RoadWithUprightFace();
     std::cout<<"drum-drive PASS\n"; return 0;
   }
   catch (const std::exception& e) { std::cerr<<"drum-drive FAIL "<<e.what()<<'\n'; return 1; }

@@ -250,6 +250,12 @@ the requested vertical layer, and horizontal arrival within the waypoint disk.
 Spawning a stationary vehicle still requires the full equilibrium check.
 `GroundVehicleFollower` shares route progress and restore between wheeled,
 tracked and two-drum vehicles. Tracks and drums can pivot before driving forward.
+When a drum vehicle pivots near another unit, the motor reserves the part of
+the turn it can enter before braking. It derives the clearance from measured
+yaw speed, angular braking and the hull radius. The straight-road test puts
+a light unit beside the rear drum: the roller starts turning, then stops
+before displacing the neighbour. Linear commands retain their independent
+front and rear clearance checks.
 At a crest, the drum follower reduces commanded speed using the angle between
 the chassis and its active contact normals, scaled by drum radius. It reads
 the existing solver callbacks on each fixed tick. A sweep below a drum axle
