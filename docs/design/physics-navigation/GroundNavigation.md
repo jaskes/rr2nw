@@ -173,6 +173,24 @@ contact, which is higher by `r*(1/cos(slope)-cos(slope))+skin/cos(slope)`.
 Voxel height tolerance is applied only to candidate navigation heights; physical
 placement never expands the caller's original support interval.
 
+For a pedestrian already standing at the foot of a ramp, the capsule may touch
+the ramp uphill while the vertical ray through its centre still hits the road.
+`ResolveWalkingDeparture` first tries the normal placement query. If the
+support or polygon is missing, it uses the measured foot contact on that
+surface within the capsule radius. The additional height allowance is limited
+by the horizontal offset and the profile's maximum walkable grade. A fitted
+capsule and a clear sweep from the live pose are required before using the
+projected start. The controller walks to a displaced first corner. Spawn and
+destination queries retain their own requested support and height bounds.
+
+On the 03N station street, starting at `Init=2160.5 66.4 -2608.3 0 0` in
+a local copy of the 1.12.0 placement pack reproduces the case. With
+`--runtime-walk-to-centre=Inhabitants.Recruit.0` the original query reported
+`NoSupport` on ramp 2051. The same route with the contact-based departure
+reached the original briefing in 612 ticks. The analytical admission also
+places an obstruction in front of a supported ramp contact and checks that
+the blocked start is refused.
+
 Full requires the requested final polygon and no native partial, node-limit or
 buffer-limit detail flags. Partial preserves a reachable prefix; it never means
 Arrived or physically Unreachable. Capacity, work budget, unsupported geometry,

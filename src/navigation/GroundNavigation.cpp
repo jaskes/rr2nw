@@ -749,6 +749,37 @@ void SetCharacterDepartureBand(SpawnRequest& request,const CharacterSupport& sup
   request.supportMaximumY=support.point.y+.025;
 }
 
+GroundEndpoint ResolveWalkingDeparture(const GroundNavMesh& mesh,const PhysicsWorld& world,BodyHandle walker,double snap) {
+  SpawnRequest request;
+  BodyState live;
+  CharacterSupport foot;
+  if (!world.Read(walker,live) || !world.ReadDefinition(walker,request.body) || !world.ReadCharacterSupport(walker,foot))
+    return {GroundReason::InvalidProfile};
+  if (!foot.grounded) return {GroundReason::NoSupport};
+  request.pose=live.pose;
+  request.terrainOnly=world.IsTerrainSurface(foot.surface);
+  request.requiredSurface=request.terrainOnly ? 0 : foot.surface;
+  SetCharacterDepartureBand(request,foot);
+  const auto start=ResolveGroundEndpoint(mesh,world,request,snap);
+  if (start.reason!=GroundReason::NoSupport && start.reason!=GroundReason::NoPolygon) return start;
+  // At the toe of a ramp, the centre ray can miss the face already bearing
+  // the round foot. Try that measured contact and check the full capsule's
+  // movement to the projected start before using the polygon.
+  const auto center=live.pose.position;
+  const double offset=std::hypot(center.x-foot.point.x,center.z-foot.point.z);
+  if (offset<.001 || offset>request.body.dimensions.x+kPadding) return start;
+  request.pose.position.x=foot.point.x;
+  request.pose.position.z=foot.point.z;
+  request.supportMaximumY+=offset*std::tan(request.body.character.slopeRadians);
+  const auto anchor=ResolveGroundEndpoint(mesh,world,request,snap);
+  if (anchor.reason!=GroundReason::None) return start;
+  request.pose.position.x=anchor.point.x;
+  request.pose.position.z=anchor.point.z;
+  const auto fit=world.CheckPlacement(request);
+  if (fit.status!=SpawnStatus::Created || !world.ClearCharacterSweep(walker,center,fit.pose.position)) return start;
+  return anchor;
+}
+
 GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& owner,const PhysicsWorld& world,
     const SpawnRequest& request,double snap,GroundEndpointUse use) try {
   GroundEndpoint result;

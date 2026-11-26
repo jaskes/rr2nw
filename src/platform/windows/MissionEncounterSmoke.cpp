@@ -1,6 +1,6 @@
 #include "MissionEncounterSmoke.h"
 #ifdef RR2NW_GAME_MOVEMENT
-#include "RetailActekPlaythrough.h"
+#include "RetailMissionPlaythrough.h"
 #endif
 #include "RecoveredGameServicesRuntime.h"
 #include "obase/people/People.h"
@@ -10,6 +10,7 @@
 #include "obase/bullet/BulletSubjectState.h"
 #include "obase/Recrcen/RecruitCenterSubjectState.h"
 #include "obase/Vehicle/VehicleRuntimeState.h"
+#include "obase/Taxi/TaxiSubjectState.h"
 #include "hardware.h"
 class CGRPanel;
 #include "h/vehicle.h"
@@ -111,7 +112,8 @@ void RunActekEscortSmoke(SimulationContext& context,const std::function<bool()>&
 #endif
 }
 
-std::string RunS22EncounterSmoke(SimulationContext& context,S22Encounter scenario,const std::function<bool()>& runFrame) {
+std::string RunS22EncounterSmoke(SimulationContext& context,S22Encounter scenario,const std::function<bool()>& runFrame,
+    bool loaded,const std::function<void()>& save,std::ostream& report) {
   RecruitCenterMissionProbeSummary mission{};
   const auto player=context.searchObject("Vehicle.Default");
   Require(context.movement!=nullptr,"encounter requires the physical movement owner");
@@ -122,8 +124,27 @@ std::string RunS22EncounterSmoke(SimulationContext& context,S22Encounter scenari
     AdvanceEncounterFrame(context,runFrame);
     if (!RecoveredGameServices_VehicleApplicationActive()) ++backgroundTicks;
   };
-  const unsigned entryTick=WalkIntoCenter(context,player,scenario==S22Encounter::Exit,advance,mission);
+  const bool sortie=scenario==S22Encounter::Sortie;
+  // Commit the initial vehicle clock before the first simulated keypress.
+  if (sortie && RecoveredGameServices_VehicleFrameCount()==0) advance();
+#ifdef RR2NW_GAME_MOVEMENT
+  if (sortie && loaded) {
+    PlayS22Sortie(context,nullptr,advance,{},report);
+    return "success project=ProjectS22 restored=1 reward=Artifact";
+  }
+#endif
+  std::vector<KR_ObjectID> previousTaxis;
+  if (sortie) Require(TaxiSubjectState_ObjectIDs(&context,&previousTaxis),"could not inspect taxis before S22");
+  const unsigned entryTick=WalkIntoCenter(context,player,scenario==S22Encounter::Exit || sortie,advance,mission);
   Require(std::string(mission.projectName)=="ProjectS22","expected the Inhabitants' first assignment");
+  if (sortie) {
+#ifdef RR2NW_GAME_MOVEMENT
+    PlayS22Sortie(context,&previousTaxis,advance,save,report);
+    return "success project=ProjectS22 reward=Artifact walk_ticks="+std::to_string(entryTick);
+#else
+    throw std::runtime_error("S22 sortie requires a build with movement enabled");
+#endif
+  }
   constexpr auto shooterName="r.unit.ms22.rb00";
   if (scenario==S22Encounter::Exit || scenario==S22Encounter::Entry) {
     const int visits=RecruitCenterSubjectState_AdmissionCount();
@@ -181,13 +202,13 @@ std::string RunS22EncounterSmoke(SimulationContext& context,S22Encounter scenari
       BulletRuntimeTelemetry weapon{};
       Require(BulletSubjectState_OwnerRuntimeTelemetry(&context,name,&weapon) && weapon.acceptedStarts &&
           (weapon.dynamicImpacts || weapon.sceneImpacts),"damage owner has no recorded projectile impact");
-      std::ostringstream report;
-      report<<"open walk_ticks="<<entryTick<<" shooter="<<shooterName<<" first_target_tick="<<firstTarget
+      std::ostringstream result;
+      result<<"open walk_ticks="<<entryTick<<" shooter="<<shooterName<<" first_target_tick="<<firstTarget
             <<" first_ranged_shot_tick="<<firstShot<<" muzzle_range_m="<<firstRange<<" damage_tick="<<tick
             <<" damage_owner="<<source<<" direct_player_impacts="<<weapon.playerImpacts
             <<" health_before="<<hit.healthBefore<<" health_after="<<(std::max)(0.,hit.healthAfter)
             <<" dead="<<playerState.dead<<" background_ticks="<<backgroundTicks;
-      return report.str();
+      return result.str();
     }
     const auto shooter=context.searchObject(shooterName);
     auto* actor=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(shooter,IUnknownIID)));

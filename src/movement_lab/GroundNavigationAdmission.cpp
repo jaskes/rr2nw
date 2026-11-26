@@ -1098,6 +1098,49 @@ void CookedTileCases() {
   std::cout<<"PASS cooked tiles reload, subset reuse, damage recovery, geometry and profile invalidation\n";
 }
 
+void DepartAtRampToe() {
+  auto scene=Scene("separate-floor-and-ramp");
+  Floor(*scene);
+  scene->scene.models.resize(2);
+  auto ramp=Identity();
+  ramp.model=1;
+  scene->scene.placements.push_back(ramp);
+  const double grade=std::tan(55*kPi/180);
+  Quad(scene->scene.models[1].mesh,{8,0,-16},{8,0,0},{20,12*grade,0},{20,12*grade,-16});
+  auto body=Soldier();
+  body.dimensions={.9,.8,.9};
+  body.character.slopeRadians=70*kPi/180;
+  body.character.stepUp=.8;
+  PhysicsWorld world(scene);
+  const auto mesh=BakeGroundNavigation(scene,body,{0,0,4,2},Settings(body));
+  const auto actor=world.Spawn(Request(body,{7.9,0,-8},2.));
+  Require(actor.status==SpawnStatus::Created,"could not stand at the ramp toe");
+  for (unsigned i=0;i<4;++i) world.Tick();
+  BodyState live;
+  CharacterSupport contact;
+  Require(world.Read(actor.body,live) && world.ReadCharacterSupport(actor.body,contact) && contact.grounded &&
+      live.pose.position.x<8 && contact.point.x>8,"round foot did not touch the ramp uphill of the centre ray");
+  auto strict=Request(body,live.pose.position);
+  strict.pose=live.pose;
+  strict.requiredSurface=contact.surface;
+  SetCharacterDepartureBand(strict,contact);
+  Require(ResolveGroundEndpoint(mesh,world,strict).reason==GroundReason::NoSupport,
+      "a grounded spawn without the requested ramp underneath was accepted");
+  const auto start=ResolveWalkingDeparture(mesh,world,actor.body,1.);
+  Require(start.reason==GroundReason::None && start.surface==contact.surface,
+      "a live pedestrian could not depart from the supported edge of a ramp");
+  auto goal=Request(body,{10,2*grade,-8},2.);
+  goal.requiredSurface=contact.surface;
+  auto route=BeginGroundPath(mesh,start,ResolveGroundEndpoint(mesh,world,goal));
+  Require(Run(route).status==GroundPathStatus::Full,"ramp contact did not connect to the uphill corridor");
+  SpawnRequest wall;
+  wall.body.unit=1777; wall.body.profile=1777; wall.body.dimensions={.1,.2,2};
+  wall.mode=SpawnMode::Airborne; wall.pose.position={9.05,2.5,-8};
+  Require(world.Spawn(wall).status==SpawnStatus::Created,"ramp capsule obstruction could not be placed");
+  Require(ResolveWalkingDeparture(mesh,world,actor.body,1.).reason!=GroundReason::None,
+      "the pedestrian was routed through an occupied ramp anchor");
+}
+
 void GeometryCases(const BodyDefinition& body) {
   const double height=2*(body.dimensions.x+body.dimensions.y);
   auto floor=Scene("nav-floor"); Floor(*floor);
@@ -1598,6 +1641,7 @@ int main(int argc,char** argv) {
       std::cout << "ground-navigation allocator-proof PASS checks=" << checks << " geometry_matrix=not_run\n";
       return EXIT_SUCCESS;
     }
+    DepartAtRampToe(); EmptyMemory();
     GeometryCases(Soldier()); EmptyMemory();
     GeometryCases(Walker()); EmptyMemory();
     FailureAndLifetimeCases(); EmptyMemory();

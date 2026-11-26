@@ -47,9 +47,9 @@ GroundTileRect RouteTiles(const WorldDefinition& level,const std::vector<Vehicle
   x1=(std::min)(columns-1,x1); z1=(std::min)(rows-1,z1);
   return {unsigned(x0),unsigned(z0),unsigned(x1-x0+1),unsigned(z1-z0+1)};
 }
-GroundBakeSettings CharacterGrid(double cellSize) {
+GroundBakeSettings GroundGrid(double cellSize,double cellHeight=.05) {
   GroundBakeSettings grid;
-  grid.cellSize=cellSize; grid.cellHeight=.05;
+  grid.cellSize=cellSize; grid.cellHeight=cellHeight;
   // Keep the original 256 m square work area and voxel precision. A
   // 128-column tile keeps dense building interiors within Detour capacity.
   grid.tileSize=128*cellSize;
@@ -189,16 +189,33 @@ const GroundNavMesh& LegacyPeopleMovement::RouteMesh(const BodyDefinition& body,
   return meshes_.front();
 }
 
-std::vector<Point3> LegacyPeopleMovement::WalkingApproach(BodyHandle walker,Point3 destination,double radius,std::optional<Point3> blockedToward) {
+std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 destination,double radius,std::optional<Point3> blockedToward) {
   auto& world=session_.World();
   SpawnRequest request;
   BodyState state;
-  CharacterSupport foot;
-  if (!world.ReadDefinition(walker,request.body) || request.body.motion!=MotionKind::Character ||
-      !world.Read(walker,state) || !world.ReadCharacterSupport(walker,foot) || !foot.grounded) return {};
-  auto settings=CharacterGrid(.125);
+  if (!world.ReadDefinition(unit,request.body) || !world.Read(unit,state)) return {};
+  const bool walking=request.body.motion==MotionKind::Character;
+  request.pose=state.pose;
+  SurfaceId surface=0;
+  if (walking) {
+    CharacterSupport foot;
+    if (!world.ReadCharacterSupport(unit,foot) || !foot.grounded) return {};
+    SetCharacterDepartureBand(request,foot);
+    surface=foot.surface;
+  } else {
+    if (!IsChassis(request.body.motion) && request.body.motion!=MotionKind::Drum) return {};
+    const auto p=state.pose.position;
+    const auto bounds=GroundVehicleBounds(request.body);
+    request.supportMinimumY=p.y+(bounds ? bounds->minimum.y : -request.body.dimensions.y)-3.5;
+    request.supportMaximumY=p.y+.1;
+    double floor=0;
+    if (!world.SampleDriveSurface(p.x,p.z,request.supportMinimumY,request.supportMaximumY,floor,&surface)) return {};
+  }
+  request.terrainOnly=world.IsTerrainSurface(surface);
+  request.requiredSurface=request.terrainOnly ? 0 : surface;
+  auto settings=walking ? GroundGrid(.125) : GroundGrid(.25,.1);
   const std::vector<VehiclePathPoint> span{{state.pose.position},{destination}};
-  auto tiles=RouteTiles(*level_,span,2,settings.tileSize,radius+12);
+  auto tiles=RouteTiles(*level_,span,2,settings.tileSize,radius+(walking ? 12. : 32.));
   std::optional<GroundNavMesh> detour;
   if (blockedToward) {
     const auto start=state.pose.position;
@@ -210,7 +227,7 @@ std::vector<Point3> LegacyPeopleMovement::WalkingApproach(BodyHandle walker,Poin
       probe.position.x+=dx*reach/distance;
       probe.position.z+=dz*reach/distance;
       std::vector<HullOverlap> overlaps;
-      world.InspectHullOverlaps(walker,probe,overlaps);
+      world.InspectHullOverlaps(unit,probe,overlaps);
       for (const auto& o:overlaps) {
         GroundObstacle obstacle;
         if (o.unit && world.ReadObstacle(world.Find(o.unit),obstacle)) settings.obstacles.push_back(obstacle);
@@ -220,13 +237,15 @@ std::vector<Point3> LegacyPeopleMovement::WalkingApproach(BodyHandle walker,Poin
       detour=BakeGroundNavigation(level_,request.body,tiles,settings,{},&archive_,&world);
   }
   const auto& mesh=detour ? *detour : RouteMesh(request.body,tiles,settings);
-  request.pose=state.pose;
-  SetCharacterDepartureBand(request,foot);
-  request.terrainOnly=world.IsTerrainSurface(foot.surface);
-  request.requiredSurface=request.terrainOnly ? 0 : foot.surface;
-  const auto start=ResolveGroundEndpoint(mesh,world,request,1.);
-  if (start.reason!=GroundReason::None)
-    throw GroundNavigationError(start.reason,(std::string("approach departure: ")+GroundReasonName(start.reason)).c_str());
+  const auto use=walking ? GroundEndpointUse::Placement : GroundEndpointUse::SurfaceTransit;
+  const auto start=walking ? ResolveWalkingDeparture(mesh,world,unit,1.) : ResolveGroundEndpoint(mesh,world,request,1.,use);
+  if (start.reason!=GroundReason::None) {
+    const auto p=state.pose.position;
+    std::ostringstream message;
+    message<<"approach departure at "<<p.x<<','<<p.y<<','<<p.z<<" on surface "<<surface
+        <<" in height band ["<<request.supportMinimumY<<','<<request.supportMaximumY<<"]: "<<GroundReasonName(start.reason);
+    throw GroundNavigationError(start.reason,message.str().c_str());
+  }
   const double bearing=std::atan2(state.pose.position.z-destination.z,state.pose.position.x-destination.x);
   request.terrainOnly=false; request.requiredSurface=0;
   request.supportMinimumY=destination.y-5; request.supportMaximumY=destination.y+2;
@@ -237,7 +256,7 @@ std::vector<Point3> LegacyPeopleMovement::WalkingApproach(BodyHandle walker,Poin
     request.pose.position={destination.x+radius*std::cos(angle),destination.y,destination.z+radius*std::sin(angle)};
     auto endpoint=request;
     if (!world.SelectGroundLayer(endpoint,false)) continue;
-    const auto goal=ResolveGroundEndpoint(mesh,world,endpoint,1.);
+    const auto goal=ResolveGroundEndpoint(mesh,world,endpoint,1.,use);
     if (goal.reason!=GroundReason::None) { lastReason=goal.reason; continue; }
     auto search=BeginGroundPath(mesh,start,goal);
     const GroundPathResult* path;
@@ -628,7 +647,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
   } else if (body.motion==MotionKind::Drum || r.detourAttempts) {
     GroundBakeSettings bake;
     bake.cellSize=.25; bake.cellHeight=.1;
-    if (body.motion==MotionKind::Character) bake=CharacterGrid(body.dimensions.x<1 ? .125 : .25);
+    if (body.motion==MotionKind::Character) bake=GroundGrid(body.dimensions.x<1 ? .125 : .25);
     // Keep the authored rolling course through terrain creases. A stopped
     // suspension vehicle needs a bypass only to its next mission node.
     const bool wholeCourse=body.motion==MotionKind::Drum;
@@ -726,22 +745,19 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       request.requiredSurface=point.requiredSurface;
       if ((point.terrainOnly || (!i && binding.terrainOnly)) && !world.SelectGroundLayer(request,true))
         throw GroundNavigationError(GroundReason::NoSupport,"route endpoint outside terrain");
-      if (i==0 && !request.terrainOnly) {
-        CharacterSupport contact;
+      const bool walkingStart=i==0 && !retreat && body.motion==MotionKind::Character;
+      if (i==0 && !walkingStart && !request.terrainOnly) {
         SurfaceId under=0;
         double y=0;
-        if (!retreat && world.ReadCharacterSupport(handle,contact) && contact.grounded) {
-          under=contact.surface;
-          SetCharacterDepartureBand(request,contact);
-        } else
-          world.SampleDriveSurface(point.center.x,point.center.z,request.supportMinimumY,request.supportMaximumY,y,&under);
+        world.SampleDriveSurface(point.center.x,point.center.z,request.supportMinimumY,request.supportMaximumY,y,&under);
         if (under) {
           request.terrainOnly=world.IsTerrainSurface(under);
           request.requiredSurface=request.terrainOnly ? 0 : under;
         }
       }
       if (body.motion==MotionKind::Character) request.maximumSlopeRadians=body.character.slopeRadians;
-      const auto endpoint=ResolveGroundEndpoint(sector,world,request,2,body.motion==MotionKind::Character
+      const auto endpoint=walkingStart ? ResolveWalkingDeparture(sector,world,handle,2.) :
+          ResolveGroundEndpoint(sector,world,request,2,body.motion==MotionKind::Character
           ? GroundEndpointUse::Placement : GroundEndpointUse::SurfaceTransit);
       if (endpoint.reason!=GroundReason::None) {
         if (endpoint.blockingUnit) r.blocker=world.Find(endpoint.blockingUnit);
@@ -776,7 +792,10 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       if (i==1 && bypass) echo("Movement route %s planned past unit %llu surface %u to node %d with %u corners retreat_m %.2f",
           r.source.name.c_str(),static_cast<unsigned long long>(r.blocker.unit),r.bumper.surface,int(*nodes[target]),unsigned(path->corners.size()),
           retreat ? std::hypot(retreat->center.x-state.pose.position.x,retreat->center.z-state.pose.position.z) : 0.);
-      for (std::size_t j=1;j+1<path->corners.size();++j) {
+      const auto p0=path->corners.front();
+      const bool approachStart=i==1 && !retreat && body.motion==MotionKind::Character &&
+          std::hypot(p0.x-state.pose.position.x,p0.z-state.pose.position.z)>.35;
+      for (std::size_t j=approachStart ? 0 : 1;j+1<path->corners.size();++j) {
         const auto p=path->corners[j];
         r.path.push_back({{p.x,p.y+rideHeight,p.z},.35,.8,0,false,VehiclePathUse::Transit});
         r.nodes.push_back({});

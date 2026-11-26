@@ -90,18 +90,13 @@ GroundReason GroundCharacterFollower::SearchLocal() {
 }
 GroundReason GroundCharacterFollower::SearchOn(const GroundNavMesh& mesh) {
   BodyState state;
-  CharacterSupport support;
-  if (!world_.ReadDefinition(body_,profile_) || !world_.Read(body_,state) ||
-      !world_.ReadCharacterSupport(body_,support)) {
-    return GroundReason::InvalidProfile;
-  }
-  if (!support.grounded) return GroundReason::NoSupport;
+  const auto start=ResolveWalkingDeparture(mesh,world_,body_);
+  if (start.reason!=GroundReason::None) return start.reason;
+  if (!world_.ReadDefinition(body_,profile_) || !world_.Read(body_,state)) return GroundReason::InvalidProfile;
   SpawnRequest request;
   request.body=profile_;
   request.pose=state.pose;
-  SetCharacterDepartureBand(request,support);
-  const auto start=ResolveGroundEndpoint(mesh,world_,request);
-  if (start.reason!=GroundReason::None) return start.reason;
+  request.maximumSlopeRadians=profile_.character.slopeRadians;
   request.pose.position.x=destination_.x;
   request.pose.position.z=destination_.z;
   request.supportMinimumY=destination_.minimumSupportY;
@@ -152,8 +147,10 @@ FollowStatus GroundCharacterFollower::Update() {
     return status_;
   }
   if (status_==FollowStatus::Planning) {
-    // Corner zero is the checked start; a one-point path already ends there.
-    corner_=std::min<std::size_t>(1,path.corners.size()-1);
+    // At a ramp toe the fitted start can be offset from the live centre.
+    // Walk that first part of the corridor before turning toward corner one.
+    const auto p=path.corners.front();
+    corner_=path.corners.size()>1 && std::hypot(p.x-state.pose.position.x,p.z-state.pose.position.z)<.001 ? 1 : 0;
     progressTick_=tick;
     status_=FollowStatus::Moving;
   }

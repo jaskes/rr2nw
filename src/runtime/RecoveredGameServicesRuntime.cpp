@@ -6501,7 +6501,7 @@ bool WalkToMissionTaxi(SimulationContext& context,Vehicle& player,const KR_Objec
   std::string pathFailure;
   unsigned tick=0, replans=0;
   for (;tick<2400 && stalled<100;++tick) {
-    if (context.movement->CanBoard(player,taxi)) { reached=true; break; }
+    if (player.nearestBoardableTaxi()==taxi) { reached=true; break; }
     auto* target=static_cast<IDynamicObject*>(context.queryInterface(taxi,IDynamicObjectIID));
     SRecoveredVehicleRuntimeState foot{};
     if (!target || !VehicleRuntimeState_Inspect(&context,player.getObjectID(),&foot) || foot.dead) break;
@@ -6512,7 +6512,7 @@ bool WalkToMissionTaxi(SimulationContext& context,Vehicle& player,const KR_Objec
       const auto toward=next<corners.size() ? corners[next] : destination;
       if (obstructed) { ++replans; stalled=0; }
       try {
-        corners=g_levelMovement->WalkingApproach(player.getObjectID(),destination,8.,obstructed ? &toward : nullptr);
+        corners=g_levelMovement->GroundApproach(player.getObjectID(),destination,8.,obstructed ? &toward : nullptr);
         next=0;
       }
       catch (const std::exception& e) { pathFailure=e.what(); }

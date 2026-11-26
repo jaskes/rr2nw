@@ -40,7 +40,7 @@ public:
     bool ReadBoatTrim(const KR_ObjectID &actor,rr2nw::physics::BoatTrim &trim) const;
     bool ReadContacts(const KR_ObjectID &actor,rr2nw::physics::BodyContacts &contacts) const;
     unsigned RouteDetours(const KR_ObjectID &actor) const;
-    std::vector<CFVector3> WalkingApproach(const KR_ObjectID& walker,const CFVector3& destination,double radius,const CFVector3* blockedToward=nullptr);
+    std::vector<CFVector3> GroundApproach(const KR_ObjectID& actor,const CFVector3& destination,double radius,const CFVector3* blockedToward=nullptr);
     std::vector<rr2nw::physics::LegacyRouteObservation> ObserveRoutes() const;
     bool Show(People &actor) override;
     void Place(Taxi &actor) override;

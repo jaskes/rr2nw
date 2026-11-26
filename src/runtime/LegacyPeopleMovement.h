@@ -31,7 +31,7 @@ public:
   void Stop(std::int32_t owner);
   void Update();
   unsigned Detours(std::int32_t owner) const;
-  std::vector<Point3> WalkingApproach(BodyHandle walker,Point3 destination,double radius,std::optional<Point3> blockedToward);
+  std::vector<Point3> GroundApproach(BodyHandle unit,Point3 destination,double radius,std::optional<Point3> blockedToward);
   std::vector<LegacyRouteObservation> ObserveRoutes() const;
 private:
   struct Route {

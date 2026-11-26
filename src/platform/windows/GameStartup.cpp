@@ -387,8 +387,8 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
     } else if (argument == L"--s22-encounter-smoke") {
       if (!ParseOptionValue(argc,argv,&index,L"--s22-encounter-smoke",&options->s22Encounter,failure)) return false;
       if (options->s22Encounter!=L"open" && options->s22Encounter!=L"covered" &&
-          options->s22Encounter!=L"entry" && options->s22Encounter!=L"exit") {
-        *failure=L"--s22-encounter-smoke expects open, covered, entry or exit";
+          options->s22Encounter!=L"entry" && options->s22Encounter!=L"exit" && options->s22Encounter!=L"sortie") {
+        *failure=L"--s22-encounter-smoke expects open, covered, entry, exit or sortie";
         return false;
       }
       options->newMovement=true;
@@ -2237,7 +2237,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                 L"           --mission-reached-script-smoke |\n"
                 L"           --mission-combat-smoke |\n"
                 L"           --mission-natural-combat-smoke |\n"
-                L"           --s22-encounter-smoke open|covered|entry|exit | --actek-escort-smoke |\n"
+                L"           --s22-encounter-smoke open|covered|entry|exit|sortie | --actek-escort-smoke |\n"
                 L"           --mission-guide-route-smoke |\n"
                 L"           --mission-continuation-smoke |\n"
                  L"           --mission-result-smoke |\n"
@@ -4372,7 +4372,8 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
   // boundary below; the mission path is committed later in the mission block.
   const bool saveAfterMission =
       options.startupSaveSlot >= 0 && options.missionSmoke;
-  if (!loopFailed && options.startupSaveSlot >= 0 && !saveAfterMission &&
+  const bool saveDuringSortie=options.startupSaveSlot>=0 && options.s22Encounter==L"sortie";
+  if (!loopFailed && options.startupSaveSlot >= 0 && !saveAfterMission && !saveDuringSortie &&
       !RecoveredGameServices_RequestSaveSlot(
           static_cast<std::uint32_t>(options.startupSaveSlot), false)) {
     loopFailed = true;
@@ -4434,7 +4435,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
   // deliberately postponed so a fresh process has to reconstruct the real
   // mission-created Route and owner graph.
   if (!loopFailed && options.runtimeSmoke &&
-      ((!saveAfterMission && options.startupSaveSlot >= 0) ||
+      ((!saveAfterMission && !saveDuringSortie && options.startupSaveSlot >= 0) ||
        options.startupLoadSlot >= 0))
     loopFailed = !runCompleteFrame();
   if (!loopFailed && options.runtimeSmoke &&
@@ -4590,8 +4591,18 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
       } else {
         const auto scenario=options.s22Encounter==L"open" ? S22Encounter::Open :
             options.s22Encounter==L"covered" ? S22Encounter::Covered :
-            options.s22Encounter==L"entry" ? S22Encounter::Entry : S22Encounter::Exit;
-        result=RunS22EncounterSmoke(*g_super.m_context,scenario,runCompleteFrame);
+            options.s22Encounter==L"entry" ? S22Encounter::Entry :
+            options.s22Encounter==L"sortie" ? S22Encounter::Sortie : S22Encounter::Exit;
+        std::ofstream report(JoinPath(options.diagnosticsDirectory,L"s22-encounter.log").c_str());
+        if (!report) throw std::runtime_error("could not open the S22 report");
+        std::function<void()> checkpoint;
+        if (saveDuringSortie) checkpoint=[&] {
+          if (!RecoveredGameServices_RequestSaveSlot(static_cast<std::uint32_t>(options.startupSaveSlot),false) || !runCompleteFrame())
+            throw std::runtime_error("could not save the active S22 sortie");
+        };
+        result=RunS22EncounterSmoke(*g_super.m_context,scenario,runCompleteFrame,options.startupLoadSlot>=0,checkpoint,report);
+        report.close();
+        if (!report) throw std::runtime_error("could not write the S22 report");
       }
       std::vector<std::uint8_t> png;
       SRecoveredFramePreviewSummary frame{};

@@ -7,6 +7,7 @@
 #include "LegacyPhysicsSession.h"
 #include "PhysicsArchiveFiles.h"
 #include "RetailVehicleAdmission.h"
+#include "RetailMissionPlaythrough.h"
 #include "RetailGuidewayBake.h"
 #include "RetailAmphibians.h"
 #include "LegacyAnimatedWorld.h"
@@ -1339,7 +1340,9 @@ int main(int argc,char** argv) {
       mode=="--runtime-eject-hover" || mode=="--runtime-bail-hover";
   const std::string occupiedFitPrefix="--runtime-ground-route-fit=";
   const bool occupiedFit=mode.rfind(occupiedFitPrefix,0)==0 && mode.size()>occupiedFitPrefix.size();
-  const bool runtime=physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || occupiedFit;
+  const std::string centrePrefix="--runtime-walk-to-centre=";
+  const bool walkToCentre=mode.rfind(centrePrefix,0)==0 && mode.size()>centrePrefix.size();
+  const bool runtime=physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || occupiedFit || walkToCentre;
   const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--tank-templates" || mode=="--ground-templates";
   const bool missionFooting=mode=="--mission-footing";
   const std::string fitPrefix="--walker-route-fit=";
@@ -1354,6 +1357,7 @@ int main(int argc,char** argv) {
   if ((movementOnly && !nativePatrol && !actek) || (argc!=3 && !(argc==5 && withPack) && !preview && !atTick)) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path]\n"
+              << "  --runtime-walk-to-centre=<name> walks from the level start and verifies admission at the named centre\n"
               << "  --runtime-ground-patrol=<route name> follows the first ground actor on that route through every marker\n"
               << "  --[runtime-]ground-route-fit=<route name> inspects marker fit on the empty or occupied map\n"
               << "  --ground-columns reads X Z minimumY maximumY rows and prints surface heights and normals\n"
@@ -1495,6 +1499,16 @@ int main(int argc,char** argv) {
       }
       CheckRetailActekDeparture(*g_super.m_context);
       if (mode=="--runtime-actek-support") CheckRetailActekSupport(*g_super.m_context);
+      return 0;
+    }
+    if (walkToCentre) {
+      AdvanceRetailTicks(40);
+      const auto name=mode.substr(centrePrefix.size());
+      const auto ticks=rr2nw::WalkToRecruitment(*g_super.m_context,name.c_str(),[]{AdvanceRetailTicks(1);});
+      RecruitCenterMissionProbeSummary mission{};
+      Require(RecruitCenterSubjectState_LastMissionSummary(&mission) && name==mission.centerName,
+          "walk did not result in admission at the requested centre");
+      std::cout<<"walk-to-centre PASS name="<<name<<" ticks="<<ticks<<'\n';
       return 0;
     }
     if (occupiedFit) {

@@ -356,13 +356,13 @@ bool LegacyLevelMovement::PlaceAtExit(Vehicle& player,const CFVector3& viewpoint
   return impl_->session.PlaceAtExit(player,{viewpoint.x,viewpoint.y,viewpoint.z});
 }
 void LegacyLevelMovement::StopRoute(People& actor) { impl_->people.Stop(actor.getObjectID().id); }
-std::vector<CFVector3> LegacyLevelMovement::WalkingApproach(const KR_ObjectID& walker,const CFVector3& destination,double radius,const CFVector3* blockedToward) {
-  const auto* binding=impl_->session.Binding(walker.id);
-  if (!binding || binding->slot!=walker.getCachePos()) return {};
+std::vector<CFVector3> LegacyLevelMovement::GroundApproach(const KR_ObjectID& actor,const CFVector3& destination,double radius,const CFVector3* blockedToward) {
+  const auto* binding=impl_->session.Binding(actor.id);
+  if (!binding || binding->slot!=actor.getCachePos()) return {};
   const auto handle=impl_->session.World().Find(binding->unit);
   std::vector<CFVector3> result;
   const auto obstruction=blockedToward ? std::optional<Point3>{{blockedToward->x,blockedToward->y,blockedToward->z}} : std::nullopt;
-  for (const auto& p:impl_->people.WalkingApproach(handle,{destination.x,destination.y,destination.z},radius,obstruction))
+  for (const auto& p:impl_->people.GroundApproach(handle,{destination.x,destination.y,destination.z},radius,obstruction))
     result.emplace_back(p.x,p.y,p.z);
   return result;
 }

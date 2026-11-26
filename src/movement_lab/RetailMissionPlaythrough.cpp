@@ -1,0 +1,442 @@
+#include "RetailMissionPlaythrough.h"
+#include "LegacyLevelMovement.h"
+#include "LegacyPhysicsSession.h"
+#include "LegacyPeopleMovement.h"
+#include "obase/Recrcen/RecruitCenterSubjectState.h"
+#include "obase/bullet/BulletSubjectState.h"
+#include "obase/people/People.h"
+#include "obase/vehicle/VehicleRuntimeState.h"
+#include "obase/Taxi/TaxiSubjectState.h"
+#include "obase/Artefact/ArtefactActiveWorldState.h"
+#include "hardware.h"
+class CGRPanel;
+#include "h/vehicle.h"
+#include "h/super.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+#include <ostream>
+#include <sstream>
+#include <stdexcept>
+
+namespace rr2nw {
+using namespace physics;
+namespace {
+void Check(bool ok,const std::string& reason) { if (!ok) throw std::runtime_error(reason); }
+SRecoveredVehicleRuntimeState Inspect(SimulationContext& context,KR_ObjectID player) {
+  SRecoveredVehicleRuntimeState s{};
+  Check(VehicleRuntimeState_Inspect(&context,player,&s) && !s.dead && s.active,"mission player is unavailable");
+  return s;
+}
+void ApplyInput(SimulationContext& context,int action,double value) {
+  if (!VehicleRuntimeState_ApplyControl(&context,action,std::clamp(value,-1.,1.))) {
+    std::ostringstream error;
+    error<<"player control "<<action<<" rejected input "<<value;
+    throw std::runtime_error(error.str());
+  }
+}
+template<class Arrived> unsigned Walk(SimulationContext& context,KR_ObjectID player,const CFVector3& target,double radius,const std::function<void()>& advance,Arrived arrived) {
+  unsigned tick=0;
+  auto last=Inspect(context,player).position;
+  auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+  auto corners=movement.GroundApproach(player,target,radius);
+  std::size_t next=0;
+  unsigned stalled=0,replans=0;
+  for (;tick<3200 && !arrived();++tick) {
+    const auto state=Inspect(context,player);
+    while (next<corners.size() && std::hypot(corners[next].x-state.position.x,corners[next].z-state.position.z)<.35) ++next;
+    const auto& toward=next<corners.size() ? corners[next] : target;
+    const double dx=toward.x-state.position.x,dz=toward.z-state.position.z;
+    const double scale=(std::max)(1.5,std::hypot(dx,dz));
+    const auto right=state.direction.Row(0),back=state.direction.Row(2);
+    ApplyInput(context,STRAFE_RIGHT,(dx*right.x+dz*right.z)/scale);
+    ApplyInput(context,MOVE_FORWARD,-(dx*back.x+dz*back.z)/scale);
+    advance();
+    if (std::hypot(last.x-state.position.x,last.z-state.position.z)>.5) { last=state.position; stalled=0; }
+    else if (++stalled>=65) {
+      if (replans==3) break;
+      corners=movement.GroundApproach(player,target,radius,&toward);
+      next=0; stalled=0; ++replans;
+    }
+  }
+  ApplyInput(context,STRAFE_RIGHT,0);
+  ApplyInput(context,MOVE_FORWARD,0);
+  if (!arrived()) {
+    const auto p=Inspect(context,player).position;
+    std::ostringstream reason;
+    const auto waypoint=next<corners.size() ? corners[next] : target;
+    reason<<"mission approach stopped at "<<p.x<<','<<p.y<<','<<p.z<<" toward "<<target.x<<','<<target.y<<','<<target.z
+        <<" after "<<tick<<" ticks, corner "<<next<<'/'<<corners.size()<<" at "<<waypoint.x<<','<<waypoint.y<<','<<waypoint.z;
+    BodyContacts contacts;
+    if (movement.ReadContacts(player,contacts)) {
+      for (auto surface:contacts.surfaces) reason<<" surface="<<surface;
+      for (auto unit:contacts.units) reason<<" unit="<<unit;
+    }
+    throw std::runtime_error(reason.str());
+  }
+  return tick;
+}
+struct BoardedTaxi { unsigned approachTicks; BodyHandle body; };
+BoardedTaxi BoardIssuedTaxi(SimulationContext& context,const std::vector<KR_ObjectID>& previous,
+    const char* taxiAttribute,const char* vehicleAttribute,const std::function<void()>& tick) {
+  const auto player=context.searchObject("Vehicle.Default");
+  auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+  tick();
+  const auto exit=Inspect(context,player).position;
+  KR_ObjectID taxi=KR_ObjectID::NUL();
+  double nearest=std::numeric_limits<double>::infinity();
+  BodyHandle selected;
+  BodyState parked;
+  for (const auto& unit:BuildLegacyUnitProfiles(context)) {
+    if (unit.key.family!=LegacyUnitFamily::Taxi || unit.attribute!=taxiAttribute) continue;
+    const KR_ObjectID id(unit.liveOwner,unit.liveSlot);
+    if (std::find(previous.begin(),previous.end(),id)!=previous.end()) continue;
+    BodyState state;
+    BodyHandle handle;
+    if (!movement.ReadBody(id,handle,state)) continue;
+    const auto at=state.pose.position;
+    const double distance=std::hypot(at.x-exit.x,at.z-exit.z);
+    if (distance<nearest) { nearest=distance; taxi=id; selected=handle; parked=state; }
+  }
+  Check(!taxi.isNUL(),"briefing did not issue "+std::string(taxiAttribute));
+  const auto pos=parked.pose.position;
+  const auto toTaxi=Walk(context,player,{pos.x,pos.y,pos.z},8.,tick,[&]{
+    return g_vehicle->nearestBoardableTaxi()==taxi;
+  });
+  ApplyInput(context,CHANGE_VEHICLE,1);
+  ApplyInput(context,CHANGE_VEHICLE,0);
+  for (unsigned i=0;i<240 && context.isExist(taxi);++i) tick();
+  BodyHandle occupied;
+  BodyState state;
+  const auto attribute=VehicleRuntimeState_AttributeName(&context,player);
+  if (!movement.ReadBody(player,occupied,state) || context.isExist(taxi) || selected.unit!=occupied.unit ||
+      selected.generation!=occupied.generation || !attribute || std::string(attribute)!=vehicleAttribute) {
+    std::ostringstream reason;
+    reason<<"boarding "<<vehicleAttribute<<": issued unit "<<selected.unit
+        <<", occupied unit "<<occupied.unit<<", vehicle "<<(attribute ? attribute : "missing");
+    throw std::runtime_error(reason.str());
+  }
+  return {toTaxi,occupied};
+}
+}
+unsigned WalkToRecruitment(SimulationContext& context,const char* name,const std::function<void()>& advance) {
+  const auto player=context.searchObject("Vehicle.Default");
+  auto* center=static_cast<IDynamicObject*>(context.queryInterface(context.searchObject(name),IDynamicObjectIID));
+  Check(center!=nullptr,"missing recruitment centre "+std::string(name));
+  const auto visits=RecruitCenterSubjectState_AdmissionCount();
+  return Walk(context,player,center->getPos(),11.,advance,[&]{return RecruitCenterSubjectState_AdmissionCount()>visits;});
+}
+void PlayActekBoarding(SimulationContext& context,const std::function<void()>& tick,std::ostream& log) {
+  const auto player=context.searchObject("Vehicle.Default");
+  for (unsigned i=0;i<40;++i) tick();
+  const auto start=Inspect(context,player).position;
+  Check(std::hypot(start.x-2514.982,start.z+2296.926)<.25,"G0 walk did not start at the original 04D portal");
+  std::vector<KR_ObjectID> initialTaxis;
+  Check(TaxiSubjectState_ObjectIDs(&context,&initialTaxis),"could not inspect parked taxis before the briefing");
+  const auto visits=RecruitCenterSubjectState_AdmissionCount(),exits=RecruitCenterSubjectState_EjectionCount();
+  // Leave the portal plateau at the bend above the lower city.
+  const CFVector3 bend(2496.,70.1,-2432.);
+  const auto downhill=Walk(context,player,bend,0.,tick,[&] {
+    const auto p=Inspect(context,player).position;
+    return std::hypot(p.x-bend.x,p.z-bend.z)<.4;
+  });
+  const auto entry=downhill+WalkToRecruitment(context,"A.Recr0",tick);
+  RecruitCenterMissionProbeSummary mission{};
+  Check(RecruitCenterSubjectState_AdmissionCount()==visits+1 && RecruitCenterSubjectState_EjectionCount()==exits+1 &&
+      RecruitCenterSubjectState_LastMissionSummary(&mission) && std::string(mission.projectName)=="ProjectG0" &&
+      std::string(mission.centerName)=="A.Recr0" && mission.presentedBriefings==1,"04D approach did not produce the G0 briefing and exit");
+  const auto ride=BoardIssuedTaxi(context,initialTaxis,"Taxi.Attr.cln_f03","Vehicle.Attr.f03",tick);
+  log<<"actek-departure PASS entry_ticks="<<entry<<" approach_ticks="<<ride.approachTicks<<" vehicle_unit="<<ride.body.unit<<std::endl;
+}
+
+void PlayActekEscort(SimulationContext& context,const std::function<void()>& advance,std::ostream& log) {
+  auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+  auto& world=movement.PhysicsSession().World();
+  const auto player=context.searchObject("Vehicle.Default");
+  const auto escort=context.searchObject("A.Unit.pm0");
+  const auto path=ReadLegacyPeopleRoute(context,{LegacyUnitFamily::People,"A.Unit.pm0",0});
+  Check(path.nodes.size()==38,"missing authored G0 escort route");
+  std::size_t next=3;
+  struct Target { std::string name; KR_ObjectID id; double radius; bool armoured; };
+  std::vector<Target> enemies;
+  constexpr std::size_t riverApproach=28;
+  unsigned lastReportNode=0;
+  for (unsigned tick=0;tick<24000;++tick) {
+    const auto driver=Inspect(context,player);
+    BodyHandle own; BodyState pose;
+    Check(movement.ReadBody(player,own,pose) && std::string(VehicleRuntimeState_AttributeName(&context,player))=="Vehicle.Attr.f03",
+        "player lost the G0 walker");
+    BodyHandle protectedBody; BodyState protectedPose;
+    Check(movement.ReadBody(escort,protectedBody,protectedPose),"G0 escort was destroyed");
+    const auto p=driver.position;
+    // Query the live Arena grid. Mission actors can enter the level after boarding.
+    if (tick%20==0) {
+      enemies.clear();
+      ct_SubjectFindData nearby;
+      g_arena.findFirstSubject(nearby,p.x-225.,p.z-225.,p.x+225.,p.z+225.);
+      for (int i=0;i<nearby.getCount();++i) {
+        const KR_ObjectID id=nearby[i];
+        auto* actor=static_cast<IUnit*>(context.queryInterface(id,IUnitIID));
+        if (!actor || actor->getCommander().isNUL() || g_vehicle->isFriend(actor->getCommander()) || actor->getDamage()<=0) continue;
+        BodyHandle other; BodyState state; BodyDefinition body;
+        if (!movement.ReadBody(id,other,state) || !world.ReadDefinition(other,body)) continue;
+        const auto hull=GroundVehicleBounds(body);
+        const double radius=hull ? .4*(std::min)(hull->maximum.x-hull->minimum.x,hull->maximum.y-hull->minimum.y) :
+            .8*body.dimensions.x;
+        enemies.push_back({context.searchObject(id),id,radius,bool(hull)});
+      }
+    }
+    const auto up=driver.direction.Row(1),forward=-driver.direction.Row(2),right=driver.direction.Row(0);
+    const auto muzzle=p-up*.7;
+    while (next<riverApproach) {
+      if (std::hypot(path.nodes[next].x-p.x,path.nodes[next].z-p.z)>=6.) break;
+      ++next;
+    }
+    auto waypoint=path.nodes[next];
+    // The hill east of the road overlooks the water and leaves the bridge
+    // approach free for the convoy. Keep watch while the escort crosses.
+    const bool covering=next==riverApproach;
+    if (covering) {
+      waypoint.x=1647.;
+      waypoint.z=-3125.;
+    }
+    const CFVector3 travel(waypoint.x-p.x,0,waypoint.z-p.z);
+    CFVector3 delta=travel;
+    const char* selected=nullptr;
+    bool armoured=false;
+    double closest=225.;
+    double angularTolerance=.035;
+    for (const auto& [name,id,radius,hasHull]:enemies) {
+      BodyHandle other; BodyState tank;
+      if (!movement.ReadBody(id,other,tank)) continue;
+      const auto at=tank.pose.position;
+      const CFVector3 aim(at.x-muzzle.x,at.y-muzzle.y,at.z-muzzle.z);
+      const double distance=Abs(aim);
+      if (distance>=closest || !world.ClearFireLine(own,other,{muzzle.x,muzzle.y,muzzle.z},at)) continue;
+      closest=distance;
+      selected=name.c_str();
+      armoured=hasHull;
+      // At short range the centre may lie outside the steering deadband
+      // while the crosshair still covers the target's hull.
+      angularTolerance=(std::max)(.035,std::atan2(radius,distance));
+      // The issued walker's primary round travels at 160 m/s in the
+      // retail 04D script and follows the Arena projectile's gravity.
+      const double flight=distance/160.;
+      const auto velocity=tank.linearVelocity;
+      delta=aim+CFVector3(velocity.x,velocity.y+4.9*flight,velocity.z)*flight;
+    }
+    const auto yaw=std::atan2(delta*right,delta*forward);
+    const auto pitch=std::atan2(delta*up,std::hypot(delta*right,delta*forward));
+    const bool fire=selected && std::hypot(yaw,pitch)<angularTolerance;
+    const bool parked=covering && Abs(travel)<1.;
+    ApplyInput(context,TURN_RIGHT,parked && !selected ? 0. : std::clamp(3*yaw,-1.,1.));
+    ApplyInput(context,LOOK_DOWN,selected ? std::clamp(3*pitch,-1.,1.) : 0.);
+    const double travelScale=(std::max)(5.,Abs(travel));
+    // Stay within supporting distance on the road. At the river the walker
+    // can leave the lane and cover the bridge from the hill.
+    const auto convoy=protectedPose.pose.position;
+    const double separation=std::hypot(p.x-convoy.x,p.z-convoy.z);
+    const bool waitForEscort=!covering && next>=10 && separation>150.;
+    // Once the cannon is in an open firing lane, engage from range before
+    // driving the walker into the opposing vehicle.
+    const bool hold=parked || waitForEscort || (selected && closest<(armoured ? 145. : 35.));
+    ApplyInput(context,MOVE_FORWARD,hold ? 0. : (travel*forward)/travelScale);
+    ApplyInput(context,STRAFE_RIGHT,hold ? 0. : (travel*right)/travelScale);
+    ApplyInput(context,FIRE_PRIMARY,fire ? 1. : 0.);
+    advance();
+    if (tick%200==0) {
+      const auto* pusher=dynamic_cast<const People*>(static_cast<KR_Object*>(context.queryInterface(escort,IUnknownIID)));
+      Check(pusher!=nullptr,"G0 escort lost its mission actor");
+      BulletRuntimeTelemetry bullets{};
+      Check(BulletSubjectState_OwnerRuntimeTelemetry(&context,"Vehicle.Default",&bullets),"missing player projectile telemetry");
+      log<<"escort player tick="<<tick<<" waypoint="<<next<<" x="<<p.x<<" y="<<p.y<<" z="<<p.z
+          <<" threat="<<(selected ? selected : "-")<<" range="<<closest<<" yaw="<<yaw<<" pitch="<<pitch
+          <<" shots="<<bullets.acceptedStarts<<" hits="<<bullets.dynamicImpacts<<" health="<<driver.damage
+          <<" escort_node="<<pusher->m_previousRouteNode<<" separation="<<separation
+          <<" escort_health="<<pusher->m_damage<<std::endl;
+      if (tick%800==0 && static_cast<unsigned>(pusher->m_previousRouteNode)==lastReportNode) {
+        const auto routes=movement.ObserveRoutes();
+        const auto route=std::find_if(routes.begin(),routes.end(),[&](const auto& r){return r.unit==protectedBody.unit;});
+        if (route!=routes.end() && route->blocker) {
+          ct_SubjectFindData nearby;
+          g_arena.findFirstSubject(nearby,convoy.x-30,convoy.z-30,convoy.x+30,convoy.z+30);
+          for (int i=0;i<nearby.getCount();++i) {
+            const KR_ObjectID id=nearby[i];
+            BodyHandle other; BodyState state;
+            if (!movement.ReadBody(id,other,state) || other.unit!=route->blocker) continue;
+            const auto order=std::find_if(routes.begin(),routes.end(),[&](const auto& r){return r.unit==other.unit;});
+            auto* actor=static_cast<IUnit*>(context.queryInterface(id,IUnitIID));
+            const auto at=state.pose.position;
+            double front=0,rear=0;
+            UnitId frontUnit=0,rearUnit=0;
+            BodyDefinition chassis;
+            Check(world.ReadDefinition(protectedBody,chassis) &&
+                world.ChassisHullClearance(protectedBody,8.,chassis.chassis.slopeRadians,front,&frontUnit) &&
+                world.ChassisHullClearance(protectedBody,-8.,chassis.chassis.slopeRadians,rear,&rearUnit),
+                "escort lost clearance telemetry");
+            log<<"escort obstruction unit="<<other.unit<<" name="<<context.searchObject(id)
+                <<" x="<<at.x<<" y="<<at.y<<" z="<<at.z<<" health="<<(actor ? actor->getDamage() : 0.)
+                <<" friendly="<<(actor && g_vehicle->isFriend(actor->getCommander()))
+                <<" order="<<(order==routes.end() ? "-" : order->name)<<" waiting_for="<<(order==routes.end() ? 0 : order->blocker)
+                <<" yielding="<<(order!=routes.end() && order->yielding)<<" finished="<<(order!=routes.end() && order->finished)
+                <<" escort_unit="<<protectedBody.unit<<" escort_blocked="<<route->blocked
+                <<" front_m="<<front<<" front_unit="<<frontUnit<<" rear_m="<<rear<<" rear_unit="<<rearUnit<<std::endl;
+          }
+        }
+      }
+      if (tick%800==0) lastReportNode=pusher->m_previousRouteNode;
+      RecruitCenterObjectiveStateSummary mission{};
+      Check(RecruitCenterSubjectState_ObjectiveState(&context,&mission) && !mission.failedMissions,"G0 mission failed");
+      if (mission.successMissions==1) {
+        const auto e=protectedPose.pose.position;
+        Check(mission.missions==1 && std::hypot(e.x-1390,e.z+3180)<=100 && bullets.dynamicImpacts>0,
+            "G0 victory lacks a physical arrival or player projectile impact");
+        log<<"actek-support PASS ticks="<<tick<<" shots="<<bullets.acceptedStarts<<" hits="<<bullets.dynamicImpacts<<std::endl;
+        return;
+      }
+    }
+  }
+  throw std::runtime_error("G0 escort did not finish in 24000 ticks");
+}
+
+void PlayS22Sortie(SimulationContext& context,const std::vector<KR_ObjectID>* previousTaxis,
+    const std::function<void()>& advance,const std::function<void()>& save,std::ostream& log) {
+  const auto player=context.searchObject("Vehicle.Default");
+  auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+  auto& world=movement.PhysicsSession().World();
+  const auto guide=ReadLegacyPeopleRoute(context,{LegacyUnitFamily::People,"i.unit.ms22.rl00",0});
+  Check(guide.nodes.size()==15,"S22 guide road is missing");
+  std::array<KR_ObjectID,4> robots;
+  for (unsigned i=0;i<robots.size();++i) {
+    robots[i]=context.searchObject(("r.unit.ms22.rb0"+std::to_string(i)).c_str());
+    if (previousTaxis) Check(!robots[i].isNUL(),"S22 did not issue four robot objectives");
+  }
+  std::size_t next=1,patrol=0;
+  BodyHandle roller;
+  if (previousTaxis) {
+    const auto ride=BoardIssuedTaxi(context,*previousTaxis,"taxi.attr.vhl_roll","vehicle.attr.vhl_roll",advance);
+    roller=ride.body;
+    log<<"S22 boarded unit="<<roller.unit<<" approach_ticks="<<ride.approachTicks<<std::endl;
+  } else {
+    BodyState restored;
+    RecruitCenterObjectiveStateSummary mission{};
+    const auto attribute=VehicleRuntimeState_AttributeName(&context,player);
+    Check(attribute && std::string(attribute)=="vehicle.attr.vhl_roll" && movement.ReadBody(player,roller,restored) &&
+        RecruitCenterSubjectState_ObjectiveState(&context,&mission) && mission.inProcessMissions==1 &&
+        std::string(mission.firstProjectName)=="ProjectS22","expected an active S22 slot with the occupied roller");
+    const auto range=[&](Point3 node){return std::hypot(node.x-restored.pose.position.x,node.z-restored.pose.position.z);};
+    next=std::min_element(guide.nodes.begin(),guide.nodes.end(),
+        [&](Point3 a,Point3 b){return range(a)<range(b);})-guide.nodes.begin();
+    log<<"S22 restored unit="<<roller.unit<<" nearest_road_node="<<next<<std::endl;
+  }
+  bool saved=false;
+  std::vector<CFVector3> streetPath;
+  std::size_t corner=0;
+  unsigned stalled=0;
+  CFVector3 lastProgress=Inspect(context,player).position;
+  // The guide enters the plateau by road. Search the streets shown in the briefing.
+  const std::array<CFVector3,4> streets{{{2005,85,-2680},{1990,83,-2570},{1998,83,-2470},{2050,85,-2605}}};
+  for (unsigned tick=0;tick<16000;++tick) {
+    const auto driver=Inspect(context,player);
+    const auto p=driver.position,up=driver.direction.Row(1),forward=-driver.direction.Row(2),right=driver.direction.Row(0);
+    CFVector3 waypoint=streets[patrol];
+    if (next<guide.nodes.size()) {
+      const auto node=guide.nodes[next];
+      waypoint={node.x,node.y,node.z};
+      if (std::hypot(waypoint.x-p.x,waypoint.z-p.z)<4.) ++next;
+    } else {
+      if (!streetPath.empty() && corner+1==streetPath.size() &&
+          std::hypot(streetPath.back().x-p.x,streetPath.back().z-p.z)<2.) {
+        patrol=(patrol+1)%streets.size();
+        waypoint=streets[patrol];
+        streetPath.clear();
+      }
+      if (streetPath.empty() || stalled>=100) {
+        const auto obstruction=corner<streetPath.size() ? streetPath[corner] : waypoint;
+        streetPath.clear();
+        std::string pathFailure;
+        // A district can include a raised platform without a vehicle ramp.
+        // Look for a reachable street on its perimeter.
+        for (double radius:{3.,12.,24.}) {
+          try { streetPath=movement.GroundApproach(player,waypoint,radius,stalled>=100 ? &obstruction : nullptr); }
+          catch (const navigation::GroundNavigationError& error) {
+            pathFailure=error.what();
+            if (error.Reason()!=navigation::GroundReason::NoPolygon && error.Reason()!=navigation::GroundReason::NoSupport &&
+                error.Reason()!=navigation::GroundReason::Occupied && error.Reason()!=navigation::GroundReason::UnknownCoverage &&
+                error.Reason()!=navigation::GroundReason::None) throw;
+          }
+          if (!streetPath.empty()) break;
+        }
+        Check(!streetPath.empty(),"roller could not enter station street "+std::to_string(patrol)+" ("+pathFailure+")");
+        corner=0; stalled=0; lastProgress=p;
+        log<<"station street="<<patrol<<" corners="<<streetPath.size()<<std::endl;
+      }
+      while (corner+1<streetPath.size() && std::hypot(streetPath[corner].x-p.x,streetPath[corner].z-p.z)<1.5) ++corner;
+      waypoint=streetPath[corner];
+    }
+    const CFVector3 muzzle=p-up*.7;
+    CFVector3 aim(waypoint.x-p.x,0,waypoint.z-p.z);
+    double nearest=160.;
+    int selected=-1,alive=0;
+    for (unsigned i=0;i<robots.size();++i) {
+      if (robots[i].isNUL()) continue;
+      auto* actor=static_cast<IUnit*>(context.queryInterface(robots[i],IUnitIID));
+      if (!actor || actor->getDamage()<=0) continue;
+      ++alive;
+      BodyHandle other; BodyState target;
+      if (!movement.ReadBody(robots[i],other,target)) continue;
+      const auto at=target.pose.position;
+      const CFVector3 delta(at.x-muzzle.x,at.y-muzzle.y,at.z-muzzle.z);
+      const double distance=Abs(delta);
+      if (distance>=nearest || !world.ClearFireLine(roller,other,{muzzle.x,muzzle.y,muzzle.z},at)) continue;
+      selected=int(i); nearest=distance;
+      const double flight=distance/150.; // Bullet.Laser.Red from the issued Roller.
+      const auto v=target.linearVelocity;
+      aim=delta+CFVector3(v.x,v.y+4.9*flight,v.z)*flight;
+    }
+    const double yaw=std::atan2(aim*right,aim*forward);
+    const double pitch=std::atan2(aim*up,std::hypot(aim*right,aim*forward));
+    ApplyInput(context,TURN_RIGHT,3*yaw);
+    ApplyInput(context,LOOK_DOWN,selected>=0 ? 3*pitch : 0.);
+    ApplyInput(context,MOVE_FORWARD,selected<0 && std::abs(yaw)<.55 ? 1. : 0.);
+    if (selected>=0 || std::hypot(p.x-lastProgress.x,p.z-lastProgress.z)>.5) { stalled=0; lastProgress=p; }
+    else ++stalled;
+    ApplyInput(context,FIRE_PRIMARY,selected>=0 && std::hypot(yaw,pitch)<.045 ? 1. : 0.);
+    advance();
+    if (tick%100!=0) continue;
+    RecruitCenterObjectiveStateSummary mission{};
+    BulletRuntimeTelemetry shots{};
+    Check(RecruitCenterSubjectState_ObjectiveState(&context,&mission) && mission.missions==1 &&
+        !mission.failedMissions && BulletSubjectState_OwnerRuntimeTelemetry(&context,"Vehicle.Default",&shots),
+        "S22 mission or player telemetry lost");
+    log<<"S22 tick="<<tick<<" road="<<next<<" x="<<p.x<<" y="<<p.y<<" z="<<p.z<<" target="<<selected
+        <<" range_m="<<nearest<<" yaw="<<yaw<<" pitch="<<pitch<<" alive="<<alive<<" hp="<<driver.damage
+        <<" shots="<<shots.acceptedStarts<<" hits="<<shots.dynamicImpacts
+        <<" mission_checks="<<mission.scheduledChecks<<" bound_objectives="<<mission.boundConditionReferences<<std::endl;
+    if (save && !saved && alive==2) {
+      save();
+      saved=true;
+      log<<"S22 saved with two robots remaining"<<std::endl;
+    }
+    if (mission.successMissions!=1) continue;
+    Check(alive==0 && shots.dynamicImpacts>0,"S22 success lacks four defeated targets or projectile impacts");
+    ApplyInput(context,FIRE_PRIMARY,0); ApplyInput(context,MOVE_FORWARD,0);
+    ApplyInput(context,LOOK_DOWN,0); ApplyInput(context,TURN_RIGHT,0);
+    log<<"S22 four robot objectives complete"<<std::endl;
+    Check(!save || saved,"S22 ended without the requested mid-battle save");
+    Check(!context.isExist("Artifact"),"S22 reward present before reporting to the centre");
+    for (unsigned i=0;i<40;++i) advance();
+    ApplyInput(context,CHANGE_VEHICLE,1); ApplyInput(context,CHANGE_VEHICLE,0);
+    for (unsigned i=0;i<4;++i) advance();
+    Check(g_vehicle->taxiChangeEnabled(),"could not leave the roller at the station");
+    const auto returning=WalkToRecruitment(context,"Inhabitants.Recruit.0",advance);
+    auto reward=context.searchObject("Artifact");
+    Check(!reward.isNUL() && ArtefactActiveWorldState_IsReady(&context,reward),"the centre did not issue the S22 artefact");
+    log<<"S22 reward received return_ticks="<<returning<<std::endl;
+    return;
+  }
+  throw std::runtime_error("the S22 sortie did not defeat the four robots");
+}
+}

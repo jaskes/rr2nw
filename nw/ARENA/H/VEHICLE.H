@@ -289,6 +289,7 @@ public:
     unsigned int panelDrawCount () const;
     bool         reconcilePanelPresentation(bool shouldOpen);
     bool         taxiChangeEnabled() const;
+    KR_ObjectID  nearestBoardableTaxi();
     bool         forcePlayerDeath(double ts);
     static void  preserveExternalControlSubscription(bool preserve);
     void         onChangeVehicle(double ts);

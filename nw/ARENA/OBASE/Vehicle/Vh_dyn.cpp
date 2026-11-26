@@ -953,6 +953,26 @@ void Vehicle::preserveExternalControlSubscription(bool preserve)
 	g_preserveExternalControlSubscription = preserve;
 }
 
+KR_ObjectID Vehicle::nearestBoardableTaxi()
+{
+    KR_ObjectID nearest = KR_ObjectID::NUL();
+    if (m_dead || m_isTakingTaxiNow || !taxiChangeEnabled()) return nearest;
+    const CFVector3 origin = getPosition();
+    ct_SubjectFindData nearby;
+    g_arena.findFirstSubject(nearby, origin.x-40, origin.z-40, origin.x+40, origin.z+40);
+    double bestDistance = 20.0;
+    for (int i = 0; i < nearby.getCount(); ++i) {
+        ITaxi *taxi = static_cast<ITaxi *>(context->queryInterface(nearby[i], ITaxiIID));
+        if (!taxi) continue;
+        const double distance = Abs(origin - taxi->taxiPos());
+        if (distance < bestDistance && (!context->movement || context->movement->CanBoard(*this, nearby[i]))) {
+            nearest = nearby[i];
+            bestDistance = distance;
+        }
+    }
+    return nearest;
+}
+
 void Vehicle::onChangeVehicle(double ts)
 {
 
@@ -969,30 +989,8 @@ void Vehicle::onChangeVehicle(double ts)
     {
     case 0: /*  Default */ 
 		{
-			ct_SubjectFindData fd;
-			CFVector3 p(getPosition());
-			CFVector3 taxiPos;
-			
-			g_arena.findFirstSubject(fd,p.x-40,p.z-40,p.x+40,p.z+40);
-			double      minDist = 1e10,dist;
-			
-			KR_ObjectID nearest(KR_ObjectID::NUL());
-			
-			for( int i = 0; i < fd.getCount(); ++i )
-			{
-				ITaxi *ti = (ITaxi*)(context->queryInterface( fd[i], ITaxiIID ));
-				if(  ti != 0  )
-				{
-					dist = Abs( getPosition() - ti->taxiPos() );
-					if( dist < 20 && dist < minDist && (!context->movement || context->movement->CanBoard(*this,fd[i])) )
-					{
-						minDist   = dist;
-						nearest = fd[i];
-						taxiPos   = ti->taxiPos();
-					}
-				}
-			}
-			
+			KR_ObjectID nearest = nearestBoardableTaxi();
+
 			/*
 			* Такси поймали, Теперь нужно сесть
 			*/
