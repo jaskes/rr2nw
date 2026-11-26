@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 
 class People;
 class Taxi;
@@ -12,6 +13,7 @@ class CFVector3;
 // Optional movement owner for one open Arena. The script still owns actor
 // lifetimes, route orders and combat events. No renderer calls enter here.
 enum class GroupMotion { Legacy, Moving, Arrived };
+enum class PointMotion { Rejected, Moving, Waiting, Blocked, Arrived, NoSupport, NoPathInRepresentation, SearchLimit };
 
 class ArenaMovement {
 public:
@@ -32,6 +34,10 @@ public:
     virtual void Place(Taxi &actor) = 0;
     virtual void Place(Tank &actor,const CFVector3& marker,double time) = 0;
     virtual GroupMotion MoveGroup(TankGroup &group,bool newOrder) = 0;
+    // World X/Z of the body centre, Y of the ground or water surface
+    // (centre altitude for aircraft). Repeating a sequence polls that order.
+    virtual PointMotion MoveTo(const KR_ObjectID &unit,std::uint64_t sequence,
+        const CFVector3 &destination,double radius) = 0;
     virtual void Remove(const KR_ObjectID &object) = 0;
     virtual void StartRoute(People &actor) = 0;
     virtual void StopRoute(People &actor) = 0;

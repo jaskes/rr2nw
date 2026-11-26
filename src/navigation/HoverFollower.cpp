@@ -81,13 +81,13 @@ struct HoverClearance {
 };
 
 HoverStatus DrivePose(PhysicsWorld& world,BodyHandle unit,const BodyState& state,const FlightProfile& flight,
-    const Pose& target,double speed) {
+    const Pose& target,double speed,double positionTolerance=.008) {
   const auto p=state.pose.position;
   const Point3 delta{target.position.x-p.x,target.position.y-p.y,target.position.z-p.z};
   const double distance=std::hypot(delta.x,delta.y,delta.z);
   const double angle=Separation(state.pose.rotation,target.rotation);
   const auto v=state.linearVelocity,w=state.angularVelocity;
-  if (distance<.008 && angle<.0005 && std::hypot(v.x,v.y,v.z)<.025 && std::hypot(w.x,w.y,w.z)<.003)
+  if (distance<positionTolerance && angle<.0005 && std::hypot(v.x,v.y,v.z)<.025 && std::hypot(w.x,w.y,w.z)<.003)
     return world.SteerHover(unit,{},target.rotation) ? HoverStatus::Arrived : HoverStatus::Invalid;
   // Match the position and attitude response so the hull follows the tested arc.
   const double gain=std::min({1.2,speed/std::max(distance,.001),flight.turnRate/std::max(angle,.001),flight.response});
@@ -119,7 +119,7 @@ void HoverFollower::SetPassageDirectory(std::filesystem::path directory,bool bak
 }
 
 unsigned HoverFollower::Plan(const PhysicsWorld& world,BodyHandle unit,const BodyState& state,Point3 goal,
-    std::optional<double> stableHeading,bool fixedGuideway) {
+    std::optional<double> stableHeading,bool fixedGuideway,double arrivalRadius) {
   const auto p=state.pose.position;
   const bool upright=std::hypot(state.pose.rotation.x,state.pose.rotation.z)<.001;
   const bool centered=markerOffset_.x==0 && markerOffset_.z==0;
@@ -138,7 +138,7 @@ unsigned HoverFollower::Plan(const PhysicsWorld& world,BodyHandle unit,const Bod
   if (fixedGuideway) {
     if (!stableHeading) return 0;
     flight_=body.flight;
-    return PlanGuideway(world,unit,p,goal,state,flight_);
+    return PlanGuideway(world,unit,p,goal,state,flight_,arrivalRadius);
   }
   GroundObstacle footprint;
   if (!world.ReadObstacle(unit,footprint) || !world.ClearHoverLeg(unit,goal,goal)) return 0;
@@ -162,7 +162,7 @@ unsigned HoverFollower::Plan(const PhysicsWorld& world,BodyHandle unit,const Bod
 }
 
 unsigned HoverFollower::PlanGuideway(const PhysicsWorld& world,BodyHandle unit,Point3 p,Point3 goal,
-    const BodyState& state,const FlightProfile& flight) {
+    const BodyState& state,const FlightProfile& flight,double arrivalRadius) {
   const double heading=Yaw(state.pose.rotation);
   const bool upright=std::hypot(state.pose.rotation.x,state.pose.rotation.z)<.001;
   GroundObstacle footprint;
@@ -330,6 +330,7 @@ unsigned HoverFollower::PlanGuideway(const PhysicsWorld& world,BodyHandle unit,P
     if (outer || index>=headings) {
       if (!outer) index-=headings;
       radius=outer ? .53 : (index<headings*ringSamples ? .25 : .45);
+      radius=std::min(radius,std::max(0.,arrivalRadius-.02));
       angle=(index%ringSamples)*2*pi/ringSamples;
       index=(index/ringSamples)%headings;
     }
@@ -358,9 +359,10 @@ unsigned HoverFollower::PlanGuideway(const PhysicsWorld& world,BodyHandle unit,P
   return 0;
 }
 
-HoverStatus HoverFollower::Update(PhysicsWorld& world,BodyHandle unit,Point3 goal,double speed,bool fixedGuideway,Point3 localMarkerToCenter) {
+HoverStatus HoverFollower::Update(PhysicsWorld& world,BodyHandle unit,Point3 goal,double speed,bool fixedGuideway,Point3 localMarkerToCenter,double arrivalRadius) {
   BodyState state;
-  if (!world.Read(unit,state) || !std::isfinite(speed) || speed<=0) return HoverStatus::Invalid;
+  if (!world.Read(unit,state) || !std::isfinite(speed) || speed<=0 || !std::isfinite(arrivalRadius) || arrivalRadius<=0)
+    return HoverStatus::Invalid;
   if (!fixedGuideway) localMarkerToCenter={0,0,0};
   if (fixedGuideway) goal=Offset(goal,localMarkerToCenter);
   if (!std::isfinite(goal.x) || !std::isfinite(goal.y) || !std::isfinite(goal.z)) return HoverStatus::Invalid;
@@ -422,7 +424,7 @@ HoverStatus HoverFollower::Update(PhysicsWorld& world,BodyHandle unit,Point3 goa
           body.flight.reverseSpeed>0 && body.flight.strafeSpeed>0) {
         const auto last=hint.stops.back();
         const auto expected=CenterForAttitude(goal,markerOffset_,last.rotation);
-        if (std::hypot(last.position.x-expected.x,last.position.y-expected.y,last.position.z-expected.z)<GuidewayRecording::GoalTolerance &&
+        if (std::hypot(last.position.x-expected.x,last.position.y-expected.y,last.position.z-expected.z)<std::min(GuidewayRecording::GoalTolerance,arrivalRadius-.008) &&
             world.ClearHoverMotion(unit,state.pose,hint.stops.front())) {
           path_.clear();
           for (const auto& pose:hint.stops) path_.push_back({pose.position,Steering::TurnInTransit,pose.rotation});
@@ -432,7 +434,7 @@ HoverStatus HoverFollower::Update(PhysicsWorld& world,BodyHandle unit,Point3 goa
       }
     }
     if (!count_) {
-      count_=Plan(world,unit,state,goal,settled ? std::optional<double>(currentYaw) : std::nullopt,fixedGuideway);
+      count_=Plan(world,unit,state,goal,settled ? std::optional<double>(currentYaw) : std::nullopt,fixedGuideway,arrivalRadius);
       if (recording_ && count_ && std::all_of(path_.begin(),path_.begin()+count_,
           [](const Leg& leg){ return leg.steering==Steering::TurnInTransit; })) {
         recordUseful_=true;
@@ -462,7 +464,8 @@ HoverStatus HoverFollower::Update(PhysicsWorld& world,BodyHandle unit,Point3 goa
   const double distance=std::hypot(delta.x,delta.y,delta.z);
   const auto v=state.linearVelocity;
   if (leg.steering==Steering::TurnInTransit) {
-    const auto status=DrivePose(world,unit,state,flight_,{target,leg.rotation},speed);
+    const double tolerance=next_+1==count_ ? std::min(.008,arrivalRadius) : .008;
+    const auto status=DrivePose(world,unit,state,flight_,{target,leg.rotation},speed,tolerance);
     if (status!=HoverStatus::Arrived) return status;
     if (++next_==count_) {
       count_=0;
@@ -472,7 +475,8 @@ HoverStatus HoverFollower::Update(PhysicsWorld& world,BodyHandle unit,Point3 goa
     return HoverStatus::Moving;
   }
   const bool preciseStop=fixedGuideway && (next_+1<count_ || target.x!=goal.x || target.y!=goal.y || target.z!=goal.z);
-  if (distance<(preciseStop ? .08 : .55) && std::hypot(v.x,v.y,v.z)<(preciseStop ? .15 : .8)) {
+  const double tolerance=next_+1<count_ ? .55 : std::min(.55,arrivalRadius);
+  if (distance<(preciseStop ? std::min(.08,tolerance) : tolerance) && std::hypot(v.x,v.y,v.z)<(preciseStop ? .15 : .8)) {
     if (++next_==count_) {
       count_=0;
       finishRecording({target,leg.steering==Steering::AlignFirst ? leg.rotation : state.pose.rotation});

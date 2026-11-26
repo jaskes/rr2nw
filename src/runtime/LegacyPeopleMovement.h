@@ -1,5 +1,6 @@
 #pragma once
 #include "LegacyPhysicsSession.h"
+#include "kernel/h/ArenaMovement.h"
 #include "GroundVehicleFollower.h"
 #include "WheeledManeuver.h"
 #include "GroundCharacterFollower.h"
@@ -26,6 +27,7 @@ public:
   LegacyPeopleMovement(std::shared_ptr<const WorldDefinition> level,LegacyPhysicsSession& session);
   void Start(People& actor);
   bool DriveTo(Tank& actor,Point3 destination,double radius,double groupSpeed);
+  PointMotion MoveTo(const KR_ObjectID& unit,std::uint64_t sequence,Point3 destination,double radius);
   std::optional<Point3> OrderedDestination(UnitId unit) const;
   bool HasOrder(UnitId unit) const { return routes_.count(unit)!=0; }
   void Stop(std::int32_t owner);
@@ -37,6 +39,9 @@ private:
   struct Route {
     People* actor=nullptr;
     Tank* tank=nullptr;
+    std::uint64_t pointOrder=0;
+    PointMotion pointFailure=PointMotion::Blocked;
+    bool Patrol() const { return actor && !pointOrder; }
     double arrivalRadius=1.;
     KR_ObjectID Owner() const;
     int Previous() const;

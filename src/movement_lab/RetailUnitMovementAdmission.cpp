@@ -1342,7 +1342,9 @@ int main(int argc,char** argv) {
   const bool occupiedFit=mode.rfind(occupiedFitPrefix,0)==0 && mode.size()>occupiedFitPrefix.size();
   const std::string centrePrefix="--runtime-walk-to-centre=";
   const bool walkToCentre=mode.rfind(centrePrefix,0)==0 && mode.size()>centrePrefix.size();
-  const bool runtime=physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || occupiedFit || walkToCentre;
+  const std::string pointPrefix="--runtime-point-order=";
+  const bool pointOrder=mode.rfind(pointPrefix,0)==0 && mode.size()>pointPrefix.size();
+  const bool runtime=physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || occupiedFit || walkToCentre || pointOrder;
   const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--tank-templates" || mode=="--ground-templates";
   const bool missionFooting=mode=="--mission-footing";
   const std::string fitPrefix="--walker-route-fit=";
@@ -1352,11 +1354,13 @@ int main(int argc,char** argv) {
   const bool columns=mode=="--ground-columns";
   const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || templates || missionFooting || walkerRouteFit || groundRouteFit || columns || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) && std::string(argv[3])=="--mod-dir";
   const int previewArg=withPack ? 5 : 3;
+  const bool recordPoint=pointOrder && argc==previewArg+2 && std::string(argv[previewArg])=="--record";
   const bool atTick=saveMovement && !readMovement && argc==previewArg+2 && std::string(argv[previewArg])=="--at-tick";
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && !routeAudit && !physicsArchive && !saveOwners && std::string(argv[previewArg])=="--preview";
-  if ((movementOnly && !nativePatrol && !actek) || (argc!=3 && !(argc==5 && withPack) && !preview && !atTick)) {
+  if ((movementOnly && !nativePatrol && !actek) || (argc!=3 && !(argc==5 && withPack) && !preview && !atTick && !recordPoint)) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path]\n"
+              << "  --runtime-point-order=<actor> [--mod-dir path] [--record file] reads world X Y Z radius from stdin\n"
               << "  --runtime-walk-to-centre=<name> walks from the level start and verifies admission at the named centre\n"
               << "  --runtime-ground-patrol=<route name> follows the first ground actor on that route through every marker\n"
               << "  --[runtime-]ground-route-fit=<route name> inspects marker fit on the empty or occupied map\n"
@@ -1522,6 +1526,11 @@ int main(int argc,char** argv) {
       Require(movement.ReadBody(KR_ObjectID(source.liveOwner,source.liveSlot),own,pose),"route fit lost its physical owner");
       profile.body.unit=own.unit;
       InspectGroundRoute(movement.PhysicsSession().World(),context,source,profile);
+      return 0;
+    }
+    if (pointOrder) {
+      CheckRetailPointOrder(*g_super.m_context,mode.substr(pointPrefix.size()),directory.filename().string(),
+          recordPoint ? std::filesystem::absolute(argv[previewArg+1]) : std::filesystem::path{});
       return 0;
     }
     if (nativePatrol) {

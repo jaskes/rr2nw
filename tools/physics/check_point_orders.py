@@ -1,0 +1,59 @@
+"""Run off-route orders on populated retail maps, including a fresh-process flight reload."""
+import argparse
+from pathlib import Path
+import subprocess
+
+
+# Native world coordinates. The selector identifies the actor, never the path.
+CASES = (
+    ("01D-falcon", "FP_Falcon.11", "2058 94 -1042 .4"),
+    ("01N-falcon", "FP_Falcon.21", "3205 313 -1940 .4"),
+    ("02D-dragon", "k.unit.mdef.ap00", "2860 147 -3335 .4"),
+    ("02N-dragon", "k.unit.mdef.ap00", "2890 148 -3337 .4"),
+    ("03N-walker", "r.unit.rb00", "2492 60.25 -2438 .85"),
+    ("04D-dock", "Patrol.Peop.37", "4235 42.5 -3093 .35"),
+    ("04D-lorry", "route:Route.car18", "4250 45 -3465 .75"),
+    ("04D-boat", "Patrol.Boat.01", "2655 39.375 -2135 .45"),
+    ("05D-road", "route:Route.car0", "3671 73.09 -3856 .65"),
+    ("06N-flyer", "E.Unit.05G.fly4", "1258 210 -4160 .30"),
+)
+
+
+def run(command, log, marker, point=""):
+    with log.open("wb") as output:
+        result = subprocess.run(command, input=(point + "\n").encode("ascii"),
+                                stdout=output, stderr=subprocess.STDOUT)
+    with log.open(encoding="utf-8", errors="replace") as output:
+        passed = next((line.strip() for line in output if line.startswith(marker)), None)
+    if result.returncode or passed is None:
+        print(f"FAIL {log.name} (exit {result.returncode})", flush=True)
+        return False
+    print(f"{log.stem}: {passed}", flush=True)
+    return True
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("retail", "pack", "lab", "logs"):
+        parser.add_argument(name, type=Path)
+    args = parser.parse_args()
+    args.logs.mkdir(parents=True, exist_ok=True)
+    branch = args.logs.resolve() / "06N-flight.branch"
+    passed = True
+    for case, actor, point in CASES:
+        level = args.retail.resolve() / ("Level." + case.split("-")[0])
+        pack = ["--mod-dir", str(args.pack.resolve())]
+        command = [args.lab.resolve(), level, "--runtime-point-order=" + actor, *pack]
+        if case == "06N-flyer":
+            command += ["--record", branch]
+        success = run(command, args.logs / (case + ".log"), "point-order PASS ", point)
+        passed = passed and success
+        if case == "06N-flyer" and success:
+            success = run([args.lab.resolve(), level, "--movement-archive-read=" + str(branch), *pack],
+                          args.logs / "06N-reload.log", "retail movement branch PASS ")
+            passed = passed and success
+    return int(not passed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

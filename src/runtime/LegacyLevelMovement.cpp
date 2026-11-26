@@ -290,6 +290,9 @@ void LegacyLevelMovement::Remove(const KR_ObjectID& object) {
   if (Owns(object) && !impl_->session.Remove(object.id)) throw std::logic_error("lost physical owner at removal");
 }
 void LegacyLevelMovement::StartRoute(People& actor) { impl_->people.Start(actor); }
+PointMotion LegacyLevelMovement::MoveTo(const KR_ObjectID& unit,std::uint64_t sequence,const CFVector3& destination,double radius) {
+  return impl_->people.MoveTo(unit,sequence,{destination.x,destination.y,destination.z},radius);
+}
 void LegacyLevelMovement::Place(Tank& actor,const CFVector3& marker,double time) {
   impl_->people.Stop(actor.getObjectID().id);
   impl_->session.PlaceTank(actor,ReadLiveUnitProfile(impl_->context,actor.getObjectID(),LegacyUnitFamily::Tank),

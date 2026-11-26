@@ -57,6 +57,33 @@ GroundBakeSettings GroundGrid(double cellSize,double cellHeight=.05) {
   grid.maximumTiles=side*side;
   return grid;
 }
+std::optional<VehiclePathPoint> PointGoal(const PhysicsWorld& world,const BodyDefinition& body,
+    const LegacyBodyBinding& binding,Point3 marker,double radius) {
+  VehiclePathPoint goal{marker,radius,.8};
+  if (body.motion==MotionKind::Hover) {
+    double land=0;
+    if (!SampleTerrainHeight(world.Definition()->terrain,marker.x,marker.z,land) || marker.y<=land) return {};
+    return goal;
+  }
+  if (body.motion==MotionKind::Boat) {
+    const auto water=world.Definition()->scene.waterHeight;
+    if (!water || std::abs(marker.y-*water)>.05) return {};
+    goal.center.y=*water+binding.subjectToModelY+binding.modelCOM.y;
+    return goal;
+  }
+  // A low road and the bridge overhead are different destinations.
+  const double low=marker.y-.125,high=marker.y+.125;
+  double floor=0;
+  SurfaceId surface=0;
+  if (body.motion==MotionKind::Character) {
+    if (!world.SampleWalkingFloor(marker.x,marker.z,low,high,body.character.slopeRadians,floor,&surface)) return {};
+  } else if (!world.SampleDriveSurface(marker.x,marker.z,low,high,floor,&surface)) return {};
+  goal.terrainOnly=world.IsTerrainSurface(surface);
+  goal.requiredSurface=goal.terrainOnly ? 0 : surface;
+  goal.center.y=floor+binding.modelCOM.y-binding.soleY;
+  if (body.motion==MotionKind::Wheeled) goal.marker=VehicleRouteMarker{marker,{0,0,0}};
+  return goal;
+}
 }
 
 GuidewayFileSource LevelGuidewayFiles(const std::filesystem::path& level) {
@@ -72,12 +99,77 @@ LegacyPeopleMovement::LegacyPeopleMovement(std::shared_ptr<const WorldDefinition
     :level_(std::move(level)),archive_(level_,GroundTileArchive::UserDirectory()),session_(session) {}
 
 KR_ObjectID LegacyPeopleMovement::Route::Owner() const { return actor ? actor->getObjectID() : tank->getObjectID(); }
-int LegacyPeopleMovement::Route::Previous() const { return actor ? actor->m_previousRouteNode : (finished ? 1 : 0); }
-int LegacyPeopleMovement::Route::Next() const { return actor ? actor->m_curNode : 1; }
+int LegacyPeopleMovement::Route::Previous() const { return Patrol() ? actor->m_previousRouteNode : (finished ? 1 : 0); }
+int LegacyPeopleMovement::Route::Next() const { return Patrol() ? actor->m_curNode : 1; }
+
+PointMotion LegacyPeopleMovement::MoveTo(const KR_ObjectID& id,std::uint64_t sequence,Point3 destination,double radius) {
+  const auto* binding=session_.Binding(id.id);
+  if (!binding || binding->slot!=id.getCachePos() || !sequence || !std::isfinite(radius) || radius<=0)
+    return PointMotion::Rejected;
+  const auto& bounds=level_->bounds;
+  const auto in=[](double v,double low,double high){return v>=low && v<=high;};
+  if (!in(destination.x,bounds.minimum.x,bounds.maximum.x) || !in(destination.y,bounds.minimum.y,bounds.maximum.y) ||
+      !in(destination.z,bounds.minimum.z,bounds.maximum.z)) return PointMotion::Rejected;
+  auto& world=session_.World();
+  const auto handle=world.Find(binding->unit);
+  const auto old=routes_.find(binding->unit);
+  if (old!=routes_.end() && old->second.pointOrder>=sequence) {
+    const auto& r=old->second;
+    const auto goal=r.source.nodes.back();
+    if (r.pointOrder!=sequence || goal.x!=destination.x || goal.y!=destination.y || goal.z!=destination.z || r.arrivalRadius!=radius)
+      return PointMotion::Rejected;
+    if (!r.finished) {
+      if (r.blocked) return r.passing || !r.blockedBy.empty() || !r.waitingObstacles.empty() ? PointMotion::Waiting : r.pointFailure;
+      if (r.motion==MotionKind::Hover && r.hover.Waiting(world.TickNumber())) return PointMotion::Waiting;
+      return PointMotion::Moving;
+    }
+    BodyState actual;
+    if (!world.Read(handle,actual)) return PointMotion::Rejected;
+    const auto p=actual.pose.position;
+    const double horizontal=std::hypot(p.x-goal.x,p.z-goal.z);
+    bool arrived=horizontal<=radius;
+    if (r.vehicle) arrived=arrived && r.vehicle->AtDestination();
+    else if (r.motion==MotionKind::Hover) arrived=std::hypot(horizontal,p.y-goal.y)<=radius;
+    else if (r.motion==MotionKind::Character) {
+      CharacterSupport contact;
+      const auto& target=r.path.back();
+      arrived=arrived && world.ReadCharacterSupport(handle,contact) && contact.grounded &&
+          std::abs(p.y-target.center.y)<=target.verticalTolerance &&
+          (target.terrainOnly ? world.IsTerrainSurface(contact.surface) : contact.surface==target.requiredSurface);
+    }
+    if (arrived) return PointMotion::Arrived;
+    // An external impulse or a moving platform carried a stopped body out of
+    // the goal between ticks. Reissue the same physical order from this pose.
+  }
+  BodyState state;
+  BodyDefinition body;
+  if (!world.Read(handle,state) || !world.ReadDefinition(handle,body) ||
+      (body.motion!=MotionKind::Character && !IsChassis(body.motion) && body.motion!=MotionKind::Drum &&
+       body.motion!=MotionKind::Boat && body.motion!=MotionKind::Hover)) return PointMotion::Rejected;
+  auto& context=*g_arena.getContext();
+  auto* object=static_cast<KR_Object*>(context.queryInterface(id,IUnknownIID));
+  Route order;
+  order.actor=dynamic_cast<People*>(object);
+  order.tank=dynamic_cast<Tank*>(object);
+  if (order.actor) order.speed=order.actor->movementSpeed();
+  else if (order.tank && order.tank->m_attr) order.speed=.5*order.tank->m_attr->maxSpeed;
+  if (!(order.speed>0)) return PointMotion::Rejected;
+  if (!PointGoal(world,body,*binding,destination,radius))
+    return body.motion==MotionKind::Hover ? PointMotion::Rejected : PointMotion::NoSupport;
+  order.source.name=legacy_profiles::Name(context,id);
+  order.source.nodes={state.pose.position,destination};
+  order.source.next=1;
+  order.arrivalRadius=radius;
+  order.pointOrder=sequence;
+  if (const auto* trace=std::getenv("RR2NW_ROUTE_TRACE")) order.trace=order.source.name==trace;
+  Stop(id.id);
+  routes_.emplace(binding->unit,std::move(order));
+  return PointMotion::Moving;
+}
 
 std::optional<Point3> LegacyPeopleMovement::OrderedDestination(UnitId unit) const {
   const auto entry=routes_.find(unit);
-  if (entry==routes_.end() || !entry->second.tank) return {};
+  if (entry==routes_.end() || !entry->second.tank || entry->second.pointOrder) return {};
   return entry->second.source.nodes.back();
 }
 
@@ -93,7 +185,7 @@ bool LegacyPeopleMovement::DriveTo(Tank& tank,Point3 destination,double radius,d
   if (order!=routes_.end()) {
     const auto& r=order->second;
     const auto goal=r.source.nodes.back();
-    const bool same=r.tank==&tank && goal.x==destination.x && goal.y==destination.y && goal.z==destination.z &&
+    const bool same=!r.pointOrder && r.tank==&tank && goal.x==destination.x && goal.y==destination.y && goal.z==destination.z &&
         r.arrivalRadius==radius && r.speed==cruise;
     if (same && !fixed) {
       if (!r.finished) return false;
@@ -285,7 +377,8 @@ void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
       2*body.dimensions.x;
   r.waitingRegion={{(std::min)(a.x,b.x)-margin,world.WorldBounds().minimum.y,(std::min)(a.z,b.z)-margin},
       {(std::max)(a.x,b.x)+margin,world.WorldBounds().maximum.y,(std::max)(a.z,b.z)+margin}};
-  r.waitingObstacles=world.PassageObstacleBounds(r.waitingRegion,r.motion==MotionKind::Boat ? handle.unit : 0);
+  r.waitingObstacles=world.PassageObstacleBounds(r.waitingRegion,r.motion==MotionKind::Boat ||
+      (r.pointOrder && r.motion==MotionKind::Hover) ? handle.unit : 0);
   r.retryTick=world.TickNumber()+40;
   if (r.motion!=MotionKind::Character && !IsChassis(r.motion)) return;
   for (auto& [unit,other]:routes_) {
@@ -584,6 +677,12 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
   std::size_t from=r.source.previous,to=r.source.next;
   while (!visited.count(to)) {
     const auto marker=r.source.nodes[to],prior=r.source.nodes[from];
+    if (r.pointOrder) {
+      const auto goal=PointGoal(world,body,binding,marker,r.arrivalRadius);
+      if (!goal) throw GroundNavigationError(GroundReason::NoSupport,"no floor at the ordered height");
+      r.path.push_back(*goal); r.nodes.push_back(to);
+      break;
+    }
     const double dx=marker.x-prior.x,dz=marker.z-prior.z,len=std::hypot(dx,dz);
     const double fx=len>.001 ? dx/len : 0,fz=len>.001 ? dz/len : 1;
     const double x=marker.x-com.z*fx-com.x*fz,z=marker.z-com.z*fz+com.x*fx;
@@ -644,7 +743,8 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     ++r.detours;
     if (r.trace) echo("Movement route %s turning at %.2f %.2f for node %d heading %.3f",r.source.name.c_str(),
         approach->turnSite.center.x,approach->turnSite.center.z,r.Next(),approach->arrival.heading);
-  } else if (body.motion==MotionKind::Drum || r.detourAttempts) {
+  } else if (body.motion==MotionKind::Drum || r.detourAttempts ||
+      (r.pointOrder && (IsChassis(body.motion) || body.motion==MotionKind::Character))) {
     GroundBakeSettings bake;
     bake.cellSize=.25; bake.cellHeight=.1;
     if (body.motion==MotionKind::Character) bake=GroundGrid(body.dimensions.x<1 ? .125 : .25);
@@ -656,7 +756,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     if (body.motion==MotionKind::Wheeled) {
       std::optional<Point3> after;
       if (r.path.size()>2) after=r.path[2].marker->position;
-      arrival=FindWheeledArrival(world,handle,body,state.pose.position,r.path[1],after,binding.terrainOnly);
+      arrival=FindWheeledArrival(world,handle,body,state.pose.position,r.path[1],after,r.pointOrder ? r.path[1].terrainOnly : binding.terrainOnly);
       if (arrival) {
         r.path[1]=arrival->entry;
         if (r.trace) echo("Movement route %s entering fitted arrival to node %d at %.2f %.2f",
@@ -690,7 +790,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
         reach=std::hypot((std::max)(-bounds->minimum.x,bounds->maximum.x),
             (std::max)(-bounds->minimum.z,bounds->maximum.z));
       }
-      margin=(std::max)(8.,2*reach)*r.detourAttempts;
+      margin=(std::max)(8.,2*reach)*(r.pointOrder ? 1+r.detourAttempts : r.detourAttempts);
       if (!wholeCourse && bounds) {
         bake.cellSize=reach>=4 ? .5 : .25;
         bake.tileSize=32;
@@ -715,7 +815,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
         r.bumper.surface && !world.IsTerrainSurface(r.bumper.surface);
     const auto obstruction=r.bumper.unit || r.bumper.surface ? r.bumper : VehicleObstruction{r.blocker.unit,0,false};
     const auto retreat=(avoid || againstWall) ?
-        FindVehicleRetreat(world,handle,body,state,obstruction,binding.terrainOnly) : std::nullopt;
+        FindVehicleRetreat(world,handle,body,state,obstruction,!r.pointOrder && binding.terrainOnly) : std::nullopt;
     if (avoid) {
       auto local=bake;
       for (const auto& [id,footprint]:r.blockedBy) local.obstacles.push_back(footprint);
@@ -743,7 +843,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       request.supportMinimumY=point.center.y-rideHeight-band;
       request.supportMaximumY=point.center.y-rideHeight+band;
       request.requiredSurface=point.requiredSurface;
-      if ((point.terrainOnly || (!i && binding.terrainOnly)) && !world.SelectGroundLayer(request,true))
+      if ((point.terrainOnly || (!i && !r.pointOrder && binding.terrainOnly)) && !world.SelectGroundLayer(request,true))
         throw GroundNavigationError(GroundReason::NoSupport,"route endpoint outside terrain");
       const bool walkingStart=i==0 && !retreat && body.motion==MotionKind::Character;
       if (i==0 && !walkingStart && !request.terrainOnly) {
@@ -863,7 +963,7 @@ bool LegacyPeopleMovement::AdvanceSteeringSearch(Route& r,const LegacyBodyBindin
   if (!world.ReadDefinition(handle,body)) throw std::runtime_error("steering search lost its vehicle");
   const auto via=r.steeringSearch->Target();
   const auto began=std::chrono::steady_clock::now();
-  auto arcs=r.steeringSearch->Advance(world,handle,body,r.path.at(via),binding.terrainOnly,3);
+  auto arcs=r.steeringSearch->Advance(world,handle,body,r.path.at(via),r.pointOrder ? r.path.at(via).terrainOnly : binding.terrainOnly,3);
   if (r.trace) echo("Movement route %s steering search tick %llu time_ms %.3f",r.source.name.c_str(),
       static_cast<unsigned long long>(world.TickNumber()),
       std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-began).count());
@@ -958,7 +1058,8 @@ void LegacyPeopleMovement::Update() {
         carMoved=true;
       }
       const bool obstacleMoved=!r.waitingObstacles.empty() &&
-          r.waitingObstacles!=world.PassageObstacleBounds(r.waitingRegion,r.motion==MotionKind::Boat ? binding->unit : 0);
+          r.waitingObstacles!=world.PassageObstacleBounds(r.waitingRegion,r.motion==MotionKind::Boat ||
+              (r.pointOrder && r.motion==MotionKind::Hover) ? binding->unit : 0);
       if (!wasYielding && !carMoved && !obstacleMoved) { r.retryTick=world.TickNumber()+40; continue; }
       r.waitingObstacles.clear();
       r.blocked=false; r.prepared=false; r.detourAttempts=(carMoved || wasYielding || r.motion==MotionKind::Boat) ? 0 : 1;
@@ -971,8 +1072,22 @@ void LegacyPeopleMovement::Update() {
       try {
         Prepare(r,*binding,handle);
       } catch (const GroundNavigationError& error) {
+        const auto reason=error.Reason();
+        if (r.pointOrder) {
+          switch (reason) {
+            case GroundReason::None: // A partial corridor returned by Detour.
+            case GroundReason::NoPolygon: r.pointFailure=PointMotion::NoPathInRepresentation; break;
+            case GroundReason::NoSupport: r.pointFailure=PointMotion::NoSupport; break;
+            case GroundReason::AllocationCapacity: case GroundReason::TileCapacity: case GroundReason::SpanCapacity:
+            case GroundReason::TriangleBudget: case GroundReason::WorkBudget: case GroundReason::NodeCapacity:
+            case GroundReason::PathCapacity: case GroundReason::EndpointCapacity: case GroundReason::UnknownCoverage:
+              r.pointFailure=PointMotion::SearchLimit; break;
+            default: r.pointFailure=PointMotion::Blocked; break;
+          }
+        }
         const bool retry=error.Reason()==GroundReason::Occupied || (r.blocker.unit && error.Reason()==GroundReason::NoPolygon) ||
-            (r.detourAttempts && error.Reason()==GroundReason::UnknownCoverage);
+            (error.Reason()==GroundReason::UnknownCoverage && (r.pointOrder ? r.detourAttempts<2 : r.detourAttempts!=0)) ||
+            (r.pointOrder && reason==GroundReason::None && r.detourAttempts<2);
         echo("Movement route %s %s: %s (%s)",r.source.name.c_str(),retry ? "retrying" : "blocked",
             error.what(),GroundReasonName(error.Reason()));
         if (retry) Retry(r,handle);
@@ -1029,10 +1144,17 @@ void LegacyPeopleMovement::Update() {
     } else if (r.motion==MotionKind::Hover) {
       const auto loaded=r.hover.LoadedPassages();
       const auto status=r.hover.Update(world,handle,r.path[r.target].center,r.speed,binding->fixedGuideway,
-          binding->fixedGuideway ? LegacyModelToPhysicsLocal(binding->modelCOM) : Point3{0,0,0});
+          binding->fixedGuideway && !r.pointOrder ? LegacyModelToPhysicsLocal(binding->modelCOM) : Point3{0,0,0},
+          r.pointOrder ? r.arrivalRadius : .55);
       if (r.hover.LoadedPassages()!=loaded)
         echo("Movement route %s using cooked guideway to node %d",r.source.name.c_str(),r.Next());
       if (status==HoverStatus::Invalid) throw std::runtime_error("invalid airborne route owner");
+      if (r.pointOrder && !binding->fixedGuideway) {
+        if (status==HoverStatus::Waiting && world.TickNumber()-r.progressTick>=120) {
+          r.pointFailure=PointMotion::NoPathInRepresentation;
+          WaitForPassage(r,handle);
+        } else if (status==HoverStatus::Moving) r.progressTick=world.TickNumber();
+      }
       if (status==HoverStatus::Arrived) advance();
     } else if (r.motion==MotionKind::Boat) {
       const auto began=r.trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -1087,7 +1209,7 @@ void LegacyPeopleMovement::Update() {
     }
     if (before!=r.target || r.finished) {
       if (r.nodes[before]) {
-        if (r.actor) r.actor->m_previousRouteNode=int(*r.nodes[before]);
+        if (r.Patrol()) r.actor->m_previousRouteNode=int(*r.nodes[before]);
         if (r.blocker.unit) echo("Movement route %s reached node %d after obstruction by unit %llu",
             r.source.name.c_str(),r.Previous(),static_cast<unsigned long long>(r.blocker.unit));
         r.detourAttempts=0;
@@ -1096,7 +1218,7 @@ void LegacyPeopleMovement::Update() {
         r.blocker={};
         r.bumper={};
       }
-      if (r.actor && !r.finished && r.target<r.nodes.size()) {
+      if (r.Patrol() && !r.finished && r.target<r.nodes.size()) {
         auto next=r.target;
         while (!r.nodes[next]) {
           if (++next==r.nodes.size()) next=r.repeat.value();

@@ -3,6 +3,7 @@
 #include "LegacyPeopleMovement.h"
 #include "RecoveredGameServicesRuntime.h"
 #include "kernel/h/context.h"
+#include "obase/people/People.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -84,4 +85,70 @@ void AuditRetailRoutes(SimulationContext& context,unsigned ticks) {
   const std::array<const char*,6> names{{"controls","physics","movement","scheduled","mechanisms","physics_and_controls"}};
   for (std::size_t i=0;i<names.size();++i) ReportTickTimes(names[i],timings[i]);
   std::cout<<"route-audit observed="<<patrols.size()<<" ticks="<<ticks<<" sample_ticks="<<interval<<std::endl;
+}
+
+void CheckRetailPointOrder(SimulationContext& context,const std::string& name,const std::string& level,
+    const std::filesystem::path& record) {
+  auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+  const auto& world=movement.PhysicsSession().World();
+  AdvanceRetailTicks(40);
+  KR_ObjectID id;
+  if (name.rfind("route:",0)==0) {
+    const auto observed=movement.ObserveRoutes();
+    const auto routeName=name.substr(6);
+    const auto route=std::find_if(observed.begin(),observed.end(),[&](const auto& r){return r.name==routeName;});
+    if (route==observed.end()) throw std::runtime_error("no live unit on "+name);
+    id=route->owner;
+  } else id=context.searchObject(name.c_str());
+  BodyHandle handle; BodyState live; BodyDefinition body;
+  if (!movement.ReadBody(id,handle,live) || !world.ReadDefinition(handle,body))
+    throw std::runtime_error("point order actor is unavailable: "+name);
+  auto* person=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(id,IUnknownIID)));
+  const int previous=person ? person->m_previousRouteNode : -1, next=person ? person->m_curNode : -1;
+  const auto start=live.pose.position;
+  std::cout<<"point-order start actor="<<name<<" unit="<<handle.unit<<" motion="<<int(body.motion)
+      <<" center="<<start.x<<','<<start.y<<','<<start.z;
+  if (const auto water=world.Definition()->scene.waterHeight) std::cout<<" waterline="<<*water;
+  std::cout<<std::endl;
+  CFVector3 goal;
+  double radius=0;
+  if (!(std::cin>>goal.x>>goal.y>>goal.z>>radius)) throw std::runtime_error("expected world X Y Z radius");
+  CFVector3 prior(start.x,start.y,start.z);
+  if (body.motion==MotionKind::Boat) prior.y=world.Definition()->scene.waterHeight.value();
+  else if (body.motion!=MotionKind::Hover && !world.SampleDriveSurface(start.x,start.z,start.y-20.,start.y+.05,prior.y))
+    throw std::runtime_error("could not measure the current road level");
+  const auto submit=[&]{return movement.MoveTo(id,2,goal,radius);};
+  if (movement.MoveTo(id,1,prior,radius)!=PointMotion::Moving || submit()!=PointMotion::Moving ||
+      movement.MoveTo(id,1,prior,radius)!=PointMotion::Rejected ||
+      movement.MoveTo(id,2,goal+CFVector3(1,0,0),radius)!=PointMotion::Rejected)
+    throw std::runtime_error("order submission or sequence validation failed");
+  auto impossible=goal;
+  impossible.y=body.motion==MotionKind::Hover ? world.WorldBounds().minimum.y : world.WorldBounds().maximum.y;
+  const auto noGoal=body.motion==MotionKind::Hover ? PointMotion::Rejected : PointMotion::NoSupport;
+  if (movement.MoveTo(id,3,impossible,radius)!=noGoal || submit()!=PointMotion::Moving)
+    throw std::runtime_error("invalid destination replaced the accepted point order");
+  if (!record.empty()) CheckRetailMovementArchive(context,level,record,BindingArchiveMode::Write,8);
+  for (unsigned tick=0;tick<24000;++tick) {
+    if (!world.Read(handle,live) || (person && (previous!=person->m_previousRouteNode || next!=person->m_curNode)))
+      throw std::runtime_error("point order lost its actor or advanced an authored patrol marker");
+    const auto status=submit();
+    const auto p=live.pose.position;
+    const double horizontal=std::hypot(goal.x-p.x,goal.z-p.z);
+    const double error=body.motion==MotionKind::Hover ? std::hypot(horizontal,goal.y-p.y) : horizontal;
+    if (status==PointMotion::Arrived) {
+      if (error>radius+1.e-5) throw std::runtime_error("arrival outside the ordered radius");
+      if (body.motion==MotionKind::Character) {
+        CharacterSupport foot;
+        if (!world.ReadCharacterSupport(handle,foot) || !foot.grounded)
+          throw std::runtime_error("walking arrival without physical support");
+      }
+      std::cout<<"point-order PASS actor="<<name<<" ticks="<<tick+(record.empty() ? 0 : 108)
+          <<" distance_to_goal="<<error<<" radius="<<radius<<std::endl;
+      return;
+    }
+    if (status!=PointMotion::Moving && status!=PointMotion::Waiting)
+      throw std::runtime_error("point order ended with status "+std::to_string(int(status))+" at distance "+std::to_string(error));
+    AdvanceRetailTicks(1);
+  }
+  throw std::runtime_error("point order exceeded 24000 ticks");
 }

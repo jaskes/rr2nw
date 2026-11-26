@@ -5,6 +5,8 @@ namespace rr2nw::physics { class LegacyPhysicsSession; }
 class People;
 void AdvanceRetailTicks(unsigned count);
 void AuditRetailRoutes(SimulationContext& context,unsigned ticks);
+void CheckRetailPointOrder(SimulationContext& context,const std::string& actor,const std::string& level,
+    const std::filesystem::path& record);
 enum class BindingArchiveMode { Read, Write, Driver, Guide };
 void CheckRetailMovementArchive(SimulationContext& context,const std::string& level,
     const std::filesystem::path& path,BindingArchiveMode mode,unsigned saveTick);

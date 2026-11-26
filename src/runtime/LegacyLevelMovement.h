@@ -46,6 +46,7 @@ public:
     void Place(Taxi &actor) override;
     void Place(Tank &actor,const CFVector3& marker,double time) override;
     GroupMotion MoveGroup(TankGroup& group,bool newOrder) override;
+    PointMotion MoveTo(const KR_ObjectID& unit,std::uint64_t sequence,const CFVector3& destination,double radius) override;
     void Remove(const KR_ObjectID &object) override;
     void StartRoute(People &actor) override;
     void StopRoute(People &actor) override;

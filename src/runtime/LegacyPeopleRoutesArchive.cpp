@@ -13,6 +13,7 @@ namespace rr2nw::physics {
 using namespace navigation;
 namespace {
 constexpr std::uint32_t patrolMagic=0x31544552,orderMagic=0x32544552; // RET1, RET2
+constexpr std::uint32_t pointOrderMagic=0x33544552; // RET3
 constexpr std::uint32_t steeringExtension=0x31435241; // ARC1
 std::uint64_t CourseFingerprint(const LegacyPeopleRoute& source) {
   archive::Writer out;
@@ -40,11 +41,14 @@ std::vector<std::uint8_t> LegacyPeopleMovement::CaptureRoutes(std::uint64_t aren
   if (!arenaFingerprint) throw std::logic_error("route checkpoint requires its Arena");
   archive::Writer out;
   const bool hasOrders=std::any_of(routes_.begin(),routes_.end(),[](const auto& entry){return entry.second.tank!=nullptr;});
-  out(hasOrders ? orderMagic : patrolMagic,arenaFingerprint,session_.World().TickNumber());
+  const bool hasPoints=std::any_of(routes_.begin(),routes_.end(),[](const auto& entry){return entry.second.pointOrder!=0;});
+  out(hasPoints ? pointOrderMagic : hasOrders ? orderMagic : patrolMagic,arenaFingerprint,session_.World().TickNumber());
   out.Count(routes_.size());
   for (const auto& [unit,r]:routes_) {
     out(unit);
-    if (r.tank) out(r.source.nodes.front(),r.source.nodes.back(),r.arrivalRadius);
+    if (hasPoints) out(r.pointOrder);
+    if (r.pointOrder) out(std::uint8_t(r.pointFailure));
+    if (!r.Patrol()) out(r.source.nodes.front(),r.source.nodes.back(),r.arrivalRadius);
     out(CourseFingerprint(r.source),r.source.previous,r.source.next,r.Previous(),r.Next());
     out(std::uint8_t(r.motion),r.walkingChassis);
     Timing(out,r);
@@ -92,7 +96,7 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
     RestoredRoutes result(this);
     result.tick=candidate.TickNumber();
     const auto format=in.Scalar<std::uint32_t>();
-    Expect((format==patrolMagic || format==orderMagic) && arenaFingerprint && in.Scalar<std::uint64_t>()==arenaFingerprint &&
+    Expect((format==patrolMagic || format==orderMagic || format==pointOrderMagic) && arenaFingerprint && in.Scalar<std::uint64_t>()==arenaFingerprint &&
         in.Scalar<std::uint64_t>()==result.tick);
     const auto owners=bindings.RouteOwners();
     const auto count=in.Count(owners.size());
@@ -105,9 +109,16 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
       Route r;
       r.actor=person->second.actor;
       r.tank=person->second.tank;
-      if (r.tank) {
-        Expect(format==orderMagic && (IsChassis(body.motion) || body.motion==MotionKind::Fixed));
-        r.source.name=legacy_profiles::Name(*g_arena.getContext(),r.tank->getObjectID());
+      if (format==pointOrderMagic) in(r.pointOrder);
+      if (r.pointOrder) {
+        r.pointFailure=PointMotion(in.Scalar<std::uint8_t>());
+        Expect(r.pointFailure==PointMotion::Blocked || r.pointFailure==PointMotion::NoSupport ||
+            r.pointFailure==PointMotion::NoPathInRepresentation || r.pointFailure==PointMotion::SearchLimit);
+      }
+      if (!r.Patrol()) {
+        Expect(format!=patrolMagic && (!r.tank || IsChassis(body.motion) || body.motion==MotionKind::Fixed));
+        Expect(!r.pointOrder || body.motion!=MotionKind::Fixed);
+        r.source.name=legacy_profiles::Name(*g_arena.getContext(),r.Owner());
         r.source.nodes.resize(2);
         in(r.source.nodes.front(),r.source.nodes.back(),r.arrivalRadius);
         Expect(r.arrivalRadius>0);
@@ -116,13 +127,14 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
       const auto original=r.source.nodes.size();
       in(r.source.previous,r.source.next);
       Expect(std::size_t(r.source.previous)<original && std::size_t(r.source.next)<original);
-      Expect(!r.tank || (r.source.previous==0 && r.source.next==1));
+      Expect(r.Patrol() || (r.source.previous==0 && r.source.next==1));
       const int previous=in.Scalar<int>(),next=in.Scalar<int>();
       if (const auto* trace=std::getenv("RR2NW_ROUTE_TRACE")) r.trace=r.source.name==trace;
       r.motion=MotionKind(in.Scalar<std::uint8_t>());
       in(r.walkingChassis);
       Timing(in,r);
       Expect(previous==r.Previous() && next==r.Next());
+      Expect(!r.pointOrder || !r.finished || r.prepared);
       Expect((r.motion==body.motion || (!r.prepared && r.motion==MotionKind::Rigid)) &&
           (!r.walkingChassis || body.chassis.articulatedPads) && r.progressTick<=result.tick && r.speed>=0);
       r.bestDistance=in.Scalar<bool>() ? in.Scalar<double>() : std::numeric_limits<double>::infinity();
