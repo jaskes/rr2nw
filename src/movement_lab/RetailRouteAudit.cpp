@@ -10,6 +10,7 @@
 #include <cmath>
 #include <iostream>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 #include <vector>
 
@@ -24,6 +25,26 @@ struct Patrol {
   UnitId blocker=0;
   SurfaceId surface=0;
 };
+bool SampleDestinationFits(const PhysicsWorld& world,const BodyDefinition& body,const CFVector3& goal,double radius) {
+  if (!IsChassis(body.motion)) throw std::runtime_error("placement check requires a chassis");
+  SpawnRequest probe;
+  probe.body=body;
+  probe.supportMinimumY=goal.y-.125; probe.supportMaximumY=goal.y+.125;
+  probe.maximumSlopeRadians=body.chassis.slopeRadians;
+  constexpr double pi=3.14159265358979323846;
+  // Check the centre and two rings against level collision, without traffic.
+  for (unsigned n=0;n<(radius>0 ? 17u : 1u);++n) {
+    const double angle=(double(n)-1)*pi/4;
+    const double r=n==0 ? 0 : n<=8 ? .5*radius : radius;
+    probe.pose.position={goal.x+r*std::cos(angle),goal.y,goal.z+r*std::sin(angle)};
+    for (unsigned i=0;i<32;++i) {
+      const double halfYaw=i*pi/32;
+      probe.pose.rotation={0,std::sin(halfYaw),0,std::cos(halfYaw)};
+      if (world.PlacementClearOfLevel(probe)) return true;
+    }
+  }
+  return false;
+}
 void ReportTickTimes(const char* name,std::vector<double>& samples) {
   const auto slowest=std::max_element(samples.begin(),samples.end());
   const auto tick=1+std::distance(samples.begin(),slowest);
@@ -113,6 +134,15 @@ void CheckRetailPointOrder(SimulationContext& context,const std::string& name,co
   CFVector3 goal;
   double radius=0;
   if (!(std::cin>>goal.x>>goal.y>>goal.z>>radius)) throw std::runtime_error("expected world X Y Z radius");
+  std::string extra,expectation;
+  std::getline(std::cin,extra);
+  std::istringstream options(extra);
+  if ((options>>expectation) && ((expectation!="blocked-placement" && expectation!="isolated-placement") || (options>>extra)))
+    throw std::runtime_error("unknown point-order expectation");
+  if (!expectation.empty()) {
+    const bool fits=SampleDestinationFits(world,body,goal,expectation=="blocked-placement" ? radius : 0.);
+    if (fits!=(expectation=="isolated-placement")) throw std::runtime_error("unexpected static placement at the ordered destination");
+  }
   CFVector3 prior(start.x,start.y,start.z);
   if (body.motion==MotionKind::Boat) prior.y=world.Definition()->scene.waterHeight.value();
   else if (body.motion!=MotionKind::Hover && !world.SampleDriveSurface(start.x,start.z,start.y-20.,start.y+.05,prior.y))
@@ -135,7 +165,12 @@ void CheckRetailPointOrder(SimulationContext& context,const std::string& name,co
     const auto p=live.pose.position;
     const double horizontal=std::hypot(goal.x-p.x,goal.z-p.z);
     const double error=body.motion==MotionKind::Hover ? std::hypot(horizontal,goal.y-p.y) : horizontal;
+    if (!expectation.empty() && status==PointMotion::NoPathInRepresentation && error>radius) {
+      std::cout<<"point-order PASS actor="<<name<<" result=NoPathInRepresentation fixture="<<expectation<<" ticks="<<tick<<std::endl;
+      return;
+    }
     if (status==PointMotion::Arrived) {
+      if (!expectation.empty()) throw std::runtime_error("unexpected arrival at a disconnected test destination");
       if (error>radius+1.e-5) throw std::runtime_error("arrival outside the ordered radius");
       if (body.motion==MotionKind::Character) {
         CharacterSupport foot;
