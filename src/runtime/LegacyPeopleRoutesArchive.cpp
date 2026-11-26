@@ -16,6 +16,7 @@ constexpr std::uint32_t patrolMagic=0x31544552,orderMagic=0x32544552; // RET1, R
 constexpr std::uint32_t pointOrderMagic=0x33544552; // RET3
 constexpr std::uint32_t steeringExtension=0x31435241; // ARC1
 constexpr std::uint32_t groundBakeExtension=0x314b4142; // BAK1
+constexpr std::uint32_t selectedBakeExtension=0x324b4142; // BAK2
 std::uint64_t CourseFingerprint(const LegacyPeopleRoute& source) {
   archive::Writer out;
   out.Blob(source.name);
@@ -92,13 +93,15 @@ std::vector<std::uint8_t> LegacyPeopleMovement::CaptureRoutes(std::uint64_t aren
   }
   const auto baking=std::count_if(routes_.begin(),routes_.end(),[](const auto& entry){return bool(entry.second.groundBake);});
   if (baking) {
-    out(groundBakeExtension); out.Count(baking);
+    out(selectedBakeExtension); out.Count(baking);
     for (const auto& [unit,r]:routes_) if (r.groundBake) {
       const auto saved=r.groundBake->Checkpoint();
       out(unit); BakeGrid(out,saved);
       out(std::uint64_t(saved.grid.scratchBytes),std::uint64_t(saved.grid.residentBytes));
       out.Count(saved.movingSurfaces.size());
       for (const auto& box:saved.movingSurfaces) out(box.minimum,box.maximum);
+      out.Count(saved.grid.selectedTiles.size());
+      for (const auto tile:saved.grid.selectedTiles) out(tile.x,tile.z);
     }
   }
   return out.Seal();
@@ -216,14 +219,15 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
     while (in.pos<in.end) {
       const auto extension=in.Scalar<std::uint32_t>();
       if (extension==steeringExtension) { Expect(!sawSteering); sawSteering=true; }
-      else { Expect(extension==groundBakeExtension && !sawBake && format==pointOrderMagic); sawBake=true; }
+      else { Expect((extension==groundBakeExtension || extension==selectedBakeExtension) && !sawBake); sawBake=true; }
       const auto pending=in.Count(result.routes.size());
       for (unsigned i=0;i<pending;++i) {
         const auto found=result.routes.find(in.Scalar<UnitId>());
         Expect(found!=result.routes.end());
         auto& r=found->second;
-        if (extension==groundBakeExtension) {
-          Expect(r.pointOrder && !r.groundBake && !r.prepared && !r.finished && !r.blocked &&
+        if (extension!=steeringExtension) {
+          if (extension==groundBakeExtension) Expect(format==pointOrderMagic && r.pointOrder);
+          Expect(!r.groundBake && !r.prepared && !r.finished && !r.blocked &&
               r.path.empty() && r.nodes.empty() && (r.motion==MotionKind::Character || IsChassis(r.motion) || r.motion==MotionKind::Drum));
           GroundBakeCheckpoint saved;
           BakeGrid(in,saved);
@@ -233,6 +237,12 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
           const auto surfaces=in.Count((in.end-in.pos)/(6*sizeof(double)));
           for (unsigned n=0;n<surfaces;++n) {
             auto& box=saved.movingSurfaces.emplace_back(); in(box.minimum,box.maximum);
+          }
+          if (extension==selectedBakeExtension) {
+            const auto count=in.Count((std::min)(saved.grid.maximumTiles,8192u));
+            for (unsigned n=0;n<count;++n) {
+              auto& tile=saved.grid.selectedTiles.emplace_back(); in(tile.x,tile.z);
+            }
           }
           BodyDefinition body;
           Expect(candidate.ReadDefinition(candidate.Find(found->first),body));

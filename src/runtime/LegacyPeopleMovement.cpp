@@ -824,11 +824,21 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       if (avoidSurface) local.obstacles.push_back(blockerBounds);
       bypass=BakeGroundNavigation(level_,body,RouteTiles(*level_,r.path,2,bake.tileSize,margin),local,{},&archive_,&world);
     }
-    const auto area=RouteTiles(*level_,r.path,count,bake.tileSize,wholeCourse ? bake.tileSize : margin);
-    const bool sliced=r.pointOrder && !avoid;
+    auto area=RouteTiles(*level_,r.path,count,bake.tileSize,wholeCourse ? bake.tileSize : margin);
+    const bool sliced=!avoid;
     bake.triangulateDenseContours=sliced;
+    if (r.pointOrder && sliced && std::uint64_t(area.width)*area.height>bake.maximumTiles) {
+      const unsigned padding=1u<<(std::min)(3u,r.detourAttempts);
+      area=RouteTiles(*level_,r.path,count,bake.tileSize,(padding+1)*bake.tileSize);
+      const auto tileAt=[&](Point3 p) -> GroundTileIndex {
+        return {unsigned((p.x-level_->bounds.minimum.x)/bake.tileSize),unsigned((p.z-level_->bounds.minimum.z)/bake.tileSize)};
+      };
+      bake.selectedTiles=GroundTileCorridor(area,tileAt(r.path.front().center),tileAt(r.path[1].center),padding,bake.maximumTiles);
+    }
     if (sliced && (!ready || !ready->Covers(body,area,bake,&world))) {
       r.groundBake.emplace(level_,body,area,bake,&archive_,&world);
+      if (body.motion==MotionKind::Character) world.MoveCharacter(handle,{});
+      else world.Drive(handle,0,0);
       r.path.clear(); r.nodes.clear(); r.repeat.reset();
       return;
     }
@@ -1087,7 +1097,7 @@ void LegacyPeopleMovement::Update() {
           ready.emplace(r.groundBake->TakeMesh());
           r.groundBake.reset();
           const auto& report=ready->Report();
-          echo("Movement point navigation %s tiles %u loaded %u total_ms %.2f max_tile_ms %.2f",
+          echo("Movement ground navigation %s tiles %u loaded %u total_ms %.2f max_tile_ms %.2f",
               r.source.name.c_str(),report.tiles,report.loadedTiles,report.milliseconds,report.maximumTileMilliseconds);
         }
         Prepare(r,*binding,handle,ready ? &*ready : nullptr);

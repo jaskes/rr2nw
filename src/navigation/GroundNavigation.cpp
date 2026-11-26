@@ -206,6 +206,28 @@ struct GroundNavMesh::Impl {
   std::vector<Bounds> mechanismBounds;
   GroundBakeReport report;
   NavOwner nav{nullptr,dtFreeNavMesh};
+  std::uint32_t tileColumns=0,tileRows=0;
+  unsigned TileCount() const {
+    return settings.selectedTiles.empty() ? tiles.width*tiles.height : unsigned(settings.selectedTiles.size());
+  }
+  bool ContainsTile(unsigned x,unsigned z) const {
+    if (x<tiles.x || x-tiles.x>=tiles.width || z<tiles.z || z-tiles.z>=tiles.height) return false;
+    const auto& selection=settings.selectedTiles;
+    return selection.empty() || std::binary_search(selection.begin(),selection.end(),GroundTileIndex{x,z});
+  }
+  std::vector<Bounds> MovingSurfaces(const PhysicsWorld& world) const {
+    auto surfaces=world.MovingSurfaceBounds(mechanismRegion);
+    if (settings.selectedTiles.empty()) return surfaces;
+    const auto origin=definition->bounds.minimum;
+    const double pad=(report.borderCells+1)*settings.cellSize,size=settings.tileSize;
+    surfaces.erase(std::remove_if(surfaces.begin(),surfaces.end(),[&](const Bounds& b) {
+      return std::none_of(settings.selectedTiles.begin(),settings.selectedTiles.end(),[&](GroundTileIndex tile) {
+        const double x=origin.x+tile.x*size,z=origin.z+tile.z*size;
+        return b.minimum.x<=x+size+pad && b.maximum.x>=x-pad && b.minimum.z<=z+size+pad && b.maximum.z>=z-pad;
+      });
+    }),surfaces.end());
+    return surfaces;
+  }
   // Native allocations retain &resident, which outlives nav and every query.
 };
 struct GroundPathSearch::Impl {
@@ -219,8 +241,6 @@ struct GroundPathSearch::Impl {
   GroundPathResult result;
   bool ReachedUnloadedTile() const {
     if (mesh->report.fullWorldCoverage) return false;
-    const auto& area=mesh->tiles;
-    const auto& world=mesh->definition->bounds;
     const auto* nodes=query->getNodePool();
     for (int i=1;i<=nodes->getNodeCount();++i) {
       const auto* node=nodes->getNodeAtIdx(i);
@@ -232,10 +252,10 @@ struct GroundPathSearch::Impl {
         // Detour preserves the portal direction on a baked polygon even
         // when its neighbouring tile has not been added to this sector.
         switch (poly->neis[edge]) {
-          case DT_EXT_LINK|0: if (x+1==area.x+area.width && mesh->coverage.maximum.x<world.maximum.x) return true; break;
-          case DT_EXT_LINK|2: if (z+1==area.z+area.height && mesh->coverage.maximum.z<world.maximum.z) return true; break;
-          case DT_EXT_LINK|4: if (x==area.x && area.x!=0) return true; break;
-          case DT_EXT_LINK|6: if (z==area.z && area.z!=0) return true; break;
+          case DT_EXT_LINK|0: if (x+1<mesh->tileColumns && !mesh->ContainsTile(x+1,z)) return true; break;
+          case DT_EXT_LINK|2: if (z+1<mesh->tileRows && !mesh->ContainsTile(x,z+1)) return true; break;
+          case DT_EXT_LINK|4: if (x && !mesh->ContainsTile(x-1,z)) return true; break;
+          case DT_EXT_LINK|6: if (z && !mesh->ContainsTile(x,z-1)) return true; break;
         }
       }
     }
@@ -270,6 +290,33 @@ GroundNavMesh::~GroundNavMesh()=default;
 const GroundBakeReport& GroundNavMesh::Report() const {
   Require(bool(impl_),GroundReason::InvalidInput,"moved-from navigation mesh"); return impl_->report;
 }
+std::vector<GroundTileIndex> GroundTileCorridor(GroundTileRect bounds,GroundTileIndex from,
+    GroundTileIndex to,unsigned paddingTiles,unsigned maximumTiles) {
+  const auto inBounds=[&](GroundTileIndex p) {
+    return p.x>=bounds.x && p.x-bounds.x<bounds.width && p.z>=bounds.z && p.z-bounds.z<bounds.height;
+  };
+  Require(inBounds(from) && inBounds(to) && std::uint64_t(bounds.x)+bounds.width<=kMaximumTiles &&
+      std::uint64_t(bounds.z)+bounds.height<=kMaximumTiles && paddingTiles<=kMaximumTiles &&
+      maximumTiles>0 && maximumTiles<=kMaximumTiles,GroundReason::InvalidInput,"invalid ground tile corridor");
+  if (to.z<from.z) std::swap(from,to);
+  // Twice the tile-centre coordinates keep exact corner contacts integral.
+  const std::int64_t sx=2LL*from.x+1,sz=2LL*from.z+1,ex=2LL*to.x+1,ez=2LL*to.z+1;
+  const auto dz=ez-sz,denominator=dz ? 2*dz : 2;
+  std::vector<GroundTileIndex> result;
+  for (unsigned z=bounds.z;z<bounds.z+bounds.height;++z) {
+    const std::int64_t low=2LL*z-2LL*paddingTiles,high=2LL*z+2+2LL*paddingTiles;
+    if (high<sz || low>ez) continue;
+    const auto x0=dz ? sx*dz+(ex-sx)*(std::max(low,sz)-sz) : sx;
+    const auto x1=dz ? sx*dz+(ex-sx)*(std::min(high,ez)-sz) : ex;
+    // Include both touching neighbours at an exact tile corner: Detour
+    // polygons connect across edges, never diagonally across a point.
+    const int left=std::max(int(bounds.x),int((std::min(x0,x1)+denominator-1)/denominator)-1-int(paddingTiles));
+    const int right=std::min(int(bounds.x+bounds.width-1),int(std::max(x0,x1)/denominator)+int(paddingTiles));
+    Require(result.size()+std::size_t(right-left+1)<=maximumTiles,GroundReason::TileCapacity,"ground tile corridor exceeds budget");
+    for (int x=left;x<=right;++x) result.push_back({unsigned(x),z});
+  }
+  return result;
+}
 bool GroundNavMesh::Covers(const BodyDefinition& profile,GroundTileRect area,const GroundBakeSettings& settings,
     const PhysicsWorld* liveWorld) const {
   if (!impl_ || !impl_->settings.obstacles.empty() || !settings.obstacles.empty() ||
@@ -281,9 +328,19 @@ bool GroundNavMesh::Covers(const BodyDefinition& profile,GroundTileRect area,con
   const auto& tiles=impl_->tiles;
   if (area.x<tiles.x || area.z<tiles.z || std::uint64_t(area.x)+area.width>std::uint64_t(tiles.x)+tiles.width ||
       std::uint64_t(area.z)+area.height>std::uint64_t(tiles.z)+tiles.height) return false;
+  if (!grid.selectedTiles.empty()) {
+    if (!settings.selectedTiles.empty()) {
+      if (!std::includes(grid.selectedTiles.begin(),grid.selectedTiles.end(),settings.selectedTiles.begin(),settings.selectedTiles.end()))
+        return false;
+    } else {
+      if (std::uint64_t(area.width)*area.height>grid.selectedTiles.size()) return false;
+      for (unsigned z=area.z;z<area.z+area.height;++z)
+        for (unsigned x=area.x;x<area.x+area.width;++x) if (!impl_->ContainsTile(x,z)) return false;
+    }
+  }
   if (!impl_->hasMechanisms) return true;
   if (!liveWorld) return false;
-  return impl_->mechanismBounds==liveWorld->MovingSurfaceBounds(impl_->mechanismRegion);
+  return impl_->mechanismBounds==impl_->MovingSurfaces(*liveWorld);
 }
 GroundPathSearch::GroundPathSearch(std::unique_ptr<Impl> impl):impl_(std::move(impl)){}
 GroundPathSearch::GroundPathSearch(GroundPathSearch&&) noexcept=default;
@@ -344,9 +401,17 @@ GroundBake::Impl::Impl(std::shared_ptr<const WorldDefinition> definition,const B
   const double rows=std::ceil((bounds.maximum.z-bounds.minimum.z)/settings.tileSize);
   Require(columns<=kMaximumTiles&&rows<=kMaximumTiles,
       GroundReason::TileCapacity,"world tile coordinate exceeds bounded range");
+  const auto& selection=settings.selectedTiles;
+  const auto count=selection.empty() ? std::uint64_t(tiles.width)*tiles.height : selection.size();
   Require(tiles.width&&tiles.height&&std::uint64_t(tiles.x)+tiles.width<=columns&&
-      std::uint64_t(tiles.z)+tiles.height<=rows&&std::uint64_t(tiles.width)*tiles.height<=settings.maximumTiles,
-      GroundReason::TileCapacity,"selected tile rectangle exceeds bounds/work budget");
+      std::uint64_t(tiles.z)+tiles.height<=rows&&count<=settings.maximumTiles,
+      GroundReason::TileCapacity,"selected tiles exceed bounds/work budget");
+  for (std::size_t i=0;i<selection.size();++i) {
+    const auto p=selection[i];
+    Require(p.x>=tiles.x && p.x-tiles.x<tiles.width && p.z>=tiles.z && p.z-tiles.z<tiles.height &&
+        (!i || selection[i-1]<p),GroundReason::InvalidInput,"invalid or unordered tile selection");
+  }
+  mesh->tileColumns=unsigned(columns); mesh->tileRows=unsigned(rows);
   mesh->resident.limit=settings.residentBytes; mesh->definition=std::move(definition);
   mesh->profile=profile; mesh->settings=settings; mesh->tiles=tiles;
   mesh->coverage={{bounds.minimum.x+tiles.x*settings.tileSize,bounds.minimum.y,bounds.minimum.z+tiles.z*settings.tileSize},
@@ -356,7 +421,7 @@ GroundBake::Impl::Impl(std::shared_ptr<const WorldDefinition> definition,const B
   report.nativeReferenceBytes=sizeof(dtPolyRef);
   static std::atomic<std::uint64_t> nextIdentity{1}; report.identity=nextIdentity.fetch_add(1);
   report.contentHash=14695981039346656037ull;
-  report.fullWorldCoverage=tiles.x==0&&tiles.z==0&&tiles.width==columns&&tiles.height==rows;
+  report.fullWorldCoverage=count==std::uint64_t(mesh->tileColumns)*mesh->tileRows;
   // A straight corridor needs the chassis width. Longitudinal overhang
   // and turning clearance depend on heading and are resolved by the vehicle.
   mesh->radius=vehicle ? std::max(-vehicle->minimum.x,vehicle->maximum.x) : profile.dimensions.x;
@@ -417,7 +482,7 @@ GroundBake::Impl::Impl(std::shared_ptr<const WorldDefinition> definition,const B
     mesh->mechanismRegion=mesh->coverage;
     mesh->mechanismRegion.minimum.x-=border; mesh->mechanismRegion.minimum.z-=border;
     mesh->mechanismRegion.maximum.x+=border; mesh->mechanismRegion.maximum.z+=border;
-    mesh->mechanismBounds=liveWorld->MovingSurfaceBounds(mesh->mechanismRegion);
+    mesh->mechanismBounds=mesh->MovingSurfaces(*liveWorld);
   }
   if (archive && !archive->For(mesh->definition)) archive=nullptr;
   if (archive) {
@@ -437,7 +502,7 @@ GroundBake::Impl::Impl(std::shared_ptr<const WorldDefinition> definition,const B
   navParams.orig[0]=float(bounds.minimum.x); navParams.orig[2]=float(bounds.minimum.z);
   navParams.tileWidth=navParams.tileHeight=float(settings.tileSize);
   // Detour hashes world tile coordinates independently of its resident slot index.
-  navParams.maxTiles=int(tiles.width*tiles.height);
+  navParams.maxTiles=int(count);
   navParams.maxPolys=int(settings.maximumPolygonsPerTile);
   dtStatus initialized=0;
   try { initialized=initializingNav->init(&navParams); }
@@ -722,7 +787,7 @@ void GroundBake::Impl::BuildTile(unsigned x,unsigned z) {
         "spans=%u compact_spans=%d contours=%d contour_vertices=%llu raw_contour_vertices=%llu "
         "walkable_before_ledges=%u ledge_filtered_spans=%u "
         "scratch_live_bytes=%zu scratch_peak_bytes_bake=%zu resident_live_bytes=%zu resident_peak_bytes=%zu",
-        x,z,polys->npolys,polys->nverts,settings.maximumPolygonsPerTile,sizeof(dtPolyRef),mesh->tiles.width*mesh->tiles.height,
+        x,z,polys->npolys,polys->nverts,settings.maximumPolygonsPerTile,sizeof(dtPolyRef),mesh->TileCount(),
         settings.cellSize,settings.cellHeight,config.width,
         tile.minimum.x,tile.maximum.x,tile.minimum.z,tile.maximum.z,
         double(config.bmin[1]),double(config.bmax[1]),overlappingPlacements,terrainMesh.triangles.size(),
@@ -779,7 +844,7 @@ GroundBake::GroundBake(std::shared_ptr<const WorldDefinition> definition,const B
     const GroundBakeCheckpoint& saved,const GroundTileArchive* archive,const PhysicsWorld& world)
     :GroundBake(std::move(definition),profile,saved.area,saved.grid,archive,&world) {
   auto& mesh=*impl_->mesh;
-  Require(saved.tilesBuilt<mesh.tiles.width*mesh.tiles.height && (mesh.hasMechanisms || saved.movingSurfaces.empty()),
+  Require(saved.tilesBuilt<mesh.TileCount() && (mesh.hasMechanisms || saved.movingSurfaces.empty()),
       GroundReason::InvalidInput,"invalid ground bake checkpoint");
   for (const auto& b:saved.movingSurfaces)
     Require(Finite(b.minimum) && Finite(b.maximum) && b.minimum.x<=b.maximum.x && b.minimum.y<=b.maximum.y &&
@@ -798,11 +863,13 @@ bool GroundBake::Advance(std::uint32_t maximumTiles) try {
   auto& report=mesh.report;
   const auto began=std::chrono::steady_clock::now();
   AllocationScope allocation(impl_->scratch,mesh.resident);
-  const unsigned total=tiles.width*tiles.height;
+  const unsigned total=mesh.TileCount();
   for (unsigned i=0;i<maximumTiles && report.tiles<total;++i) {
     const auto next=report.tiles;
     const auto tileBegin=std::chrono::steady_clock::now();
-    impl_->BuildTile(tiles.x+next%tiles.width,tiles.z+next/tiles.width);
+    const auto tile=mesh.settings.selectedTiles.empty() ? GroundTileIndex{tiles.x+next%tiles.width,tiles.z+next/tiles.width} :
+        mesh.settings.selectedTiles[next];
+    impl_->BuildTile(tile.x,tile.z);
     const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-tileBegin).count();
     report.maximumTileMilliseconds=std::max(report.maximumTileMilliseconds,elapsed);
   }
@@ -825,7 +892,7 @@ bool GroundBake::Advance(std::uint32_t maximumTiles) try {
   throw;
 }
 GroundNavMesh GroundBake::TakeMesh() {
-  Require(impl_ && impl_->mesh->report.tiles==impl_->mesh->tiles.width*impl_->mesh->tiles.height,
+  Require(impl_ && impl_->mesh->report.tiles==impl_->mesh->TileCount(),
       GroundReason::InvalidInput,"ground bake is incomplete");
   GroundNavMesh result(std::move(impl_->mesh));
   impl_.reset();
@@ -892,6 +959,13 @@ GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& owner,const PhysicsWor
   if (!SameProfile(mesh.profile,request.body)) { result.reason=GroundReason::InvalidProfile; return result; }
   if (!Inside(request.pose.position,mesh.definition->bounds)) { result.reason=GroundReason::OutOfBounds; return result; }
   if (!Inside(request.pose.position,mesh.coverage)) { result.reason=GroundReason::UnknownCoverage; return result; }
+  if (!mesh.settings.selectedTiles.empty()) {
+    const auto& origin=mesh.definition->bounds.minimum;
+    const auto p=request.pose.position;
+    const auto x=std::min(mesh.tileColumns-1,unsigned((p.x-origin.x)/mesh.settings.tileSize));
+    const auto z=std::min(mesh.tileRows-1,unsigned((p.z-origin.z)/mesh.settings.tileSize));
+    if (!mesh.ContainsTile(x,z)) { result.reason=GroundReason::UnknownCoverage; return result; }
+  }
   const bool transit=use==GroundEndpointUse::SurfaceTransit;
   if (transit) {
     // A rolling vehicle can pass over a terrain crease where a stationary

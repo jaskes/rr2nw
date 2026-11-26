@@ -151,14 +151,28 @@ placement bounds and Detour mesh belong to the job. Advancing one tile releases
 that tile's Recast buffers before returning to gameplay. Only a completed
 sector can be queried. The synchronous tools use the same builder.
 
-An individual ground order on a clear sector schedules one tile per game tick
-across all such orders, in stable unit-ID order with round-robin turns. The
+Ground patrols, squad orders and individual destinations share one tile-build
+step per game tick in stable unit-ID order with round-robin turns. The body
+brakes while waiting. Temporary detours carved around a known obstruction
+are built synchronously. The
 result is rechecked against the current body profile, sector and moving surfaces
 before the follower starts. The disk cache changes the cost of a turn, while
 the tile count determines which tick can publish the route. A save taken during
-planning stores the grid, tile cursor and observed moving-surface bounds. Load
+planning stores the grid, selected tile coordinates, cursor and observed
+moving-surface bounds. Load
 reconstructs the completed prefix before resuming the simulation. The mesh and
 native pointers stay out of the save.
+
+An individual destination whose bounding rectangle exceeds the tile budget
+first selects the tiles crossed by the line between the endpoint tile centres,
+plus one ring of neighbours. Exact corner crossings include both adjoining
+edges. This line selects geometry to load. Detour still has to find a connected
+walkable corridor and the controller still has to traverse it. A reachable
+portal into an unloaded tile reports `UnknownCoverage`; another attempt can
+widen the band within the same tile budget. A closed island inside the
+represented area and exhaustion of the work budget have separate outcomes.
+Only moving surfaces intersecting a selected tile or its bake border can
+invalidate the in-progress sector.
 
 For these orders, a tile with a contour exceeding 48 vertices keeps Recast's
 triangles when their upper bound fits the configured polygon slots. The usual

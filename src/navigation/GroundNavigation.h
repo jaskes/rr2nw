@@ -29,6 +29,10 @@ class GroundNavigationError : public std::runtime_error {
 
 // Tile coordinates relative to WorldDefinition.bounds.minimum X/Z.
 struct GroundTileRect { std::uint32_t x=0,z=0,width=1,height=1; };
+struct GroundTileIndex {
+  std::uint32_t x=0,z=0;
+  bool operator<(GroundTileIndex other) const { return z==other.z ? x<other.x : z<other.z; }
+};
 struct GroundBakeSettings {
   double cellSize=.125,cellHeight=.05,tileSize=64;
   std::size_t scratchBytes=64u*1024u*1024u,residentBytes=64u*1024u*1024u;
@@ -36,10 +40,14 @@ struct GroundBakeSettings {
   std::uint64_t maximumTriangleVisits=10000000;
   std::uint32_t maximumPolygonsPerTile=4096;
   bool triangulateDenseContours=false;
+  // Empty selects the entire rectangle. Otherwise use distinct tiles in row order.
+  std::vector<GroundTileIndex> selectedTiles;
   // Occupied footprints observed on the current leg. Only overlapping tiles
   // are rebuilt, and their temporary contents never enter the disk archive.
   std::vector<physics::GroundObstacle> obstacles;
 };
+std::vector<GroundTileIndex> GroundTileCorridor(GroundTileRect bounds,GroundTileIndex from,
+    GroundTileIndex to,unsigned paddingTiles,unsigned maximumTiles);
 struct GroundBakeReport {
   std::uint64_t identity=0,contentHash=0,sourceTriangles=0,triangleVisits=0;
   std::uint64_t rasterizedTriangles=0,columns=0;

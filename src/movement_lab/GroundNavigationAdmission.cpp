@@ -1116,6 +1116,43 @@ void CookedTileCases() {
   std::cout<<"PASS cooked tiles reload, subset reuse, damage recovery, geometry and profile invalidation\n";
 }
 
+void SparseGroundSector() {
+  auto scene=Scene("diagonal-sector");
+  scene->bounds={{0,-10,-96},{96,50,0}};
+  Floor(*scene,0,96,-96,0);
+  const auto body=Soldier();
+  auto grid=Settings(body);
+  const GroundTileRect area{0,0,12,12};
+  auto limited=grid;
+  limited.selectedTiles=GroundTileCorridor(area,{11,11},{0,0},0,grid.maximumTiles);
+  Require(limited.selectedTiles.size()==34,"diagonal corner neighbours were lost or duplicated");
+  ExpectBakeFailure(GroundReason::TileCapacity,[&]{GroundTileCorridor(area,{0,0},{11,11},0,33);},"tile band exceeded its budget");
+  const Point3 from{4,0,-92},to{92,0,-4};
+  const Pose gate{{4,2,-4},{}};
+  scene->boxSurfaces.push_back({gate,{.5,2,.5}});
+  {
+    PhysicsWorld world(scene);
+    auto mesh=BakeGroundNavigation(scene,body,area,limited,{},nullptr,&world);
+    Require(mesh.Report().tiles==34 && !mesh.Report().fullWorldCoverage && mesh.Covers(body,area,limited,&world) &&
+        mesh.Covers(body,{0,0,1,1},grid,&world) && !mesh.Covers(body,area,grid,&world),"wrong sparse ground coverage");
+    Require(world.TryResizeSurfaces({{world.SurfaceForBox(0),gate,{0,2,.5}}}),"could not open the distant gate");
+    world.Tick();
+    Require(mesh.Covers(body,area,limited,&world),"movement outside the selected tiles invalidated the sector");
+    Require(Route(mesh,world,body,from,to).status==GroundPathStatus::Full,"diagonal cropped area broke tile joins");
+    Require(ResolveGroundEndpoint(mesh,world,Request(body,{4,0,-4})).reason==GroundReason::UnknownCoverage,
+        "unbaked interior tile was treated as a known obstruction");
+  }
+  scene->boxSurfaces.clear();
+  Box(*scene,{40,0,-96},{48,5,-20});
+  PhysicsWorld world(scene);
+  auto mesh=BakeGroundNavigation(scene,body,area,limited);
+  const auto blocked=Route(mesh,world,body,from,to);
+  Require(blocked.status==GroundPathStatus::Partial && blocked.reason==GroundReason::UnknownCoverage,
+      "reachable side opening inside a sparse rectangle was treated as a sealed island");
+  grid.maximumTiles=144;
+  auto complete=BakeGroundNavigation(scene,body,area,grid);
+  Require(Route(complete,world,body,from,to).status==GroundPathStatus::Full,"complete sector lost the way around the wall");
+}
 void DenseGroundContours() {
   auto scene=Scene("diagonal-quay");
   Quad(scene->scene.models[0].mesh,{0,0,-16},{0,0,-12},{32,0,0},{32,0,-16});
@@ -1722,6 +1759,7 @@ int main(int argc,char** argv) {
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();
     CookedTileCases(); EmptyMemory();
     DenseGroundContours(); EmptyMemory();
+    SparseGroundSector(); EmptyMemory();
     DisconnectedSector(false); DisconnectedSector(true); EmptyMemory();
     for (const auto body:{Soldier(),Walker()}) for (const bool fits:{false,true}) {
       NarrowPassage(body,fits); EmptyMemory();
