@@ -1038,6 +1038,24 @@ void CookedTileCases() {
   };
   const GroundTileRect all{0,0,4,2};
   const auto cold=run(scene,all),warm=run(scene,all),subset=run(scene,{0,0,3,2});
+  {
+    GroundBake partial(scene,body,all,settings);
+    Require(!partial.Advance(1) && partial.Report().tiles==1,"ground bake exceeded one tile");
+    ExpectBakeFailure(GroundReason::InvalidInput,[&] { partial.TakeMesh(); },"partially built mesh escaped");
+    GroundBake next(std::move(partial));
+    GroundBake cancelled(scene,body,all,settings);
+    Require(!cancelled.Advance(2),"two tiles completed an eight-tile sector");
+    Require(!next.Advance(3) && next.Report().tiles==4 && next.Advance(9),"ground bake lost its cursor");
+    auto mesh=next.TakeMesh();
+    const auto path=Route(mesh,world,body,{4,0,-8},{20,0,-8});
+    Require(mesh.Report().contentHash==cold.report.contentHash && path.corners.size()==cold.corners.size(),
+        "tile slices changed the completed mesh");
+    for (std::size_t i=0;i<path.corners.size();++i) {
+      const auto a=cold.corners[i],b=path.corners[i];
+      Require(a.x==b.x && a.y==b.y && a.z==b.z,"tile slices changed a corner");
+    }
+  }
+  EmptyMemory();
   Require(cold.report.loadedTiles==0 && cold.report.emptyTiles>0 && warm.report.loadedTiles==8 &&
       subset.report.loadedTiles==6 && warm.report.triangleVisits==0,"tile archive missed full, empty or overlapping tiles");
   Require(cold.report.contentHash==warm.report.contentHash && cold.report.polygons==warm.report.polygons &&
@@ -1098,6 +1116,25 @@ void CookedTileCases() {
   std::cout<<"PASS cooked tiles reload, subset reuse, damage recovery, geometry and profile invalidation\n";
 }
 
+void DenseGroundContours() {
+  auto scene=Scene("diagonal-quay");
+  Quad(scene->scene.models[0].mesh,{0,0,-16},{0,0,-12},{32,0,0},{32,0,-16});
+  const auto body=Soldier();
+  auto grid=Settings(body);
+  grid.tileSize=16;
+  const GroundTileRect area{0,0,2,1};
+  const auto merged=BakeGroundNavigation(scene,body,area,grid);
+  grid.triangulateDenseContours=true;
+  const auto triangles=BakeGroundNavigation(scene,body,area,grid);
+  Require(triangles.Report().triangulatedTiles>0 && !merged.Covers(body,area,grid),"dense contour recipe did not run");
+  PhysicsWorld world(scene);
+  for (const auto* mesh:{&merged,&triangles}) {
+    Require(Route(*mesh,world,body,{2,0,-14},{29,0,-6}).status==GroundPathStatus::Full,
+        "navigation lost the walkable quay or its tile seam");
+    Require(ResolveGroundEndpoint(*mesh,world,Request(body,{4,0,-6})).reason==GroundReason::NoSupport,
+        "diagonal water-side boundary admitted an unsupported body");
+  }
+}
 void DepartAtRampToe() {
   auto scene=Scene("separate-floor-and-ramp");
   Floor(*scene);
@@ -1398,11 +1435,19 @@ void FailureAndLifetimeCases() {
     const auto bake=[&]{return BakeGroundNavigation(dock,body,area,settings,{},nullptr,&physics);};
     const auto path=[&](const GroundNavMesh& m){return Route(m,physics,body,{4,0,-8},{28,0,-8}).status;};
     const auto blocked=bake();
+    GroundBake pending(dock,body,area,settings,nullptr,&physics);
+    Require(!pending.Advance(3),"gate sector finished before its snapshot");
+    const auto saved=pending.Checkpoint();
     Require(path(blocked)==GroundPathStatus::Partial && blocked.Covers(body,area,settings,&physics),
         "closed native door admitted a path");
     Require(physics.TryResizeSurfaces({{physics.SurfaceForBox(0),pose,{0,1.5,7.9}}}),"gate could not retract");
     physics.Tick();
     Require(!blocked.Covers(body,area,settings,&physics),"closed gate cache survived opening");
+    GroundBake resumed(dock,body,saved,nullptr,physics);
+    Require(resumed.Report().tiles==3 && resumed.Advance(5) && pending.Advance(5),"lost partial gate bake");
+    const auto restored=resumed.TakeMesh(),original=pending.TakeMesh();
+    Require(restored.Report().contentHash==original.Report().contentHash && !restored.Covers(body,area,settings,&physics),
+        "reloaded bake mixed the closed door and the open door");
     const auto opened=bake();
     Require(path(opened)==GroundPathStatus::Full && opened.Covers(body,area,settings,&physics),
         "open native door blocked the floor");
@@ -1676,6 +1721,7 @@ int main(int argc,char** argv) {
     WalkerPassingPlace();
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();
     CookedTileCases(); EmptyMemory();
+    DenseGroundContours(); EmptyMemory();
     DisconnectedSector(false); DisconnectedSector(true); EmptyMemory();
     for (const auto body:{Soldier(),Walker()}) for (const bool fits:{false,true}) {
       NarrowPassage(body,fits); EmptyMemory();

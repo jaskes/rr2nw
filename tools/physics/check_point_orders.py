@@ -1,4 +1,4 @@
-"""Run off-route orders on populated retail maps, including a fresh-process flight reload."""
+"""Run off-route orders on populated retail maps and reload active orders in fresh processes."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -11,6 +11,8 @@ CASES = (
     ("02D-dragon", "k.unit.mdef.ap00", "2860 147 -3335 .4"),
     ("02N-dragon", "k.unit.mdef.ap00", "2890 148 -3337 .4"),
     ("03N-walker", "r.unit.rb00", "2492 60.25 -2438 .85"),
+    ("03N-roller", "s22:i.unit.ms22.rl00", "2196 61.25 -2583 .8"),
+    ("03N-jeep", "s25:m.unit.ms25.jp00", "2762 61.25 -2651 .85"),
     ("04D-dock", "Patrol.Peop.37", "4235 42.5 -3093 .35"),
     ("04D-lorry", "route:Route.car18", "4250 45 -3465 .75"),
     ("04D-boat", "Patrol.Boat.01", "2655 39.375 -2135 .45"),
@@ -38,19 +40,20 @@ def main():
         parser.add_argument(name, type=Path)
     args = parser.parse_args()
     args.logs.mkdir(parents=True, exist_ok=True)
-    branch = args.logs.resolve() / "06N-flight.branch"
     passed = True
     for case, actor, point in CASES:
         level = args.retail.resolve() / ("Level." + case.split("-")[0])
         pack = ["--mod-dir", str(args.pack.resolve())]
         command = [args.lab.resolve(), level, "--runtime-point-order=" + actor, *pack]
-        if case == "06N-flyer":
+        checkpoint = case in ("04D-dock", "06N-flyer")
+        branch = args.logs.resolve() / (case + ".branch")
+        if checkpoint:
             command += ["--record", branch]
         success = run(command, args.logs / (case + ".log"), "point-order PASS ", point)
         passed = passed and success
-        if case == "06N-flyer" and success:
+        if checkpoint and success:
             success = run([args.lab.resolve(), level, "--movement-archive-read=" + str(branch), *pack],
-                          args.logs / "06N-reload.log", "retail movement branch PASS ")
+                          args.logs / (case + "-reload.log"), "retail movement branch PASS ")
             passed = passed and success
     return int(not passed)
 

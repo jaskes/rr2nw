@@ -1529,7 +1529,13 @@ int main(int argc,char** argv) {
       return 0;
     }
     if (pointOrder) {
-      CheckRetailPointOrder(*g_super.m_context,mode.substr(pointPrefix.size()),directory.filename().string(),
+      auto actor=mode.substr(pointPrefix.size());
+      if (actor.rfind("s22:",0)==0 || actor.rfind("s25:",0)==0) {
+        Require(directory.filename()=="Level.03N","guide point orders require Level.03N");
+        StageGuideMission(actor.rfind("s25:",0)==0);
+        actor.erase(0,4);
+      }
+      CheckRetailPointOrder(*g_super.m_context,actor,directory.filename().string(),
           recordPoint ? std::filesystem::absolute(argv[previewArg+1]) : std::filesystem::path{});
       return 0;
     }

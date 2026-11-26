@@ -161,6 +161,8 @@ PointMotion LegacyPeopleMovement::MoveTo(const KR_ObjectID& id,std::uint64_t seq
   order.source.next=1;
   order.arrivalRadius=radius;
   order.pointOrder=sequence;
+  order.motion=body.motion;
+  order.walkingChassis=body.chassis.articulatedPads;
   if (const auto* trace=std::getenv("RR2NW_ROUTE_TRACE")) order.trace=order.source.name==trace;
   Stop(id.id);
   routes_.emplace(binding->unit,std::move(order));
@@ -659,7 +661,7 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
   }
 }
 
-void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,BodyHandle handle) {
+void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,BodyHandle handle,const GroundNavMesh* ready) {
   auto& world=session_.World();
   BodyDefinition body;
   BodyState state;
@@ -822,8 +824,15 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       if (avoidSurface) local.obstacles.push_back(blockerBounds);
       bypass=BakeGroundNavigation(level_,body,RouteTiles(*level_,r.path,2,bake.tileSize,margin),local,{},&archive_,&world);
     }
-    const auto& mesh=bypass && !wholeCourse ? *bypass :
-        RouteMesh(body,RouteTiles(*level_,r.path,count,bake.tileSize,wholeCourse ? bake.tileSize : margin),bake);
+    const auto area=RouteTiles(*level_,r.path,count,bake.tileSize,wholeCourse ? bake.tileSize : margin);
+    const bool sliced=r.pointOrder && !avoid;
+    bake.triangulateDenseContours=sliced;
+    if (sliced && (!ready || !ready->Covers(body,area,bake,&world))) {
+      r.groundBake.emplace(level_,body,area,bake,&archive_,&world);
+      r.path.clear(); r.nodes.clear(); r.repeat.reset();
+      return;
+    }
+    const auto& mesh=sliced ? *ready : bypass && !wholeCourse ? *bypass : RouteMesh(body,area,bake);
     const auto goals=std::move(r.path);
     const auto nodes=std::move(r.nodes);
     // The repeat index addresses the authored goals. Publish an index into
@@ -988,14 +997,16 @@ void LegacyPeopleMovement::Update() {
   auto& world=session_.World();
   // Keep the priority vehicle stationary until the yielding chassis is parked.
   std::set<UnitId> waitingForShoulder;
-  std::vector<UnitId> steeringQueue;
+  std::vector<UnitId> steeringQueue,groundQueue;
   for (const auto& entry:routes_) {
     const auto& route=entry.second;
     if (route.steeringSearch) steeringQueue.push_back(entry.first);
+    if (route.groundBake) groundQueue.push_back(entry.first);
     if (IsChassis(route.motion) && route.passing && route.passingLeg!=2)
       waitingForShoulder.insert(route.trafficOwner);
   }
   const auto steeringTurn=steeringQueue.empty() ? UnitId{} : steeringQueue[world.TickNumber()%steeringQueue.size()];
+  const auto groundTurn=groundQueue.empty() ? UnitId{} : groundQueue[world.TickNumber()%groundQueue.size()];
   for (auto& entry:routes_) {
     auto& r=entry.second;
     const auto* binding=session_.Binding(r.Owner().id);
@@ -1070,8 +1081,19 @@ void LegacyPeopleMovement::Update() {
     }
     if (!r.prepared) {
       try {
-        Prepare(r,*binding,handle);
+        std::optional<GroundNavMesh> ready;
+        if (r.groundBake) {
+          if (entry.first!=groundTurn || !r.groundBake->Advance(1)) continue;
+          ready.emplace(r.groundBake->TakeMesh());
+          r.groundBake.reset();
+          const auto& report=ready->Report();
+          echo("Movement point navigation %s tiles %u loaded %u total_ms %.2f max_tile_ms %.2f",
+              r.source.name.c_str(),report.tiles,report.loadedTiles,report.milliseconds,report.maximumTileMilliseconds);
+        }
+        Prepare(r,*binding,handle,ready ? &*ready : nullptr);
+        if (!r.prepared) continue;
       } catch (const GroundNavigationError& error) {
+        r.groundBake.reset();
         const auto reason=error.Reason();
         if (r.pointOrder) {
           switch (reason) {

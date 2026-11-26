@@ -35,6 +35,7 @@ struct GroundBakeSettings {
   std::uint32_t maximumTiles=64,maximumSpansPerTile=1000000;
   std::uint64_t maximumTriangleVisits=10000000;
   std::uint32_t maximumPolygonsPerTile=4096;
+  bool triangulateDenseContours=false;
   // Occupied footprints observed on the current leg. Only overlapping tiles
   // are rebuilt, and their temporary contents never enter the disk archive.
   std::vector<physics::GroundObstacle> obstacles;
@@ -44,11 +45,11 @@ struct GroundBakeReport {
   std::uint64_t rasterizedTriangles=0,columns=0;
   std::uint64_t walkableBeforeLedges=0,ledgeFilteredSpans=0;
   std::uint32_t tiles=0,emptyTiles=0,polygons=0,maximumTilePolygons=0;
-  std::uint32_t loadedTiles=0;
+  std::uint32_t loadedTiles=0,triangulatedTiles=0;
   std::uint32_t radiusCells=0,heightCells=0,climbCells=0,borderCells=0;
   std::uint32_t nativeReferenceBytes=0;
   std::size_t scratchPeakBytes=0,residentBytes=0;
-  double milliseconds=0,sourceMilliseconds=0;
+  double milliseconds=0,sourceMilliseconds=0,maximumTileMilliseconds=0;
   bool fullWorldCoverage=false;
 };
 struct GroundMemoryUsage {
@@ -97,13 +98,38 @@ class GroundNavMesh {
  private:
   explicit GroundNavMesh(std::shared_ptr<Impl> impl);
   std::shared_ptr<Impl> impl_;
-  friend GroundNavMesh BakeGroundNavigation(std::shared_ptr<const physics::WorldDefinition>,
-      const physics::BodyDefinition&,GroundTileRect,const GroundBakeSettings&,
-      const std::function<void(const GroundBakeReport&)>&,GroundTileArchive*,const physics::PhysicsWorld*);
+  friend class GroundBake;
   friend GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh&,const physics::PhysicsWorld&,
       const physics::SpawnRequest&,double,GroundEndpointUse);
   friend GroundPathSearch BeginGroundPath(const GroundNavMesh&,const GroundEndpoint&,
       const GroundEndpoint&,const GroundQueryLimits&);
+};
+// All native state stays with this job. Advance processes tiles in stable row
+// order. The live mechanism bounds are captured at construction; the archive,
+// when supplied, must outlive the job. An unfinished mesh cannot be queried.
+struct GroundBakeCheckpoint {
+  GroundTileRect area;
+  GroundBakeSettings grid;
+  std::vector<physics::Bounds> movingSurfaces;
+  std::uint32_t tilesBuilt=0;
+};
+class GroundBake {
+ public:
+  GroundBake(std::shared_ptr<const physics::WorldDefinition> definition,const physics::BodyDefinition& profile,
+      GroundTileRect tiles,const GroundBakeSettings& settings,const GroundTileArchive* archive=nullptr,
+      const physics::PhysicsWorld* liveWorld=nullptr);
+  GroundBake(std::shared_ptr<const physics::WorldDefinition> definition,const physics::BodyDefinition& profile,
+      const GroundBakeCheckpoint& saved,const GroundTileArchive* archive,const physics::PhysicsWorld& world);
+  GroundBake(GroundBake&&) noexcept;
+  GroundBake& operator=(GroundBake&&) noexcept;
+  ~GroundBake();
+  bool Advance(std::uint32_t maximumTiles);
+  const GroundBakeReport& Report() const;
+  GroundBakeCheckpoint Checkpoint() const;
+  GroundNavMesh TakeMesh();
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
 };
 class GroundPathSearch {
  public:

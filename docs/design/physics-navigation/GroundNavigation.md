@@ -146,6 +146,29 @@ Wheeled machines and conventional tracks keep their respective drivetrains.
 
 ## Contract
 
+`GroundBake` builds a sector in row order. Its scratch allocator, transformed
+placement bounds and Detour mesh belong to the job. Advancing one tile releases
+that tile's Recast buffers before returning to gameplay. Only a completed
+sector can be queried. The synchronous tools use the same builder.
+
+An individual ground order on a clear sector schedules one tile per game tick
+across all such orders, in stable unit-ID order with round-robin turns. The
+result is rechecked against the current body profile, sector and moving surfaces
+before the follower starts. The disk cache changes the cost of a turn, while
+the tile count determines which tick can publish the route. A save taken during
+planning stores the grid, tile cursor and observed moving-surface bounds. Load
+reconstructs the completed prefix before resuming the simulation. The mesh and
+native pointers stay out of the save.
+
+For these orders, a tile with a contour exceeding 48 vertices keeps Recast's
+triangles when their upper bound fits the configured polygon slots. The usual
+convex merge repeatedly compares polygon pairs and dominated the port's cold
+build. Both recipes keep the same walkable spans, body erosion, zero contour
+deviation and layer checks. Their disk keys differ. The diagonal-quay regression
+exercises both recipes across a tile boundary and checks the unsupported side.
+The gate regression resumes a partial build after a moving door has opened and
+verifies that the old sector is rejected before use.
+
 `GroundNavMesh` owns one immutable, tiled Recast/Detour mesh for one body
 profile and one shared `WorldDefinition`. `GroundPathSearch`
 owns one sliced query and retains its mesh. The operations are bake, resolve an

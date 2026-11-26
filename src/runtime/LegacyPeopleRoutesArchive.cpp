@@ -15,6 +15,7 @@ namespace {
 constexpr std::uint32_t patrolMagic=0x31544552,orderMagic=0x32544552; // RET1, RET2
 constexpr std::uint32_t pointOrderMagic=0x33544552; // RET3
 constexpr std::uint32_t steeringExtension=0x31435241; // ARC1
+constexpr std::uint32_t groundBakeExtension=0x314b4142; // BAK1
 std::uint64_t CourseFingerprint(const LegacyPeopleRoute& source) {
   archive::Writer out;
   out.Blob(source.name);
@@ -31,6 +32,12 @@ template<class IO,class Course> void Passing(IO& io,Course& p) {
 }
 template<class IO,class Route> void Timing(IO& io,Route& r) {
   io(r.detourAttempts,r.detours,r.prepared,r.finished,r.blocked,r.retryTick,r.progressTick,r.speed);
+}
+template<class IO,class State> void BakeGrid(IO& io,State& state) {
+  auto& a=state.area;
+  auto& g=state.grid;
+  io(a.x,a.z,a.width,a.height,state.tilesBuilt,g.cellSize,g.cellHeight,g.tileSize,
+      g.maximumTiles,g.maximumSpansPerTile,g.maximumTriangleVisits,g.maximumPolygonsPerTile,g.triangulateDenseContours);
 }
 bool ValidBounds(const Bounds& b) {
   return b.minimum.x<=b.maximum.x && b.minimum.y<=b.maximum.y && b.minimum.z<=b.maximum.z;
@@ -82,6 +89,17 @@ std::vector<std::uint8_t> LegacyPeopleMovement::CaptureRoutes(std::uint64_t aren
   if (pending) {
     out(steeringExtension); out.Count(pending);
     for (const auto& [unit,r]:routes_) if (r.steeringSearch) { out(unit); r.steeringSearch->WriteState(out); }
+  }
+  const auto baking=std::count_if(routes_.begin(),routes_.end(),[](const auto& entry){return bool(entry.second.groundBake);});
+  if (baking) {
+    out(groundBakeExtension); out.Count(baking);
+    for (const auto& [unit,r]:routes_) if (r.groundBake) {
+      const auto saved=r.groundBake->Checkpoint();
+      out(unit); BakeGrid(out,saved);
+      out(std::uint64_t(saved.grid.scratchBytes),std::uint64_t(saved.grid.residentBytes));
+      out.Count(saved.movingSurfaces.size());
+      for (const auto& box:saved.movingSurfaces) out(box.minimum,box.maximum);
+    }
   }
   return out.Seal();
 }
@@ -194,13 +212,33 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
       }
       Expect(result.routes.emplace(unit,std::move(r)).second);
     }
-    if (in.pos<in.end) {
-      Expect(in.Scalar<std::uint32_t>()==steeringExtension);
+    bool sawSteering=false,sawBake=false;
+    while (in.pos<in.end) {
+      const auto extension=in.Scalar<std::uint32_t>();
+      if (extension==steeringExtension) { Expect(!sawSteering); sawSteering=true; }
+      else { Expect(extension==groundBakeExtension && !sawBake && format==pointOrderMagic); sawBake=true; }
       const auto pending=in.Count(result.routes.size());
       for (unsigned i=0;i<pending;++i) {
         const auto found=result.routes.find(in.Scalar<UnitId>());
         Expect(found!=result.routes.end());
         auto& r=found->second;
+        if (extension==groundBakeExtension) {
+          Expect(r.pointOrder && !r.groundBake && !r.prepared && !r.finished && !r.blocked &&
+              r.path.empty() && r.nodes.empty() && (r.motion==MotionKind::Character || IsChassis(r.motion) || r.motion==MotionKind::Drum));
+          GroundBakeCheckpoint saved;
+          BakeGrid(in,saved);
+          const auto scratch=in.Scalar<std::uint64_t>(),resident=in.Scalar<std::uint64_t>();
+          Expect(scratch<=64u*1024*1024 && resident<=64u*1024*1024);
+          saved.grid.scratchBytes=std::size_t(scratch); saved.grid.residentBytes=std::size_t(resident);
+          const auto surfaces=in.Count((in.end-in.pos)/(6*sizeof(double)));
+          for (unsigned n=0;n<surfaces;++n) {
+            auto& box=saved.movingSurfaces.emplace_back(); in(box.minimum,box.maximum);
+          }
+          BodyDefinition body;
+          Expect(candidate.ReadDefinition(candidate.Find(found->first),body));
+          r.groundBake.emplace(level_,body,saved,&archive_,candidate);
+          continue;
+        }
         Expect(r.prepared && !r.finished && !r.blocked && r.vehicle && r.motion==MotionKind::Wheeled && !r.steeringSearch);
         r.steeringSearch=WheeledApproachSearch::ReadState(in,r.path.size());
         Expect(r.target<=r.steeringSearch->Target());

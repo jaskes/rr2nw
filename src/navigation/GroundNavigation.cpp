@@ -276,6 +276,7 @@ bool GroundNavMesh::Covers(const BodyDefinition& profile,GroundTileRect area,con
       !area.width || !area.height || !SameProfile(impl_->profile,profile)) return false;
   const auto& grid=impl_->settings;
   if (grid.tileSize!=settings.tileSize || grid.cellSize!=settings.cellSize || grid.cellHeight!=settings.cellHeight ||
+      grid.triangulateDenseContours!=settings.triangulateDenseContours ||
       (liveWorld && !liveWorld->UsesDefinition(impl_->definition))) return false;
   const auto& tiles=impl_->tiles;
   if (area.x<tiles.x || area.z<tiles.z || std::uint64_t(area.x)+area.width>std::uint64_t(tiles.x)+tiles.width ||
@@ -289,9 +290,29 @@ GroundPathSearch::GroundPathSearch(GroundPathSearch&&) noexcept=default;
 GroundPathSearch& GroundPathSearch::operator=(GroundPathSearch&&) noexcept=default;
 GroundPathSearch::~GroundPathSearch()=default;
 
-GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> definition,
-    const BodyDefinition& profile,GroundTileRect tiles,const GroundBakeSettings& settings,
-    const std::function<void(const GroundBakeReport&)>& progress,GroundTileArchive* archive,const PhysicsWorld* liveWorld) try {
+struct GroundBake::Impl {
+  struct Carve { Bounds bounds; std::array<float,12> footprint{}; };
+  std::shared_ptr<GroundNavMesh::Impl> mesh=std::make_shared<GroundNavMesh::Impl>();
+  Budget scratch;
+  Owner<void,rcFree> boundStorage{nullptr,rcFree};
+  const GroundTileArchive* archive;
+  std::vector<Carve> footprints;
+  std::uint64_t cookKey=14695981039346656037ull,padded=0;
+  double height=0,tileCells=0;
+  unsigned turnCells=0;
+  bool prepared=false;
+  Impl(std::shared_ptr<const WorldDefinition> definition,const BodyDefinition& profile,GroundTileRect tiles,
+      const GroundBakeSettings& settings,const GroundTileArchive* archiveSource,const PhysicsWorld* liveWorld);
+  void PrepareSource();
+  void BuildTile(unsigned x,unsigned z);
+  void backend(bool good,const char* message) const {
+    Require(good&&!scratch.denied&&!mesh->resident.denied,
+        scratch.denied||mesh->resident.denied ? GroundReason::AllocationCapacity : GroundReason::BackendFailure,message);
+  }
+};
+GroundBake::Impl::Impl(std::shared_ptr<const WorldDefinition> definition,const BodyDefinition& profile,GroundTileRect tiles,
+    const GroundBakeSettings& settings,const GroundTileArchive* archiveSource,const PhysicsWorld* liveWorld)
+    :scratch{Pool::Scratch,settings.scratchBytes},archive(archiveSource) {
   const auto began=std::chrono::steady_clock::now();
   Require(definition && !definition->identity.empty(),GroundReason::InvalidInput,"missing world identity");
   const auto& bounds=definition->bounds;
@@ -317,7 +338,7 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
       definition->scene.placements.end(),[](const StaticPlacement& placement){ return placement.kinematic; });
   Require(!mechanisms || liveWorld,GroundReason::DynamicGeometryUnsupported,"moving level geometry requires live surface bounds");
   Require(!liveWorld || liveWorld->UsesDefinition(definition),GroundReason::IdentityMismatch,"navigation world mismatch");
-  const double tileCells=settings.tileSize/settings.cellSize;
+  tileCells=settings.tileSize/settings.cellSize;
   Require(std::abs(tileCells-std::round(tileCells))<1e-9,GroundReason::InvalidInput,"tile size must be an integer number of cells");
   const double columns=std::ceil((bounds.maximum.x-bounds.minimum.x)/settings.tileSize);
   const double rows=std::ceil((bounds.maximum.z-bounds.minimum.z)/settings.tileSize);
@@ -326,7 +347,6 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
   Require(tiles.width&&tiles.height&&std::uint64_t(tiles.x)+tiles.width<=columns&&
       std::uint64_t(tiles.z)+tiles.height<=rows&&std::uint64_t(tiles.width)*tiles.height<=settings.maximumTiles,
       GroundReason::TileCapacity,"selected tile rectangle exceeds bounds/work budget");
-  auto mesh=std::make_shared<GroundNavMesh::Impl>();
   mesh->resident.limit=settings.residentBytes; mesh->definition=std::move(definition);
   mesh->profile=profile; mesh->settings=settings; mesh->tiles=tiles;
   mesh->coverage={{bounds.minimum.x+tiles.x*settings.tileSize,bounds.minimum.y,bounds.minimum.z+tiles.z*settings.tileSize},
@@ -342,9 +362,7 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
   mesh->radius=vehicle ? std::max(-vehicle->minimum.x,vehicle->maximum.x) : profile.dimensions.x;
   mesh->slope=drum ? profile.drum.slopeRadians : vehicle ? profile.chassis.slopeRadians : profile.character.slopeRadians;
   if (vehicle) mesh->vehicleSupportRise=std::hypot(mesh->radius,std::max(-vehicle->minimum.z,vehicle->maximum.z))*std::tan(mesh->slope);
-  const double height=vehicle ? vehicle->maximum.y-vehicle->minimum.y : 2*(profile.dimensions.x+profile.dimensions.y);
-  struct Carve { Bounds bounds; std::array<float,12> footprint{}; };
-  std::vector<Carve> footprints;
+  height=vehicle ? vehicle->maximum.y-vehicle->minimum.y : 2*(profile.dimensions.x+profile.dimensions.y);
   footprints.reserve(settings.obstacles.size());
   for (const auto& obstacle:settings.obstacles) {
     // Recast's convex-area test samples cell centers. Include every cell
@@ -385,7 +403,6 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
       (std::numeric_limits<double>::infinity)())));
   // A turn can need more room than a straight passage. Retain the narrow
   // passage and prefer a wider approach when the surrounding space permits.
-  unsigned turnCells=0;
   if (IsChassis(profile.motion)) {
     const double length=std::max(-vehicle->minimum.z,vehicle->maximum.z);
     double extra=std::hypot(mesh->radius,length)-mesh->radius;
@@ -403,90 +420,18 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
     mesh->mechanismBounds=liveWorld->MovingSurfaceBounds(mesh->mechanismRegion);
   }
   if (archive && !archive->For(mesh->definition)) archive=nullptr;
-  std::uint64_t cookKey=14695981039346656037ull;
   if (archive) {
     const auto field=[&](const auto& v){ Hash(cookKey,&v,sizeof(v)); };
     field(mesh->radius); field(mesh->slope); field(height); field(report.climbCells);
     field(settings.cellSize); field(settings.cellHeight); field(settings.tileSize); field(turnCells);
     field(profile.motion); field(settings.maximumSpansPerTile); field(settings.maximumTriangleVisits);
     field(settings.maximumPolygonsPerTile); field(settings.scratchBytes); field(settings.residentBytes);
+    if (settings.triangulateDenseContours) field(std::uint32_t{0x31495254}); // TRI1
   }
-  const auto padded=std::uint64_t(tileCells)+2*report.borderCells;
+  padded=std::uint64_t(tileCells)+2*report.borderCells;
   Require(padded*padded<=1100000&&report.heightCells<255,GroundReason::TileCapacity,"tile grid or compact clearance range exceeded");
-  Budget scratch{Pool::Scratch,settings.scratchBytes}; AllocationScope allocation(scratch,mesh->resident);
-  auto backend=[&](bool good,const char* message) {
-    Require(good&&!scratch.denied&&!mesh->resident.denied,
-        scratch.denied||mesh->resident.denied ? GroundReason::AllocationCapacity : GroundReason::BackendFailure,message);
-  };
-  const auto& scene=mesh->definition->scene;
-  Require(scene.placements.size()<=1000000,GroundReason::InvalidInput,"placement count exceeded");
-  // Charged native array, not an unbounded second copy of transformed geometry.
-  Owner<void,rcFree> boundStorage(nullptr,rcFree);
-  Bounds* placementBounds=nullptr;
-  const auto& terrain=mesh->definition->terrain;
-  const auto prepareSource=[&] {
-    boundStorage.reset(rcAlloc(scene.placements.size()*sizeof(Bounds),RC_ALLOC_TEMP));
-    backend(scene.placements.empty()||bool(boundStorage),"placement bounds allocation");
-    placementBounds=static_cast<Bounds*>(boundStorage.get());
-    std::uint64_t vertexVisits=0;
-    std::uint64_t validatedTriangles=0;
-    const double border=report.borderCells*settings.cellSize;
-    const Bounds sector{{mesh->coverage.minimum.x-border,0,mesh->coverage.minimum.z-border},
-        {bounds.minimum.x+(tiles.x+tiles.width)*settings.tileSize+border,0,
-         bounds.minimum.z+(tiles.z+tiles.height)*settings.tileSize+border}};
-    Reservation reachStorage(scratch,scene.models.size()*sizeof(double));
-    std::vector<double> modelReach;
-    modelReach.reserve(scene.models.size());
-    for (const auto& model:scene.models) {
-      double largestCoordinate=0;
-      for (const auto& vertex:model.mesh.vertices) {
-        Require(++vertexVisits<=10000000,GroundReason::TriangleBudget,"source vertex validation budget exhausted");
-        Require(Finite(vertex)&&std::abs(vertex.x)<=1e7&&std::abs(vertex.y)<=1e7&&std::abs(vertex.z)<=1e7,
-            GroundReason::InvalidInput,"nonfinite/out-of-range source vertex");
-        largestCoordinate=std::max({largestCoordinate,std::abs(vertex.x),std::abs(vertex.y),std::abs(vertex.z)});
-      }
-      // A validated rigid rotation preserves length to 1e-5. Twice the
-      // largest component bounds all three coordinates after rotation.
-      modelReach.push_back(2*largestCoordinate);
-      for (const auto& t:model.mesh.triangles) {
-        Require(++validatedTriangles<=settings.maximumTriangleVisits,GroundReason::TriangleBudget,"source triangle validation budget exhausted");
-        Require(t.a<model.mesh.vertices.size()&&t.b<model.mesh.vertices.size()&&t.c<model.mesh.vertices.size(),
-            GroundReason::InvalidInput,"invalid source triangle index");
-      }
-    }
-    for (std::size_t i=0;i<scene.placements.size();++i) {
-      const auto& placement=scene.placements[i];
-
-      Require(placement.model<scene.models.size(),GroundReason::InvalidInput,"invalid placement model index");
-      try { ValidatePlacement(placement); } catch (...) { throw GroundNavigationError(GroundReason::InvalidInput,"invalid placement matrix"); }
-      new (placementBounds+i) Bounds(EmptyBounds());
-      if (placement.kinematic) continue; // Carved at its current native pose below.
-      const auto& source=scene.models[placement.model].mesh;
-      report.sourceTriangles+=source.triangles.size();
-      vertexVisits+=source.vertices.size();
-      Require(vertexVisits<=10000000,GroundReason::TriangleBudget,"placement bounds vertex budget exhausted");
-      const double reach=modelReach[placement.model];
-      const auto& m=placement.transform;
-      const Point3 origin{m[0][3],m[1][3],m[2][3]};
-      const Bounds coarse{{origin.x-reach,0,origin.z-reach},{origin.x+reach,0,origin.z+reach}};
-      if (!Overlap(coarse,sector) && std::max({std::abs(origin.x),std::abs(origin.y),std::abs(origin.z)})+reach<=1e7)
-        continue;
-      for (auto vertex:source.vertices) {
-        vertex=TransformPoint(placement,vertex);
-        Require(Finite(vertex)&&std::abs(vertex.x)<=1e7&&std::abs(vertex.y)<=1e7&&std::abs(vertex.z)<=1e7,
-            GroundReason::InvalidInput,"out-of-range placed vertex");
-        Include(placementBounds[i],vertex);
-      }
-    }
-    if (!terrain.samples.empty()) {
-      double ignored=0;
-      try { Require(SampleTerrainHeight(terrain,0,0,ignored),GroundReason::InvalidInput,"invalid source terrain"); }
-      catch (const std::exception&) { throw GroundNavigationError(GroundReason::InvalidInput,"invalid source terrain"); }
-      report.sourceTriangles+=std::uint64_t(terrain.width)*terrain.height*2;
-    }
-    Require(!scene.waterHeight||Finite(*scene.waterHeight),GroundReason::InvalidInput,"nonfinite water height");
-  };
-  bool prepared=false;
+  AllocationScope allocation(scratch,mesh->resident);
+  Require(mesh->definition->scene.placements.size()<=1000000,GroundReason::InvalidInput,"placement count exceeded");
   auto* initializingNav=dtAllocNavMesh();
   dtNavMeshParams navParams{};
   navParams.orig[0]=float(bounds.minimum.x); navParams.orig[2]=float(bounds.minimum.z);
@@ -505,238 +450,395 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> defini
   }
   mesh->nav.reset(initializingNav);
   backend(dtStatusSucceed(initialized),"Detour tiled mesh initialization");
-  for (unsigned z=tiles.z;z<tiles.z+tiles.height;++z) for (unsigned x=tiles.x;x<tiles.x+tiles.width;++x) {
-    if (progress && x==tiles.x) {
-      report.residentBytes=mesh->resident.used;
-      report.scratchPeakBytes=scratch.peak;
-      report.milliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-began).count();
-      progress(report);
-    }
-    ++report.tiles; report.columns+=padded*padded;
-    const double border=report.borderCells*settings.cellSize;
-    Bounds tile{{bounds.minimum.x+x*settings.tileSize-border,0,bounds.minimum.z+z*settings.tileSize-border},
-        {bounds.minimum.x+(x+1)*settings.tileSize+border,0,bounds.minimum.z+(z+1)*settings.tileSize+border}};
-    const bool carve=std::any_of(footprints.begin(),footprints.end(),[&](const Carve& f){return Overlap(tile,f.bounds);});
-    // Store only tiles derived entirely from permanent geometry on disk.
-    const double padding=settings.cellSize*.5;
-    auto paddedTile=tile;
-    paddedTile.minimum.x-=padding; paddedTile.minimum.z-=padding;
-    paddedTile.maximum.x+=padding; paddedTile.maximum.z+=padding;
-    const bool hasMover=std::any_of(mesh->mechanismBounds.begin(),mesh->mechanismBounds.end(),
-        [&](const Bounds& b){return Overlap(b,paddedTile);});
-    auto* tileArchive=carve || hasMover ? nullptr : archive;
-    const GroundTileArchive::Tile key{x,z,settings.maximumPolygonsPerTile,cookKey};
-    if (tileArchive) {
-      unsigned char* data=nullptr; int bytes=0; unsigned polys=0;
-      if (tileArchive->Read(key,data,bytes,polys)) {
-        Owner<void,dtFree> tileData(data,dtFree);
-        if (data) {
-          Hash(report.contentHash,data,std::size_t(bytes));
-          backend(dtStatusSucceed(mesh->nav->addTile(data,bytes,DT_TILE_FREE_DATA,0,nullptr)),"cooked tile insertion");
-          tileData.release();
-          report.polygons+=polys; report.maximumTilePolygons=std::max(report.maximumTilePolygons,polys);
-        } else ++report.emptyTiles;
-        ++report.loadedTiles;
-        continue;
-      }
-    }
-    if (!prepared) {
-      const auto start=std::chrono::steady_clock::now();
-      prepareSource();
-      report.sourceMilliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-      prepared=true;
-    }
-    const auto visitsBeforeTile=report.triangleVisits;
-    const auto rasterizedBeforeTile=report.rasterizedTriangles;
-    std::unique_ptr<Reservation> terrainStorage;
-    TriangleMesh terrainMesh; // Destroy buffers before releasing their reservation.
-    if (!terrain.samples.empty()&&tile.maximum.x>0&&tile.minimum.x<terrain.width*terrain.cellSize&&
-        tile.maximum.z>-double(terrain.height)*terrain.cellSize&&tile.minimum.z<0) {
-      const auto loX=unsigned((std::max)(0.0,std::floor(tile.minimum.x/terrain.cellSize)));
-      const auto loRow=unsigned((std::max)(0.0,std::floor(-tile.maximum.z/terrain.cellSize)));
-      const auto hiX=unsigned((std::min)(double(terrain.width),std::ceil(tile.maximum.x/terrain.cellSize)));
-      const auto hiRow=unsigned((std::min)(double(terrain.height),std::ceil(-tile.minimum.z/terrain.cellSize)));
-      if (hiX>loX&&hiRow>loRow) {
-        const auto w=hiX-loX,h=hiRow-loRow;
-        const std::size_t bytes=std::size_t(w+1)*(h+1)*sizeof(Point3)+std::size_t(w)*h*2*sizeof(Triangle);
-        terrainStorage=std::make_unique<Reservation>(scratch,bytes);
-        terrainMesh=BuildTerrainMesh(terrain,{loX,loRow,w,h});
-      }
-    }
-    auto triangles=[&](auto visit) {
-      auto accept=[&](const std::array<Point3,3>& triangle) {
-        Require(++report.triangleVisits<=settings.maximumTriangleVisits,GroundReason::TriangleBudget,"triangle visit budget exhausted");
-        auto box=EmptyBounds(); for (auto p:triangle) Include(box,p);
-        if (Overlap(box,tile)&&GoodTriangle(triangle)) visit(triangle);
-      };
-      for (const auto& t:terrainMesh.triangles)
-        accept({terrainMesh.vertices[t.a],terrainMesh.vertices[t.b],terrainMesh.vertices[t.c]});
-      for (std::size_t i=0;i<scene.placements.size();++i) if (Overlap(placementBounds[i],tile)) {
-        const auto& placement=scene.placements[i]; const auto& model=scene.models[placement.model].mesh;
-        for (const auto& t:model.triangles) accept({TransformPoint(placement,model.vertices[t.a]),
-            TransformPoint(placement,model.vertices[t.b]),TransformPoint(placement,model.vertices[t.c])});
-      }
-    };
-    auto extent=EmptyBounds();
-    triangles([&](const auto& triangle) { for (auto point:triangle) Include(extent,point); });
-    if (extent.minimum.y>extent.maximum.y) {
-      if (tileArchive) tileArchive->Write(key,nullptr,0);
-      ++report.emptyTiles; continue;
-    }
-    rcConfig config{};
-    config.cs=float(settings.cellSize); config.ch=float(settings.cellHeight);
-    config.walkableSlopeAngle=float(mesh->slope*180/3.14159265358979323846);
-    config.walkableHeight=int(report.heightCells); config.walkableClimb=int(report.climbCells);
-    config.walkableRadius=int(report.radiusCells); config.borderSize=int(report.borderCells);
-    config.tileSize=int(tileCells); config.width=config.height=int(padded); config.maxVertsPerPoly=6;
-    config.maxSimplificationError=0; config.detailSampleDist=config.cs*6; config.detailSampleMaxError=config.ch;
-    config.bmin[0]=float(tile.minimum.x); config.bmin[2]=float(tile.minimum.z);
-    config.bmax[0]=float(tile.maximum.x); config.bmax[2]=float(tile.maximum.z);
-    config.bmin[1]=float(std::floor(extent.minimum.y/settings.cellHeight)*settings.cellHeight-2*settings.cellHeight);
-    config.bmax[1]=float(std::ceil(extent.maximum.y/settings.cellHeight)*settings.cellHeight+height+4*settings.cellHeight);
-    Require((double(config.bmax[1])-config.bmin[1])/settings.cellHeight<RC_SPAN_MAX_HEIGHT,
-        GroundReason::UnsupportedVerticalRange,"tile height exceeds Recast span range");
-    rcContext context(false);
-    Owner<rcHeightfield,rcFreeHeightField> field(rcAllocHeightfield(),rcFreeHeightField);
-    backend(bool(field),"heightfield allocation");
-    backend(rcCreateHeightfield(&context,*field,config.width,config.height,config.bmin,config.bmax,config.cs,config.ch),"heightfield creation");
-    triangles([&](const auto& triangle) {
-      float vertices[9]; for (unsigned i=0;i<3;++i) {
-        vertices[3*i]=float(triangle[i].x); vertices[3*i+1]=float(triangle[i].y); vertices[3*i+2]=float(triangle[i].z);
-      }
-      const int indices[]={0,1,2}; unsigned char area=0;
-      // Recast uses normal.y > cos(limit). For zero slope even an upward
-      // horizontal triangle compares equal and would disappear.
-      if (mesh->slope==0) {
-        const auto& a=triangle[0]; const auto& b=triangle[1]; const auto& c=triangle[2];
-        if (a.y==b.y && a.y==c.y && (b.z-a.z)*(c.x-a.x)>(b.x-a.x)*(c.z-a.z)) area=RC_WALKABLE_AREA;
-      } else rcMarkWalkableTriangles(&context,config.walkableSlopeAngle,vertices,3,indices,1,&area);
-      backend(rcRasterizeTriangle(&context,vertices,vertices+3,vertices+6,area,*field,config.walkableClimb),"triangle rasterization");
-      ++report.rasterizedTriangles;
-    });
-    rcFilterLowHangingWalkableObstacles(&context,config.walkableClimb,*field);
-    std::uint32_t spans=0,walkableBefore=0,walkableAfter=0;
-    for (int i=0;i<field->width*field->height;++i) for (auto* span=field->spans[i];span;span=span->next) {
-      Require(++spans<=settings.maximumSpansPerTile,GroundReason::SpanCapacity,"tile span budget exhausted");
-      if (span->area!=RC_NULL_AREA) ++walkableBefore;
-    }
-    // The ledge test compares the highest and lowest of *opposite* neighbours.
-    // On a continuous ramp those points can be two cells apart. Connectivity
-    // still uses the single-neighbour climb below.
-    const int ledgeClimb=vehicle ? std::max(config.walkableClimb,
-        int(std::ceil(2*settings.cellSize*std::tan(mesh->slope)/settings.cellHeight))) : config.walkableClimb;
-    rcFilterLedgeSpans(&context,config.walkableHeight,ledgeClimb,*field);
-    for (int i=0;i<field->width*field->height;++i) for (auto* span=field->spans[i];span;span=span->next)
-      if (span->area!=RC_NULL_AREA) ++walkableAfter;
-    report.walkableBeforeLedges+=walkableBefore;
-    report.ledgeFilteredSpans+=walkableBefore-walkableAfter;
-    rcFilterWalkableLowHeightSpans(&context,config.walkableHeight,*field);
-    Owner<rcCompactHeightfield,rcFreeCompactHeightfield> compact(rcAllocCompactHeightfield(),rcFreeCompactHeightfield);
-    backend(bool(compact),"compact heightfield allocation");
-    backend(rcBuildCompactHeightfield(&context,config.walkableHeight,config.walkableClimb,*field,*compact),"compact heightfield build");
-    field.reset();
-    if (scene.waterHeight) for (int i=0;i<compact->spanCount;++i)
-      if (config.bmin[1]+compact->spans[i].y*double(config.ch)<=*scene.waterHeight+kPadding) compact->areas[i]=RC_NULL_AREA;
-    if (carve) for (const auto& f:footprints) {
-      if (!Overlap(tile,f.bounds)) continue;
-      // Remove floors from which this body would overlap the blocker in Y.
-      // Ordinary erosion below supplies the horizontal clearance exactly once.
-      const auto bottom=float(std::max(f.bounds.minimum.y,double(compact->bmin[1])));
-      const auto top=float(std::min(f.bounds.maximum.y,double(compact->bmax[1])));
-      if (bottom<=top) rcMarkConvexPolyArea(&context,f.footprint.data(),4,bottom,top,RC_NULL_AREA,*compact);
-    }
-    if (hasMover) for (const auto& b:mesh->mechanismBounds) {
-      if (!Overlap(b,paddedTile)) continue;
-      const double low=std::max(double(compact->bmin[1]),b.minimum.y-height-kPadding-settings.cellHeight);
-      const double high=std::min(double(compact->bmax[1]),b.maximum.y+kPadding+settings.cellHeight);
-      if (low>high) continue;
-      const float bottom[]={float(b.minimum.x-padding),float(low),float(b.minimum.z-padding)};
-      const float top[]={float(b.maximum.x+padding),float(high),float(b.maximum.z+padding)};
-      rcMarkBoxArea(&context,bottom,top,RC_NULL_AREA,*compact);
-    }
-    backend(rcErodeWalkableArea(&context,config.walkableRadius,*compact),"walkable erosion");
-    backend(rcBuildDistanceField(&context,*compact),"distance field");
-    // Recast chamfer distances increase by two per cell along an axis.
-    if (turnCells) {
-      for (int i=0;i<compact->spanCount;++i)
-        if (compact->areas[i]!=RC_NULL_AREA && compact->dist[i]<2*turnCells)
-          compact->areas[i]=kCloseToWall;
-      // Region partitioning needs distances to the new area boundaries.
-      backend(rcBuildDistanceField(&context,*compact),"vehicle clearance regions");
-    }
-    backend(rcBuildRegions(&context,*compact,config.borderSize,0,0),"walkable regions");
-    Owner<rcContourSet,rcFreeContourSet> contours(rcAllocContourSet(),rcFreeContourSet);
-    Owner<rcPolyMesh,rcFreePolyMesh> polys(rcAllocPolyMesh(),rcFreePolyMesh);
-    Owner<rcPolyMeshDetail,rcFreePolyMeshDetail> detail(rcAllocPolyMeshDetail(),rcFreePolyMeshDetail);
-    backend(contours&&polys&&detail,"polygon storage allocation");
-    backend(rcBuildContours(&context,*compact,0,0,*contours),"contour build");
-    backend(rcBuildPolyMesh(&context,*contours,6,*polys),"polygon build");
-    if (polys->npolys>int(settings.maximumPolygonsPerTile)||polys->nverts>=65535) {
-      std::size_t overlappingPlacements=0;
-      for (std::size_t i=0;i<scene.placements.size();++i)
-        if (Overlap(placementBounds[i],tile)) ++overlappingPlacements;
-      std::uint64_t contourVertices=0,rawContourVertices=0;
-      for (int i=0;i<contours->nconts;++i) {
-        contourVertices+=contours->conts[i].nverts;
-        rawContourVertices+=contours->conts[i].nrverts;
-      }
-      // Capture the rejected tile before native owners unwind. No changed
-      // capacity, simplification, coverage, or second bake on this failure.
-      char diagnostic[1536];
-      std::snprintf(diagnostic,sizeof(diagnostic),
-          "tile polygon/reference capacity exceeded: tile_x=%u tile_z=%u polygons=%d vertices=%d "
-          "polygon_cap=%u vertex_limit_exclusive=65535 ref_bytes=%zu tile_slots=%u "
-          "cell_size=%.17g cell_height=%.17g padded_columns=%d "
-          "padded_xz=[%.17g,%.17g,%.17g,%.17g] y_bounds=[%.17g,%.17g] "
-          "overlapping_placements=%zu terrain_triangles=%zu triangle_visits=%llu rasterized_triangles=%llu "
-          "spans=%u compact_spans=%d contours=%d contour_vertices=%llu raw_contour_vertices=%llu "
-          "walkable_before_ledges=%u ledge_filtered_spans=%u "
-          "scratch_live_bytes=%zu scratch_peak_bytes_bake=%zu resident_live_bytes=%zu resident_peak_bytes=%zu",
-          x,z,polys->npolys,polys->nverts,settings.maximumPolygonsPerTile,sizeof(dtPolyRef),unsigned(navParams.maxTiles),
-          settings.cellSize,settings.cellHeight,config.width,
-          tile.minimum.x,tile.maximum.x,tile.minimum.z,tile.maximum.z,
-          double(config.bmin[1]),double(config.bmax[1]),overlappingPlacements,terrainMesh.triangles.size(),
-          static_cast<unsigned long long>(report.triangleVisits-visitsBeforeTile),
-          static_cast<unsigned long long>(report.rasterizedTriangles-rasterizedBeforeTile),
-          spans,compact->spanCount,contours->nconts,
-          static_cast<unsigned long long>(contourVertices),static_cast<unsigned long long>(rawContourVertices),
-          walkableBefore,walkableBefore-walkableAfter,scratch.used,scratch.peak,mesh->resident.used,mesh->resident.peak);
-      throw GroundNavigationError(GroundReason::TileCapacity,diagnostic);
-    }
-    if (!polys->npolys) {
-      if (tileArchive) tileArchive->Write(key,nullptr,0);
-      ++report.emptyTiles; continue;
-    }
-    backend(rcBuildPolyMeshDetail(&context,*polys,*compact,config.detailSampleDist,config.detailSampleMaxError,*detail),"detail mesh build");
-    for (int i=0;i<polys->npolys;++i) polys->flags[i]=1;
-    dtNavMeshCreateParams params{};
-    params.verts=polys->verts; params.vertCount=polys->nverts; params.polys=polys->polys;
-    params.polyAreas=polys->areas; params.polyFlags=polys->flags; params.polyCount=polys->npolys; params.nvp=6;
-    params.detailMeshes=detail->meshes; params.detailVerts=detail->verts; params.detailVertsCount=detail->nverts;
-    params.detailTris=detail->tris; params.detailTriCount=detail->ntris;
-    params.walkableHeight=float(height+2*kPadding); params.walkableRadius=float(mesh->radius+kPadding);
-    params.walkableClimb=float(report.climbCells*settings.cellHeight);
-    params.cs=config.cs; params.ch=config.ch; params.tileX=int(x); params.tileY=int(z); params.buildBvTree=true;
-    std::copy(polys->bmin,polys->bmin+3,params.bmin); std::copy(polys->bmax,polys->bmax+3,params.bmax);
-    unsigned char* data=nullptr; int bytes=0;
-    backend(dtCreateNavMeshData(&params,&data,&bytes),"Detour tile data build");
-    Owner<void,dtFree> tileData(data,dtFree);
-    if (tileArchive) tileArchive->Write(key,data,bytes);
-    Hash(report.contentHash,data,std::size_t(bytes));
-    backend(dtStatusSucceed(mesh->nav->addTile(data,bytes,DT_TILE_FREE_DATA,0,nullptr)),"Detour tile insertion");
-    tileData.release();
-    report.polygons+=unsigned(polys->npolys);
-    report.maximumTilePolygons=(std::max)(report.maximumTilePolygons,unsigned(polys->npolys));
-  }
-  boundStorage.reset();
-  report.scratchPeakBytes=scratch.peak; report.residentBytes=mesh->resident.used;
-  Require(scratch.used==0,GroundReason::BackendFailure,"native scratch lifetime mismatch");
   report.milliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-began).count();
-  return GroundNavMesh(std::move(mesh));
-} catch (const NativeBudgetExceeded&) {
+}
+void GroundBake::Impl::PrepareSource() {
+  const auto& scene=mesh->definition->scene;
+  const auto& terrain=mesh->definition->terrain;
+  const auto& settings=mesh->settings;
+  const auto& tiles=mesh->tiles;
+  const auto& bounds=mesh->definition->bounds;
+  auto& report=mesh->report;
+  boundStorage.reset(rcAlloc(scene.placements.size()*sizeof(Bounds),RC_ALLOC_TEMP));
+  backend(scene.placements.empty()||bool(boundStorage),"placement bounds allocation");
+  auto* placementBounds=static_cast<Bounds*>(boundStorage.get());
+  std::uint64_t vertexVisits=0;
+  std::uint64_t validatedTriangles=0;
+  const double border=report.borderCells*settings.cellSize;
+  const Bounds sector{{mesh->coverage.minimum.x-border,0,mesh->coverage.minimum.z-border},
+      {bounds.minimum.x+(tiles.x+tiles.width)*settings.tileSize+border,0,
+       bounds.minimum.z+(tiles.z+tiles.height)*settings.tileSize+border}};
+  Reservation reachStorage(scratch,scene.models.size()*sizeof(double));
+  std::vector<double> modelReach;
+  modelReach.reserve(scene.models.size());
+  for (const auto& model:scene.models) {
+    double largestCoordinate=0;
+    for (const auto& vertex:model.mesh.vertices) {
+      Require(++vertexVisits<=10000000,GroundReason::TriangleBudget,"source vertex validation budget exhausted");
+      Require(Finite(vertex)&&std::abs(vertex.x)<=1e7&&std::abs(vertex.y)<=1e7&&std::abs(vertex.z)<=1e7,
+          GroundReason::InvalidInput,"nonfinite/out-of-range source vertex");
+      largestCoordinate=std::max({largestCoordinate,std::abs(vertex.x),std::abs(vertex.y),std::abs(vertex.z)});
+    }
+    // A validated rigid rotation preserves length to 1e-5. Twice the
+    // largest component bounds all three coordinates after rotation.
+    modelReach.push_back(2*largestCoordinate);
+    for (const auto& t:model.mesh.triangles) {
+      Require(++validatedTriangles<=settings.maximumTriangleVisits,GroundReason::TriangleBudget,"source triangle validation budget exhausted");
+      Require(t.a<model.mesh.vertices.size()&&t.b<model.mesh.vertices.size()&&t.c<model.mesh.vertices.size(),
+          GroundReason::InvalidInput,"invalid source triangle index");
+    }
+  }
+  for (std::size_t i=0;i<scene.placements.size();++i) {
+    const auto& placement=scene.placements[i];
+
+    Require(placement.model<scene.models.size(),GroundReason::InvalidInput,"invalid placement model index");
+    try { ValidatePlacement(placement); } catch (...) { throw GroundNavigationError(GroundReason::InvalidInput,"invalid placement matrix"); }
+    new (placementBounds+i) Bounds(EmptyBounds());
+    if (placement.kinematic) continue; // Carved at its current native pose below.
+    const auto& source=scene.models[placement.model].mesh;
+    report.sourceTriangles+=source.triangles.size();
+    vertexVisits+=source.vertices.size();
+    Require(vertexVisits<=10000000,GroundReason::TriangleBudget,"placement bounds vertex budget exhausted");
+    const double reach=modelReach[placement.model];
+    const auto& m=placement.transform;
+    const Point3 origin{m[0][3],m[1][3],m[2][3]};
+    const Bounds coarse{{origin.x-reach,0,origin.z-reach},{origin.x+reach,0,origin.z+reach}};
+    if (!Overlap(coarse,sector) && std::max({std::abs(origin.x),std::abs(origin.y),std::abs(origin.z)})+reach<=1e7)
+      continue;
+    for (auto vertex:source.vertices) {
+      vertex=TransformPoint(placement,vertex);
+      Require(Finite(vertex)&&std::abs(vertex.x)<=1e7&&std::abs(vertex.y)<=1e7&&std::abs(vertex.z)<=1e7,
+          GroundReason::InvalidInput,"out-of-range placed vertex");
+      Include(placementBounds[i],vertex);
+    }
+  }
+  if (!terrain.samples.empty()) {
+    double ignored=0;
+    try { Require(SampleTerrainHeight(terrain,0,0,ignored),GroundReason::InvalidInput,"invalid source terrain"); }
+    catch (const std::exception&) { throw GroundNavigationError(GroundReason::InvalidInput,"invalid source terrain"); }
+    report.sourceTriangles+=std::uint64_t(terrain.width)*terrain.height*2;
+  }
+  Require(!scene.waterHeight||Finite(*scene.waterHeight),GroundReason::InvalidInput,"nonfinite water height");
+}
+void GroundBake::Impl::BuildTile(unsigned x,unsigned z) {
+  const auto& scene=mesh->definition->scene;
+  const auto& terrain=mesh->definition->terrain;
+  const auto& bounds=mesh->definition->bounds;
+  const auto& settings=mesh->settings;
+  auto& report=mesh->report;
+  ++report.tiles; report.columns+=padded*padded;
+  const double border=report.borderCells*settings.cellSize;
+  Bounds tile{{bounds.minimum.x+x*settings.tileSize-border,0,bounds.minimum.z+z*settings.tileSize-border},
+      {bounds.minimum.x+(x+1)*settings.tileSize+border,0,bounds.minimum.z+(z+1)*settings.tileSize+border}};
+  const bool carve=std::any_of(footprints.begin(),footprints.end(),[&](const Carve& f){return Overlap(tile,f.bounds);});
+  // Store only tiles derived entirely from permanent geometry on disk.
+  const double padding=settings.cellSize*.5;
+  auto paddedTile=tile;
+  paddedTile.minimum.x-=padding; paddedTile.minimum.z-=padding;
+  paddedTile.maximum.x+=padding; paddedTile.maximum.z+=padding;
+  const bool hasMover=std::any_of(mesh->mechanismBounds.begin(),mesh->mechanismBounds.end(),
+      [&](const Bounds& b){return Overlap(b,paddedTile);});
+  auto* tileArchive=carve || hasMover ? nullptr : archive;
+  const GroundTileArchive::Tile key{x,z,settings.maximumPolygonsPerTile,cookKey};
+  if (tileArchive) {
+    unsigned char* data=nullptr; int bytes=0; unsigned polys=0;
+    if (tileArchive->Read(key,data,bytes,polys)) {
+      Owner<void,dtFree> tileData(data,dtFree);
+      if (data) {
+        Hash(report.contentHash,data,std::size_t(bytes));
+        backend(dtStatusSucceed(mesh->nav->addTile(data,bytes,DT_TILE_FREE_DATA,0,nullptr)),"cooked tile insertion");
+        tileData.release();
+        report.polygons+=polys; report.maximumTilePolygons=std::max(report.maximumTilePolygons,polys);
+      } else ++report.emptyTiles;
+      ++report.loadedTiles;
+      return;
+    }
+  }
+  if (!prepared) {
+    const auto start=std::chrono::steady_clock::now();
+    PrepareSource();
+    report.sourceMilliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+    prepared=true;
+  }
+  const auto* placementBounds=static_cast<const Bounds*>(boundStorage.get());
+  const auto visitsBeforeTile=report.triangleVisits;
+  const auto rasterizedBeforeTile=report.rasterizedTriangles;
+  std::unique_ptr<Reservation> terrainStorage;
+  TriangleMesh terrainMesh; // Destroy buffers before releasing their reservation.
+  if (!terrain.samples.empty()&&tile.maximum.x>0&&tile.minimum.x<terrain.width*terrain.cellSize&&
+      tile.maximum.z>-double(terrain.height)*terrain.cellSize&&tile.minimum.z<0) {
+    const auto loX=unsigned((std::max)(0.0,std::floor(tile.minimum.x/terrain.cellSize)));
+    const auto loRow=unsigned((std::max)(0.0,std::floor(-tile.maximum.z/terrain.cellSize)));
+    const auto hiX=unsigned((std::min)(double(terrain.width),std::ceil(tile.maximum.x/terrain.cellSize)));
+    const auto hiRow=unsigned((std::min)(double(terrain.height),std::ceil(-tile.minimum.z/terrain.cellSize)));
+    if (hiX>loX&&hiRow>loRow) {
+      const auto w=hiX-loX,h=hiRow-loRow;
+      const std::size_t bytes=std::size_t(w+1)*(h+1)*sizeof(Point3)+std::size_t(w)*h*2*sizeof(Triangle);
+      terrainStorage=std::make_unique<Reservation>(scratch,bytes);
+      terrainMesh=BuildTerrainMesh(terrain,{loX,loRow,w,h});
+    }
+  }
+  auto triangles=[&](auto visit) {
+    auto accept=[&](const std::array<Point3,3>& triangle) {
+      Require(++report.triangleVisits<=settings.maximumTriangleVisits,GroundReason::TriangleBudget,"triangle visit budget exhausted");
+      auto box=EmptyBounds(); for (auto p:triangle) Include(box,p);
+      if (Overlap(box,tile)&&GoodTriangle(triangle)) visit(triangle);
+    };
+    for (const auto& t:terrainMesh.triangles)
+      accept({terrainMesh.vertices[t.a],terrainMesh.vertices[t.b],terrainMesh.vertices[t.c]});
+    for (std::size_t i=0;i<scene.placements.size();++i) if (Overlap(placementBounds[i],tile)) {
+      const auto& placement=scene.placements[i]; const auto& model=scene.models[placement.model].mesh;
+      for (const auto& t:model.triangles) accept({TransformPoint(placement,model.vertices[t.a]),
+          TransformPoint(placement,model.vertices[t.b]),TransformPoint(placement,model.vertices[t.c])});
+    }
+  };
+  auto extent=EmptyBounds();
+  triangles([&](const auto& triangle) { for (auto point:triangle) Include(extent,point); });
+  if (extent.minimum.y>extent.maximum.y) {
+    if (tileArchive) tileArchive->Write(key,nullptr,0);
+    ++report.emptyTiles; return;
+  }
+  rcConfig config{};
+  config.cs=float(settings.cellSize); config.ch=float(settings.cellHeight);
+  config.walkableSlopeAngle=float(mesh->slope*180/3.14159265358979323846);
+  config.walkableHeight=int(report.heightCells); config.walkableClimb=int(report.climbCells);
+  config.walkableRadius=int(report.radiusCells); config.borderSize=int(report.borderCells);
+  config.tileSize=int(tileCells); config.width=config.height=int(padded); config.maxVertsPerPoly=6;
+  config.maxSimplificationError=0; config.detailSampleDist=config.cs*6; config.detailSampleMaxError=config.ch;
+  config.bmin[0]=float(tile.minimum.x); config.bmin[2]=float(tile.minimum.z);
+  config.bmax[0]=float(tile.maximum.x); config.bmax[2]=float(tile.maximum.z);
+  config.bmin[1]=float(std::floor(extent.minimum.y/settings.cellHeight)*settings.cellHeight-2*settings.cellHeight);
+  config.bmax[1]=float(std::ceil(extent.maximum.y/settings.cellHeight)*settings.cellHeight+height+4*settings.cellHeight);
+  Require((double(config.bmax[1])-config.bmin[1])/settings.cellHeight<RC_SPAN_MAX_HEIGHT,
+      GroundReason::UnsupportedVerticalRange,"tile height exceeds Recast span range");
+  rcContext context(false);
+  Owner<rcHeightfield,rcFreeHeightField> field(rcAllocHeightfield(),rcFreeHeightField);
+  backend(bool(field),"heightfield allocation");
+  backend(rcCreateHeightfield(&context,*field,config.width,config.height,config.bmin,config.bmax,config.cs,config.ch),"heightfield creation");
+  triangles([&](const auto& triangle) {
+    float vertices[9]; for (unsigned i=0;i<3;++i) {
+      vertices[3*i]=float(triangle[i].x); vertices[3*i+1]=float(triangle[i].y); vertices[3*i+2]=float(triangle[i].z);
+    }
+    const int indices[]={0,1,2}; unsigned char area=0;
+    // Recast uses normal.y > cos(limit). For zero slope even an upward
+    // horizontal triangle compares equal and would disappear.
+    if (mesh->slope==0) {
+      const auto& a=triangle[0]; const auto& b=triangle[1]; const auto& c=triangle[2];
+      if (a.y==b.y && a.y==c.y && (b.z-a.z)*(c.x-a.x)>(b.x-a.x)*(c.z-a.z)) area=RC_WALKABLE_AREA;
+    } else rcMarkWalkableTriangles(&context,config.walkableSlopeAngle,vertices,3,indices,1,&area);
+    backend(rcRasterizeTriangle(&context,vertices,vertices+3,vertices+6,area,*field,config.walkableClimb),"triangle rasterization");
+    ++report.rasterizedTriangles;
+  });
+  rcFilterLowHangingWalkableObstacles(&context,config.walkableClimb,*field);
+  std::uint32_t spans=0,walkableBefore=0,walkableAfter=0;
+  for (int i=0;i<field->width*field->height;++i) for (auto* span=field->spans[i];span;span=span->next) {
+    Require(++spans<=settings.maximumSpansPerTile,GroundReason::SpanCapacity,"tile span budget exhausted");
+    if (span->area!=RC_NULL_AREA) ++walkableBefore;
+  }
+  // The ledge test compares the highest and lowest of *opposite* neighbours.
+  // On a continuous ramp those points can be two cells apart. Connectivity
+  // still uses the single-neighbour climb below.
+  const int ledgeClimb=mesh->profile.motion!=MotionKind::Character ? std::max(config.walkableClimb,
+      int(std::ceil(2*settings.cellSize*std::tan(mesh->slope)/settings.cellHeight))) : config.walkableClimb;
+  rcFilterLedgeSpans(&context,config.walkableHeight,ledgeClimb,*field);
+  for (int i=0;i<field->width*field->height;++i) for (auto* span=field->spans[i];span;span=span->next)
+    if (span->area!=RC_NULL_AREA) ++walkableAfter;
+  report.walkableBeforeLedges+=walkableBefore;
+  report.ledgeFilteredSpans+=walkableBefore-walkableAfter;
+  rcFilterWalkableLowHeightSpans(&context,config.walkableHeight,*field);
+  Owner<rcCompactHeightfield,rcFreeCompactHeightfield> compact(rcAllocCompactHeightfield(),rcFreeCompactHeightfield);
+  backend(bool(compact),"compact heightfield allocation");
+  backend(rcBuildCompactHeightfield(&context,config.walkableHeight,config.walkableClimb,*field,*compact),"compact heightfield build");
+  field.reset();
+  if (scene.waterHeight) for (int i=0;i<compact->spanCount;++i)
+    if (config.bmin[1]+compact->spans[i].y*double(config.ch)<=*scene.waterHeight+kPadding) compact->areas[i]=RC_NULL_AREA;
+  if (carve) for (const auto& f:footprints) {
+    if (!Overlap(tile,f.bounds)) continue;
+    // Remove floors from which this body would overlap the blocker in Y.
+    // Ordinary erosion below supplies the horizontal clearance exactly once.
+    const auto bottom=float(std::max(f.bounds.minimum.y,double(compact->bmin[1])));
+    const auto top=float(std::min(f.bounds.maximum.y,double(compact->bmax[1])));
+    if (bottom<=top) rcMarkConvexPolyArea(&context,f.footprint.data(),4,bottom,top,RC_NULL_AREA,*compact);
+  }
+  if (hasMover) for (const auto& b:mesh->mechanismBounds) {
+    if (!Overlap(b,paddedTile)) continue;
+    const double low=std::max(double(compact->bmin[1]),b.minimum.y-height-kPadding-settings.cellHeight);
+    const double high=std::min(double(compact->bmax[1]),b.maximum.y+kPadding+settings.cellHeight);
+    if (low>high) continue;
+    const float bottom[]={float(b.minimum.x-padding),float(low),float(b.minimum.z-padding)};
+    const float top[]={float(b.maximum.x+padding),float(high),float(b.maximum.z+padding)};
+    rcMarkBoxArea(&context,bottom,top,RC_NULL_AREA,*compact);
+  }
+  backend(rcErodeWalkableArea(&context,config.walkableRadius,*compact),"walkable erosion");
+  backend(rcBuildDistanceField(&context,*compact),"distance field");
+  // Recast chamfer distances increase by two per cell along an axis.
+  if (turnCells) {
+    for (int i=0;i<compact->spanCount;++i)
+      if (compact->areas[i]!=RC_NULL_AREA && compact->dist[i]<2*turnCells)
+        compact->areas[i]=kCloseToWall;
+    // Region partitioning needs distances to the new area boundaries.
+    backend(rcBuildDistanceField(&context,*compact),"vehicle clearance regions");
+  }
+  backend(rcBuildRegions(&context,*compact,config.borderSize,0,0),"walkable regions");
+  Owner<rcContourSet,rcFreeContourSet> contours(rcAllocContourSet(),rcFreeContourSet);
+  Owner<rcPolyMesh,rcFreePolyMesh> polys(rcAllocPolyMesh(),rcFreePolyMesh);
+  Owner<rcPolyMeshDetail,rcFreePolyMeshDetail> detail(rcAllocPolyMeshDetail(),rcFreePolyMeshDetail);
+  backend(contours&&polys&&detail,"polygon storage allocation");
+  backend(rcBuildContours(&context,*compact,0,0,*contours),"contour build");
+  int verticesPerPolygon=6;
+  if (settings.triangulateDenseContours) {
+    // Recast triangulates first and then repeatedly scans every polygon pair
+    // for the next convex merge. Keep the same contours and original triangles
+    // on complex tiles when the triangle upper bound fits Detour's slots.
+    unsigned largest=0;
+    std::uint64_t triangleBound=0;
+    for (int i=0;i<contours->nconts;++i) {
+      const auto vertices=unsigned(contours->conts[i].nverts);
+      largest=std::max(largest,vertices);
+      if (vertices>2) triangleBound+=vertices-2;
+    }
+    if (largest>48 && triangleBound<=settings.maximumPolygonsPerTile) verticesPerPolygon=3;
+  }
+  if (verticesPerPolygon==3) ++report.triangulatedTiles;
+  backend(rcBuildPolyMesh(&context,*contours,verticesPerPolygon,*polys),"polygon build");
+  if (polys->npolys>int(settings.maximumPolygonsPerTile)||polys->nverts>=65535) {
+    std::size_t overlappingPlacements=0;
+    for (std::size_t i=0;i<scene.placements.size();++i)
+      if (Overlap(placementBounds[i],tile)) ++overlappingPlacements;
+    std::uint64_t contourVertices=0,rawContourVertices=0;
+    for (int i=0;i<contours->nconts;++i) {
+      contourVertices+=contours->conts[i].nverts;
+      rawContourVertices+=contours->conts[i].nrverts;
+    }
+    // Capture the rejected tile before native owners unwind. No changed
+    // capacity, simplification, coverage, or second bake on this failure.
+    char diagnostic[1536];
+    std::snprintf(diagnostic,sizeof(diagnostic),
+        "tile polygon/reference capacity exceeded: tile_x=%u tile_z=%u polygons=%d vertices=%d "
+        "polygon_cap=%u vertex_limit_exclusive=65535 ref_bytes=%zu tile_slots=%u "
+        "cell_size=%.17g cell_height=%.17g padded_columns=%d "
+        "padded_xz=[%.17g,%.17g,%.17g,%.17g] y_bounds=[%.17g,%.17g] "
+        "overlapping_placements=%zu terrain_triangles=%zu triangle_visits=%llu rasterized_triangles=%llu "
+        "spans=%u compact_spans=%d contours=%d contour_vertices=%llu raw_contour_vertices=%llu "
+        "walkable_before_ledges=%u ledge_filtered_spans=%u "
+        "scratch_live_bytes=%zu scratch_peak_bytes_bake=%zu resident_live_bytes=%zu resident_peak_bytes=%zu",
+        x,z,polys->npolys,polys->nverts,settings.maximumPolygonsPerTile,sizeof(dtPolyRef),mesh->tiles.width*mesh->tiles.height,
+        settings.cellSize,settings.cellHeight,config.width,
+        tile.minimum.x,tile.maximum.x,tile.minimum.z,tile.maximum.z,
+        double(config.bmin[1]),double(config.bmax[1]),overlappingPlacements,terrainMesh.triangles.size(),
+        static_cast<unsigned long long>(report.triangleVisits-visitsBeforeTile),
+        static_cast<unsigned long long>(report.rasterizedTriangles-rasterizedBeforeTile),
+        spans,compact->spanCount,contours->nconts,
+        static_cast<unsigned long long>(contourVertices),static_cast<unsigned long long>(rawContourVertices),
+        walkableBefore,walkableBefore-walkableAfter,scratch.used,scratch.peak,mesh->resident.used,mesh->resident.peak);
+    throw GroundNavigationError(GroundReason::TileCapacity,diagnostic);
+  }
+  if (!polys->npolys) {
+    if (tileArchive) tileArchive->Write(key,nullptr,0);
+    ++report.emptyTiles; return;
+  }
+  backend(rcBuildPolyMeshDetail(&context,*polys,*compact,config.detailSampleDist,config.detailSampleMaxError,*detail),"detail mesh build");
+  for (int i=0;i<polys->npolys;++i) polys->flags[i]=1;
+  dtNavMeshCreateParams params{};
+  params.verts=polys->verts; params.vertCount=polys->nverts; params.polys=polys->polys;
+  params.polyAreas=polys->areas; params.polyFlags=polys->flags; params.polyCount=polys->npolys; params.nvp=polys->nvp;
+  params.detailMeshes=detail->meshes; params.detailVerts=detail->verts; params.detailVertsCount=detail->nverts;
+  params.detailTris=detail->tris; params.detailTriCount=detail->ntris;
+  params.walkableHeight=float(height+2*kPadding); params.walkableRadius=float(mesh->radius+kPadding);
+  params.walkableClimb=float(report.climbCells*settings.cellHeight);
+  params.cs=config.cs; params.ch=config.ch; params.tileX=int(x); params.tileY=int(z); params.buildBvTree=true;
+  std::copy(polys->bmin,polys->bmin+3,params.bmin); std::copy(polys->bmax,polys->bmax+3,params.bmax);
+  unsigned char* data=nullptr; int bytes=0;
+  backend(dtCreateNavMeshData(&params,&data,&bytes),"Detour tile data build");
+  Owner<void,dtFree> tileData(data,dtFree);
+  if (tileArchive) tileArchive->Write(key,data,bytes);
+  Hash(report.contentHash,data,std::size_t(bytes));
+  backend(dtStatusSucceed(mesh->nav->addTile(data,bytes,DT_TILE_FREE_DATA,0,nullptr)),"Detour tile insertion");
+  tileData.release();
+  report.polygons+=unsigned(polys->npolys);
+  report.maximumTilePolygons=(std::max)(report.maximumTilePolygons,unsigned(polys->npolys));
+}
+
+GroundBake::GroundBake(std::shared_ptr<const WorldDefinition> definition,const BodyDefinition& profile,
+    GroundTileRect tiles,const GroundBakeSettings& settings,const GroundTileArchive* archive,const PhysicsWorld* liveWorld) try
+    :impl_(std::make_unique<Impl>(std::move(definition),profile,tiles,settings,archive,liveWorld)) {}
+catch (const NativeBudgetExceeded&) {
   throw GroundNavigationError(GroundReason::AllocationCapacity,"native navigation allocation budget exhausted");
 } catch (const std::bad_alloc&) {
   throw GroundNavigationError(GroundReason::AllocationCapacity,"navigation adapter allocation failed");
+}
+GroundBake::GroundBake(GroundBake&&) noexcept=default;
+GroundBake& GroundBake::operator=(GroundBake&&) noexcept=default;
+GroundBake::~GroundBake()=default;
+GroundBakeCheckpoint GroundBake::Checkpoint() const {
+  const auto count=Report().tiles;
+  const auto& mesh=*impl_->mesh;
+  return {mesh.tiles,mesh.settings,mesh.mechanismBounds,count};
+}
+GroundBake::GroundBake(std::shared_ptr<const WorldDefinition> definition,const BodyDefinition& profile,
+    const GroundBakeCheckpoint& saved,const GroundTileArchive* archive,const PhysicsWorld& world)
+    :GroundBake(std::move(definition),profile,saved.area,saved.grid,archive,&world) {
+  auto& mesh=*impl_->mesh;
+  Require(saved.tilesBuilt<mesh.tiles.width*mesh.tiles.height && (mesh.hasMechanisms || saved.movingSurfaces.empty()),
+      GroundReason::InvalidInput,"invalid ground bake checkpoint");
+  for (const auto& b:saved.movingSurfaces)
+    Require(Finite(b.minimum) && Finite(b.maximum) && b.minimum.x<=b.maximum.x && b.minimum.y<=b.maximum.y &&
+        b.minimum.z<=b.maximum.z && Overlap(b,mesh.mechanismRegion),GroundReason::InvalidInput,"invalid saved mechanism bounds");
+  mesh.mechanismBounds=saved.movingSurfaces;
+  if (saved.tilesBuilt) Advance(saved.tilesBuilt);
+}
+const GroundBakeReport& GroundBake::Report() const {
+  Require(bool(impl_),GroundReason::InvalidInput,"inactive ground bake");
+  return impl_->mesh->report;
+}
+bool GroundBake::Advance(std::uint32_t maximumTiles) try {
+  Require(impl_ && maximumTiles,GroundReason::InvalidInput,"invalid ground bake slice");
+  auto& mesh=*impl_->mesh;
+  const auto& tiles=mesh.tiles;
+  auto& report=mesh.report;
+  const auto began=std::chrono::steady_clock::now();
+  AllocationScope allocation(impl_->scratch,mesh.resident);
+  const unsigned total=tiles.width*tiles.height;
+  for (unsigned i=0;i<maximumTiles && report.tiles<total;++i) {
+    const auto next=report.tiles;
+    const auto tileBegin=std::chrono::steady_clock::now();
+    impl_->BuildTile(tiles.x+next%tiles.width,tiles.z+next/tiles.width);
+    const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-tileBegin).count();
+    report.maximumTileMilliseconds=std::max(report.maximumTileMilliseconds,elapsed);
+  }
+  if (report.tiles==total) {
+    impl_->boundStorage.reset();
+    Require(impl_->scratch.used==0,GroundReason::BackendFailure,"native scratch lifetime mismatch");
+  }
+  report.scratchPeakBytes=impl_->scratch.peak;
+  report.residentBytes=mesh.resident.used;
+  report.milliseconds+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-began).count();
+  return report.tiles==total;
+} catch (const NativeBudgetExceeded&) {
+  impl_.reset();
+  throw GroundNavigationError(GroundReason::AllocationCapacity,"native navigation allocation budget exhausted");
+} catch (const std::bad_alloc&) {
+  impl_.reset();
+  throw GroundNavigationError(GroundReason::AllocationCapacity,"navigation adapter allocation failed");
+} catch (...) {
+  impl_.reset();
+  throw;
+}
+GroundNavMesh GroundBake::TakeMesh() {
+  Require(impl_ && impl_->mesh->report.tiles==impl_->mesh->tiles.width*impl_->mesh->tiles.height,
+      GroundReason::InvalidInput,"ground bake is incomplete");
+  GroundNavMesh result(std::move(impl_->mesh));
+  impl_.reset();
+  return result;
+}
+GroundNavMesh BakeGroundNavigation(std::shared_ptr<const WorldDefinition> definition,
+    const BodyDefinition& profile,GroundTileRect tiles,const GroundBakeSettings& settings,
+    const std::function<void(const GroundBakeReport&)>& progress,GroundTileArchive* archive,const PhysicsWorld* liveWorld) {
+  GroundBake bake(std::move(definition),profile,tiles,settings,archive,liveWorld);
+  do {
+    if (progress) progress(bake.Report());
+  } while (!bake.Advance(tiles.width));
+  return bake.TakeMesh();
 }
 
 void SetCharacterDepartureBand(SpawnRequest& request,const CharacterSupport& support) {

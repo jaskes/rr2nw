@@ -51,6 +51,7 @@ private:
     std::vector<std::optional<std::size_t>> nodes;
     std::optional<std::size_t> repeat;
     std::unique_ptr<navigation::GroundVehicleFollower> vehicle;
+    std::optional<navigation::GroundBake> groundBake;
     std::optional<navigation::WheeledApproachSearch> steeringSearch;
     navigation::HoverFollower hover;
     navigation::WaterFollower ship;
@@ -89,7 +90,7 @@ private:
       const PhysicsWorld& candidate,const LegacyPhysicsSession::RestoredBindings& bindings) const;
   void CommitRoutes(RestoredRoutes&& prepared);
  private:
-  void Prepare(Route& route,const LegacyBodyBinding& binding,BodyHandle handle);
+  void Prepare(Route& route,const LegacyBodyBinding& binding,BodyHandle handle,const navigation::GroundNavMesh* ready);
   void BeginSteeringSearch(Route& route,BodyHandle handle);
   bool AdvanceSteeringSearch(Route& route,const LegacyBodyBinding& binding,BodyHandle handle);
   void Retry(Route& route,BodyHandle handle);
