@@ -36,6 +36,8 @@ P1–P3 разрабатываются с ранним подключением 
 ./tools/physics/Test-FleetMobility.ps1 -DataRoot 'E:/Games/The Next Worlds' -PlacementPack 'build/physics-admission/distribution/rr2nw.campaign-placement-1.12.0'
 ```
 
+Для колёсной машины журнал поворота содержит минимальный радиус по колёсной базе и углу руля. Чтобы проверить тот же профиль на более широкой дуге, передать стенду `--fleet-reference=64` вместо `--fleet-reference`. Радиус задаётся в метрах. Модель и параметры управления берутся из той же игры.
+
 ## P0: что необходимо решить до большой реализации
 
 1. Выбрать точные commit SHA Jolt и Recast, сохранить источник/лицензию,

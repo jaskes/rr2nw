@@ -14,7 +14,6 @@ namespace {
 using namespace rr2nw::physics;
 using namespace rr2nw::navigation;
 constexpr double length=24.;
-constexpr double turnRadius=32.;
 constexpr double quarterTurn=1.5707963267948966;
 struct Course {
   Point3 start,end;
@@ -22,19 +21,21 @@ struct Course {
   const char* name;
   bool water;
   int turn=0; // Signed quarter-circle on the unobstructed reference floor.
+  double radius=0.;
 };
 
-std::shared_ptr<WorldDefinition> ReferenceFloor() {
+std::shared_ptr<WorldDefinition> ReferenceFloor(double radius) {
   auto scene=std::make_shared<WorldDefinition>();
   scene->identity="fleet-reference";
-  scene->bounds={{-100,-15,-100},{100,45,100}};
+  const double extent=std::max(95.,radius+30.);
+  scene->bounds={{-extent-5,-15,-extent-5},{extent+5,45,100}};
   StaticModel floor;
   // A wide deck, an 8% ramp and its crest. Each strip uses actual mesh triangles.
-  const std::array<Point3,5> profile={{{0,0,-95},{0,0,45},{0,.96,57},{0,.96,69},{0,.96,95}}};
+  const std::array<Point3,5> profile={{{0,0,-extent},{0,0,45},{0,.96,57},{0,.96,69},{0,.96,95}}};
   for (const auto p:profile) {
     const auto i=static_cast<unsigned>(floor.mesh.vertices.size());
-    floor.mesh.vertices.push_back({-95,p.y,p.z});
-    floor.mesh.vertices.push_back({ 95,p.y,p.z});
+    floor.mesh.vertices.push_back({-extent,p.y,p.z});
+    floor.mesh.vertices.push_back({ extent,p.y,p.z});
     if (i) {
       floor.mesh.triangles.push_back({i-2,i,i+1});
       floor.mesh.triangles.push_back({i-2,i+1,i-1});
@@ -47,11 +48,12 @@ std::shared_ptr<WorldDefinition> ReferenceFloor() {
   return scene;
 }
 
-std::vector<Course> ReferenceCourses() {
+std::vector<Course> ReferenceCourses(double radius) {
+  const double z=std::min(0.,32.-radius); // Keep both turns on the flat strip.
   return {{{0,0,0},{0,0,length},0,0,"reference-flat",false},
           {{0,0,41},{0,.96,41+length},0,.08,"reference-crest",false},
-          {{0,0,0},{-turnRadius,0,turnRadius},0,0,"reference-left",false,-1},
-          {{0,0,0},{ turnRadius,0,turnRadius},0,0,"reference-right",false,1}};
+          {{0,0,z},{-radius,0,z+radius},0,0,"reference-left",false,-1,radius},
+          {{0,0,z},{ radius,0,z+radius},0,0,"reference-right",false,1,radius}};
 }
 
 // Survey the map before spawning any vehicle. Selection sees only physical
@@ -152,10 +154,12 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
   WaterFollower ship;
   if (follower && !boat) {
     std::vector<VehiclePathPoint> path;
-    if (course.turn) for (int i=1;i<8;++i) {
-      const double angle=i*quarterTurn/8.;
-      VehiclePathPoint point{{course.start.x+course.turn*turnRadius*(1-std::cos(angle)),at.y,
-          course.start.z+turnRadius*std::sin(angle)},1.,1.};
+    // Bound the chord's deviation from the ideal arc to a quarter metre.
+    const int segments=std::max(8,int(std::ceil(quarterTurn*std::sqrt(course.radius/(8*.25)))));
+    for (int i=1;course.turn && i<segments;++i) {
+      const double angle=i*quarterTurn/segments;
+      VehiclePathPoint point{{course.start.x+course.turn*course.radius*(1-std::cos(angle)),at.y,
+          course.start.z+course.radius*std::sin(angle)},1.,1.};
       point.use=VehiclePathUse::Transit;
       path.push_back(point);
     }
@@ -166,7 +170,7 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
   BodyState state=initial;
   double sideError=0.,advance=0.;
   unsigned brake=0;
-  const double distance=course.turn ? turnRadius*quarterTurn : length;
+  const double distance=course.turn ? course.radius*quarterTurn : length;
   const auto limit=unsigned(std::ceil((2*distance/speed+6)*PhysicsWorld::TicksPerSecond));
   const char* result="timeout";
   // A vehicle that arrives on its last driving tick still gets the same
@@ -187,9 +191,9 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
     if (!world.Read(spawn.body,state)) throw std::runtime_error("fleet drive lost its body");
     const double x=state.pose.position.x-course.start.x,z=state.pose.position.z-course.start.z;
     if (course.turn) {
-      const double radiusX=turnRadius-course.turn*x;
-      advance=turnRadius*std::atan2(z,radiusX);
-      sideError=std::max(sideError,std::abs(std::hypot(radiusX,z)-turnRadius));
+      const double radiusX=course.radius-course.turn*x;
+      advance=course.radius*std::atan2(z,radiusX);
+      sideError=std::max(sideError,std::abs(std::hypot(radiusX,z)-course.radius));
     } else {
       advance=dx*x+dz*z;
       sideError=std::max(sideError,std::abs(dz*x-dx*z));
@@ -214,9 +218,10 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
 }
 }
 
-void CheckRetailFleetMobility(SimulationContext& context,const std::shared_ptr<const WorldDefinition>& level,std::optional<std::uint32_t> seed) {
-  PhysicsWorld world(seed ? level : ReferenceFloor());
-  const auto courses=seed ? Survey(world,*seed) : ReferenceCourses();
+void CheckRetailFleetMobility(SimulationContext& context,const std::shared_ptr<const WorldDefinition>& level,
+    std::optional<std::uint32_t> seed,unsigned radius) {
+  PhysicsWorld world(seed ? level : ReferenceFloor(radius));
+  const auto courses=seed ? Survey(world,*seed) : ReferenceCourses(radius);
   const auto people=BuildLegacyPeopleArchetypes(context);
   const auto taxis=BuildLegacyTaxiArchetypes(context);
   const auto tanks=BuildLegacyTankArchetypes(context);
@@ -228,7 +233,7 @@ void CheckRetailFleetMobility(SimulationContext& context,const std::shared_ptr<c
           <<" motion_source="<<source.motionSource<<'\n';
   }
   unsigned tested=0,failed=0,unpowered=0;
-  const std::string selection=seed ? "seed="+std::to_string(*seed) : "reference";
+  const std::string selection=seed ? "seed="+std::to_string(*seed) : "reference radius_m="+std::to_string(radius);
   for (const auto& c:courses) {
     std::cout<<"fleet-course "<<selection<<" kind="<<c.name<<" start="<<c.start.x<<','<<c.start.y<<','<<c.start.z
         <<" end="<<c.end.x<<','<<c.end.y<<','<<c.end.z<<" grade="<<c.grade<<std::endl;
