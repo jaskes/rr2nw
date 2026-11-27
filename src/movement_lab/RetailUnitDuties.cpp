@@ -85,16 +85,21 @@ void CheckRetailUnitDuties(SimulationContext& context,const KR_ObjectID& id,cons
   const auto start=state.pose.position;
   const std::string name=context.searchObject(id);
   const auto waiting=AssignGuide(context,movement,handle,name.c_str(),start,{post.x,post.y,post.z});
-  std::ostringstream payload;
-  payload<<std::fixed<<std::setprecision(8)<<"s_WriteInt(ev,2); s_WriteFloat(ev,"<<post.x<<"); s_WriteFloat(ev,"
-      <<post.y<<"); s_WriteFloat(ev,"<<post.z<<"); s_WriteFloat(ev,"<<radius<<");\n";
-  Issue(context,id,"unit_EV_GUARD_POST",payload.str());
+  const auto assignPost=[&](int sequence,double when) {
+    std::ostringstream payload;
+    payload<<std::fixed<<std::setprecision(8)<<"s_WriteInt(ev,"<<sequence<<"); s_WriteFloat(ev,"<<post.x
+        <<"); s_WriteFloat(ev,"<<post.y<<"); s_WriteFloat(ev,"<<post.z<<"); s_WriteFloat(ev,"<<radius<<");\n";
+    Issue(context,id,"unit_EV_GUARD_POST",payload.str(),when);
+  };
+  assignPost(2,0);
   if (Observe(movement,handle.unit).routine!=UnitRoutine::GuardPost || movement.MoveTo(id,2,post,radius)!=PointMotion::Rejected)
     throw std::runtime_error("guard event did not install a distinct order");
   if (!record.empty()) {
     // Save with a pending command and let it dispatch during the replay.
-    Issue(context,id,"unit_EV_GUARD_POST",payload.str(),movement.NextTickTime()+.5);
+    assignPost(3,movement.NextTickTime()+.5);
     CheckRetailMovementArchive(context,level,record,BindingArchiveMode::Write,8);
+    if (movement.MoveTo(id,2,post,radius,PointDuty::GuardPost)!=PointMotion::Rejected)
+      throw std::runtime_error("scheduled replacement did not supersede the saved guard order");
   }
   bool resumed=false;
   for (unsigned tick=0;tick<24000;tick+=8) {
