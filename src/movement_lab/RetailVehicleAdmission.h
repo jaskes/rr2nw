@@ -3,6 +3,8 @@
 #include <filesystem>
 namespace rr2nw::physics { class LegacyPhysicsSession; }
 class People;
+class KR_ObjectID;
+class CFVector3;
 void AdvanceRetailTicks(unsigned count);
 void AuditRetailRoutes(SimulationContext& context,unsigned ticks);
 void CheckRetailFleetMobility(SimulationContext& context,
@@ -10,6 +12,8 @@ void CheckRetailFleetMobility(SimulationContext& context,
     std::optional<std::uint32_t> seed,unsigned radius);
 void CheckRetailPointOrder(SimulationContext& context,const std::string& actor,const std::string& level,
     const std::filesystem::path& record);
+void CheckRetailUnitDuties(SimulationContext& context,const KR_ObjectID& unit,const CFVector3& post,double radius,
+    const std::string& level,const std::filesystem::path& record);
 enum class BindingArchiveMode { Read, Write, Driver, Guide };
 void CheckRetailMovementArchive(SimulationContext& context,const std::string& level,
     const std::filesystem::path& path,BindingArchiveMode mode,unsigned saveTick);

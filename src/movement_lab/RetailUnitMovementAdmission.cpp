@@ -1403,6 +1403,7 @@ int main(int argc,char** argv) {
     // Resolve caller paths first so diagnostics never land in retail assets.
     const auto directory=std::filesystem::absolute(argv[1]);
     const auto previewFile=preview ? std::filesystem::absolute(argv[previewArg+1]) : std::filesystem::path{};
+    const auto pointRecord=recordPoint ? std::filesystem::absolute(argv[previewArg+1]) : std::filesystem::path{};
     std::filesystem::path archivePath;
     if (physicsArchive || saveOwners) {
       const auto name=mode.substr(mode.find('=')+1);
@@ -1537,8 +1538,7 @@ int main(int argc,char** argv) {
         StageGuideMission(actor.rfind("s25:",0)==0);
         actor.erase(0,4);
       }
-      CheckRetailPointOrder(*g_super.m_context,actor,directory.filename().string(),
-          recordPoint ? std::filesystem::absolute(argv[previewArg+1]) : std::filesystem::path{});
+      CheckRetailPointOrder(*g_super.m_context,actor,directory.filename().string(),pointRecord);
       return 0;
     }
     if (nativePatrol) {

@@ -14,6 +14,8 @@ class CFVector3;
 // lifetimes, route orders and combat events. No renderer calls enter here.
 enum class GroupMotion { Legacy, Moving, Arrived };
 enum class PointMotion { Rejected, Moving, Waiting, Blocked, Arrived, NoSupport, NoPathInRepresentation, SearchLimit };
+enum class PointDuty { MoveTo, GuardPost };
+struct GuideSpacing { double resumeWithin,waitBeyond; };
 
 class ArenaMovement {
 public:
@@ -37,7 +39,9 @@ public:
     // World X/Z of the body centre, Y of the ground or water surface
     // (centre altitude for aircraft). Repeating a sequence polls that order.
     virtual PointMotion MoveTo(const KR_ObjectID &unit,std::uint64_t sequence,
-        const CFVector3 &destination,double radius) = 0;
+        const CFVector3 &destination,double radius,PointDuty duty=PointDuty::MoveTo) = 0;
+    // Pace the unit's active route. A new route replaces this assignment.
+    virtual bool LeadAlongRoute(const KR_ObjectID &guide,const KR_ObjectID &companion,GuideSpacing spacing) = 0;
     virtual void Remove(const KR_ObjectID &object) = 0;
     virtual void StartRoute(People &actor) = 0;
     virtual void StopRoute(People &actor) = 0;

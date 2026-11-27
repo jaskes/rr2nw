@@ -9,6 +9,7 @@
 #include "PeopleSupportSampling.h"
 #include "PeopleRouteMotion.h"
 #include "kernel/h/context.h"
+#include "kernel/h/UnitRoutineEvents.h"
 #include "kernel/h/echo.h"
 #include "kernel/h/s_debug.h"
 #include "kernel/h/session.h"
@@ -802,6 +803,10 @@ int People::receiveEvent( KR_Event &event )
  {
     switch( event.label )
     {
+    case unit_EV_LEAD_ROUTE:
+    case unit_EV_GUARD_POST:
+        ReceiveUnitRoutine(*context,event);
+        return 1;
     case pe_EVC_MOVE:
      {
         double deltaT = event.timeStamp-m_prevTime;

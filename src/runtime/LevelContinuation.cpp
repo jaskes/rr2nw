@@ -5,6 +5,7 @@
 #include "MissionActiveWorldState.h"
 
 #include "kernel/h/context.h"
+#include "message/unitmsg.h"
 #include "obase/howitzer/HowitzerActiveWorldState.h"
 #include "obase/people/PeopleActiveWorldState.h"
 #include "obase/smoke/SmokeActiveWorldState.h"
@@ -20,6 +21,7 @@ const std::uint32_t kMagic = 0x314e434cu;  // LCN1
 const std::uint32_t kVersion = 1u;
 const std::uint32_t kMovementVersion = 2u;
 const std::uint32_t kInputRoutesVersion = 3u;
+const std::uint32_t kRoutineVersion = 4u;
 const std::size_t kMaximumPartBytes = 64u * 1024u * 1024u;
 const std::uint64_t kHashOffset = 14695981039346656037ull;
 const std::uint64_t kHashPrime = 1099511628211ull;
@@ -94,6 +96,16 @@ struct Reader {
     return name.find('\0')==std::string::npos;
   }
 };
+
+bool ValidRoutine(const SLevelRoutineEvent& item) {
+  const auto& target=item.recipient;
+  const auto nameValid=[](const std::string& name) {
+    return !name.empty() && name.size()<MAX_SYMBOLIC_LENGHT && name.find('\0')==std::string::npos;
+  };
+  return (item.label==unit_EV_GUARD_POST || item.label==unit_EV_LEAD_ROUTE) && std::isfinite(target.time) &&
+      target.time>=.1 && nameValid(target.name) && nameValid(target.table) &&
+      !item.data.empty() && item.data.size()<=s_EventData::BUFF_SIZE;
+}
 
 bool DecodeParts(const SLevelContinuation& continuation,
                  SActiveWorldSnapshot* world,
@@ -235,6 +247,15 @@ bool LevelContinuation_Encode(
   const auto& order=continuation.eventOrder;
   std::uint64_t scheduleSize=16+4ull*order.ranks.size();
   const auto& input=order.input;
+  const bool hasRoutines=!order.routines.empty();
+  if (hasRoutines) {
+    if (!hasMovement || !input.present || order.routines.size()>SLevelInputRoutes::maximumEvents) return false;
+    scheduleSize+=4;
+    for (const auto& item:order.routines) {
+      if (!ValidRoutine(item)) return false;
+      scheduleSize+=28+item.recipient.name.size()+item.recipient.table.size()+item.data.size();
+    }
+  }
   if (input.present) {
     if (!hasMovement || !LevelInputRoutes_Valid(input)) return false;
     scheduleSize+=12+input.exclusiveOwner.size();
@@ -254,7 +275,7 @@ bool LevelContinuation_Encode(
   bytes->clear();
   Writer writer = {bytes};
   writer.U32(kMagic);
-  writer.U32(input.present ? kInputRoutesVersion : hasMovement ? kMovementVersion : kVersion);
+  writer.U32(hasRoutines ? kRoutineVersion : input.present ? kInputRoutesVersion : hasMovement ? kMovementVersion : kVersion);
   writer.U32(static_cast<std::uint32_t>(continuation.activeWorld.size()));
   writer.U32(static_cast<std::uint32_t>(journalBytes.size()));
   if (hasMovement) writer.U32(static_cast<std::uint32_t>(continuation.movement.size()));
@@ -286,6 +307,16 @@ bool LevelContinuation_Encode(
       }
     }
   }
+  if (hasRoutines) {
+    writer.U32(static_cast<std::uint32_t>(order.routines.size()));
+    for (const auto& item:order.routines) {
+      const auto& target=item.recipient;
+      std::uint64_t bits;
+      std::memcpy(&bits,&target.time,sizeof(bits));
+      writer.U64(bits); writer.Name(target.table); writer.Name(target.name); writer.U32(target.ordinal);
+      writer.U32(item.label); writer.U32(static_cast<std::uint32_t>(item.data.size())); writer.Bytes(item.data);
+    }
+  }
   std::uint64_t fingerprint = kHashOffset;
   HashBytes(&fingerprint, bytes->data(), bytes->size());
   writer.U64(fingerprint);
@@ -305,7 +336,7 @@ bool LevelContinuation_Decode(
   SLevelContinuation candidate;
   std::vector<std::uint8_t> journalBytes;
   if (!reader.U32(&magic) || !reader.U32(&version) || magic != kMagic ||
-      (version < kVersion || version > kInputRoutesVersion) || !reader.U32(&activeWorldSize) ||
+      (version < kVersion || version > kRoutineVersion) || !reader.U32(&activeWorldSize) ||
       !reader.U32(&journalSize) || activeWorldSize == 0u ||
       journalSize == 0u || activeWorldSize > kMaximumPartBytes ||
       journalSize > kMaximumPartBytes ||
@@ -348,6 +379,20 @@ bool LevelContinuation_Decode(
         std::memcpy(&e.time,&bits,sizeof(bits));
       }
       if (!LevelInputRoutes_Valid(input)) return false;
+    }
+    if (version>=kRoutineVersion) {
+      if (!reader.U32(&count) || !count || count>SLevelInputRoutes::maximumEvents || count>(bytes.size()-reader.offset)/31)
+        return false;
+      for (unsigned i=0;i<count;++i) {
+        auto& item=candidate.eventOrder.routines.emplace_back();
+        auto& target=item.recipient;
+        std::uint64_t bits;
+        std::uint32_t n;
+        if (!reader.U64(&bits) || !reader.Name(target.table) || !reader.Name(target.name) || !reader.U32(&target.ordinal) ||
+            !reader.U32(&item.label) || !reader.U32(&n) || n>s_EventData::BUFF_SIZE || !reader.Bytes(n,&item.data)) return false;
+        std::memcpy(&target.time,&bits,sizeof(bits));
+        if (!ValidRoutine(item)) return false;
+      }
     }
   }
   const std::size_t fingerprintOffset = reader.offset;

@@ -1,6 +1,7 @@
 #include "LevelEventOrder.h"
 #include "kernel/h/context.h"
 #include "message/strgmsg.h"
+#include "message/unitmsg.h"
 #include "storage/h/subject.h"
 #include <algorithm>
 #include <cstring>
@@ -39,14 +40,14 @@ struct NamedInstances {
   }
 };
 
-SLevelStorageTimer DescribeRemoval(SimulationContext& context,KR_ObjectID target,double time) {
+SLevelStorageTimer DescribeRecipient(SimulationContext& context,KR_ObjectID target,double time) {
   const auto* obj=static_cast<KR_Object*>(context.queryInterface(target,IUnknownIID));
   const char* name=context.searchObject(target);
-  if (!obj || !obj->m_tableName || !name) throw std::runtime_error("Storage deletion has no named target");
+  if (!obj || !obj->m_tableName || !name) throw std::runtime_error("scheduled action has no named recipient");
   SLevelStorageTimer timer{time,obj->m_tableName,name,0};
   NamedInstances roster(context,timer.table,timer.name);
   const auto found=std::find(roster.ids.begin(),roster.ids.end(),target);
-  if (found==roster.ids.end()) throw std::runtime_error("Storage deletion target is outside its Arena roster");
+  if (found==roster.ids.end()) throw std::runtime_error("scheduled recipient is outside its Arena roster");
   timer.ordinal=static_cast<unsigned>(found-roster.ids.begin());
   return timer;
 }
@@ -65,6 +66,26 @@ bool RestoreRemovals(SimulationContext& context,const std::vector<SLevelStorageT
   context.removeEventsTo(STORAGE_DEL_OBJECT_AFTER_TIME,storage);
   // addEvent puts a new equal-time entry at the front.
   for (auto i=targets.size();i>0;--i) g_arena.delObject(targets[i-1],saved[i-1].time);
+  return true;
+}
+
+bool IsRoutine(int label) { return label==unit_EV_GUARD_POST || label==unit_EV_LEAD_ROUTE; }
+bool RestoreRoutines(SimulationContext& context,const std::vector<SLevelRoutineEvent>& saved) {
+  std::vector<KR_Event> pending(context.eventCount());
+  context.copyAllEvents(pending.data(),int(pending.size()));
+  pending.erase(std::remove_if(pending.begin(),pending.end(),[](const auto& e){return !IsRoutine(e.label);}),pending.end());
+  if (saved.size()>pending.size()+context.eventFreeCount()) return false;
+  std::vector<KR_Event> commands;
+  for (const auto& item:saved) {
+    const auto& target=item.recipient;
+    NamedInstances roster(context,target.table,target.name);
+    if (target.ordinal>=roster.ids.size() || !IsRoutine(item.label) || item.data.empty() ||
+        item.data.size()>s_EventData::BUFF_SIZE) return false;
+    auto& e=commands.emplace_back(item.label,target.time,g_arena.getObjectID(),roster.ids[target.ordinal]);
+    e.data.open(EDO_WRITE).put(item.data.data(),int(item.data.size())).close();
+  }
+  for (const auto& e:pending) context.removeEventsTo(e.label,e.destination);
+  for (auto it=commands.rbegin();it!=commands.rend();++it) context.addEvent(*it);
   return true;
 }
 
@@ -96,10 +117,20 @@ QueueOrder Inspect(SimulationContext& context) {
   for (int i=0;i<order.queueSize;++i) {
     auto& event=events[i];
     relevant[i]=context.isExist(event.destination)!=0;
+    if (relevant[i] && IsRoutine(event.label)) {
+      // Routine commands have an explicit recipient and companion. Their
+      // issuer does not participate in dispatch; canonicalize it for tie order.
+      event.source=storage;
+      auto& saved=order.saved.routines.emplace_back();
+      saved.recipient=DescribeRecipient(context,event.destination,event.timeStamp);
+      saved.label=event.label;
+      saved.data.resize(event.data.size());
+      event.data.open(EDO_READ).get(saved.data.data(),int(saved.data.size())).close();
+    }
     if (event.label!=STORAGE_DEL_OBJECT_AFTER_TIME || event.destination!=storage) continue;
     const auto target=RemovalTarget(event);
     relevant[i]=context.isExist(target)!=0;
-    if (relevant[i]) order.saved.removals.push_back(DescribeRemoval(context,target,event.timeStamp));
+    if (relevant[i]) order.saved.removals.push_back(DescribeRecipient(context,target,event.timeStamp));
   }
   for (int first=0, end; first<order.queueSize; first=end) {
     end=first+1;
@@ -165,6 +196,7 @@ SLevelEventOrder LevelEventOrder_Capture(SimulationContext& context) {
 bool LevelEventOrder_Restore(SimulationContext& context,const SLevelEventOrder& saved) {
   if (!LevelInputRoutes_Restore(context,saved.input)) return false;
   if (!RestoreRemovals(context,saved.removals)) return false;
+  if (!RestoreRoutines(context,saved.routines)) return false;
   const auto order=Inspect(context);
   if (saved.identity!=order.saved.identity || saved.ranks.size()!=order.slots.size()) return false;
   if (saved.ranks==order.saved.ranks) return true;

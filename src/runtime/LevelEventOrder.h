@@ -9,6 +9,11 @@ struct SLevelStorageTimer {
   std::string table, name;
   std::uint32_t ordinal=0;
 };
+struct SLevelRoutineEvent {
+  SLevelStorageTimer recipient;
+  std::uint32_t label=0;
+  std::vector<std::uint8_t> data;
+};
 
 struct SInputListener {
   std::uint32_t slot=0, mode=0;
@@ -37,6 +42,7 @@ struct SLevelEventOrder {
   std::uint64_t identity = 14695981039346656037ull;
   std::vector<std::uint32_t> ranks;
   std::vector<SLevelStorageTimer> removals;
+  std::vector<SLevelRoutineEvent> routines;
   SLevelInputRoutes input;
 };
 

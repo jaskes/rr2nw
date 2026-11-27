@@ -57,6 +57,16 @@ GroundBakeSettings GroundGrid(double cellSize,double cellHeight=.05) {
   grid.maximumTiles=side*side;
   return grid;
 }
+bool HoldMovement(PhysicsWorld& world,BodyHandle unit,MotionKind motion,double steering=0) {
+  if (motion==MotionKind::Character) return world.MoveCharacter(unit,{});
+  if (motion==MotionKind::Hover) {
+    BodyState state;
+    return world.Read(unit,state) && world.Fly(unit,{{},state.pose.rotation,true});
+  }
+  // An unprepared route has issued no controls. A fixed mount has no drive.
+  return motion==MotionKind::Rigid || motion==MotionKind::Fixed || world.Drive(unit,0,steering);
+}
+
 std::optional<VehiclePathPoint> PointGoal(const PhysicsWorld& world,const BodyDefinition& body,
     const LegacyBodyBinding& binding,Point3 marker,double radius) {
   VehiclePathPoint goal{marker,radius,.8};
@@ -102,9 +112,52 @@ KR_ObjectID LegacyPeopleMovement::Route::Owner() const { return actor ? actor->g
 int LegacyPeopleMovement::Route::Previous() const { return Patrol() ? actor->m_previousRouteNode : (finished ? 1 : 0); }
 int LegacyPeopleMovement::Route::Next() const { return Patrol() ? actor->m_curNode : 1; }
 
-PointMotion LegacyPeopleMovement::MoveTo(const KR_ObjectID& id,std::uint64_t sequence,Point3 destination,double radius) {
+UnitRoutine LegacyPeopleMovement::Route::Routine() const {
+  if (guide) return UnitRoutine::LeadAlongRoute;
+  if (duty==PointDuty::GuardPost) return UnitRoutine::GuardPost;
+  if (!Patrol()) return UnitRoutine::MoveTo;
+  return source.repeatFrom ? UnitRoutine::Patrol : UnitRoutine::FollowRoute;
+}
+
+bool LegacyPeopleMovement::Route::Guide::CanAdvance(const PhysicsWorld& world,BodyHandle unit) {
+  BodyState self,other;
+  if (!world.Read(unit,self)) throw std::logic_error("guide lost its body");
+  if (!world.Read(world.Find(companion),other)) status=GuideStatus::CompanionLost;
+  else {
+    const auto a=self.pose.position,b=other.pose.position;
+    const auto distance=std::hypot(a.x-b.x,a.y-b.y,a.z-b.z);
+    if (distance>spacing.waitBeyond) status=GuideStatus::Waiting;
+    else if (distance<=spacing.resumeWithin) status=GuideStatus::Leading;
+  }
+  return status==GuideStatus::Leading;
+}
+
+bool LegacyPeopleMovement::LeadAlongRoute(const KR_ObjectID& id,const KR_ObjectID& companion,GuideSpacing spacing) {
+  const auto* actor=session_.Binding(id.id);
+  const auto* partner=session_.Binding(companion.id);
+  if (!actor || actor->slot!=id.getCachePos() || !partner || partner->slot!=companion.getCachePos() ||
+      actor->unit==partner->unit || !(spacing.resumeWithin>0 && spacing.resumeWithin<spacing.waitBeyond) ||
+      !std::isfinite(spacing.waitBeyond)) return false;
+  const auto it=routes_.find(actor->unit);
+  if (it==routes_.end() || it->second.duty==PointDuty::GuardPost || it->second.finished) return false;
+  auto& route=it->second;
+  auto& world=session_.World();
+  BodyDefinition body;
+  if (!world.ReadDefinition(world.Find(actor->unit),body) || (body.motion!=MotionKind::Character &&
+      !IsChassis(body.motion) && body.motion!=MotionKind::Boat && body.motion!=MotionKind::Hover &&
+      body.motion!=MotionKind::Drum)) return false;
+  route.motion=body.motion;
+  route.walkingChassis=body.chassis.articulatedPads;
+  if (!route.guide || route.guide->companion!=partner->unit)
+    route.guide=Route::Guide{partner->unit,spacing,GuideStatus::Leading};
+  else route.guide->spacing=spacing;
+  return true;
+}
+
+PointMotion LegacyPeopleMovement::MoveTo(const KR_ObjectID& id,std::uint64_t sequence,Point3 destination,double radius,PointDuty duty) {
   const auto* binding=session_.Binding(id.id);
-  if (!binding || binding->slot!=id.getCachePos() || !sequence || !std::isfinite(radius) || radius<=0)
+  if (!binding || binding->slot!=id.getCachePos() || !sequence || !std::isfinite(radius) || radius<=0 ||
+      (duty!=PointDuty::MoveTo && duty!=PointDuty::GuardPost))
     return PointMotion::Rejected;
   const auto& bounds=level_->bounds;
   const auto in=[](double v,double low,double high){return v>=low && v<=high;};
@@ -116,7 +169,8 @@ PointMotion LegacyPeopleMovement::MoveTo(const KR_ObjectID& id,std::uint64_t seq
   if (old!=routes_.end() && old->second.pointOrder>=sequence) {
     const auto& r=old->second;
     const auto goal=r.source.nodes.back();
-    if (r.pointOrder!=sequence || goal.x!=destination.x || goal.y!=destination.y || goal.z!=destination.z || r.arrivalRadius!=radius)
+    if (r.pointOrder!=sequence || goal.x!=destination.x || goal.y!=destination.y || goal.z!=destination.z ||
+        r.arrivalRadius!=radius || r.duty!=duty)
       return PointMotion::Rejected;
     if (!r.finished) {
       if (r.blocked) return r.passing || !r.blockedBy.empty() || !r.waitingObstacles.empty() ? PointMotion::Waiting : r.pointFailure;
@@ -161,6 +215,7 @@ PointMotion LegacyPeopleMovement::MoveTo(const KR_ObjectID& id,std::uint64_t seq
   order.source.next=1;
   order.arrivalRadius=radius;
   order.pointOrder=sequence;
+  order.duty=duty;
   order.motion=body.motion;
   order.walkingChassis=body.chassis.articulatedPads;
   if (const auto* trace=std::getenv("RR2NW_ROUTE_TRACE")) order.trace=order.source.name==trace;
@@ -234,12 +289,7 @@ void LegacyPeopleMovement::Stop(std::int32_t owner) {
   const auto found=routes_.find(binding->unit);
   if (found==routes_.end()) return;
   const auto handle=session_.World().Find(binding->unit);
-  if (found->second.motion==MotionKind::Character) session_.World().MoveCharacter(handle,{});
-  else if (found->second.motion==MotionKind::Hover) {
-    BodyState state;
-    if (session_.World().Read(handle,state)) session_.World().Fly(handle,{{},state.pose.rotation,true});
-  }
-  else if (found->second.motion!=MotionKind::Fixed) session_.World().Drive(handle,0,0);
+  HoldMovement(session_.World(),handle,found->second.motion);
   routes_.erase(found);
 }
 
@@ -256,7 +306,8 @@ std::vector<LegacyRouteObservation> LegacyPeopleMovement::ObserveRoutes() const 
     BodyState state;
     if (!world.Read(world.Find(unit),state)) throw std::runtime_error("route observation lost its physical body");
     observed.push_back({r.Owner(),unit,r.blocker.unit,r.bumper.surface,r.source.name,
-        r.Previous(),r.Next(),state.pose.position,r.finished,r.blocked,bool(r.passing)});
+        r.Previous(),r.Next(),state.pose.position,r.finished,r.blocked,bool(r.passing),r.Routine(),
+        r.guide ? r.guide->status : GuideStatus::Leading});
   }
   return observed;
 }
@@ -1005,6 +1056,13 @@ bool LegacyPeopleMovement::AdvanceSteeringSearch(Route& r,const LegacyBodyBindin
 
 void LegacyPeopleMovement::Update() {
   auto& world=session_.World();
+  // Recheck the physical arrival contract while on post. MoveTo can replace
+  // this entry if an impulse or platform carried the guard outside its post.
+  for (auto it=routes_.begin();it!=routes_.end();) {
+    const auto& r=(it++)->second;
+    if (r.duty==PointDuty::GuardPost && r.finished)
+      MoveTo(r.Owner(),r.pointOrder,r.source.nodes.back(),r.arrivalRadius,r.duty);
+  }
   // Keep the priority vehicle stationary until the yielding chassis is parked.
   std::set<UnitId> waitingForShoulder;
   std::vector<UnitId> steeringQueue,groundQueue;
@@ -1022,6 +1080,7 @@ void LegacyPeopleMovement::Update() {
     const auto* binding=session_.Binding(r.Owner().id);
     if (!binding || binding->unit!=entry.first) throw std::logic_error("route lost its physical binding");
     const auto handle=world.Find(entry.first);
+    const bool waitForCompanion=r.guide && !r.finished && !r.guide->CanAdvance(world,handle);
     if (r.motion==MotionKind::Fixed) continue;
     if (r.tank && r.tank->TurningToFire()) { r.progressTick=world.TickNumber(); continue; }
     if (!r.passing && waitingForShoulder.count(entry.first)) {
@@ -1049,6 +1108,13 @@ void LegacyPeopleMovement::Update() {
           continue;
         }
       }
+    }
+    if (waitForCompanion && !r.passing) {
+      const double steer=walkerAim ? walkerAim->steering : 0.;
+      const bool held=r.vehicle ? r.vehicle->Hold(steer)!=VehicleFollowStatus::Invalid : HoldMovement(world,handle,r.motion,steer);
+      if (!held) throw std::runtime_error("guide could not hold position");
+      r.progressTick=world.TickNumber();
+      continue;
     }
     if (r.walkingChassis && ((walkerAim && walkerAim->holdPosition) || r.finished || (r.blocked && !r.passing) || world.TickNumber()<r.retryTick)) {
       // The drive retains its last command between ticks. Release the turn

@@ -17,6 +17,7 @@ constexpr std::uint32_t pointOrderMagic=0x33544552; // RET3
 constexpr std::uint32_t steeringExtension=0x31435241; // ARC1
 constexpr std::uint32_t groundBakeExtension=0x314b4142; // BAK1
 constexpr std::uint32_t selectedBakeExtension=0x324b4142; // BAK2
+constexpr std::uint32_t dutyExtension=0x31595544; // DUY1
 std::uint64_t CourseFingerprint(const LegacyPeopleRoute& source) {
   archive::Writer out;
   out.Blob(source.name);
@@ -102,6 +103,16 @@ std::vector<std::uint8_t> LegacyPeopleMovement::CaptureRoutes(std::uint64_t aren
       for (const auto& box:saved.movingSurfaces) out(box.minimum,box.maximum);
       out.Count(saved.grid.selectedTiles.size());
       for (const auto tile:saved.grid.selectedTiles) out(tile.x,tile.z);
+    }
+  }
+  const auto duties=std::count_if(routes_.begin(),routes_.end(),[](const auto& entry) {
+    return entry.second.guide || entry.second.duty==PointDuty::GuardPost;
+  });
+  if (duties) {
+    out(dutyExtension); out.Count(duties);
+    for (const auto& [unit,r]:routes_) if (r.guide || r.duty==PointDuty::GuardPost) {
+      out(unit,bool(r.guide));
+      if (r.guide) out(r.guide->companion,r.guide->spacing.resumeWithin,r.guide->spacing.waitBeyond,std::uint8_t(r.guide->status));
     }
   }
   return out.Seal();
@@ -215,16 +226,34 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
       }
       Expect(result.routes.emplace(unit,std::move(r)).second);
     }
-    bool sawSteering=false,sawBake=false;
+    bool sawSteering=false,sawBake=false,sawDuty=false;
     while (in.pos<in.end) {
       const auto extension=in.Scalar<std::uint32_t>();
       if (extension==steeringExtension) { Expect(!sawSteering); sawSteering=true; }
+      else if (extension==dutyExtension) { Expect(!sawDuty); sawDuty=true; }
       else { Expect((extension==groundBakeExtension || extension==selectedBakeExtension) && !sawBake); sawBake=true; }
       const auto pending=in.Count(result.routes.size());
       for (unsigned i=0;i<pending;++i) {
         const auto found=result.routes.find(in.Scalar<UnitId>());
         Expect(found!=result.routes.end());
         auto& r=found->second;
+        if (extension==dutyExtension) {
+          Expect(!r.guide && r.duty==PointDuty::MoveTo);
+          if (in.Scalar<bool>()) {
+            Expect(r.motion==MotionKind::Character || IsChassis(r.motion) || r.motion==MotionKind::Drum ||
+                r.motion==MotionKind::Boat || r.motion==MotionKind::Hover);
+            auto& guide=r.guide.emplace();
+            in(guide.companion,guide.spacing.resumeWithin,guide.spacing.waitBeyond);
+            const auto status=in.Scalar<std::uint8_t>();
+            Expect(guide.companion && guide.companion!=found->first && guide.spacing.resumeWithin>0 &&
+                guide.spacing.waitBeyond>guide.spacing.resumeWithin && status<=std::uint8_t(GuideStatus::CompanionLost));
+            guide.status=GuideStatus(status);
+          } else {
+            Expect(r.pointOrder!=0);
+            r.duty=PointDuty::GuardPost;
+          }
+          continue;
+        }
         if (extension!=steeringExtension) {
           if (extension==groundBakeExtension) Expect(format==pointOrderMagic && r.pointOrder);
           Expect(!r.groundBake && !r.prepared && !r.finished && !r.blocked &&

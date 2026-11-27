@@ -16,6 +16,7 @@ CASES = (
     ("03N-jeep-wall", "s25:m.unit.ms25.jp00", "2759 61.25 -2642 .10 blocked-placement"),
     ("03N-jeep-pocket", "s25:m.unit.ms25.jp00", "2762 61.25 -2640 .85 isolated-placement"),
     ("04D-dock", "Patrol.Peop.37", "4235 42.5 -3093 .35"),
+    ("04D-duties", "Patrol.Peop.37", "4235 42.5 -3093 .35 duties"),
     ("04D-across-port", "Patrol.Peop.37", "4430 42.5 -3393 .45"),
     ("04D-lorry", "route:Route.car18", "4250 45 -3465 .75"),
     ("04D-boat", "Patrol.Boat.01", "2655 39.375 -2135 .45"),
@@ -48,11 +49,12 @@ def main():
         level = args.retail.resolve() / ("Level." + case.split("-")[0])
         pack = ["--mod-dir", str(args.pack.resolve())]
         command = [args.lab.resolve(), level, "--runtime-point-order=" + actor, *pack]
-        checkpoint = case in ("04D-dock", "04D-across-port", "06N-flyer")
+        checkpoint = case in ("04D-dock", "04D-duties", "04D-across-port", "06N-flyer")
         branch = args.logs.resolve() / (case + ".branch")
         if checkpoint:
             command += ["--record", branch]
-        success = run(command, args.logs / (case + ".log"), "point-order PASS ", point)
+        marker = "unit-routines PASS " if case == "04D-duties" else "point-order PASS "
+        success = run(command, args.logs / (case + ".log"), marker, point)
         passed = passed and success
         if checkpoint and success:
             success = run([args.lab.resolve(), level, "--movement-archive-read=" + str(branch), *pack],

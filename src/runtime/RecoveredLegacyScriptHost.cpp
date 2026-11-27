@@ -438,6 +438,8 @@ void ConstBuildingBeginMove(TStackCell* cell) {
 void ConstCommanderSetRoute(TStackCell* cell) {
   cell->i = com_EV_SET_ROUTE;
 }
+void ConstUnitLeadRoute(TStackCell* cell) { cell->i=unit_EV_LEAD_ROUTE; }
+void ConstUnitGuardPost(TStackCell* cell) { cell->i=unit_EV_GUARD_POST; }
 
 void ConstArtefactMoveTo(TStackCell* cell) {
   cell->i = ARTEFACT_MOVETO;
@@ -514,6 +516,8 @@ TLinkExtern g_bindings[] = {
     {nullptr, nullptr, nullptr}};
 
 TLinkConstExtern g_constants[] = {
+    {"unit_EV_LEAD_ROUTE", ConstUnitLeadRoute, 0},
+    {"unit_EV_GUARD_POST", ConstUnitGuardPost, 0},
     {"sp_EV_SET_PHASE_COUNT", ConstSparkSetPhaseCount, 0},
     {"sp_EV_SET_PHASE", ConstSparkSetPhase, 0},
     {"RECT2D_I", ConstRect2DI, 0},

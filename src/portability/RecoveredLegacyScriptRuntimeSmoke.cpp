@@ -718,10 +718,10 @@ var int node;
   RemoveDirectoryA(fixtureDirectory.c_str());
   if (!restored) return Fail("working directory was not restored");
 
-  std::printf("legacy script host bindings=45 constants=36 lf=normalized "
+  std::printf("legacy script host bindings=45 constants=%d lf=normalized "
               "include=owned "
               "spark=retail-phases common_attrs=bird,orphan,artefact "
               "route=loaded route_eof=clamped "
-              "errors=fail-closed rollback=clean\n");
+              "errors=fail-closed rollback=clean\n", RecoveredLegacyScriptHost::kConstantCount);
   return EXIT_SUCCESS;
 }

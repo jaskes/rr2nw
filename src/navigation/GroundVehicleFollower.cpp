@@ -534,13 +534,15 @@ bool GroundVehicleFollower::AtDestination() {
   const auto y=point.ArrivalHeight(world_.Definition()->terrain,goal);
   return y && std::hypot(p.x-goal.x,p.z-goal.z)<=point.radius && std::abs(p.y-*y)<=point.verticalTolerance && Supported(point,state);
 }
+VehicleFollowStatus GroundVehicleFollower::Hold(double steering) {
+  cursor_.progressTick=world_.TickNumber();
+  if (cursor_.shunting) cursor_.shuntTick=cursor_.progressTick;
+  return world_.Drive(vehicle_,0,steering) ? cursor_.status : Stop(VehicleFollowStatus::Invalid);
+}
 VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weaponAim) {
   if (weaponAim && (!chassis_.articulatedPads || !std::isfinite(weaponAim->steering) || std::abs(weaponAim->steering)>1))
     return Stop(VehicleFollowStatus::Invalid);
-  if (weaponAim && weaponAim->holdPosition) {
-    cursor_.progressTick=world_.TickNumber();
-    return world_.Drive(vehicle_,0,weaponAim->steering) ? cursor_.status : Stop(VehicleFollowStatus::Invalid);
-  }
+  if (weaponAim && weaponAim->holdPosition) return Hold(weaponAim->steering);
   if (cursor_.status!=VehicleFollowStatus::Driving) return cursor_.status;
   BodyState state;
   if (!world_.Read(vehicle_,state)) return Stop(VehicleFollowStatus::Invalid);

@@ -6,6 +6,7 @@
 #include "tank.h"
 
 #include "kernel/h/context.h"
+#include "kernel/h/UnitRoutineEvents.h"
 #include "kernel/h/ArenaMovement.h"
 #include "kernel/h/echo.h"
 #include "kernel/h/s_debug.h"
@@ -132,6 +133,10 @@ int Tank::receiveEvent( KR_Event &event )
  {
     switch( event.label )
     {
+    case unit_EV_LEAD_ROUTE:
+    case unit_EV_GUARD_POST:
+        ReceiveUnitRoutine(*context,event);
+        return 1;
     case UNIT_I_DRIVE: 
             {
               if (!context->movement || !context->movement->Owns(getObjectID())) {

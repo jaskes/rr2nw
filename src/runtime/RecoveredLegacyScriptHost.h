@@ -34,7 +34,7 @@ enum ERecoveredLegacyScriptHostIssue {
 
 class RecoveredLegacyScriptHost {
  public:
-  enum { kConstantCount = 36 };
+  enum { kConstantCount = 38 };
 
   explicit RecoveredLegacyScriptHost(ct_Arena* arena);
 

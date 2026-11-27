@@ -72,6 +72,7 @@ class GroundVehicleFollower {
   ~GroundVehicleFollower();
   GroundVehicleFollower(const GroundVehicleFollower&)=delete;
   VehicleFollowStatus Update(std::optional<WalkerAim> weaponAim={});
+  VehicleFollowStatus Hold(double steering=0);
   std::size_t Next() const { return cursor_.next; }
   const std::vector<VehiclePathPoint>& Path() const { return *path_; }
   bool AtDestination();

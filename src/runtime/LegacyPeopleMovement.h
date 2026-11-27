@@ -12,6 +12,8 @@
 
 class People;
 namespace rr2nw::physics {
+enum class UnitRoutine { MoveTo, FollowRoute, Patrol, GuardPost, LeadAlongRoute };
+enum class GuideStatus : std::uint8_t { Leading, Waiting, CompanionLost };
 navigation::GuidewayFileSource LevelGuidewayFiles(const std::filesystem::path& level);
 struct LegacyRouteObservation {
   KR_ObjectID owner;
@@ -21,13 +23,16 @@ struct LegacyRouteObservation {
   int previous,next;
   Point3 center;
   bool finished,blocked,yielding;
+  UnitRoutine routine;
+  GuideStatus guideStatus;
 };
 class LegacyPeopleMovement {
 public:
   LegacyPeopleMovement(std::shared_ptr<const WorldDefinition> level,LegacyPhysicsSession& session);
   void Start(People& actor);
   bool DriveTo(Tank& actor,Point3 destination,double radius,double groupSpeed);
-  PointMotion MoveTo(const KR_ObjectID& unit,std::uint64_t sequence,Point3 destination,double radius);
+  PointMotion MoveTo(const KR_ObjectID& unit,std::uint64_t sequence,Point3 destination,double radius,PointDuty duty);
+  bool LeadAlongRoute(const KR_ObjectID& guide,const KR_ObjectID& companion,GuideSpacing spacing);
   std::optional<Point3> OrderedDestination(UnitId unit) const;
   bool HasOrder(UnitId unit) const { return routes_.count(unit)!=0; }
   void Stop(std::int32_t owner);
@@ -40,8 +45,17 @@ private:
     People* actor=nullptr;
     Tank* tank=nullptr;
     std::uint64_t pointOrder=0;
+    PointDuty duty=PointDuty::MoveTo;
+    struct Guide {
+      UnitId companion;
+      GuideSpacing spacing;
+      GuideStatus status;
+      bool CanAdvance(const PhysicsWorld& world,BodyHandle self);
+    };
+    std::optional<Guide> guide;
     PointMotion pointFailure=PointMotion::Blocked;
     bool Patrol() const { return actor && !pointOrder; }
+    UnitRoutine Routine() const;
     double arrivalRadius=1.;
     KR_ObjectID Owner() const;
     int Previous() const;
