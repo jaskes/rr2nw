@@ -203,7 +203,14 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
       reportedShunt=true;
     }
     if (status==VehicleFollowStatus::Invalid) { result="controller-invalid"; break; }
-    if (status==VehicleFollowStatus::Stalled) { result="controller-stalled"; break; }
+    if (status==VehicleFollowStatus::Stalled) {
+      if (ground) {
+        const auto last=ground->Obstruction();
+        std::cout<<" obstruction_surface="<<last.surface<<" obstruction_unit="<<last.unit;
+      }
+      result="controller-stalled";
+      break;
+    }
     if ((!follower && advance>=distance) || status==VehicleFollowStatus::Arrived || brake) ++brake;
     if (!follower || brake) {
       const double command=brake ? 0. : speed;
@@ -257,6 +264,7 @@ void CheckRetailFleetMobility(SimulationContext& context,const std::shared_ptr<c
           <<" motion_source="<<source.motionSource<<'\n';
   }
   unsigned tested=0,failed=0,unpowered=0,infeasible=0;
+  unsigned missedAfterDirectArrival=0;
   const std::string selection=seed ? "seed="+std::to_string(*seed) : "reference radius_m="+std::to_string(radius);
   for (const auto& c:courses) {
     std::cout<<"fleet-course "<<selection<<" kind="<<c.name<<" start="<<c.start.x<<','<<c.start.y<<','<<c.start.z
@@ -266,12 +274,19 @@ void CheckRetailFleetMobility(SimulationContext& context,const std::shared_ptr<c
       const char* kind=DriveKind(body);
       if (!kind || (!c.water && body.motion==MotionKind::Boat) ||
           (c.water && body.motion!=MotionKind::Boat && !body.swim.enabled)) continue;
+      bool directArrived=false;
       for (bool follower:{false,true}) {
         if (c.turn && !follower && body.motion!=MotionKind::Wheeled) continue;
         if (follower && (body.motion==MotionKind::Character || (c.water && body.motion!=MotionKind::Boat))) continue;
         std::cout<<"fleet-run course="<<c.name<<" family="<<kind<<" model="<<model.model
             <<" attribute="<<attribute<<" input="<<(follower ? "follower" : "direct");
         const std::string result=Run(world,c,body,follower);
+        // Only a straight run issues both orders from the same starting pose.
+        if (!follower && !c.turn) directArrived=result=="pass";
+        if (follower && directArrived && result!="pass") {
+          std::cout<<" same_start_direct_arrived=1";
+          ++missedAfterDirectArrival;
+        }
         std::cout<<" result="<<result<<std::endl;
         if (result=="unpowered") ++unpowered;
         else if (result=="outside-steering-envelope") ++infeasible;
@@ -283,6 +298,7 @@ void CheckRetailFleetMobility(SimulationContext& context,const std::shared_ptr<c
     }
   }
   std::cout<<"fleet-summary "<<selection<<" courses="<<courses.size()<<" tested="<<tested<<" failed="<<failed
-      <<" unpowered="<<unpowered<<" outside_steering_envelope="<<infeasible<<std::endl;
+      <<" unpowered="<<unpowered<<" outside_steering_envelope="<<infeasible
+      <<" missed_after_direct_arrival="<<missedAfterDirectArrival<<std::endl;
   if (!tested || failed) throw std::runtime_error("fleet mobility course incomplete");
 }
