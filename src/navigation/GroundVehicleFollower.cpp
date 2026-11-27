@@ -26,6 +26,28 @@ bool AdvanceRoadSurface(const PhysicsWorld& world,const WorldDefinition& definit
   }
   return hit && (amphibious || !water || floor>*water);
 }
+// A tyre may bear on the bevel beside a deck while its opposite tyre is
+// on the deck. The chassis rests across both lanes. Measure pitch along
+// the requested travel and bank across the axle at the predicted position.
+bool AdvanceAxleSurface(const PhysicsWorld& world,const WorldDefinition& definition,bool amphibious,
+    double x,double z,double band,double& floor,double minimumUp,Point3 direction,std::optional<Point3> across) {
+  const double from=floor;
+  if (AdvanceRoadSurface(world,definition,amphibious,x,z,band,floor,minimumUp)) return true;
+  const double horizontal=std::hypot(direction.x,direction.z);
+  if (!across || horizontal<.1 || minimumUp<=0) return false;
+  const double dx=direction.x/horizontal,dz=direction.z/horizontal;
+  const double width=std::abs(across->x*dz-across->z*dx);
+  if (width<.01) return false;
+  Point3 normal{};
+  if (!world.SampleDriveSurface(x,z,from-band,from+band,floor,nullptr,0,false,0,nullptr,&normal)
+      || normal.y<=0 || (definition.scene.waterHeight && floor<=*definition.scene.waterHeight)) return false;
+  double otherY=floor+across->y;
+  if (!AdvanceRoadSurface(world,definition,false,x+across->x,z+across->z,band,otherY,minimumUp)) return false;
+  const double pitch=-(normal.x*dx+normal.z*dz)/normal.y;
+  const double stagger=across->x*dx+across->z*dz;
+  const double bank=(otherY-floor-pitch*stagger)/width;
+  return minimumUp*minimumUp*(1+pitch*pitch+bank*bank)<=1;
+}
 // A turn or a shove can leave one tyre on the steep side of a road seam.
 // Allow it to drive out only if the lane regains legal grade within the
 // wheelbase, with continuous support and no face steeper than the starting one.
@@ -299,12 +321,15 @@ bool GroundVehicleFollower::CheckDepartureRoad(const BodyState& state,const Vehi
     const double yaw=std::atan2(point.marker->position.x-p.x,point.marker->position.z-p.z);
     const Quaternion facing{0,std::sin(.5*yaw),0,std::cos(.5*yaw)};
     const auto center=point.CenterAt(facing);
+    const auto direction=RotateVector(facing,{0,0,1});
     for (const auto& axle:chassis_.axles) for (unsigned i=0;i<axle.WheelCount();++i) {
       const auto arm=RotateVector(facing,{axle.WheelX(i!=0),0,axle.attachment.z});
       const double x=center.x+arm.x,z=center.z+arm.z;
       const double band=chassis_.suspensionMaximum+(point.radius+std::hypot(x-goal.x,z-goal.z))*grade;
       double y=floor;
-      if (!AdvanceRoadSurface(world_,*definition,false,x,z,band,y,up)) return false;
+      std::optional<Point3> across;
+      if (!axle.single) across=RotateVector(facing,{-2*axle.WheelX(i!=0),0,0});
+      if (!AdvanceAxleSurface(world_,*definition,false,x,z,band,y,up,direction,across)) return false;
     }
   }
   return true;
@@ -320,11 +345,19 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
   const double minimumUp=chassis_.articulatedPads ? 0. : std::cos(slopeRadians_);
   const auto definition=world_.Definition();
   std::array<bool,2> supported{};
+  std::size_t axle=0,firstWheel=0;
   for (std::size_t i=0;i<wheels_.size();++i) {
+    if (i==firstWheel+chassis_.axles[axle].WheelCount()) { firstWheel=i; ++axle; }
     const auto& foot=wheels_[i];
     if (!foot.bearing) continue;
     if (!foot.surface) return 0;
     const auto [x,contactY,z]=foot.contactPoint;
+    std::optional<Point3> across;
+    if (!chassis_.axles[axle].single) {
+      const auto& other=wheels_[firstWheel+(i==firstWheel ? 1 : 0)];
+      if (other.bearing && other.surface)
+        across=Point3{other.contactPoint.x-x,other.contactPoint.y-contactY,other.contactPoint.z-z};
+    }
     double floor=contactY;
     for (double d=0;d<distance;) {
       const double next=std::min(d+1.,distance);
@@ -332,8 +365,8 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
       // height band across their joints and onto adjoining terrain.
       // Supported() checks the requested layer at the destination.
       const auto sample=[&](double at,double previous,double& y) {
-        return AdvanceRoadSurface(world_,*definition,amphibious_,x+at*direction.x,z+at*direction.z,
-            chassis_.suspensionMaximum+(at-previous)*grade,y,minimumUp);
+        return AdvanceAxleSurface(world_,*definition,amphibious_,x+at*direction.x,z+at*direction.z,
+            chassis_.suspensionMaximum+(at-previous)*grade,y,minimumUp,direction,across);
       };
       double y=floor;
       if (!sample(next,d,y)) {

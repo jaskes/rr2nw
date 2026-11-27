@@ -61,8 +61,14 @@ when the straight line crosses a river or a bank steeper than the vehicle
 can climb. While driving, each loaded tyre or track probes its own lane over
 the braking distance. The probe follows the current support height across
 mesh joints, tests the face normal, and measures the last supported distance
-to 5 cm. Each lane starts at the native tyre or foot contact. When a loaded
-tyre already stands on a steep face, it may leave along a continuously
+to 5 cm. Each lane starts at the native tyre or foot contact. On a narrow
+road bevel a tyre can touch a steep triangle while the vehicle travels almost
+level along it. With a loaded partner on the same axle, the driver measures
+pitch along the direction of travel from the triangle normal and bank between
+both tyre heights, correcting for longitudinal stagger. Both wheels must
+have dry support, the partner must be on a legal face, and the resulting grade
+must satisfy the chassis limit. The destination and braking probes use this
+same rule. Without paired support, a loaded tyre on a steep face may leave along a continuously
 supported lane that regains legal grade within one wheelbase. This also
 requires clearance for the tyre, chassis and other units. A vehicle with a swim drive can enter water when its surface is
 within suspension and grade reach from the previous sample.
@@ -76,6 +82,12 @@ remaining distance available to brake. Suspension contacts determine whether
 the chassis actually keeps its footing.
 
 ### Manoeuvring around a blocked corner
+
+The asymmetric-wall regression drives two corridors from the same saved pose.
+The first run leaves both sides open to the normal planner. The second closes
+the shorter side for navigation only. The physical wall, tyres, driver and
+destination are identical. Both routes must reach the marker. The comparison
+records actual horizontal travel, simulated time, and stops followed by motion.
 
 Recast chooses a road corridor around the obstacle. If a wheeled driver stalls
 on the detour, it can search from its stopped pose to a later point on that

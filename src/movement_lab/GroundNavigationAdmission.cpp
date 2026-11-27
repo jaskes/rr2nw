@@ -258,6 +258,71 @@ void ChassisWallDetour(MotionKind kind,bool parkedVehicle=false) {
   std::cout<<"PASS chassis detour parked="<<parkedVehicle<<" motion="<<int(kind)<<" corners="<<path.corners.size()<<" ticks="<<tick<<'\n';
 }
 
+void ChassisRouteChoice(MotionKind kind) {
+  auto scene=Scene("asymmetric-road-choice");
+  scene->bounds={{0,-5,-80},{80,15,0}};
+  Floor(*scene,0,80,-80,0);
+  Box(*scene,{25,0,-42},{48,5,-37});
+  const auto body=Chassis(kind);
+  PhysicsWorld world(scene);
+  const Point3 start{28,0,-70},goal{28,0,-8};
+  const auto spawn=world.Spawn(Request(body,start));
+  Require(spawn.status==SpawnStatus::Created,"route comparison spawn failed");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  const auto departure=world.Capture();
+  struct Drive { double distance=0; unsigned ticks=0,stops=0; };
+  auto drive=[&](bool forceRight) {
+    auto settings=Settings(body); settings.cellSize=.25; settings.tileSize=16;
+    if (forceRight) {
+      GroundObstacle closed;
+      closed.base={Point3{0,0,-42},{0,0,-37},{26,0,-37},{26,0,-42}};
+      closed.top=5;
+      settings.obstacles.push_back(closed);
+    }
+    Require(world.Restore(departure),"route comparison restore failed");
+    const auto mesh=BakeGroundNavigation(scene,body,{0,0,5,5},settings);
+    const auto route=Route(mesh,world,body,start,goal);
+    Require(route.status==GroundPathStatus::Full && route.corners.size()>2,"missing alternative corridor");
+    const auto handle=world.Find(body.unit);
+    BodyState state;
+    Require(world.Read(handle,state),"route comparison body missing");
+    std::vector<VehiclePathPoint> path;
+    for (std::size_t i=1;i<route.corners.size();++i) {
+      const auto p=route.corners[i];
+      path.push_back({{p.x,state.pose.position.y,p.z},.50,.3,spawn.surface,false,
+          i+1==route.corners.size() ? VehiclePathUse::Destination : VehiclePathUse::Transit});
+    }
+    GroundVehicleFollower driver(world,handle,path,4);
+    Drive run;
+    bool moving=false,stopped=false,crossed=false;
+    auto status=driver.Update();
+    while (run.ticks<4000 && status==VehicleFollowStatus::Driving) {
+      const auto old=state.pose.position;
+      world.Tick(); ++run.ticks;
+      Require(world.Read(handle,state),"route comparison lost its body");
+      const auto p=state.pose.position;
+      run.distance+=std::hypot(p.x-old.x,p.z-old.z);
+      const auto v=std::hypot(state.linearVelocity.x,state.linearVelocity.z);
+      if (moving && v<.1) { moving=false; stopped=true; }
+      if (v>.3) { if (stopped) ++run.stops; moving=true; stopped=false; }
+      if (p.z>=-42 && p.z<=-37) {
+        Require(forceRight ? p.x>48 : p.x<25,"driver crossed the wrong side of the wall");
+        crossed=true;
+      }
+      status=driver.Update();
+    }
+    std::cout<<"route-choice motion="<<int(kind)<<" corridor="<<(forceRight ? "right-only" : "free")
+        <<" meters="<<run.distance<<" seconds="<<run.ticks*PhysicsWorld::TickSeconds<<" stops="<<run.stops
+        <<" status="<<int(status)<<" x="<<state.pose.position.x<<" z="<<state.pose.position.z<<'\n';
+    Require(crossed && status==VehicleFollowStatus::Arrived &&
+        std::hypot(state.pose.position.x-goal.x,state.pose.position.z-goal.z)<=path.back().radius,
+        "driver failed to finish its selected corridor");
+    return run;
+  };
+  const auto chosen=drive(false),alternative=drive(true);
+  Require(chosen.distance<alternative.distance && chosen.ticks<alternative.ticks,"more costly road chosen");
+}
+
 void WalkerChecksDeparture() {
   auto scene=Scene("walker-departure");
   Floor(*scene);
@@ -449,6 +514,38 @@ void TurnAwayFromRearDrop() {
   }
   Require(status==VehicleFollowStatus::Arrived && furthestForward>-31.,
       "car did not use the forward turning room to reach the corner behind it");
+}
+void DriveAlongBevel(MotionKind kind,bool narrowSlopeLimit=false) {
+  auto scene=Scene("deck-with-bevel");
+  auto& mesh=scene->scene.models.front().mesh;
+  // The deck edge gradually approaches the right-hand lane. One side of
+  // the chassis rolls on the 45 degree bevel, with a 6.25% grade along it.
+  Quad(mesh,{0,0,-16},{0,0,-6.5},{32,0,-8.5},{32,0,-16});
+  Quad(mesh,{0,0,-6.5},{0,-2,-4.5},{32,-2,-6.5},{32,0,-8.5});
+  PhysicsWorld world(scene);
+  auto car=Chassis(kind);
+  if (narrowSlopeLimit) car.chassis.slopeRadians=4*kPi/180;
+  auto request=Request(car,{4,0,-8});
+  request.pose.rotation={0,std::sin(kPi/4),0,std::cos(kPi/4)};
+  const auto unit=world.Spawn(request);
+  BodyState state;
+  Require(unit.status==SpawnStatus::Created && world.Read(unit.body,state),"bevel road spawn failed");
+  VehiclePathPoint goal{{21,state.pose.position.y,-8},.55,.65,unit.surface};
+  if (!narrowSlopeLimit) goal.marker=VehicleRouteMarker{goal.center,{}};
+  GroundVehicleFollower driver(world,unit.body,{goal},3.);
+  auto status=VehicleFollowStatus::Driving;
+  bool bevelContact=false;
+  std::vector<WheelState> wheels;
+  for (int i=0;i<900 && status==VehicleFollowStatus::Driving;++i) {
+    status=driver.Update(); world.Tick();
+    Require(world.Read(unit.body,state) && world.ReadWheels(unit.body,wheels),"bevel road lost body");
+    for (const auto& w:wheels) if (w.bearing && w.contactPoint.y<-.08) bevelContact=true;
+  }
+  if (narrowSlopeLimit) {
+    const auto blocker=driver.Obstruction();
+    Require(status==VehicleFollowStatus::Stalled && state.pose.position.x>5 && state.pose.position.x<20 &&
+        !blocker.unit && !blocker.surface,"driver exceeded the allowed bank across the axle");
+  } else Require(status==VehicleFollowStatus::Arrived && bevelContact,"driver failed to follow a road along its bevel");
 }
 void LeaveSteepContact() {
   auto scene=Scene("tyres-straddling-bank");
@@ -1730,11 +1827,15 @@ int main(int argc,char** argv) {
     PhysicalFollowerCases(); EmptyMemory();
     ChassisWallDetour(MotionKind::Wheeled); ChassisWallDetour(MotionKind::Tracked); EmptyMemory();
     ChassisWallDetour(MotionKind::Wheeled,true); ChassisWallDetour(MotionKind::Tracked,true); EmptyMemory();
+    ChassisRouteChoice(MotionKind::Wheeled); ChassisRouteChoice(MotionKind::Tracked); EmptyMemory();
     WalkerChecksDeparture(); WalkerWallStep(false); WalkerWallStep(true);
     AvoidSteepBankAtDeparture();
     DriveOverRoadCrest();
     TurnAwayFromRearDrop();
     LeaveSteepContact();
+    DriveAlongBevel(MotionKind::Wheeled);
+    DriveAlongBevel(MotionKind::Tracked);
+    DriveAlongBevel(MotionKind::Wheeled,true);
     FitArrivalBeforeWall();
     TurnAlongQuay();
     for (const auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) {

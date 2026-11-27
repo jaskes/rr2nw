@@ -1972,7 +1972,7 @@ bool PhysicsWorld::SampleWalkingFloor(double x,double z,double low,double high,d
   return true;
 }
 bool PhysicsWorld::SampleDriveSurface(double x,double z,double low,double high,double& height,SurfaceId* surface,
-    SurfaceId requiredSurface,bool terrainOnly,double minimumUp,double* surfaceUp) const {
+    SurfaceId requiredSurface,bool terrainOnly,double minimumUp,double* surfaceUp,Point3* surfaceNormal) const {
   if (!Finite(x) || !Finite(z) || !Finite(low) || !Finite(high) || high<=low ||
       !(minimumUp>=0 && minimumUp<=1)) return false;
   const auto id=impl_->SurfaceBody(requiredSurface);
@@ -1982,12 +1982,14 @@ bool PhysicsWorld::SampleDriveSurface(double x,double z,double low,double high,d
   JPH::RayCastResult hit;
   if (!impl_->physics.GetNarrowPhaseQuery().CastRay(ray,hit,{},StaticOnly{},filter)) return false;
   const auto point=ray.GetPointOnRay(hit.mFraction);
-  if (minimumUp>0 || surfaceUp) {
+  if (minimumUp>0 || surfaceUp || surfaceNormal) {
     JPH::BodyLockRead lock(impl_->physics.GetBodyLockInterface(),hit.mBodyID);
     if (!lock.Succeeded()) return false;
-    const double up=lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,point).GetY();
+    const auto normal=lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,point);
+    const double up=normal.GetY();
     if (up<minimumUp) return false;
     if (surfaceUp) *surfaceUp=up;
+    if (surfaceNormal) *surfaceNormal={normal.GetX(),normal.GetY(),normal.GetZ()};
   }
   height=point.GetY();
   if (surface) *surface=impl_->Surface(hit.mBodyID);
