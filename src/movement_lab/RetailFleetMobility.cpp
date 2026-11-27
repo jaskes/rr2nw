@@ -1,0 +1,258 @@
+#include "RetailVehicleAdmission.h"
+#include "LegacyPhysicsSession.h"
+#include "GroundVehicleFollower.h"
+#include "WaterFollower.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <iostream>
+#include <optional>
+#include <random>
+#include <stdexcept>
+
+namespace {
+using namespace rr2nw::physics;
+using namespace rr2nw::navigation;
+constexpr double length=24.;
+constexpr double turnRadius=32.;
+constexpr double quarterTurn=1.5707963267948966;
+struct Course {
+  Point3 start,end;
+  double yaw,grade;
+  const char* name;
+  bool water;
+  int turn=0; // Signed quarter-circle on the unobstructed reference floor.
+};
+
+std::shared_ptr<WorldDefinition> ReferenceFloor() {
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->identity="fleet-reference";
+  scene->bounds={{-100,-15,-100},{100,45,100}};
+  StaticModel floor;
+  // A wide deck, an 8% ramp and its crest. Each strip uses actual mesh triangles.
+  const std::array<Point3,5> profile={{{0,0,-95},{0,0,45},{0,.96,57},{0,.96,69},{0,.96,95}}};
+  for (const auto p:profile) {
+    const auto i=static_cast<unsigned>(floor.mesh.vertices.size());
+    floor.mesh.vertices.push_back({-95,p.y,p.z});
+    floor.mesh.vertices.push_back({ 95,p.y,p.z});
+    if (i) {
+      floor.mesh.triangles.push_back({i-2,i,i+1});
+      floor.mesh.triangles.push_back({i-2,i+1,i-1});
+    }
+  }
+  scene->scene.models.push_back(std::move(floor));
+  StaticPlacement placement{};
+  for (int axis=0;axis<3;++axis) placement.transform[axis][axis]=1;
+  scene->scene.placements.push_back(placement);
+  return scene;
+}
+
+std::vector<Course> ReferenceCourses() {
+  return {{{0,0,0},{0,0,length},0,0,"reference-flat",false},
+          {{0,0,41},{0,.96,41+length},0,.08,"reference-crest",false},
+          {{0,0,0},{-turnRadius,0,turnRadius},0,0,"reference-left",false,-1},
+          {{0,0,0},{ turnRadius,0,turnRadius},0,0,"reference-right",false,1}};
+}
+
+// Survey the map before spawning any vehicle. Selection sees only physical
+// surfaces, never the performance of a particular motor or controller.
+std::vector<Course> Survey(PhysicsWorld& world,std::uint32_t seed) {
+  std::mt19937 random(seed);
+  const auto fraction=[&]{return double(random())/4294967296.;};
+  const auto& bounds=world.WorldBounds();
+  const auto water=world.Definition()->scene.waterHeight;
+  std::array<std::optional<Course>,4> chosen{};
+  for (unsigned attempt=0;attempt<4096;++attempt) {
+    Point3 start{bounds.minimum.x+32+fraction()*(bounds.maximum.x-bounds.minimum.x-64),0,
+        bounds.minimum.z+32+fraction()*(bounds.maximum.z-bounds.minimum.z-64)};
+    const double yaw=fraction()*6.283185307179586,dx=std::sin(yaw),dz=std::cos(yaw);
+    std::array<double,3> previous{};
+    double grade=0.,last=0.,highest=-1.e9,lowest=1.e9;
+    bool deck=false,valid=true;
+    for (int step=0;step<=12 && valid;++step) {
+      std::array<double,3> heights{};
+      for (int lane=0;lane<3;++lane) {
+        const double side=(lane-1)*3.;
+        SurfaceId surface=0;
+        if (!world.SampleDriveSurface(start.x+2*step*dx+side*dz,start.z+2*step*dz-side*dx,
+            bounds.minimum.y,bounds.maximum.y,heights[lane],&surface)) { valid=false; break; }
+        deck|=!world.IsTerrainSurface(surface);
+        highest=std::max(highest,heights[lane]); lowest=std::min(lowest,heights[lane]);
+        if (step) grade=std::max(grade,std::abs(heights[lane]-previous[lane])/2.);
+        if (lane) grade=std::max(grade,std::abs(heights[lane]-heights[lane-1])/3.);
+      }
+      if (!step) start.y=heights[1];
+      last=heights[1]; previous=heights;
+    }
+    if (!valid) continue;
+    const bool submerged=water && highest<*water-6.;
+    if (!submerged && (grade>.35 || (water && lowest<=*water))) continue;
+    const unsigned kind=submerged ? 3 : deck ? 2 : grade>.065 ? 1 : 0;
+    if (!chosen[kind]) {
+      const char* names[]={"level-ground","incline","structure","open-water"};
+      if (submerged) start.y=last=*water;
+      chosen[kind]=Course{start,{start.x+length*dx,last,start.z+length*dz},yaw,grade,names[kind],submerged};
+    }
+    if (std::all_of(chosen.begin(),chosen.end(),[](const auto& c){return bool(c);})) break;
+  }
+  std::vector<Course> courses;
+  for (const auto& c:chosen) if (c) courses.push_back(*c);
+  return courses;
+}
+
+const char* DriveKind(const BodyDefinition& body) {
+  if (body.motion==MotionKind::Character) return "foot";
+  if (body.motion==MotionKind::Drum) return "drum";
+  if (body.motion==MotionKind::Boat) return body.boat.submersible ? "submarine" : "boat";
+  if (body.motion==MotionKind::Wheeled) return "wheeled";
+  if (body.motion==MotionKind::Tracked) return body.chassis.articulatedPads ? "articulated" : "tracked";
+  return nullptr;
+}
+
+const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& body,bool follower) {
+  const bool boat=body.motion==MotionKind::Boat,foot=body.motion==MotionKind::Character;
+  const bool swimmer=course.water && !boat;
+  SpawnRequest request;
+  request.body=body; request.pose.position=course.start;
+  request.pose.rotation={0,std::sin(course.yaw*.5),0,std::cos(course.yaw*.5)};
+  if (boat) request.mode=SpawnMode::Waterborne;
+  else if (swimmer) { request.mode=SpawnMode::Airborne; request.pose.position.y-=2.; }
+  else {
+    request.supportMaximumY=course.start.y+.3;
+    request.maximumSlopeRadians=foot ? body.character.slopeRadians :
+        body.motion==MotionKind::Drum ? body.drum.slopeRadians : body.chassis.slopeRadians;
+    if (!world.SelectGroundLayer(request,false)) return "no-start-layer";
+  }
+  const auto spawn=world.Spawn(request);
+  if (spawn.status!=SpawnStatus::Created) {
+    std::cout<<" spawn_status="<<int(spawn.status);
+    return "start-refused";
+  }
+  struct RemoveBody { PhysicsWorld& world; BodyHandle handle; ~RemoveBody() {world.Remove(handle);} } cleanup{world,spawn.body};
+  BodyState initial;
+  double minUp=1.;
+  for (unsigned i=0;i<40;++i) {
+    world.Tick();
+    if (!world.Read(spawn.body,initial)) throw std::runtime_error("fleet probe lost its body");
+    minUp=std::min(minUp,RotateVector(initial.pose.rotation,{0,1,0}).y);
+    if (minUp<=0.) return "overturned-at-start";
+  }
+  if (swimmer) {
+    bool swimming=false;
+    if (!world.ReadSwimming(spawn.body,swimming) || !swimming) return "swim-drive-inactive";
+  }
+  const double rated=swimmer ? body.swim.speed : foot ? body.character.speed : boat ? body.boat.speed :
+      body.motion==MotionKind::Drum ? body.drum.speed : body.chassis.speed;
+  if (rated<=0) return "unpowered";
+  const double speed=std::min(4.,rated);
+  const auto at=initial.pose.position;
+  VehiclePathPoint goal{course.end,1.,1.};
+  goal.center.y+=at.y-course.start.y;
+  std::optional<GroundVehicleFollower> ground;
+  WaterFollower ship;
+  if (follower && !boat) {
+    std::vector<VehiclePathPoint> path;
+    if (course.turn) for (int i=1;i<8;++i) {
+      const double angle=i*quarterTurn/8.;
+      VehiclePathPoint point{{course.start.x+course.turn*turnRadius*(1-std::cos(angle)),at.y,
+          course.start.z+turnRadius*std::sin(angle)},1.,1.};
+      point.use=VehiclePathUse::Transit;
+      path.push_back(point);
+    }
+    path.push_back(goal);
+    ground.emplace(world,spawn.body,std::move(path),speed);
+  }
+  const double dx=std::sin(course.yaw),dz=std::cos(course.yaw);
+  BodyState state=initial;
+  double sideError=0.,advance=0.;
+  unsigned brake=0;
+  const double distance=course.turn ? turnRadius*quarterTurn : length;
+  const auto limit=unsigned(std::ceil((2*distance/speed+6)*PhysicsWorld::TicksPerSecond));
+  const char* result="timeout";
+  // A vehicle that arrives on its last driving tick still gets the same
+  // two seconds of braking as every other vehicle.
+  for (unsigned tick=0;tick<limit || brake;++tick) {
+    VehicleFollowStatus status=VehicleFollowStatus::Driving;
+    if (follower && !brake) status=boat ? ship.Update(world,spawn.body,goal,speed) : ground->Update();
+    if (status==VehicleFollowStatus::Invalid) { result="controller-invalid"; break; }
+    if (status==VehicleFollowStatus::Stalled) { result="controller-stalled"; break; }
+    if ((!follower && advance>=length) || status==VehicleFollowStatus::Arrived || brake) ++brake;
+    if (!follower || brake) {
+      const double command=brake ? 0. : speed;
+      const bool accepted=foot ? world.MoveCharacter(spawn.body,{command*dx,0,command*dz}) :
+          swimmer ? world.Swim(spawn.body,{0,0,command},0) : world.Drive(spawn.body,command,0);
+      if (!accepted) { result="command-refused"; break; }
+    }
+    world.Tick();
+    if (!world.Read(spawn.body,state)) throw std::runtime_error("fleet drive lost its body");
+    const double x=state.pose.position.x-course.start.x,z=state.pose.position.z-course.start.z;
+    if (course.turn) {
+      const double radiusX=turnRadius-course.turn*x;
+      advance=turnRadius*std::atan2(z,radiusX);
+      sideError=std::max(sideError,std::abs(std::hypot(radiusX,z)-turnRadius));
+    } else {
+      advance=dx*x+dz*z;
+      sideError=std::max(sideError,std::abs(dz*x-dx*z));
+    }
+    minUp=std::min(minUp,RotateVector(state.pose.rotation,{0,1,0}).y);
+    if (minUp<=0.) { result="overturned"; break; }
+    if (brake>=80) {
+      const auto v=state.linearVelocity;
+      const double miss=std::hypot(state.pose.position.x-course.end.x,state.pose.position.z-course.end.z);
+      result=sideError>2. ? "left-lane" : miss>2. ? "missed-stop" :
+          std::hypot(v.x,v.z)>.2 ? "still-moving" : "pass";
+      break;
+    }
+  }
+  std::cout<<" advance_m="<<advance<<" lateral_m="<<sideError<<" min_up="<<minUp
+      <<" miss_m="<<std::hypot(state.pose.position.x-course.end.x,state.pose.position.z-course.end.z)
+      <<" speed_mps="<<std::hypot(state.linearVelocity.x,state.linearVelocity.z);
+  if (ground) std::cout<<" next="<<ground->Next()<<'/'<<ground->Path().size();
+  if (course.turn && body.motion==MotionKind::Wheeled)
+    std::cout<<" min_radius_m="<<body.chassis.SteeringWheelbase()/std::tan(body.chassis.steeringRadians);
+  return result;
+}
+}
+
+void CheckRetailFleetMobility(SimulationContext& context,const std::shared_ptr<const WorldDefinition>& level,std::optional<std::uint32_t> seed) {
+  PhysicsWorld world(seed ? level : ReferenceFloor());
+  const auto courses=seed ? Survey(world,*seed) : ReferenceCourses();
+  const auto people=BuildLegacyPeopleArchetypes(context);
+  const auto taxis=BuildLegacyTaxiArchetypes(context);
+  const auto tanks=BuildLegacyTankArchetypes(context);
+  const auto models=BuildLegacyBodyTemplates(context,people,taxis,tanks);
+  // Unknown legacy assets must remain visible even before they have a body to drive.
+  for (const auto* roster:{&people,&taxis,&tanks}) for (const auto& source:*roster) {
+    if (models.find(source.attribute)==models.end())
+      std::cout<<"fleet-unmapped attribute="<<source.attribute<<" model="<<source.model
+          <<" motion_source="<<source.motionSource<<'\n';
+  }
+  unsigned tested=0,failed=0,unpowered=0;
+  const std::string selection=seed ? "seed="+std::to_string(*seed) : "reference";
+  for (const auto& c:courses) {
+    std::cout<<"fleet-course "<<selection<<" kind="<<c.name<<" start="<<c.start.x<<','<<c.start.y<<','<<c.start.z
+        <<" end="<<c.end.x<<','<<c.end.y<<','<<c.end.z<<" grade="<<c.grade<<std::endl;
+    for (const auto& [attribute,model]:models) {
+      const auto& body=model.movement.body;
+      const char* kind=DriveKind(body);
+      if (!kind || (!c.water && body.motion==MotionKind::Boat) ||
+          (c.water && body.motion!=MotionKind::Boat && !body.swim.enabled)) continue;
+      for (bool follower:{false,true}) {
+        if (c.turn && !follower) continue;
+        if (follower && (body.motion==MotionKind::Character || (c.water && body.motion!=MotionKind::Boat))) continue;
+        std::cout<<"fleet-run course="<<c.name<<" family="<<kind<<" model="<<model.model
+            <<" attribute="<<attribute<<" input="<<(follower ? "follower" : "direct");
+        const std::string result=Run(world,c,body,follower);
+        std::cout<<" result="<<result<<std::endl;
+        if (result=="unpowered") ++unpowered;
+        else {
+          ++tested;
+          if (result!="pass") ++failed;
+        }
+      }
+    }
+  }
+  std::cout<<"fleet-summary "<<selection<<" courses="<<courses.size()<<" tested="<<tested<<" failed="<<failed
+      <<" unpowered="<<unpowered<<std::endl;
+  if (!tested || failed) throw std::runtime_error("fleet mobility course incomplete");
+}

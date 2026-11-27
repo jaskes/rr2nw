@@ -1359,6 +1359,8 @@ int main(int argc,char** argv) {
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && !routeAudit && !physicsArchive && !saveOwners && std::string(argv[previewArg])=="--preview";
   if ((movementOnly && !nativePatrol && !actek) || (argc!=3 && !(argc==5 && withPack) && !preview && !atTick && !recordPoint)) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
+              << "  --fleet-mobility=<seed> drives the level's mobile ground and water profiles on shared surveyed courses\n"
+              << "  --fleet-reference drives the level's ground profiles on an empty deck, ramp and two turns\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path]\n"
               << "  --runtime-point-order=<actor> [--mod-dir path] [--record file] reads world X Y Z radius from stdin\n"
               << "  --runtime-walk-to-centre=<name> walks from the level start and verifies admission at the named centre\n"
@@ -1839,6 +1841,19 @@ int main(int argc,char** argv) {
     definition->identity=directory.string()+"/real-unit-lab-frozen-authored-pose";
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
+    const std::string fleetPrefix="--fleet-mobility=";
+    if (mode=="--fleet-reference") {
+      CheckRetailFleetMobility(*g_super.m_context,definition,std::nullopt);
+      return 0;
+    }
+    if (mode.rfind(fleetPrefix,0)==0) {
+      std::uint32_t seed=0;
+      const auto end=mode.data()+mode.size();
+      const auto parsed=std::from_chars(mode.data()+fleetPrefix.size(),end,seed);
+      Require(parsed.ec==std::errc{} && parsed.ptr==end,"fleet course requires an unsigned integer seed");
+      CheckRetailFleetMobility(*g_super.m_context,definition,seed);
+      return 0;
+    }
     if (columns) {
       PhysicsWorld world(definition);
       std::cin.tie(nullptr);
