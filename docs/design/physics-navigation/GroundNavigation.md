@@ -5,6 +5,40 @@ and vehicles. The 03N guides and two original 06N ground patrols have completed
 their scripted routes. Campaign slots retain active routes. A 04D to 01D Portal
 transition has run in the game. See [level continuation](../../LevelContinuation.md).
 
+## Braking a track at an edge
+
+A multi-axle tracked vehicle can keep moving after one road wheel loses the
+deck. The driver probes ahead of each loaded roller through its suspension
+height band. Where a lane runs out of road, its support extends only to the
+last supported sample. At those distances the driver tests whether the
+remaining load arms enclose the projected centre of mass, using the same
+support polygon as the chassis. An excessive surface grade or an obstruction
+still limits the whole chassis. The rule applies to tracks with at least three
+axles. Walkers use their own foot and balance limits.
+
+The `ground-navigation-admission` test uses the same eight-roller chassis
+on two variants of a deck ending at x = 12 m. Beside a notch the vehicle
+arrived at x = 12.15 m with four loaded rollers. At a full drop it braked
+at x = 11.18 m. The previous driver stopped at x = 9.89 m in both cases.
+
+The native movement lab ran straight courses on the installed geometry of
+all nine maps, comparing direct and AI input from identical starts.
+The counts below are cases in which direct input arrived but the AI did not.
+Each attribute and input is counted separately, including shared meshes
+and day/night versions of the same city.
+
+| Course seed | Before | After |
+| --- | ---: | ---: |
+| 6047 | 23 | 11 |
+| 2711 | 4 | 4 |
+| 7439 | 1 | 1 |
+| 1987 (additional sample) | 32 | 12 |
+
+All 32 changes in result were stalled-to-arrived on built surfaces in 01D
+and 01N, across heavy tank, medium tank and bulldozer meshes. Other course
+outcomes, including remaining failures, stayed in the same result category.
+To reproduce a map/seed pair, run `rr2nw_retail_unit_movement_admission <Level directory> --fleet-mobility=1987`.
+
 ## Route markers and ground contact
 
 For a walking actor the route importer casts down from the mission marker

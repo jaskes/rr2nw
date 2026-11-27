@@ -95,6 +95,7 @@ class GroundVehicleFollower {
   VehiclePathTraversal traversal_;
   std::vector<double> cornerSpeedSquared_,repeatSpeedSquared_;
   std::vector<physics::WheelState> wheels_;
+  std::vector<double> rollerTravel_;
   physics::ChassisProfile chassis_;
   physics::MotionKind motion_=physics::MotionKind::Wheeled;
   bool amphibious_=false;

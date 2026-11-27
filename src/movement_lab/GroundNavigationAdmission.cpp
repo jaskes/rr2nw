@@ -546,6 +546,40 @@ void TurnAwayFromRearDrop() {
   Require(status==VehicleFollowStatus::Arrived && furthestForward>-31.,
       "car did not use the forward turning room to reach the corner behind it");
 }
+void TrackAtDeckEdge(bool corner) {
+  auto scene=Scene("track support at a deck edge");
+  Floor(*scene,0,12);
+  if (corner) Floor(*scene,12,32,-8.2,0);
+  auto track=Chassis(MotionKind::Tracked);
+  track.dimensions.z=2.2;
+  track.chassis.axles.clear();
+  for (const double z:{-1.8,-.6,.6,1.8}) track.chassis.axles.push_back({{.9,-.25,z},.45,.2});
+  auto request=Request(track,{5,0,-8});
+  request.pose.rotation={0,std::sin(kPi/4),0,std::cos(kPi/4)};
+  PhysicsWorld world(scene);
+  const auto unit=world.Spawn(request);
+  BodyState state;
+  Require(unit.status==SpawnStatus::Created && world.Read(unit.body,state),"missing tracked test vehicle");
+  VehiclePathPoint goal{{corner ? 12.25 : 19.,state.pose.position.y,-8},.2,.45,unit.surface};
+  GroundVehicleFollower driver(world,unit.body,{goal},3.);
+  auto status=VehicleFollowStatus::Driving;
+  double minimumUp=1.;
+  for (unsigned i=0;i<720 && status==VehicleFollowStatus::Driving;++i) {
+    status=driver.Update(); world.Tick();
+    Require(world.Read(unit.body,state),"lost track at deck edge");
+    minimumUp=std::min(minimumUp,RotateVector(state.pose.rotation,{0,1,0}).y);
+  }
+  std::vector<WheelState> wheels;
+  Require(world.ReadWheels(unit.body,wheels),"missing roller contacts at rest");
+  const auto bearing=std::count_if(wheels.begin(),wheels.end(),[](const auto& w){return w.bearing && w.surface;});
+  std::cout<<"track deck "<<(corner ? "notch" : "drop")<<" x="<<state.pose.position.x
+      <<" bearing="<<bearing<<"/"<<wheels.size()<<" min_up="<<minimumUp<<'\n';
+  Require(minimumUp>.94 && std::abs(state.pose.position.y-goal.center.y)<.35,"tank tipped or left the deck");
+  if (corner) Require(status==VehicleFollowStatus::Arrived && driver.AtDestination() && bearing<8,
+      "track stopped at an unloaded nose roller with stable support on both tracks");
+  else Require(status==VehicleFollowStatus::Stalled && state.pose.position.x<12. && std::abs(state.linearVelocity.x)<.2,
+      "track failed to brake before losing support under its mass centre");
+}
 void DriveAlongBevel(MotionKind kind,bool narrowSlopeLimit=false) {
   auto scene=Scene("deck-with-bevel");
   auto& mesh=scene->scene.models.front().mesh;
@@ -1864,6 +1898,8 @@ int main(int argc,char** argv) {
     AvoidSteepBankAtDeparture();
     DriveOverRoadCrest();
     TurnAwayFromRearDrop();
+    TrackAtDeckEdge(false);
+    TrackAtDeckEdge(true);
     LeaveSteepContact();
     DriveAlongBevel(MotionKind::Wheeled);
     DriveAlongBevel(MotionKind::Tracked);

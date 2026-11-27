@@ -69,6 +69,24 @@ double RegainRoad(const PhysicsWorld& world,const WorldDefinition& definition,co
   }
   return 0;
 }
+// Each loaded road wheel has a continuous length of road ahead of it.
+// As these lengths expire the support polygon can only shrink. Only test the
+// distances where it changes, using the same load arms as physical arrival.
+double TrackSupportDistance(const std::vector<WheelState>& wheels,const std::vector<double>& travel,
+    double common,double distance) {
+  std::vector<Point3> feet,polygon;
+  while (distance>common) {
+    double next=common;
+    feet.clear();
+    for (std::size_t i=0;i<wheels.size();++i) if (wheels[i].bearing) {
+      if (travel[i]>=distance) feet.push_back(wheels[i].forceArm);
+      else next=std::max(next,travel[i]);
+    }
+    if (SupportsProjectedCenter(feet,polygon)) return distance;
+    distance=next;
+  }
+  return distance;
+}
 double SteeringOnArc(const SteeringArc& arc,const Pose& pose,const ChassisProfile& chassis,bool reverse) {
   const auto axle=RotateVector(pose.rotation,{0,0,chassis.axles[chassis.trailingSupportAxles].attachment.z});
   const auto forward=RotateVector(pose.rotation,{0,0,1});
@@ -345,6 +363,9 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
   const double minimumUp=chassis_.articulatedPads ? 0. : std::cos(slopeRadians_);
   const auto definition=world_.Definition();
   std::array<bool,2> supported{};
+  const bool tracks=motion_==MotionKind::Tracked && !chassis_.articulatedPads && chassis_.axles.size()>2;
+  if (tracks) rollerTravel_.resize(wheels_.size());
+  double common=distance;
   std::size_t axle=0,firstWheel=0;
   for (std::size_t i=0;i<wheels_.size();++i) {
     if (i==firstWheel+chassis_.axles[axle].WheelCount()) { firstWheel=i; ++axle; }
@@ -359,6 +380,7 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
         across=Point3{other.contactPoint.x-x,other.contactPoint.y-contactY,other.contactPoint.z-z};
     }
     double floor=contactY;
+    if (tracks) rollerTravel_[i]=distance;
     for (double d=0;d<distance;) {
       const double next=std::min(d+1.,distance);
       // A road may be built from separate slabs. Follow the loaded foot's
@@ -383,7 +405,13 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
           if (sample(mid,d,y)) { d=mid; floor=y; }
           else high=mid;
         }
-        distance=d;
+        common=std::min(common,d);
+        if (tracks) rollerTravel_[i]=d;
+        // A missing deck under one roller costs that contact. A surface
+        // actually present but too steep still limits the entire chassis.
+        const double band=chassis_.suspensionMaximum+(high-d)*grade;
+        if (!tracks || world_.SampleDriveSurface(x+high*direction.x,z+high*direction.z,floor-band,floor+band,y))
+          distance=d;
         break;
       }
       floor=y;
@@ -391,7 +419,8 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
     }
     supported[i%2]=true;
   }
-  return supported[0] && supported[1] ? distance : 0;
+  if (!supported[0] || !supported[1]) return 0;
+  return tracks && common<distance ? TrackSupportDistance(wheels_,rollerTravel_,common,distance) : distance;
 }
 VehicleFollowStatus GroundVehicleFollower::Drive(const BodyState& state,double target,double steering,double speed,double sideTarget) {
   // Probe at least a reaction interval plus braking distance at the current
