@@ -663,17 +663,15 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   const double sx=goal.x-segmentStart.x,sz=goal.z-segmentStart.z;
   const double length=std::hypot(sx,sz);
   const double wheelbase=chassis_.SteeringWheelbase();
-  double targetCurvature=2*side/(std::max)(.25,distance*distance);
-  if (point.marker) {
-    // A steering arc turns about a point on the fixed axle's line. The
-    // authored marker and its destination must be equidistant from it.
-    const double axleZ=chassis_.axles[chassis_.trailingSupportAxles].attachment.z;
-    const auto offset=point.marker->localOffsetToCenter;
-    const auto arm=RotateVector(q,{-offset.x,-offset.y,-offset.z-axleZ});
-    const double armSide=(arm.x*fz-arm.z*fx)/horizontal,armAhead=(arm.x*fx+arm.z*fz)/horizontal;
-    const double d=side*side+ahead*ahead+2*(armSide*side+armAhead*ahead);
-    targetCurvature=2*side/std::copysign((std::max)(1e-6,std::abs(d)),d);
-  }
+  // Test reachability around the fixed axle. Even a waypoint specified
+  // at the mass centre can be many metres ahead of this steering reference.
+  const double axleZ=chassis_.axles[chassis_.trailingSupportAxles].attachment.z;
+  const auto offset=point.marker ? point.marker->localOffsetToCenter : Point3{};
+  const auto arm=RotateVector(q,{-offset.x,-offset.y,-offset.z-axleZ});
+  const double armSide=(arm.x*fz-arm.z*fx)/horizontal,armAhead=(arm.x*fx+arm.z*fz)/horizontal;
+  const double d=side*side+ahead*ahead+2*(armSide*side+armAhead*ahead);
+  const double targetCurvature=2*side/std::copysign((std::max)(1e-6,std::abs(d)),d);
+  const double pursuit=point.marker ? targetCurvature : 2*side/std::max(.25,distance*distance);
   Point3 aim=goal;
   if (length>.001) {
     const double along=((p.x-segmentStart.x)*sx+(p.z-segmentStart.z)*sz)/length;
@@ -696,7 +694,9 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     cursor_.chooseGear=false;
   }
   const double radius=wheelbase/std::tan(chassis_.steeringRadians);
-  const double required=std::abs(targetCurvature);
+  // A feedback approach can change curvature as the car advances. Shunt
+  // only when it saturates the steering and the fixed-axle arc cannot fit.
+  const double required=std::min(std::abs(pursuit),std::abs(targetCurvature));
   const double alignment=(cursor_.reverse ? -ahead : ahead)/(std::max)(.01,distance);
   const bool aligned=alignment>.65 && (required*radius<.75 || std::abs(side)<point.radius*.6);
   if (cursor_.shunting && aligned && distance>=1.25*wheelbase) cursor_.shunting=false;
@@ -727,7 +727,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   if (distance<2*radius) aim=goal;
   const double dx=aim.x-p.x,dz=aim.z-p.z;
   const double lateral=(dx*fz-dz*fx)/horizontal;
-  const double curvature=point.marker && distance<2*radius ? targetCurvature :
+  const double curvature=distance<2*radius ? pursuit :
       2*lateral/(std::max)(.25,dx*dx+dz*dz);
   const double steer=std::clamp(std::atan(wheelbase*curvature)/chassis_.steeringRadians,-1.,1.);
   // Limit lateral acceleration in bends, and leave enough room to stop at the

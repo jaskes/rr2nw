@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory)] [string] $DataRoot,
     [Parameter(Mandatory)] [string] $PlacementPack,
     [uint32[]] $Seed = @(2711, 7439),
-    [string] $Lab = "$PSScriptRoot/../../build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe"
+    [string] $Lab = "$PSScriptRoot/../../build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe",
+    [ValidateRange(1, 1000)] [uint32[]] $ReferenceRadius = @(32, 64)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -23,7 +24,10 @@ function Test-Course([string] $level, [string] $name, [string[]] $options) {
 
 $failed = 0
 foreach ($level in '01D','01N','02D','02N','03N','04D','05D','06N','07N') {
-    $failed += [int]((Test-Course $level 'reference' @('--fleet-reference')) -ne 0)
+    foreach ($radius in $ReferenceRadius) {
+        $name = if ($radius -eq 32) { 'reference' } else { "reference-$radius" }
+        $failed += [int]((Test-Course $level $name @("--fleet-reference=$radius")) -ne 0)
+    }
     foreach ($value in $Seed) {
         $failed += [int]((Test-Course $level "survey-$value" @("--fleet-mobility=$value")) -ne 0)
     }

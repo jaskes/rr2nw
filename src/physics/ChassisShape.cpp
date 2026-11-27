@@ -18,7 +18,8 @@ double SweptExtent(double a,double b,double angle) {
 }
 double ChassisProfile::AxleSteerAngle(std::size_t index) const {
   if (index+1==axles.size()) return steeringRadians;
-  if (index>=trailingSupportAxles) return 0;
+  // Each station rolls tangent to the turn about the same fixed axle.
+  // A second straight axle at another Z would scrub against the turn.
   const double lever=axles[index].attachment.z-axles[trailingSupportAxles].attachment.z;
   return std::atan(lever*std::tan(steeringRadians)/SteeringWheelbase());
 }

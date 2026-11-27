@@ -43,6 +43,41 @@ void BridgeJoint() {
         "joint arrival selected the wrong driving surface");
   }
 }
+void MultiAxleBend(int turn) {
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->identity="multi-axle-bend";
+  scene->bounds={{-110,-6,-40},{110,25,105}};
+  scene->boxSurfaces.push_back({{{0,-.5,30},{}},{105,.5,69},1});
+  PhysicsWorld world(scene);
+  auto request=CarAt({0,2,0},-1,1);
+  request.body.dimensions={2.2,.7,14.};
+  request.body.mass=14000;
+  auto& chassis=request.body.chassis;
+  chassis.axles.clear();
+  for (double z:{-15.,-12.,-9.,9.,12.,15.}) chassis.axles.push_back({{2.4,0,z},1.2,.45});
+  const auto spawned=world.Spawn(request);
+  Require(spawned.status==SpawnStatus::Created,"long-wheelbase spawn failed");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(spawned.body,state),"lost multi-axle body");
+  std::vector<VehiclePathPoint> points;
+  constexpr double radius=64.;
+  for (unsigned i=1;i<=9;++i) {
+    const double a=i*std::acos(-1.)/18.;
+    points.push_back({{turn*radius*(1-std::cos(a)),state.pose.position.y,radius*std::sin(a)},1.,1.,
+        0,false,i<9 ? VehiclePathUse::Transit : VehiclePathUse::Destination});
+  }
+  GroundVehicleFollower driver(world,spawned.body,points,4.);
+  VehicleFollowStatus status=VehicleFollowStatus::Driving;
+  for (unsigned i=0;i<2200 && (status=driver.Update())==VehicleFollowStatus::Driving;++i) {
+    world.Tick();
+    Require(world.Read(spawned.body,state),"multi-axle drive lost its body");
+    const double radial=std::hypot(state.pose.position.x-turn*radius,state.pose.position.z);
+    Require(std::abs(radial-radius)<2.,"multi-axle chassis left the turning lane");
+  }
+  Require(status==VehicleFollowStatus::Arrived && driver.Next()==points.size() &&
+      std::hypot(state.linearVelocity.x,state.linearVelocity.z)<=.15,"multi-axle driver missed its stop");
+}
 void ReversePastPost() {
   auto def=std::make_shared<WorldDefinition>();
   def->identity="reverse-past-post";
@@ -182,6 +217,7 @@ void Run() {
 }
 }
 int main() {
-  try { Run(); BridgeJoint(); ReversePastPost(); std::cout<<"wheeled-path PASS\n"; return 0; }
+  try { Run(); BridgeJoint(); ReversePastPost(); MultiAxleBend(-1); MultiAxleBend(1);
+    std::cout<<"wheeled-path PASS\n"; return 0; }
   catch (const std::exception& e) { std::cerr<<"wheeled-path FAIL "<<e.what()<<'\n'; return 1; }
 }

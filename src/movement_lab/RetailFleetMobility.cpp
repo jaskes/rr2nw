@@ -116,7 +116,20 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
   const bool swimmer=course.water && !boat;
   SpawnRequest request;
   request.body=body; request.pose.position=course.start;
-  request.pose.rotation={0,std::sin(course.yaw*.5),0,std::cos(course.yaw*.5)};
+  double yaw=course.yaw,steering=0.;
+  if (course.turn && !follower) {
+    // A centre-of-mass circle and a fixed-axle circle share their centre.
+    // A constant steering order can traverse the arc only from its tangent pose.
+    const auto& chassis=body.chassis;
+    const double axleZ=chassis.axles[chassis.trailingSupportAxles].attachment.z;
+    const double axleRadiusSquared=course.radius*course.radius-axleZ*axleZ;
+    if (axleRadiusSquared<=0) return "outside-steering-envelope";
+    const double axleRadius=std::sqrt(axleRadiusSquared);
+    steering=course.turn*std::atan(chassis.SteeringWheelbase()/axleRadius)/chassis.steeringRadians;
+    if (std::abs(steering)>1.) return "outside-steering-envelope";
+    yaw+=course.turn*std::atan2(axleZ,axleRadius);
+  }
+  request.pose.rotation={0,std::sin(yaw*.5),0,std::cos(yaw*.5)};
   if (boat) request.mode=SpawnMode::Waterborne;
   else if (swimmer) { request.mode=SpawnMode::Airborne; request.pose.position.y-=2.; }
   else {
@@ -173,18 +186,29 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
   const double distance=course.turn ? course.radius*quarterTurn : length;
   const auto limit=unsigned(std::ceil((2*distance/speed+6)*PhysicsWorld::TicksPerSecond));
   const char* result="timeout";
+  bool reportedShunt=false;
   // A vehicle that arrives on its last driving tick still gets the same
   // two seconds of braking as every other vehicle.
   for (unsigned tick=0;tick<limit || brake;++tick) {
     VehicleFollowStatus status=VehicleFollowStatus::Driving;
     if (follower && !brake) status=boat ? ship.Update(world,spawn.body,goal,speed) : ground->Update();
+    if (status==VehicleFollowStatus::Driving && ground && ground->Shunting() && !reportedShunt) {
+      const auto& wp=ground->Path().at(ground->Next());
+      const auto q=state.pose.rotation;
+      const auto arm=RotateVector({-q.x,-q.y,-q.z,q.w},
+          {wp.center.x-state.pose.position.x,wp.center.y-state.pose.position.y,wp.center.z-state.pose.position.z});
+      std::cout<<" shunt_tick="<<tick<<" shunt_next="<<ground->Next()
+          <<" shunt_side_m="<<arm.x<<" shunt_ahead_m="<<arm.z
+          <<" fixed_axle_z="<<body.chassis.axles[body.chassis.trailingSupportAxles].attachment.z;
+      reportedShunt=true;
+    }
     if (status==VehicleFollowStatus::Invalid) { result="controller-invalid"; break; }
     if (status==VehicleFollowStatus::Stalled) { result="controller-stalled"; break; }
-    if ((!follower && advance>=length) || status==VehicleFollowStatus::Arrived || brake) ++brake;
+    if ((!follower && advance>=distance) || status==VehicleFollowStatus::Arrived || brake) ++brake;
     if (!follower || brake) {
       const double command=brake ? 0. : speed;
       const bool accepted=foot ? world.MoveCharacter(spawn.body,{command*dx,0,command*dz}) :
-          swimmer ? world.Swim(spawn.body,{0,0,command},0) : world.Drive(spawn.body,command,0);
+          swimmer ? world.Swim(spawn.body,{0,0,command},0) : world.Drive(spawn.body,command,brake ? 0. : steering);
       if (!accepted) { result="command-refused"; break; }
     }
     world.Tick();
@@ -232,7 +256,7 @@ void CheckRetailFleetMobility(SimulationContext& context,const std::shared_ptr<c
       std::cout<<"fleet-unmapped attribute="<<source.attribute<<" model="<<source.model
           <<" motion_source="<<source.motionSource<<'\n';
   }
-  unsigned tested=0,failed=0,unpowered=0;
+  unsigned tested=0,failed=0,unpowered=0,infeasible=0;
   const std::string selection=seed ? "seed="+std::to_string(*seed) : "reference radius_m="+std::to_string(radius);
   for (const auto& c:courses) {
     std::cout<<"fleet-course "<<selection<<" kind="<<c.name<<" start="<<c.start.x<<','<<c.start.y<<','<<c.start.z
@@ -243,13 +267,14 @@ void CheckRetailFleetMobility(SimulationContext& context,const std::shared_ptr<c
       if (!kind || (!c.water && body.motion==MotionKind::Boat) ||
           (c.water && body.motion!=MotionKind::Boat && !body.swim.enabled)) continue;
       for (bool follower:{false,true}) {
-        if (c.turn && !follower) continue;
+        if (c.turn && !follower && body.motion!=MotionKind::Wheeled) continue;
         if (follower && (body.motion==MotionKind::Character || (c.water && body.motion!=MotionKind::Boat))) continue;
         std::cout<<"fleet-run course="<<c.name<<" family="<<kind<<" model="<<model.model
             <<" attribute="<<attribute<<" input="<<(follower ? "follower" : "direct");
         const std::string result=Run(world,c,body,follower);
         std::cout<<" result="<<result<<std::endl;
         if (result=="unpowered") ++unpowered;
+        else if (result=="outside-steering-envelope") ++infeasible;
         else {
           ++tested;
           if (result!="pass") ++failed;
@@ -258,6 +283,6 @@ void CheckRetailFleetMobility(SimulationContext& context,const std::shared_ptr<c
     }
   }
   std::cout<<"fleet-summary "<<selection<<" courses="<<courses.size()<<" tested="<<tested<<" failed="<<failed
-      <<" unpowered="<<unpowered<<std::endl;
+      <<" unpowered="<<unpowered<<" outside_steering_envelope="<<infeasible<<std::endl;
   if (!tested || failed) throw std::runtime_error("fleet mobility course incomplete");
 }
