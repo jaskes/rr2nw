@@ -35,6 +35,8 @@ void CheckRetailRollerPatrol(rr2nw::physics::PhysicsWorld& world,const std::shar
     rr2nw::physics::UnitId id,rr2nw::physics::Point3 modelCOM,const rr2nw::physics::LegacyPeopleRoute& route,unsigned waitTicks);
 void CheckRetailRollerRoadEdge(const std::shared_ptr<const rr2nw::physics::WorldDefinition>& definition,
     const rr2nw::physics::BodyDefinition& roller);
+void CheckRetailRollerStation(const std::shared_ptr<const rr2nw::physics::WorldDefinition>& definition,
+    const rr2nw::physics::BodyDefinition& roller);
 void CheckRetailJeepRoute(const std::shared_ptr<const rr2nw::physics::WorldDefinition>& definition,
     SimulationContext& context,const rr2nw::physics::LegacyUnitProfile& guide,
     const rr2nw::physics::LegacyPeopleRoute& route,std::optional<unsigned> waitTicks);

@@ -18,6 +18,7 @@ struct VehicleHull {
   std::vector<Point3> rigidSole;
 };
 std::optional<unsigned> DriveDrumIndex(const JPH::Shape& shape,const JPH::SubShapeID& subShape);
+float DrumRimRadius(const SupportDrum& drum);
 enum class LandingGear { None, PairedSkids, RigidSole };
 std::shared_ptr<const VehicleHull> BuildVehicleHull(const std::vector<std::vector<Point3>>& hulls,
     std::optional<std::array<SupportDrum,2>> drums,LandingGear landing=LandingGear::None,

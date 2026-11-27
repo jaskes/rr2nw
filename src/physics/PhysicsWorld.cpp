@@ -233,8 +233,10 @@ JPH::BodyCreationSettings Settings(const BodyDefinition& body,const Pose& pose) 
   settings.mMotionQuality=JPH::EMotionQuality::LinearCast;
   settings.mAllowSleeping=false;
   // Suppress interior triangle-edge normals when a chassis grazes the road.
-  settings.mEnhancedInternalEdgeRemoval=IsChassis(body.motion) || body.motion==MotionKind::Drum;
+  settings.mEnhancedInternalEdgeRemoval=IsChassis(body.motion);
   if (body.motion==MotionKind::Drum) {
+    // Use the mesh's baked active edges. Collecting all edges here can kick
+    // a drum off a moving flat deck at a coplanar triangle seam.
     settings.mUseManifoldReduction=false; // Keep the support patches of the two drums distinct.
     settings.mLinearDamping=settings.mAngularDamping=0;
   }

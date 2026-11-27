@@ -123,9 +123,13 @@ LegacyMovementProfile PrepareLegacyRollerPlacement(SimulationContext& context,
   if ((!npc && !taxi) || !unit)
     throw std::runtime_error("unsupported Roller placement source");
   auto& base=Baseline(context,source,baseline,13);
-  const Point3 com{0,1.55,-.55};
+  constexpr double rearRadius=1.5,frontRadius=.9;
+  // Use the lower axle height for the arcade chassis mass centre. Both drum
+  // soles stay on model Y=0 when changing the inertial frame.
+  const Point3 com{0,frontRadius,-.55};
   const ModelParts points{base,com};
-  const std::array<SupportDrum,2> drums={{{-.05,-3.35,1.5,2},{-.65,3.7,.9,1}}};
+  const std::array<SupportDrum,2> drums={{{rearRadius-com.y,com.z-2.8,rearRadius,2},
+      {frontRadius-com.y,com.z+4.25,frontRadius,1}}};
   for (unsigned i=0;i<drums.size();++i) {
     const auto vertices=points({i==0 ? 7 : 6});
     const auto& d=drums[i];

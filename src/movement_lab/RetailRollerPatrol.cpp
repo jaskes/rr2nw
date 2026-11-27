@@ -29,6 +29,90 @@ double DrumRoadGap(const PhysicsWorld& world,const Pose& pose,Point3 com) {
   return lowest;
 }
 }
+
+// The road beside the S22 station drops one metre across its bevel. Start on
+// the upper road, then brake and turn on the bevel as when acquiring a target.
+void CheckRetailRollerStation(const std::shared_ptr<const WorldDefinition>& definition,const BodyDefinition& roller) {
+  PhysicsWorld world(definition);
+  double road=0,lower=0;
+  Require(world.SampleDriveSurface(1994,-2595,81,85,road) &&
+      world.SampleDriveSurface(1989,-2595,81,85,lower) && std::abs(road-lower-1.)<.01,
+      "S22 station road cross section changed");
+  for (double steering:{-.25,-.5,-1.}) {
+    SpawnRequest request;
+    request.body=roller;
+    request.pose.position={1994,road,-2611};
+    request.supportMaximumY=road+.1;
+    Require(world.SelectGroundLayer(request,false),"missing upper station road");
+    const auto spawn=world.Spawn(request);
+    Require(spawn.status==SpawnStatus::Created,"could not place the Roller on the station road: "+
+        std::to_string(int(spawn.status)));
+    BodyState state;
+    double minUp=1;
+    unsigned brakingTicks=0;
+    for (unsigned tick=0;tick<360 && brakingTicks<100;++tick) {
+      Require(world.Read(spawn.body,state),"station turn lost the Roller");
+      if (state.pose.position.x<1991.5 || brakingTicks) ++brakingTicks;
+      const auto turn=state.pose.position.z<-2605 ? 0. : steering;
+      Require(world.Drive(spawn.body,brakingTicks ? 0. : roller.drum.speed,brakingTicks ? -1. : turn),
+          "station turn input rejected");
+      world.Tick();
+      minUp=std::min(minUp,RotateVector(state.pose.rotation,{0,1,0}).y);
+    }
+    Require(world.Read(spawn.body,state),"lost the Roller after the station turn");
+    const auto p=state.pose.position;
+    Require(world.Drive(spawn.body,3.,0.),"station departure input rejected");
+    for (unsigned i=0;i<120;++i) world.Tick();
+    Require(world.Read(spawn.body,state),"lost the Roller after leaving the bevel");
+    const auto travel=std::hypot(state.pose.position.x-p.x,state.pose.position.z-p.z);
+    std::cout<<"station turn steering="<<steering<<" speed_limit="<<roller.drum.speed<<" turn_rate="<<roller.drum.turnRate
+        <<" x="<<p.x<<" y="<<p.y<<" z="<<p.z<<" min_up="<<minUp<<" departure_m="<<travel
+        <<" final_up="<<RotateVector(state.pose.rotation,{0,1,0}).y<<'\n';
+    Require(brakingTicks==100 && minUp>.6 && RotateVector(state.pose.rotation,{0,1,0}).y>.6 && travel>1.,
+        "Roller could not brake, turn and leave the station bevel upright");
+    Require(world.Remove(spawn.body),"station turn cleanup failed");
+  }
+  // Reproduce the attacker's acquisition at the station: it brakes and
+  // countersteers towards the road while coasting across the outer bevel.
+  SpawnRequest approachSpawn;
+  approachSpawn.body=roller;
+  approachSpawn.pose.position={1994,road,-2617};
+  approachSpawn.supportMaximumY=road+.1;
+  Require(world.SelectGroundLayer(approachSpawn,false) && world.Spawn(approachSpawn).status==SpawnStatus::Created,
+      "station approach placement refused");
+  for (unsigned tick=0;tick<40;++tick) world.Tick();
+  const auto initial=world.Capture();
+  unsigned cases=0,failed=0;
+  double lowestVertical=1;
+  for (double approach:{-.08,-.11,-.14,-.17,-.24,-.30,-.34}) for (int n=0;n<15;++n) {
+    const double edge=1990.4+.12*n;
+    Require(world.Restore(initial),"station approach restore refused");
+    const auto handle=world.Find(roller.unit);
+    BodyState s;
+    unsigned braking=0;
+    double minUp=1.;
+    for (unsigned tick=0;tick<600 && braking<160;++tick) {
+      Require(world.Read(handle,s),"station approach lost body");
+      const auto dir=RotateVector(s.pose.rotation,{0,0,1});
+      if (s.pose.position.x<edge || braking) ++braking;
+      const auto steer=std::clamp(3*(approach-std::atan2(dir.x,dir.z)),-1.,1.);
+      Require(world.Drive(handle,braking ? 0. : roller.drum.speed,braking ? .45 : steer),"station approach input refused");
+      world.Tick();
+      minUp=std::min(minUp,RotateVector(s.pose.rotation,{0,1,0}).y);
+    }
+    Require(world.Read(handle,s),"lost the Roller after countersteering");
+    const double vertical=RotateVector(s.pose.rotation,{0,1,0}).y;
+    lowestVertical=std::min({lowestVertical,minUp,vertical});
+    ++cases;
+    if (braking!=160 || minUp<.5 || vertical<.7) {
+      ++failed;
+      std::cout<<"station countersteer failed heading="<<approach<<" brake_x="<<edge<<" min_up="<<minUp
+          <<" final_up="<<vertical<<" braking_ticks="<<braking<<'\n';
+    }
+  }
+  std::cout<<"station countersteer cases="<<cases<<" failed="<<failed<<" min_up="<<lowestVertical<<'\n';
+  Require(failed==0,"Roller failed to reach the bevel or overturned under countersteering");
+}
 void CheckRetailRollerRoadEdge(const std::shared_ptr<const WorldDefinition>& definition,const BodyDefinition& roller) {
   // Observed S22 approach to node 13. Start just above the physical road so
   // the real hull acquires its own pitch, roll and load-bearing contacts.

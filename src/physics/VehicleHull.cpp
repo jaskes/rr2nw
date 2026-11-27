@@ -127,12 +127,16 @@ void AddDrums(JPH::StaticCompoundShapeSettings& parts,const std::array<SupportDr
         drum.radius>=.02 && drum.halfWidth>=.02 && drum.halfWidth<=100 &&
         std::abs(drum.z)+drum.radius<=100 && std::abs(drum.y)+drum.radius<=100 &&
         std::abs(drum.y-drum.radius-bottom)<1e-6,"invalid drum size or tangent plane");
-    JPH::Ref<JPH::CylinderShape> cylinder=new JPH::CylinderShape(float(drum.halfWidth),float(drum.radius),0);
+    // The native convex margin rounds the rim inside these outer dimensions.
+    JPH::Ref<JPH::CylinderShape> cylinder=new JPH::CylinderShape(float(drum.halfWidth),float(drum.radius),DrumRimRadius(drum));
     cylinder->SetUserData(kDriveDrumTag+i);
     parts.AddShape(JPH::Vec3(0,float(drum.y),float(drum.z)),
         JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),.5f*JPH::JPH_PI),cylinder.GetPtr());
   }
 }
+}
+float DrumRimRadius(const SupportDrum& drum) {
+  return std::min(JPH::cDefaultConvexRadius,.25f*float(std::min(drum.halfWidth,drum.radius)));
 }
 std::optional<unsigned> DriveDrumIndex(const JPH::Shape& shape,const JPH::SubShapeID& subShape) {
   const auto tag=shape.GetSubShapeUserData(subShape);
@@ -166,7 +170,8 @@ std::shared_ptr<const VehicleHull> BuildVehicleHull(const std::vector<std::vecto
   result->drums=drums;
   if (drums) {
     const auto& d=*drums;
-    result->footprint=FixedFootprint{d[0].y-d[0].radius,{d[0].z,d[1].z},{d[0].halfWidth,d[1].halfWidth}};
+    result->footprint=FixedFootprint{d[0].y-d[0].radius,{d[0].z,d[1].z},
+        {d[0].halfWidth-DrumRimRadius(d[0]),d[1].halfWidth-DrumRimRadius(d[1])}};
   } else if (landing==LandingGear::PairedSkids) result->footprint=SkidFootprint(SoleVertices(hulls));
   else if (landing==LandingGear::RigidSole) {
     auto& sites=result->landingVertices;

@@ -62,8 +62,13 @@ void CheckRollingDistance(PhysicsWorld& world,std::array<double,2> initial,doubl
 void ExpectSupport(PhysicsWorld& world,SurfaceId expected) {
   std::array<DrumSupport,2> supports;
   Require(world.ReadDrumSupports(world.Find(1),supports),"lost native drum contacts");
-  for (const auto& support:supports)
-    Require(support.lowestId==expected && support.highestId==expected,"wrong drum support layer");
+  for (std::size_t i=0;i<supports.size();++i) {
+    const auto& support=supports[i];
+    if (support.lowestId!=expected || support.highestId!=expected)
+      throw std::runtime_error("drum "+std::to_string(i)+" support at tick "+std::to_string(world.TickNumber())+
+          " expected="+std::to_string(expected)+" observed="+std::to_string(support.lowestId)+
+          ".."+std::to_string(support.highestId));
+  }
 }
 void Traverse(Road road) {
   PhysicsWorld world(Course(road));

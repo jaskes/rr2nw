@@ -45,7 +45,7 @@ std::uint64_t HullGeometryFingerprint(const std::vector<std::vector<Point3>>& pa
   Hash h;
   h.Fields(landing,bool(bearingPart),bool(drums),std::uint64_t(parts.size()));
   if (bearingPart) h.Field(std::uint64_t(*bearingPart));
-  if (drums) for (const auto& drum:*drums) h.Field(drum);
+  if (drums) for (const auto& drum:*drums) h.Fields(drum,DrumRimRadius(drum));
   for (const auto& part:parts) h.Array(part);
   return h.value;
 }

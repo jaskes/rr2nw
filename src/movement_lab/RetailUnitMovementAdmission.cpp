@@ -1373,7 +1373,7 @@ int main(int argc,char** argv) {
               << "  --runtime-actek-group-orders checks actual commander arrivals; --movement-only-actek-{group-patrol,formation} exercises the complete course and a two-member order\n"
               << "  --runtime-actek-support, --runtime-actek-support-from=file defend the G0 escort from boarding or after a verified load\n"
               << "  --movement-only-<patrol> runs the physical population after the first marker, e.g. --movement-only-actek-escort\n"
-              << "  --raw-parking-refusal, --player-start, --{walker,robot-third,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-{placement,course,course-from,trace-from,leg,sweep,overlaps,drive,bake,bake-leg,cook-poses,plan-leg}, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --jeep-spawn, --jeep-route, --jeep-patrol\n"
+              << "  --raw-parking-refusal, --player-start, --{walker,robot-third,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-{placement,course,course-from,trace-from,leg,sweep,overlaps,drive,bake,bake-leg,cook-poses,plan-leg}, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --roller-station-brake, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --physics-archive-{write,read}=file, --owner-archive-{write,read}=file, --{driver,s22}-archive-write=file [--mod-dir path]\n"
               << "  --movement-archive-{write,read}=file, --movement-{s22,s25}-archive-write=file [--mod-dir path] [--at-tick N for writers]\n"
               << "  --movement-actek-archive-write=file [--mod-dir path] records after the original G0 briefing and boarding\n"
@@ -2438,10 +2438,12 @@ int main(int argc,char** argv) {
           <<" horizontal_shift="<<shift<<" native_support="<<support.surface<<" settle_dy="<<end.pose.position.y-start.pose.position.y<<'\n';
       return 0;
     }
-    if (mode=="--roller-road-edge") {
+    if (mode=="--roller-road-edge" || mode=="--roller-station-brake") {
       const auto model=std::find_if(sources.begin(),sources.end(),[](const auto& source){return source.model=="sk.taxi.vhl_roll";});
       Require(model!=sources.end(),"missing retail roller model");
-      CheckRetailRollerRoadEdge(definition,PrepareLegacyRollerPlacement(*g_super.m_context,*model,1).body);
+      const auto profile=PrepareLegacyRollerPlacement(*g_super.m_context,*model,1);
+      if (mode=="--roller-road-edge") CheckRetailRollerRoadEdge(definition,profile.body);
+      else CheckRetailRollerStation(definition,profile.body);
       return 0;
     }
     if (population) {
