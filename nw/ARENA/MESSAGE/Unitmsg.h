@@ -61,6 +61,7 @@ enum
     t_EVC_CHECK_ROTATE,
     unit_EV_LEAD_ROUTE,
     unit_EV_GUARD_POST,
+    unit_EV_FOLLOW_UNIT,
 //}}END_OF_EVENT
  };
 

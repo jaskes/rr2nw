@@ -41,6 +41,8 @@ public:
     // (centre altitude for aircraft). Repeating a sequence polls that order.
     virtual PointMotion MoveTo(const KR_ObjectID &unit,std::uint64_t sequence,
         const CFVector3 &destination,double radius,PointDuty duty=PointDuty::MoveTo) = 0;
+    // Maintain clearance between both physical footprints behind a moving leader.
+    virtual bool FollowUnit(const KR_ObjectID &unit,std::uint64_t sequence,const KR_ObjectID &leader,double clearance) = 0;
     // Pace the unit's active route. A new route replaces this assignment.
     virtual bool LeadAlongRoute(const KR_ObjectID &guide,const KR_ObjectID &companion,GuideSpacing spacing) = 0;
     virtual void Remove(const KR_ObjectID &object) = 0;

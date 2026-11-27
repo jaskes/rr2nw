@@ -137,7 +137,12 @@ void CheckRetailPointOrder(SimulationContext& context,const std::string& name,co
   std::string extra,expectation;
   std::getline(std::cin,extra);
   std::istringstream options(extra);
-  if (options>>expectation && expectation=="duties" && !(options>>extra)) {
+  options>>expectation;
+  if (expectation=="follow" && !(options>>extra)) {
+    CheckRetailFollowUnit(context,id,goal,radius,level,record);
+    return;
+  }
+  if (expectation=="duties" && !(options>>extra)) {
     CheckRetailUnitDuties(context,id,goal,radius,level,record);
     return;
   }

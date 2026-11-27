@@ -108,6 +108,7 @@ struct StartupOptions {
   bool missionNaturalCombatSmoke = false;
   std::wstring s22Encounter;
   bool actekEscortSmoke=false;
+  bool followUnitSmoke=false;
   bool missionGuideRouteSmoke = false;
   bool missionCheckpointSmoke = false;
   bool missionReachedScriptSmoke = false;
@@ -380,6 +381,10 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
       options->runtimeSmoke = true;
       options->missionSmoke = true;
       options->missionCombatSmoke = true;
+    } else if (argument == L"--follow-unit-smoke") {
+      options->followUnitSmoke=true;
+      options->newMovement=true;
+      options->runtimeSmoke=true;
     } else if (argument == L"--actek-escort-smoke") {
       options->actekEscortSmoke=true;
       options->newMovement=true;
@@ -2237,7 +2242,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                 L"           --mission-reached-script-smoke |\n"
                 L"           --mission-combat-smoke |\n"
                 L"           --mission-natural-combat-smoke |\n"
-                L"           --s22-encounter-smoke open|covered|entry|exit|sortie | --actek-escort-smoke |\n"
+                L"           --s22-encounter-smoke open|covered|entry|exit|sortie | --actek-escort-smoke | --follow-unit-smoke |\n"
                 L"           --mission-guide-route-smoke |\n"
                 L"           --mission-continuation-smoke |\n"
                  L"           --mission-result-smoke |\n"
@@ -4576,18 +4581,20 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                PortalActiveWorldState_LastFailure());
     loopFailed = !portalTransitionCompleted;
   }
-  if (!loopFailed && (options.actekEscortSmoke || !options.s22Encounter.empty())) {
-    const std::string key=options.actekEscortSmoke ? "actek_escort" : "s22_encounter";
+  if (!loopFailed && (options.followUnitSmoke || options.actekEscortSmoke || !options.s22Encounter.empty())) {
+    const std::string key=options.followUnitSmoke ? "follow_unit" : options.actekEscortSmoke ? "actek_escort" : "s22_encounter";
+    const std::wstring artifact=options.followUnitSmoke ? L"follow-unit" : options.actekEscortSmoke ? L"actek-escort" : L"s22-encounter";
     try {
       std::string result;
-      if (options.actekEscortSmoke) {
-        if (!options.s22Encounter.empty()) throw std::runtime_error("select one encounter on its retail level");
-        std::ofstream report(JoinPath(options.diagnosticsDirectory,L"actek-escort.log").c_str());
+      if (options.actekEscortSmoke || options.followUnitSmoke) {
+        if (!options.s22Encounter.empty() || (options.actekEscortSmoke && options.followUnitSmoke)) throw std::runtime_error("select one encounter on its retail level");
+        std::ofstream report(JoinPath(options.diagnosticsDirectory,(artifact+L".log").c_str()).c_str());
         if (!report) throw std::runtime_error("could not open the escort report");
-        RunActekEscortSmoke(*g_super.m_context,runCompleteFrame,report);
+        if (options.followUnitSmoke) RunFollowUnitSmoke(*g_super.m_context,runCompleteFrame,report);
+        else RunActekEscortSmoke(*g_super.m_context,runCompleteFrame,report);
         report.close();
         if (!report) throw std::runtime_error("could not write the escort report");
-        result="success project=ProjectG0";
+        result=options.followUnitSmoke ? "success" : "success project=ProjectG0";
       } else {
         const auto scenario=options.s22Encounter==L"open" ? S22Encounter::Open :
             options.s22Encounter==L"covered" ? S22Encounter::Covered :
@@ -4608,7 +4615,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
       SRecoveredFramePreviewSummary frame{};
       std::string failure;
       if (!RecoveredFramePreview_CapturePng(&png,&frame,&failure)) throw std::runtime_error(failure);
-      const auto image=JoinPath(options.diagnosticsDirectory,options.actekEscortSmoke ? L"actek-escort.png" : L"s22-encounter.png");
+      const auto image=JoinPath(options.diagnosticsDirectory,(artifact+L".png").c_str());
       std::ofstream output(image.c_str(),std::ios::binary);
       output.write(reinterpret_cast<const char*>(png.data()),static_cast<std::streamsize>(png.size()));
       output.close();

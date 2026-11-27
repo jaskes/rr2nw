@@ -134,6 +134,7 @@ int Tank::receiveEvent( KR_Event &event )
     switch( event.label )
     {
     case unit_EV_LEAD_ROUTE:
+    case unit_EV_FOLLOW_UNIT:
     case unit_EV_GUARD_POST:
         ReceiveUnitRoutine(*context,event);
         return 1;

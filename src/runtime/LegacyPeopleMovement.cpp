@@ -113,10 +113,27 @@ int LegacyPeopleMovement::Route::Previous() const { return Patrol() ? actor->m_p
 int LegacyPeopleMovement::Route::Next() const { return Patrol() ? actor->m_curNode : 1; }
 
 UnitRoutine LegacyPeopleMovement::Route::Routine() const {
+  if (follow) return UnitRoutine::FollowUnit;
   if (guide) return UnitRoutine::LeadAlongRoute;
   if (duty==PointDuty::GuardPost) return UnitRoutine::GuardPost;
   if (!Patrol()) return UnitRoutine::MoveTo;
   return source.repeatFrom ? UnitRoutine::Patrol : UnitRoutine::FollowRoute;
+}
+
+bool LegacyPeopleMovement::Route::AtPoint(const PhysicsWorld& world,BodyHandle handle,Point3 position) const {
+  const auto goal=source.nodes.back();
+  const double horizontal=std::hypot(position.x-goal.x,position.z-goal.z);
+  if (horizontal>arrivalRadius) return false;
+  if (vehicle) return vehicle->AtDestination();
+  if (motion==MotionKind::Hover) return std::hypot(horizontal,position.y-goal.y)<=arrivalRadius;
+  if (motion==MotionKind::Character) {
+    CharacterSupport contact;
+    const auto& target=path.back();
+    return world.ReadCharacterSupport(handle,contact) && contact.grounded &&
+        std::abs(position.y-target.center.y)<=target.verticalTolerance &&
+        (target.terrainOnly ? world.IsTerrainSurface(contact.surface) : contact.surface==target.requiredSurface);
+  }
+  return true;
 }
 
 bool LegacyPeopleMovement::Route::Guide::CanAdvance(const PhysicsWorld& world,BodyHandle unit) {
@@ -139,7 +156,7 @@ bool LegacyPeopleMovement::LeadAlongRoute(const KR_ObjectID& id,const KR_ObjectI
       actor->unit==partner->unit || !(spacing.resumeWithin>0 && spacing.resumeWithin<spacing.waitBeyond) ||
       !std::isfinite(spacing.waitBeyond)) return false;
   const auto it=routes_.find(actor->unit);
-  if (it==routes_.end() || it->second.duty==PointDuty::GuardPost || it->second.finished) return false;
+  if (it==routes_.end() || it->second.duty==PointDuty::GuardPost || it->second.follow || it->second.finished) return false;
   auto& route=it->second;
   auto& world=session_.World();
   BodyDefinition body;
@@ -169,7 +186,7 @@ PointMotion LegacyPeopleMovement::MoveTo(const KR_ObjectID& id,std::uint64_t seq
   if (old!=routes_.end() && old->second.pointOrder>=sequence) {
     const auto& r=old->second;
     const auto goal=r.source.nodes.back();
-    if (r.pointOrder!=sequence || goal.x!=destination.x || goal.y!=destination.y || goal.z!=destination.z ||
+    if (r.follow || r.pointOrder!=sequence || goal.x!=destination.x || goal.y!=destination.y || goal.z!=destination.z ||
         r.arrivalRadius!=radius || r.duty!=duty)
       return PointMotion::Rejected;
     if (!r.finished) {
@@ -179,22 +196,17 @@ PointMotion LegacyPeopleMovement::MoveTo(const KR_ObjectID& id,std::uint64_t seq
     }
     BodyState actual;
     if (!world.Read(handle,actual)) return PointMotion::Rejected;
-    const auto p=actual.pose.position;
-    const double horizontal=std::hypot(p.x-goal.x,p.z-goal.z);
-    bool arrived=horizontal<=radius;
-    if (r.vehicle) arrived=arrived && r.vehicle->AtDestination();
-    else if (r.motion==MotionKind::Hover) arrived=std::hypot(horizontal,p.y-goal.y)<=radius;
-    else if (r.motion==MotionKind::Character) {
-      CharacterSupport contact;
-      const auto& target=r.path.back();
-      arrived=arrived && world.ReadCharacterSupport(handle,contact) && contact.grounded &&
-          std::abs(p.y-target.center.y)<=target.verticalTolerance &&
-          (target.terrainOnly ? world.IsTerrainSurface(contact.surface) : contact.surface==target.requiredSurface);
-    }
-    if (arrived) return PointMotion::Arrived;
+    if (r.AtPoint(world,handle,actual.pose.position)) return PointMotion::Arrived;
     // An external impulse or a moving platform carried a stopped body out of
     // the goal between ticks. Reissue the same physical order from this pose.
   }
+  return InstallPointOrder(id,*binding,sequence,destination,radius,duty,std::nullopt);
+}
+
+PointMotion LegacyPeopleMovement::InstallPointOrder(const KR_ObjectID& id,const LegacyBodyBinding& binding,std::uint64_t sequence,
+    Point3 destination,double radius,PointDuty duty,std::optional<Route::Follow> follow) {
+  auto& world=session_.World();
+  const auto handle=world.Find(binding.unit);
   BodyState state;
   BodyDefinition body;
   if (!world.Read(handle,state) || !world.ReadDefinition(handle,body) ||
@@ -208,7 +220,7 @@ PointMotion LegacyPeopleMovement::MoveTo(const KR_ObjectID& id,std::uint64_t seq
   if (order.actor) order.speed=order.actor->movementSpeed();
   else if (order.tank && order.tank->m_attr) order.speed=.5*order.tank->m_attr->maxSpeed;
   if (!(order.speed>0)) return PointMotion::Rejected;
-  if (!PointGoal(world,body,*binding,destination,radius))
+  if ((!follow || !follow->waiting) && !PointGoal(world,body,binding,destination,radius))
     return body.motion==MotionKind::Hover ? PointMotion::Rejected : PointMotion::NoSupport;
   order.source.name=legacy_profiles::Name(context,id);
   order.source.nodes={state.pose.position,destination};
@@ -216,12 +228,18 @@ PointMotion LegacyPeopleMovement::MoveTo(const KR_ObjectID& id,std::uint64_t seq
   order.arrivalRadius=radius;
   order.pointOrder=sequence;
   order.duty=duty;
+  order.follow=follow;
   order.motion=body.motion;
   order.walkingChassis=body.chassis.articulatedPads;
   if (const auto* trace=std::getenv("RR2NW_ROUTE_TRACE")) order.trace=order.source.name==trace;
   Stop(id.id);
-  routes_.emplace(binding->unit,std::move(order));
+  routes_.emplace(binding.unit,std::move(order));
   return PointMotion::Moving;
+}
+
+bool LegacyPeopleMovement::HasIndividualOrder(UnitId unit) const {
+  const auto entry=routes_.find(unit);
+  return entry!=routes_.end() && entry->second.pointOrder!=0;
 }
 
 std::optional<Point3> LegacyPeopleMovement::OrderedDestination(UnitId unit) const {
@@ -1059,8 +1077,10 @@ void LegacyPeopleMovement::Update() {
   // Recheck the physical arrival contract while on post. MoveTo can replace
   // this entry if an impulse or platform carried the guard outside its post.
   for (auto it=routes_.begin();it!=routes_.end();) {
-    const auto& r=(it++)->second;
-    if (r.duty==PointDuty::GuardPost && r.finished)
+    const auto unit=it->first;
+    auto& r=(it++)->second;
+    if (r.follow) UpdateFollowing(r,world.Find(unit));
+    else if (r.duty==PointDuty::GuardPost && r.finished)
       MoveTo(r.Owner(),r.pointOrder,r.source.nodes.back(),r.arrivalRadius,r.duty);
   }
   // Keep the priority vehicle stationary until the yielding chassis is parked.
@@ -1109,10 +1129,10 @@ void LegacyPeopleMovement::Update() {
         }
       }
     }
-    if (waitForCompanion && !r.passing) {
+    if ((waitForCompanion && !r.passing) || (r.follow && r.follow->waiting)) {
       const double steer=walkerAim ? walkerAim->steering : 0.;
       const bool held=r.vehicle ? r.vehicle->Hold(steer)!=VehicleFollowStatus::Invalid : HoldMovement(world,handle,r.motion,steer);
-      if (!held) throw std::runtime_error("guide could not hold position");
+      if (!held) throw std::runtime_error("unit could not hold position");
       r.progressTick=world.TickNumber();
       continue;
     }

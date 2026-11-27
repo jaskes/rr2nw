@@ -12,6 +12,8 @@ void CheckRetailFleetMobility(SimulationContext& context,
     std::optional<std::uint32_t> seed,unsigned radius);
 void CheckRetailPointOrder(SimulationContext& context,const std::string& actor,const std::string& level,
     const std::filesystem::path& record);
+void CheckRetailFollowUnit(SimulationContext& context,const KR_ObjectID& leader,const CFVector3& goal,double radius,
+    const std::string& level,const std::filesystem::path& record);
 void CheckRetailUnitDuties(SimulationContext& context,const KR_ObjectID& unit,const CFVector3& post,double radius,
     const std::string& level,const std::filesystem::path& record);
 enum class BindingArchiveMode { Read, Write, Driver, Guide };

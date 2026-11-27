@@ -1,4 +1,5 @@
 #include "GroundNavigation.h"
+#include "FollowingSlot.h"
 #include "GroundCharacterFollower.h"
 #include "GroundVehicleFollower.h"
 #include "WheeledManeuver.h"
@@ -90,6 +91,36 @@ GroundPathResult Run(GroundPathSearch& search,unsigned slice=256) {
     if (result.status!=GroundPathStatus::Pending) return result;
   }
   throw std::runtime_error("query did not respect finite work budget");
+}
+
+void OccupiedFollowingSlot(bool narrow) {
+  auto scene=Scene("following slot under bridge");
+  if (narrow) Corridor(*scene,1.4);
+  else Floor(*scene);
+  Floor(*scene,0,32,-16,0,6);
+  PhysicsWorld world(scene);
+  auto person=Soldier();
+  const auto follower=world.Spawn(Request(person,{9,0,-8})).body;
+  person.unit++;
+  auto facing=Request(person,{17,0,-8});
+  facing.pose.rotation={0,std::sin(kPi/4),0,std::cos(kPi/4)};
+  const auto leader=world.Spawn(facing).body;
+  constexpr double gap=1.4;
+  const auto slot=FindFollowingSlot(world,follower,leader,gap,0);
+  Require(slot && slot->index==0 && slot->marker.x<16 && std::abs(slot->marker.y)<.05 &&
+      std::abs(slot->marker.z+8)<.05,"follower lost the road level or heading in the aisle");
+  ++person.unit;
+  const auto occupant=world.Spawn(Request(person,slot->marker)).body;
+  Require(occupant.unit!=0,"third walker failed to occupy the rear slot");
+  const auto alternative=FindFollowingSlot(world,follower,leader,gap,0);
+  if (narrow) Require(!alternative,"follower chose an occupied slot or one inside an aisle wall");
+  else Require(alternative && alternative->index!=0 && std::abs(alternative->marker.z+8)>1,
+      "follower failed to find a clear rear quarter");
+  Require(world.Remove(occupant),"failed to clear the occupied slot");
+  const auto reopened=FindFollowingSlot(world,follower,leader,gap,0);
+  Require(reopened && reopened->index==0,"follower missed the reopened slot");
+  std::cout<<"PASS following slot width="<<(narrow ? "1.4m" : "open")
+      <<" occupied="<<(alternative ? "alternate" : "wait")<<" reopened=1 deck=lower\n";
 }
 GroundPathResult Route(const GroundNavMesh& mesh,const PhysicsWorld& physics,const BodyDefinition& body,
     Point3 from,Point3 to,const GroundQueryLimits& limits={},unsigned slice=256) {
@@ -1820,6 +1851,7 @@ int main(int argc,char** argv) {
       std::cout << "ground-navigation allocator-proof PASS checks=" << checks << " geometry_matrix=not_run\n";
       return EXIT_SUCCESS;
     }
+    OccupiedFollowingSlot(false); OccupiedFollowingSlot(true);
     DepartAtRampToe(); EmptyMemory();
     GeometryCases(Soldier()); EmptyMemory();
     GeometryCases(Walker()); EmptyMemory();

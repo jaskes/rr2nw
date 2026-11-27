@@ -50,6 +50,7 @@ public:
     PointMotion MoveTo(const KR_ObjectID& unit,std::uint64_t sequence,const CFVector3& destination,double radius,
         PointDuty duty=PointDuty::MoveTo) override;
     bool LeadAlongRoute(const KR_ObjectID& guide,const KR_ObjectID& companion,GuideSpacing spacing) override;
+    bool FollowUnit(const KR_ObjectID& unit,std::uint64_t sequence,const KR_ObjectID& leader,double clearance) override;
     void Remove(const KR_ObjectID &object) override;
     void StartRoute(People &actor) override;
     void StopRoute(People &actor) override;

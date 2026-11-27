@@ -1451,22 +1451,22 @@ bool PhysicsWorld::CanReachCabin(BodyHandle passenger,BodyHandle vehicle,Point3 
   ignore.IgnoreBody(person->body); ignore.IgnoreBody(car->body);
   return impl_->ClearUprightSweep(character.GetShape(),start,seat,ignore);
 }
-bool PhysicsWorld::ClearFireLine(BodyHandle shooter,BodyHandle target,Point3 muzzle,Point3 aim) const {
-  const auto* source=impl_->Resolve(shooter);
-  if (!source || !Finite(muzzle) || !Finite(aim) || shooter.unit==target.unit) return false;
+bool PhysicsWorld::ClearSegment(BodyHandle owner,BodyHandle other,Point3 from,Point3 to) const {
+  const auto* source=impl_->Resolve(owner);
+  if (!source || !Finite(from) || !Finite(to) || owner.unit==other.unit) return false;
   JPH::IgnoreMultipleBodiesFilter ignore;
   ignore.IgnoreBody(source->body);
-  if (target.unit) {
-    const auto* destination=impl_->Resolve(target);
+  if (other.unit) {
+    const auto* destination=impl_->Resolve(other);
     if (!destination) return false;
     ignore.IgnoreBody(destination->body);
   }
-  const JPH::Vec3 delta(R(aim)-R(muzzle));
+  const JPH::Vec3 delta(R(to)-R(from));
   if (delta.LengthSq()<1e-10f) return false;
   JPH::RayCastSettings settings;
   settings.SetBackFaceMode(JPH::EBackFaceMode::CollideWithBackFaces);
   JPH::AnyHitCollisionCollector<JPH::CastRayCollector> hits;
-  impl_->physics.GetNarrowPhaseQuery().CastRay({R(muzzle),delta},settings,hits,{},{},ignore);
+  impl_->physics.GetNarrowPhaseQuery().CastRay({R(from),delta},settings,hits,{},{},ignore);
   return !hits.HadHit();
 }
 bool PhysicsWorld::ReadVehicleGrounded(BodyHandle handle,bool& grounded) const {

@@ -310,6 +310,9 @@ PointMotion LegacyLevelMovement::MoveTo(const KR_ObjectID& unit,std::uint64_t se
 bool LegacyLevelMovement::LeadAlongRoute(const KR_ObjectID& guide,const KR_ObjectID& companion,GuideSpacing spacing) {
   return impl_->people.LeadAlongRoute(guide,companion,spacing);
 }
+bool LegacyLevelMovement::FollowUnit(const KR_ObjectID& unit,std::uint64_t sequence,const KR_ObjectID& leader,double clearance) {
+  return impl_->people.FollowUnit(unit,sequence,leader,clearance);
+}
 void LegacyLevelMovement::Place(Tank& actor,const CFVector3& marker,double time) {
   impl_->people.Stop(actor.getObjectID().id);
   impl_->session.PlaceTank(actor,ReadLiveUnitProfile(impl_->context,actor.getObjectID(),LegacyUnitFamily::Tank),
@@ -328,13 +331,18 @@ GroupMotion LegacyLevelMovement::MoveGroup(TankGroup& group,bool newOrder) {
     if (!actor || !Owns(id)) return GroupMotion::Legacy;
     center+=actor->getPos();
     const auto unit=impl_->session.Binding(id.id)->unit;
+    // A poll of an older group command cannot take a newer duty from a
+    // member. A fresh commander order deliberately reunites the group.
+    if (!newOrder && impl_->people.HasIndividualOrder(unit)) continue;
     const auto destination=impl_->people.OrderedDestination(unit);
     if (destination) assigned+=CFVector3(destination->x,destination->y,destination->z);
     else assignSlots=true;
     members.push_back({actor,unit,destination});
   }
-  if (members.empty()) return GroupMotion::Legacy;
-  group.m_position=center/double(members.size());
+  const auto total=group.m_members.getCount();
+  if (!total) return GroupMotion::Legacy;
+  group.m_position=center/double(total);
+  if (members.empty()) return GroupMotion::Moving;
   const auto goal=group.d_mov.m_crd;
   const Point3 anchor{goal.x,goal.y,goal.z};
   // A casualty can leave valid individual orders whose centre no longer
@@ -363,7 +371,7 @@ GroupMotion LegacyLevelMovement::MoveGroup(TankGroup& group,bool newOrder) {
       members[i].destination=Point3{goal.x+lateral.x*offset,goal.y,goal.z+lateral.z*offset};
     }
   }
-  bool arrived=true;
+  bool arrived=int(members.size())==total;
   for (const auto& member:members)
     if (!impl_->people.DriveTo(*member.tank,*member.destination,group.m_attr->m_reachedDelta,group.m_attr->m_speed)) arrived=false;
   return arrived ? GroupMotion::Arrived : GroupMotion::Moving;

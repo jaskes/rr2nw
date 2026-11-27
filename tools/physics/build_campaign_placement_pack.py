@@ -27,7 +27,7 @@ def incline_01n_rail_frame(route: bytes) -> tuple[bytes, bytes]:
 
 
 def build(retail: Path, destination: Path, submarine_shoal: bool = False, damaged_garage: bool = False,
-          encounter_s22: str | None = None, four_legged_corner: bool = False) -> None:
+          encounter_s22: str | None = None, four_legged_corner: bool = False, follow_observer: bool = False) -> None:
     manifest, files = placement_03n(retail)
     manifest.update(id="rr2nw.campaign-placement", version="1.12.0")
 
@@ -201,6 +201,12 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
         segment = points[174:181]
         files[route] = b"\r\n".join([name, str(len(segment)).encode("ascii"), *segment, b""])
         manifest["id"] = "rr2nw.test-submarine-shoal"
+    if follow_observer:
+        overlay("Level.04D/LEVEL.CFG",
+                "e16217c21bb27f65a4512948114370bbddd8e546c34f2aa32434adc7b0b90890",
+                ((b"Init=2514.982 64.428 -2296.926", b"Init=4149.000 44.200 -2978.000"),),
+                "maps/04D/LEVEL.CFG")
+        manifest["id"] = "rr2nw.test-follow-observer"
     if damaged_garage:
         overlay("Level.01N/LEVEL.CFG",
                 "b3e71b24adea91a1f2c60273d3d6a8860ca44a71bdd43dca53a3cb0f08c5c179",
@@ -241,10 +247,11 @@ if __name__ == "__main__":
     parser.add_argument("destination", type=Path)
     fixture = parser.add_mutually_exclusive_group()
     fixture.add_argument("--submarine-shoal", action="store_true", help="use 04D route nodes 174 through 180 for the regression")
+    fixture.add_argument("--follow-observer", action="store_true", help="watch the two 04D walkers from the quay")
     fixture.add_argument("--damaged-garage", action="store_true", help="start the 01N player beside the damaged mission tank")
     fixture.add_argument("--encounter-s22", choices=("entry", "open", "covered"),
                          help="stage a walk into the original 03N centre or an encounter at its scripted exit")
     fixture.add_argument("--four-legged-corner", action="store_true", help="start the 03N patrol at retail nodes 22 through 27")
     arguments = parser.parse_args()
     build(arguments.retail, arguments.destination, arguments.submarine_shoal, arguments.damaged_garage,
-          arguments.encounter_s22, arguments.four_legged_corner)
+          arguments.encounter_s22, arguments.four_legged_corner, arguments.follow_observer)

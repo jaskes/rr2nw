@@ -12,7 +12,7 @@
 
 class People;
 namespace rr2nw::physics {
-enum class UnitRoutine { MoveTo, FollowRoute, Patrol, GuardPost, LeadAlongRoute };
+enum class UnitRoutine { MoveTo, FollowRoute, Patrol, GuardPost, LeadAlongRoute, FollowUnit };
 enum class GuideStatus : std::uint8_t { Leading, Waiting, CompanionLost };
 navigation::GuidewayFileSource LevelGuidewayFiles(const std::filesystem::path& level);
 struct LegacyRouteObservation {
@@ -33,7 +33,9 @@ public:
   bool DriveTo(Tank& actor,Point3 destination,double radius,double groupSpeed);
   PointMotion MoveTo(const KR_ObjectID& unit,std::uint64_t sequence,Point3 destination,double radius,PointDuty duty);
   bool LeadAlongRoute(const KR_ObjectID& guide,const KR_ObjectID& companion,GuideSpacing spacing);
+  bool FollowUnit(const KR_ObjectID& unit,std::uint64_t sequence,const KR_ObjectID& leader,double clearance);
   std::optional<Point3> OrderedDestination(UnitId unit) const;
+  bool HasIndividualOrder(UnitId unit) const;
   bool HasOrder(UnitId unit) const { return routes_.count(unit)!=0; }
   void Stop(std::int32_t owner);
   void Update();
@@ -52,10 +54,19 @@ private:
       GuideStatus status;
       bool CanAdvance(const PhysicsWorld& world,BodyHandle self);
     };
+    struct Follow {
+      UnitId leader;
+      double clearance;
+      std::uint64_t nextProbe=0;
+      unsigned slot=0;
+      bool waiting=true;
+    };
+    std::optional<Follow> follow;
     std::optional<Guide> guide;
     PointMotion pointFailure=PointMotion::Blocked;
     bool Patrol() const { return actor && !pointOrder; }
     UnitRoutine Routine() const;
+    bool AtPoint(const PhysicsWorld& world,BodyHandle handle,Point3 position) const;
     double arrivalRadius=1.;
     KR_ObjectID Owner() const;
     int Previous() const;
@@ -104,6 +115,9 @@ private:
       const PhysicsWorld& candidate,const LegacyPhysicsSession::RestoredBindings& bindings) const;
   void CommitRoutes(RestoredRoutes&& prepared);
  private:
+  PointMotion InstallPointOrder(const KR_ObjectID& id,const LegacyBodyBinding& binding,std::uint64_t sequence,
+      Point3 destination,double radius,PointDuty duty,std::optional<Route::Follow> follow);
+  void UpdateFollowing(Route& route,BodyHandle handle);
   void Prepare(Route& route,const LegacyBodyBinding& binding,BodyHandle handle,const navigation::GroundNavMesh* ready);
   void BeginSteeringSearch(Route& route,BodyHandle handle);
   bool AdvanceSteeringSearch(Route& route,const LegacyBodyBinding& binding,BodyHandle handle);

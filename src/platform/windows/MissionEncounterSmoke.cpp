@@ -101,6 +101,17 @@ unsigned WalkIntoCenter(SimulationContext& context,KR_ObjectID player,bool retai
 }
 }
 
+void RunFollowUnitSmoke(SimulationContext& context,const std::function<bool()>& runFrame,std::ostream& report) {
+#ifdef RR2NW_GAME_MOVEMENT
+  Require(context.movement && context.isExist("Patrol.Peop.37"),"follow check requires populated 04D");
+  const auto advance=[&]{AdvanceEncounterFrame(context,runFrame);};
+  for (unsigned tick=0;tick<40;++tick) advance();
+  PlayUnitFollowing(context,context.searchObject("Patrol.Peop.37"),CFVector3(4235,42.5,-3093),.35,advance,{},report);
+#else
+  throw std::runtime_error("follow check requires a build with movement enabled");
+#endif
+}
+
 void RunActekEscortSmoke(SimulationContext& context,const std::function<bool()>& runFrame,std::ostream& report) {
 #ifdef RR2NW_GAME_MOVEMENT
   Require(context.movement!=nullptr,"G0 escort requires the physical movement owner");

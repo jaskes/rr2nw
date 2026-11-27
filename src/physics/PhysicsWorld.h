@@ -278,8 +278,12 @@ class PhysicsWorld {
   bool ReadCharacterSupport(BodyHandle handle,CharacterSupport& support) const;
   bool ReadVehicleGrounded(BodyHandle vehicle,bool& grounded) const;
   bool CanReachCabin(BodyHandle passenger,BodyHandle vehicle,Point3 passengerCenterAtSeat,double activationDistance) const;
-  // Trace a finite muzzle-to-target segment. Other actors and level surfaces block it.
-  bool ClearFireLine(BodyHandle shooter,BodyHandle target,Point3 muzzle,Point3 aim) const;
+  // Test a finite segment against both sides of level surfaces and all bodies
+  // except the participants. The second handle can be empty.
+  bool ClearSegment(BodyHandle owner,BodyHandle other,Point3 from,Point3 to) const;
+  bool ClearFireLine(BodyHandle shooter,BodyHandle target,Point3 muzzle,Point3 aim) const {
+    return ClearSegment(shooter,target,muzzle,aim);
+  }
   bool ApplyImpulse(BodyHandle handle, Point3 impulse);
   bool TurnFixedMount(BodyHandle handle,double radiansPerSecond);
   // World-space velocity intent; the character controller owns acceleration,

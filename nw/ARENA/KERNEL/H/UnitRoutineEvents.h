@@ -17,15 +17,23 @@ inline void ReceiveUnitRoutine(SimulationContext& context,KR_Event& event) {
     data.getInt(sequence).getDouble(post.x).getDouble(post.y).getDouble(post.z).getDouble(radius);
     if (sequence>0) context.movement->MoveTo(event.destination,sequence,post,radius,PointDuty::GuardPost);
   }
-  if (event.label==unit_EV_LEAD_ROUTE && data.remaining()>int(2*sizeof(double))) {
-    GuideSpacing spacing;
-    data.getDouble(spacing.resumeWithin).getDouble(spacing.waitBeyond);
+  const bool lead=event.label==unit_EV_LEAD_ROUTE && data.remaining()>int(2*sizeof(double));
+  const bool follow=event.label==unit_EV_FOLLOW_UNIT && data.remaining()>int(sizeof(int)+sizeof(double));
+  if (lead || follow) {
+    GuideSpacing spacing{};
+    int sequence=0;
+    double clearance=0;
+    if (lead) data.getDouble(spacing.resumeWithin).getDouble(spacing.waitBeyond);
+    else data.getInt(sequence).getDouble(clearance);
     const int count=data.remaining();
     char name[s_EventData::BUFF_SIZE];
     if (count>1 && count<=int(sizeof(name))) {
       data.get(name,count);
-      if (std::memchr(name,0,count)==name+count-1 && context.isExist(name))
-        context.movement->LeadAlongRoute(event.destination,context.searchObject(name),spacing);
+      if (std::memchr(name,0,count)==name+count-1 && context.isExist(name)) {
+        const auto partner=context.searchObject(name);
+        if (lead) context.movement->LeadAlongRoute(event.destination,partner,spacing);
+        else if (sequence>0) context.movement->FollowUnit(event.destination,sequence,partner,clearance);
+      }
     }
   }
   data.close();

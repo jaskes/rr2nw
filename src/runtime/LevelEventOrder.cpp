@@ -69,7 +69,7 @@ bool RestoreRemovals(SimulationContext& context,const std::vector<SLevelStorageT
   return true;
 }
 
-bool IsRoutine(int label) { return label==unit_EV_GUARD_POST || label==unit_EV_LEAD_ROUTE; }
+bool IsRoutine(int label) { return label==unit_EV_FOLLOW_UNIT || label==unit_EV_GUARD_POST || label==unit_EV_LEAD_ROUTE; }
 bool RestoreRoutines(SimulationContext& context,const std::vector<SLevelRoutineEvent>& saved) {
   std::vector<KR_Event> pending(context.eventCount());
   context.copyAllEvents(pending.data(),int(pending.size()));

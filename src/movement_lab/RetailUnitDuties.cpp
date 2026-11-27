@@ -1,8 +1,7 @@
 #include "RetailVehicleAdmission.h"
 #include "LegacyLevelMovement.h"
 #include "LegacyPeopleMovement.h"
-#include "RecoveredLegacyScriptHost.h"
-#include "RecoveredLegacyScriptRunner.h"
+#include "RetailMissionPlaythrough.h"
 #include "kernel/h/context.h"
 #include "storage/h/subject.h"
 #include <algorithm>
@@ -19,23 +18,8 @@ LegacyRouteObservation Observe(LegacyLevelMovement& movement,UnitId unit) {
   throw std::runtime_error("unit lost its assignment");
 }
 
-// Use the same compiler, link table and event queue as a mission script.
 void Issue(SimulationContext& context,const KR_ObjectID& recipient,const char* label,const std::string& payload,double when=0) {
-  std::ostringstream script;
-  script<<"const int "<<label<<" extern;\n"
-      "func int s_OpenEventData(int style) extern;\n"
-      "func void s_WriteInt(int ev,int value) extern;\n"
-      "func void s_WriteFloat(int ev,float value) extern;\n"
-      "func void s_WriteStr(int ev,str value) extern;\n"
-      "func void s_CloseEventData(int ev) extern;\n"
-      "func void s_IssueEvent(int ev,int label,float time,int id,int slot) extern;\n"
-      "func void main() var int ev; { ev := s_OpenEventData(1);\n"
-      <<payload<<"s_CloseEventData(ev); s_IssueEvent(ev,"<<label<<","<<std::fixed<<std::setprecision(8)<<when<<","<<recipient.id<<","
-      <<recipient.getCachePos()<<"); }\n";
-  RecoveredLegacyScriptHost host(&g_arena);
-  SRecoveredLegacyScriptRunResult run{};
-  if (!RecoveredLegacyScript_RunMemory(script.str().c_str(),"unit_duty",RecoveredLegacyScript_BootstrapProfile(),
-      &context,host.CurrentTime(),&host,&run)) throw std::runtime_error(std::string("duty script: ")+run.error);
+  rr2nw::IssueUnitRoutine(context,recipient,label,payload,when);
   AdvanceRetailTicks(1);
 }
 
@@ -130,4 +114,11 @@ void CheckRetailUnitDuties(SimulationContext& context,const KR_ObjectID& id,cons
     }
   }
   throw std::runtime_error("guard failed to recover its post, excursion "+std::to_string(excursion));
+}
+
+void CheckRetailFollowUnit(SimulationContext& context,const KR_ObjectID& leader,const CFVector3& post,double radius,
+    const std::string& level,const std::filesystem::path& record) {
+  const auto checkpoint=[&]{CheckRetailMovementArchive(context,level,record,BindingArchiveMode::Write,8);};
+  rr2nw::PlayUnitFollowing(context,leader,post,radius,[]{AdvanceRetailTicks(1);},
+      record.empty() ? std::function<void()>{} : checkpoint,std::cout);
 }

@@ -1,6 +1,7 @@
 #include "RetailVehicleAdmission.h"
 #include "RetailMissionPlaythrough.h"
 #include "LegacyLevelMovement.h"
+#include "LegacyPeopleMovement.h"
 #include "LegacyPhysicsSession.h"
 #include "RecoveredGameServicesRuntime.h"
 #include "obase/Recrcen/RecruitCenterSubjectState.h"
@@ -297,6 +298,19 @@ void CheckRetailActekFormation(SimulationContext& context) {
   const auto a=leader->getPos(),b=wing->getPos();
   Check(miss((a+b)*.5)<=group->m_attr->m_reachedDelta && std::hypot(a.x-b.x,a.z-b.z)>5.,
       "two tanks did not form around the commander's destination");
+  Check(movement.FollowUnit(second,1,first,3.),"formation member refused its individual follow order");
+  for (unsigned i=0;i<40;++i) {
+    const auto status=movement.MoveGroup(*group,false);
+    if (status!=GroupMotion::Moving)
+      throw std::runtime_error("group poll "+std::to_string(i)+" returned "+std::to_string(int(status))+
+          " during a member's individual duty");
+    movement.Tick(movement.NextTickTime());
+  }
+  const auto routines=movement.ObserveRoutes();
+  const auto owned=std::find_if(routines.begin(),routines.end(),[&](const auto& r){return r.owner==second;});
+  Check(owned!=routines.end() && owned->routine==UnitRoutine::FollowUnit,"group polling replaced an individual duty");
+  const auto reunited=settle(true);
+  std::cout<<"formation individual-duty held_polls=40 reunited_ticks="<<reunited<<std::endl;
   context.removeObject(second);
   const auto regrouped=settle(false);
   std::cout<<"formation pair_ticks="<<formed<<" survivor_ticks="<<regrouped<<" miss_m="<<miss(leader->getPos())<<std::endl;

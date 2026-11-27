@@ -102,7 +102,7 @@ bool ValidRoutine(const SLevelRoutineEvent& item) {
   const auto nameValid=[](const std::string& name) {
     return !name.empty() && name.size()<MAX_SYMBOLIC_LENGHT && name.find('\0')==std::string::npos;
   };
-  return (item.label==unit_EV_GUARD_POST || item.label==unit_EV_LEAD_ROUTE) && std::isfinite(target.time) &&
+  return (item.label==unit_EV_FOLLOW_UNIT || item.label==unit_EV_GUARD_POST || item.label==unit_EV_LEAD_ROUTE) && std::isfinite(target.time) &&
       target.time>=.1 && nameValid(target.name) && nameValid(target.table) &&
       !item.data.empty() && item.data.size()<=s_EventData::BUFF_SIZE;
 }
