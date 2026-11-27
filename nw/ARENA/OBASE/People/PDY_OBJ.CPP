@@ -139,6 +139,28 @@ double People::desireShoot()
 void   People::setCommander(KR_ObjectID oID)
 {
     m_commanderID = oID;
+    if (context->movement && context->movement->Owns(getObjectID()) && isShooter())
+        startPhysicalSensing(Session::m_moment,context->movement->PhysicalUnitId(getObjectID()));
+    else
+        replaceEnemySearch(Session::m_moment+5.0);
+}
+
+void People::startPhysicalSensing(double now,std::uint64_t unit)
+{
+    if (!isShooter()) return;
+    if (m_commanderID.isNUL()) {
+        if (getState()==pe_STATE_ATTACK) popState();
+        return;
+    }
+    // Newly visible actors also need the same first scan after a save/load.
+    // Arena slots are reassigned; physical unit IDs survive the checkpoint.
+    const unsigned slot=unsigned(unit%4);
+    const unsigned next=unsigned(Session::m_simulationTick+1)%4;
+    replaceEnemySearch(now+(1+(slot+4-next)%4)*physicalAimPeriod);
+}
+
+void People::replaceEnemySearch(double when)
+{
     // Retail scripts can assign a commander repeatedly. Commander assignment
     // replaces state, so keep only one future target-search owner instead of
     // accumulating competing combat ticks on the same unit.
@@ -148,6 +170,6 @@ void   People::setCommander(KR_ObjectID oID)
     event.label = pe_EVC_FIND_ENEMY;
     event.source = getObjectID();
     event.destination = getObjectID();
-    event.timeStamp = Session::m_moment+5.0;
+    event.timeStamp = when;
     issueEvent( event );
 }

@@ -10,6 +10,7 @@
 #define LAST_H__VIEW
 #include "game.h"
 #endif
+#include <cstdint>
 #include "scene.h"
 #include "..\DynObj\DynObj.h"
 #include "storage/h/subject.h"
@@ -108,7 +109,11 @@ class People : public ct_Subject,
                public PeopleData
 {
 	void setPeopleAttr();
+    void replaceEnemySearch(double when);
  public:
+    static constexpr double physicalAimPeriod=.025;
+    static constexpr double physicalSensePeriod=4*physicalAimPeriod;
+    void startPhysicalSensing(double now,std::uint64_t unit);
     AttributePeople        *m_attr;    
     CViewObjectRef         m_skin;
     s_ViewDynamicObject    m_viewDynObj;

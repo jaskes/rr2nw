@@ -26,6 +26,7 @@ public:
     std::vector<std::uint8_t> CaptureArchive(const SActiveWorldSnapshot& arena,std::uint64_t build) const;
     bool RestoreArchive(const SActiveWorldSnapshot& arena,const std::vector<std::uint8_t>& bytes,std::uint64_t build);
     bool Owns(const KR_ObjectID &object) const override;
+    std::uint64_t PhysicalUnitId(const KR_ObjectID &object) const override;
     bool WeaponSight(const KR_ObjectID &shooter,const KR_ObjectID &target,const CFVector3 &cannonOffset,
         const CFVector3 &aim,CFVector3 &muzzle,CFVector3 &forward) const override;
     bool TankWeaponSight(const KR_ObjectID &shooter,const KR_ObjectID &target,const ICannon *cannon,

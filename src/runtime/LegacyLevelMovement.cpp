@@ -5,12 +5,14 @@
 #include "LegacyPhysicsSession.h"
 #include "LegacyPeopleMovement.h"
 #include "obase/people/People.h"
+#include "obase/people/PeopleSubjectState.h"
 #include "obase/taxi/Taxi.h"
 #include "obase/tank/Tank.h"
 #include "obase/group/group.h"
 class CGRPanel;
 #include "h/vehicle.h"
 #include "kernel/h/context.h"
+#include "kernel/h/Session.h"
 #include "kernel/h/echo.h"
 #include "message/unitmsg.h"
 #include <algorithm>
@@ -134,6 +136,12 @@ struct LegacyLevelMovement::Impl {
 LegacyLevelMovement::LegacyLevelMovement(CViewScene& scene,SimulationContext& context,const char* level,double time) {
   if (context.movement) throw std::logic_error("Arena already has a movement owner");
   impl_=std::make_unique<Impl>(scene,context,level,time);
+  std::vector<KR_ObjectID> people;
+  if (PeopleSubjectState_ObjectIDs(&context,&people)) for (const auto& id:people) {
+    if (!Owns(id)) continue;
+    auto* actor=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(id,IUnknownIID)));
+    if (actor) actor->startPhysicalSensing(time,PhysicalUnitId(id));
+  }
   context.movement=this;
 }
 LegacyLevelMovement::~LegacyLevelMovement() { impl_->context.movement=nullptr; }
@@ -198,8 +206,11 @@ bool LegacyLevelMovement::RestoreArchive(const SActiveWorldSnapshot& arena,const
   } catch (const archive::BadArchive&) { return false; }
 }
 bool LegacyLevelMovement::Owns(const KR_ObjectID& object) const {
+  return PhysicalUnitId(object)!=0;
+}
+std::uint64_t LegacyLevelMovement::PhysicalUnitId(const KR_ObjectID& object) const {
   const auto* owner=impl_->session.Binding(object.id);
-  return owner && owner->slot==object.getCachePos();
+  return owner && owner->slot==object.getCachePos() ? owner->unit : 0;
 }
 bool LegacyLevelMovement::ReadBody(const KR_ObjectID& object,BodyHandle& handle,BodyState& state) const {
   if (!Owns(object)) return false;
@@ -273,7 +284,10 @@ bool LegacyLevelMovement::ReadBoatTrim(const KR_ObjectID& actor,BoatTrim& trim) 
 }
 bool LegacyLevelMovement::Show(People& actor) {
   const auto id=actor.getObjectID();
-  return Owns(id) || impl_->session.Activate(ReadLiveUnitProfile(impl_->context,id,LegacyUnitFamily::People),true);
+  if (Owns(id)) return true;
+  if (!impl_->session.Activate(ReadLiveUnitProfile(impl_->context,id,LegacyUnitFamily::People),true)) return false;
+  actor.startPhysicalSensing(Session::m_moment,PhysicalUnitId(id));
+  return true;
 }
 bool LegacyLevelMovement::ReadContacts(const KR_ObjectID& actor,BodyContacts& contacts) const {
   if (!Owns(actor)) return false;
