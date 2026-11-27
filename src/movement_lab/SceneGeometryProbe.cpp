@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <iostream>
 #include <limits>
 #define WIN32_LEAN_AND_MEAN
@@ -43,6 +44,46 @@ class OnlyBody final : public JPH::BodyFilter {
 };
 
 JPH::RVec3 Vector(Point3 p) { return {p.x,p.y,p.z}; }
+
+struct TerrainRayStats {
+  unsigned count = 0;
+  double maxHeightError = 0;
+  double maxPlaneError = 0;
+};
+
+void ProbeTerrainTile(World& world, JPH::BodyID body, const LegacyTerrain& terrain,
+                      unsigned column, unsigned row, TerrainRayStats& stats) {
+  const OnlyBody tile(body);
+  const auto heightAt = [&](double x, double z) {
+    double height = 0;
+    Require(SampleTerrainHeight(terrain,x,z,height), "terrain probe outside tile");
+    return height;
+  };
+  // Compare both triangles near the tile edges and in the interior.
+  for (unsigned offset : {0u, 21u, 42u, 63u})
+    for (double u : {.25, .75}) {
+      const double x = (column + offset + u) * terrain.cellSize;
+      const double z = -(double(row + 63 - offset) + 1 - u) * terrain.cellSize;
+      const double height = heightAt(x,z);
+      const double step = terrain.cellSize / 8;
+      const double slopeX = (heightAt(x + step,z) - height) / step;
+      const double slopeZ = (heightAt(x,z + step) - height) / step;
+      const JPH::RRayCast ray({x,height + 1,z}, JPH::Vec3(0,-2,0));
+      JPH::RayCastResult hit;
+      if (!world.physics.GetNarrowPhaseQuery().CastRay(ray,hit,{}, {},tile))
+        throw std::runtime_error("vertical ray missed terrain tile");
+      const double heightError = std::abs(ray.GetPointOnRay(hit.mFraction).GetY() - height);
+      // A vertical ray grazes a cliff. Measure surface displacement along the reference normal.
+      const double planeError = heightError / std::sqrt(1 + slopeX*slopeX + slopeZ*slopeZ);
+      if (planeError >= .002) {
+        std::cerr << "terrain-ray displaced x=" << x << " z=" << z << " plane_error=" << planeError << '\n';
+        throw std::runtime_error("terrain collision differs from sampled plane");
+      }
+      stats.maxHeightError = (std::max)(stats.maxHeightError,heightError);
+      stats.maxPlaneError = (std::max)(stats.maxPlaneError,planeError);
+      ++stats.count;
+    }
+}
 
 std::size_t PrivateBytes() {
   PROCESS_MEMORY_COUNTERS_EX memory{};
@@ -94,14 +135,20 @@ void ProbeSceneGeometry(const rr2nw::physics::StaticScene& scene,
   }
   // Tile origins keep float mesh coordinates local. All 512x512 source cells
   // participate; no camera-dependent geometry selection or reduced terrain.
+  std::vector<JPH::BodyID> tiles;
   for (std::uint32_t row = 0; row < terrain.height; row += 64)
-    for (std::uint32_t x = 0; x < terrain.width; x += 64) {
-      const auto mesh = BuildTerrainMesh(terrain,{x,row,64,64});
+    for (std::uint32_t xCell = 0; xCell < terrain.width; xCell += 64) {
+      const auto mesh = BuildTerrainMesh(terrain,{xCell,row,64,64});
       const auto origin = mesh.vertices.front();
-      world.Add(MakeMesh(mesh,origin), Vector(origin));
+      tiles.push_back(world.Add(MakeMesh(mesh,origin), Vector(origin)));
     }
   world.physics.OptimizeBroadPhase();
   const auto built = std::chrono::steady_clock::now();
+  TerrainRayStats terrainRays;
+  std::size_t tileIndex = 0;
+  for (unsigned row = 0; row < terrain.height; row += 64)
+    for (unsigned x = 0; x < terrain.width; x += 64)
+      ProbeTerrainTile(world,tiles.at(tileIndex++),terrain,x,row,terrainRays);
   unsigned rays = 0;
   double maximumError = 0;
   for (std::size_t index = 0; index < scene.placements.size(); ++index) {
@@ -164,6 +211,8 @@ void ProbeSceneGeometry(const rr2nw::physics::StaticScene& scene,
   Require(freeBytes >= 512ull*1024*1024,"static world violates Win32 free address-space reserve");
   std::cout << "scene-backend PASS bodies=" << world.owned.size() << " empty_placements=" << empty
             << " terrain_cells=" << terrain.width*terrain.height << " static_rays=" << rays
+            << " terrain_rays=" << terrainRays.count << " terrain_max_height_error=" << terrainRays.maxHeightError
+            << " terrain_max_plane_error=" << terrainRays.maxPlaneError
             << " contour_rays=" << contourRays.size()*2
             << " maximum_error=" << maximumError
             << " build_ms=" << std::chrono::duration<double,std::milli>(built-started).count()

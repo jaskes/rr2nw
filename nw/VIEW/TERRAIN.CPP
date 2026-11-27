@@ -2806,7 +2806,6 @@ void _CViewTerrain::EndDrawTerrain()
 
 void _CViewTerrain::GetPlane(SFVector3 v,SFVector3 &normal,double &height)
 {
-	bool bRes = FALSE;
 	// z2        /|6~~~/|7         H0' = y0+n034*R
 	//         /  |  /  |          H1' = y1+n120*R
 	//       /____|/____|          H2' = y2+n273*R
@@ -2814,11 +2813,11 @@ void _CViewTerrain::GetPlane(SFVector3 v,SFVector3 &normal,double &height)
 	//      |  /  |U / L|          nL = N012'
 	//  z  4|/___0|/____|1         nU = N023'
 	//      x_    x     x1         (landY=-z)
-	int nLandX, nLandY;
 	v.x = v.x*m_f_1_CellSize;
 	v.y = -v.z*m_f_1_CellSize;
-	D2INT(&nLandX,v.x-0.5);
-	D2INT(&nLandY,v.y-0.5);
+	// Select the containing cell before evaluating its local triangle.
+	const int nLandX = (int)floor(v.x);
+	const int nLandY = (int)floor(v.y);
 	v.x -= nLandX;
 	v.y -= nLandY;
 	int	nLandXIdx = nLandX&511,
@@ -2830,7 +2829,7 @@ void _CViewTerrain::GetPlane(SFVector3 v,SFVector3 &normal,double &height)
 			y1 = m_heights.Image()[nLandYIdx+nLandX1Idx],
 			y2 = m_heights.Image()[nLandY1Idx+nLandX1Idx];
 		height = (y2*v.y+y1*(v.x-v.y)+y0*(1.-v.x))*m_fHStep;
-		normal=CFVector3(y0-y1,m_fCellSize0,y2-y0);
+		normal=CFVector3(y0-y1,m_fCellSize0,y2-y1);
 	}
 	else {
 		int	y0 = m_heights.Image()[nLandYIdx+nLandXIdx],
