@@ -65,6 +65,37 @@ void Check() {
   request.requiredSurface=gap.SurfaceForBox(0);
   Require(gap.CheckPlacement(request).status==SpawnStatus::NoSupport,"drum selected a forbidden surface");
   request.requiredSurface=0;
+  // Two rear contacts and one front contact enclose the centre of mass.
+  // The fourth pad sits 5 cm lower, like one corner of a twisted deck.
+  auto uneven=Floor(0);
+  uneven->scene={};
+  for (const auto& d:drums) for (double side:{-1.,1.}) {
+    const double height=d.z>0 && side>0 ? -.05 : 0.;
+    uneven->boxSurfaces.push_back({{{side*(d.halfWidth-.05),height-.2,d.z},{}},{.2,.2,.4},1});
+  }
+  PhysicsWorld tripod(uneven);
+  auto driving=request;
+  driving.body.motion=MotionKind::Drum;
+  driving.body.mass=4000;
+  const auto seated=tripod.Spawn(driving);
+  Require(seated.status==SpawnStatus::Created,"stable three-corner support refused");
+  for (unsigned i=0;i<40;++i) tripod.Tick();
+  std::array<DrumSupport,2> contacts;
+  Require(tripod.ReadDrumSupports(seated.body,contacts) && contacts[0].lowestId && contacts[1].lowestId,
+      "stable placement lost an axle after settling");
+  // Removing a front pad still leaves a stable triangle. Removing a rear
+  // pad instead puts the mass centre outside the triangle of the other three.
+  auto missing=std::make_shared<WorldDefinition>(*uneven);
+  missing->boxSurfaces.pop_back();
+  PhysicsWorld supportedTriangle(missing);
+  Require(supportedTriangle.CheckPlacement(driving).status==SpawnStatus::Created,
+      "stable triangle across a missing pad refused");
+  auto unstable=std::make_shared<WorldDefinition>(*uneven);
+  unstable->boxSurfaces.back().pose.position.y=-.2;
+  unstable->boxSurfaces.erase(unstable->boxSurfaces.begin());
+  PhysicsWorld tippingTriangle(unstable);
+  Require(tippingTriangle.CheckPlacement(driving).status==SpawnStatus::NoSupport,
+      "three contacts on one side of the mass centre admitted");
   PhysicsWorld narrow(Floor(.32));
   auto thin=drums;
   thin[0].halfWidth=thin[1].halfWidth=.1;

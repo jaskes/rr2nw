@@ -101,7 +101,9 @@ SpawnStatus FitLandingSole(const std::vector<Point3>& sole,const SpawnRequest& r
     }
     JPH::ConvexHullBuilder hull(hits);
     const char* error=nullptr;
-    if (hull.Initialize(static_cast<int>(hits.size()),1e-5f,error)!=JPH::ConvexHullBuilder::EResult::Success) break;
+    // Jolt checks its vertex cap before checking for remaining points.
+    // A footprint whose every point is extreme must still finish the hull.
+    if (hull.Initialize(static_cast<int>(hits.size())+1,1e-5f,error)!=JPH::ConvexHullBuilder::EResult::Success) break;
     float height;
     const auto* face=BearingFace(hull,height);
     if (!face) break;
@@ -110,10 +112,11 @@ SpawnStatus FitLandingSole(const std::vector<Point3>& sole,const SpawnRequest& r
     const auto target=(JPH::Quat::sFromTo(vertical,normal)*heading).Normalized();
     // The extremal contact can switch between the ground and a ledge as a
     // long tail pitches. Damping the trial keeps both orientations in play.
-    const auto trial=rotation.SLERP(target,.5f).Normalized();
+    const float step=request.body.vehicleHull->footprint && iteration<2 ? 1.f : .5f;
+    const auto trial=rotation.SLERP(target,step).Normalized();
     if ((trial*vertical).GetY()<std::cos(request.maximumSlopeRadians)) break;
     rotation=trial;
-    pose.position.y+=.5*(height+skin/normal.GetY());
+    pose.position.y+=step*(height+skin/normal.GetY());
   }
   return SpawnStatus::NoSupport;
 }
@@ -236,47 +239,15 @@ SpawnStatus FitFixedFootprint(const JPH::PhysicsSystem& physics,const JPH::Objec
     return FitLandingSole(sole,request,heading,skin,pose,support,sample,intersections);
   }
   const auto& foot=*request.body.vehicleHull->footprint;
-  const double bottom=foot.bottom;
-  const auto corner=[&](unsigned i,unsigned side,JPH::QuatArg rotation) {
-    const auto offset=rotation*JPH::Vec3(float(side ? foot.halfWidth[i] : -foot.halfWidth[i]),float(bottom),float(foot.z[i]));
-    return JPH::RVec3(pose.position.x,pose.position.y,pose.position.z)+offset;
-  };
-  // Solve the support plane from the four physical corners. A gap under the
-  // middle of the chassis is valid. Final contacts are sampled after tilting.
-  double mean[2]{},crossSlope=0;
-  JPH::BodyID hit;
+  std::vector<Point3> corners;
+  corners.reserve(4);
   for (unsigned i=0;i<2;++i) {
-    double height[2];
-    for (unsigned side=0;side<2;++side) {
-      const auto site=corner(i,side,heading);
-      if (!sample(site.GetX(),site.GetZ(),request.supportMinimumY,request.supportMaximumY,height[side],hit))
-        return SpawnStatus::NoSupport;
-    }
-    mean[i]=.5*(height[0]+height[1]);
-    crossSlope+=(height[1]-height[0])/(4*foot.halfWidth[i]);
+    corners.push_back({-foot.halfWidth[i],foot.bottom,foot.z[i]});
+    corners.push_back({ foot.halfWidth[i],foot.bottom,foot.z[i]});
   }
-  const double length=foot.z[1]-foot.z[0];
-  const double pitchSlope=(mean[1]-mean[0])/length;
-  const auto normal=heading*JPH::Vec3(float(-crossSlope),1,float(-pitchSlope)).Normalized();
-  if (normal.GetY()<minimumNormalY) return SpawnStatus::NoSupport;
-  const auto rotation=(JPH::Quat::sFromTo(JPH::Vec3::sAxisY(),normal)*heading).Normalized();
-  const auto down=rotation.Conjugated()*(-JPH::Vec3::sAxisY());
-  const auto projected=down*float(bottom/down.GetY());
-  const double t=(projected.GetZ()-foot.z[0])/length;
-  if (t<=0 || t>=1 || std::abs(projected.GetX())>=foot.halfWidth[0]+
-      t*(foot.halfWidth[1]-foot.halfWidth[0])) return SpawnStatus::NoSupport;
-  pose.rotation={rotation.GetX(),rotation.GetY(),rotation.GetZ(),rotation.GetW()};
-  pose.position.y=mean[0]-foot.z[0]*pitchSlope+(skin-bottom)/normal.GetY();
-  // Fixed supports have no suspension travel. Require each end to touch within
-  // the numerical skin, even when the caller allows a larger support gap.
-  const double gap=(std::min)(request.maximumSupportGap,(skin+.0005)/normal.GetY());
-  for (unsigned i=0;i<2;++i) for (unsigned side=0;side<2;++side) {
-    const auto site=corner(i,side,rotation);
-    double height=0;
-    if (!sample(site.GetX(),site.GetZ(),(std::max)(request.supportMinimumY-skin,site.GetY()-gap),
-        (std::min)(request.supportMaximumY+skin,site.GetY()+.0005),height,hit)) return SpawnStatus::NoSupport;
-    if (i==0 && side==0) support=hit;
-  }
-  return SpawnStatus::Created;
+  // Only the designated feet can carry a grounded vehicle. The caller
+  // separately verifies clearance of the entire hull at the supported pose.
+  return FitLandingSole(corners,request,heading,skin,pose,support,sample,
+      [](JPH::QuatArg,std::vector<Point3>&){ return false; });
 }
 }
