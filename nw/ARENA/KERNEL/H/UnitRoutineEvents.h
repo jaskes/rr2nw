@@ -10,12 +10,13 @@
 inline void ReceiveUnitRoutine(SimulationContext& context,KR_Event& event) {
   if (!context.movement || !context.movement->Owns(event.destination)) return;
   auto& data=event.data.open(EDO_READ);
-  if (event.label==unit_EV_GUARD_POST && data.remaining()==sizeof(int)+4*sizeof(double)) {
+  if ((event.label==unit_EV_GUARD_POST || event.label==unit_EV_MOVE_TO) && data.remaining()==sizeof(int)+4*sizeof(double)) {
     int sequence=0;
     CFVector3 post;
     double radius=0;
     data.getInt(sequence).getDouble(post.x).getDouble(post.y).getDouble(post.z).getDouble(radius);
-    if (sequence>0) context.movement->MoveTo(event.destination,sequence,post,radius,PointDuty::GuardPost);
+    const auto duty=event.label==unit_EV_GUARD_POST ? PointDuty::GuardPost : PointDuty::MoveTo;
+    if (sequence>0) context.movement->MoveTo(event.destination,sequence,post,radius,duty);
   }
   const bool lead=event.label==unit_EV_LEAD_ROUTE && data.remaining()>int(2*sizeof(double));
   const bool follow=event.label==unit_EV_FOLLOW_UNIT && data.remaining()>int(sizeof(int)+sizeof(double));

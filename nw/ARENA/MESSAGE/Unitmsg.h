@@ -62,8 +62,14 @@ enum
     unit_EV_LEAD_ROUTE,
     unit_EV_GUARD_POST,
     unit_EV_FOLLOW_UNIT,
+    unit_EV_MOVE_TO,
 //}}END_OF_EVENT
  };
+
+inline bool IsUnitRoutineEvent(int label) {
+    return label==unit_EV_MOVE_TO || label==unit_EV_GUARD_POST ||
+           label==unit_EV_LEAD_ROUTE || label==unit_EV_FOLLOW_UNIT;
+}
 
 
 #endif

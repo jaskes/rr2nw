@@ -69,17 +69,16 @@ bool RestoreRemovals(SimulationContext& context,const std::vector<SLevelStorageT
   return true;
 }
 
-bool IsRoutine(int label) { return label==unit_EV_FOLLOW_UNIT || label==unit_EV_GUARD_POST || label==unit_EV_LEAD_ROUTE; }
 bool RestoreRoutines(SimulationContext& context,const std::vector<SLevelRoutineEvent>& saved) {
   std::vector<KR_Event> pending(context.eventCount());
   context.copyAllEvents(pending.data(),int(pending.size()));
-  pending.erase(std::remove_if(pending.begin(),pending.end(),[](const auto& e){return !IsRoutine(e.label);}),pending.end());
+  pending.erase(std::remove_if(pending.begin(),pending.end(),[](const auto& e){return !IsUnitRoutineEvent(e.label);}),pending.end());
   if (saved.size()>pending.size()+context.eventFreeCount()) return false;
   std::vector<KR_Event> commands;
   for (const auto& item:saved) {
     const auto& target=item.recipient;
     NamedInstances roster(context,target.table,target.name);
-    if (target.ordinal>=roster.ids.size() || !IsRoutine(item.label) || item.data.empty() ||
+    if (target.ordinal>=roster.ids.size() || !IsUnitRoutineEvent(item.label) || item.data.empty() ||
         item.data.size()>s_EventData::BUFF_SIZE) return false;
     auto& e=commands.emplace_back(item.label,target.time,g_arena.getObjectID(),roster.ids[target.ordinal]);
     e.data.open(EDO_WRITE).put(item.data.data(),int(item.data.size())).close();
@@ -117,7 +116,7 @@ QueueOrder Inspect(SimulationContext& context) {
   for (int i=0;i<order.queueSize;++i) {
     auto& event=events[i];
     relevant[i]=context.isExist(event.destination)!=0;
-    if (relevant[i] && IsRoutine(event.label)) {
+    if (relevant[i] && IsUnitRoutineEvent(event.label)) {
       // Routine commands have an explicit recipient and companion. Their
       // issuer does not participate in dispatch; canonicalize it for tie order.
       event.source=storage;

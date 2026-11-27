@@ -52,7 +52,8 @@ void PlayUnitFollowing(SimulationContext& context,const KR_ObjectID& leader,cons
   double nearest=std::numeric_limits<double>::infinity();
   for (const auto& r:movement.ObserveRoutes()) {
     BodyDefinition body;
-    if (r.unit==lead.unit || !world.ReadDefinition(world.Find(r.unit),body) || body.motion!=MotionKind::Character ||
+    if ((r.routine!=UnitRoutine::Patrol && r.routine!=UnitRoutine::FollowRoute) ||
+        r.unit==lead.unit || !world.ReadDefinition(world.Find(r.unit),body) || body.motion!=MotionKind::Character ||
         std::abs(r.center.y-start.y)>2.) continue;
     const double distance=std::hypot(r.center.x-start.x,r.center.z-start.z);
     if (distance<nearest) { follower=r; nearest=distance; }
@@ -82,9 +83,15 @@ void PlayUnitFollowing(SimulationContext& context,const KR_ObjectID& leader,cons
   const CFVector3 goals[]={CFVector3(start.x+12*dx/length,post.y,start.z+12*dz/length),
       CFVector3(start.x+12*(dx-dz)/length,post.y,start.z+12*(dz+dx)/length)};
   Point3 previous=follower->center;
+  const auto issuePoint=[&](const KR_ObjectID& recipient,const char* event,int sequence,const CFVector3& goal,double when) {
+    std::ostringstream order;
+    order<<std::fixed<<std::setprecision(8)<<"s_WriteInt(ev,"<<sequence<<"); s_WriteFloat(ev,"<<goal.x
+        <<"); s_WriteFloat(ev,"<<goal.y<<"); s_WriteFloat(ev,"<<goal.z<<"); s_WriteFloat(ev,"<<radius<<");\n";
+    IssueUnitRoutine(context,recipient,event,order.str(),when);
+  };
   for (unsigned leg=0;leg<2;++leg) {
-    if (movement.MoveTo(leader,leg+1,goals[leg],radius,PointDuty::GuardPost)!=PointMotion::Moving)
-      throw std::runtime_error("leader could not start specified leg");
+    // Save the follower's active duty and the leader's pending script order together.
+    issuePoint(leader,leg ? "unit_EV_GUARD_POST" : "unit_EV_MOVE_TO",leg+1,goals[leg],leg ? 0. : movement.NextTickTime()+.2);
     if (!leg && checkpoint) checkpoint();
     unsigned stationary=0;
     Point3 stoppedAt{};
@@ -102,7 +109,8 @@ void PlayUnitFollowing(SimulationContext& context,const KR_ObjectID& leader,cons
       const double moved=std::hypot(b.center.x-previous.x,b.center.z-previous.z);
       BodyState physical;
       if (!world.Read(self,physical)) throw std::runtime_error("missing follower body");
-      const bool arrived=a.finished && b.finished && separation[leg]>clearance && separation[leg]<clearance+2. && moved>3.;
+      const auto expected=leg ? UnitRoutine::GuardPost : UnitRoutine::MoveTo;
+      const bool arrived=a.routine==expected && a.finished && b.finished && separation[leg]>clearance && separation[leg]<clearance+2. && moved>3.;
       const double speed=std::hypot(physical.linearVelocity.x,physical.linearVelocity.z);
       if (arrived && speed>.1) {
         if (++brakingTicks>40) throw std::runtime_error("follower failed to brake within a second of arrival");
@@ -124,7 +132,22 @@ void PlayUnitFollowing(SimulationContext& context,const KR_ObjectID& leader,cons
           " follower finished/blocked "+std::to_string(b.finished)+"/"+std::to_string(b.blocked));
     }
   }
-  report<<"follow-unit PASS leader="<<leaderName<<" follower="<<follower->name<<" turn_degrees=90 separation_first="
+  const CFVector3 returnPoint(start.x,post.y,start.z);
+  issuePoint(follower->owner,"unit_EV_MOVE_TO",5,returnPoint,0);
+  advance();
+  if (Observe(movement,self.unit).routine!=UnitRoutine::MoveTo || movement.FollowUnit(follower->owner,4,leader,clearance))
+    throw std::runtime_error("new individual order did not replace follow");
+  for (unsigned n=0;n<5000 && !Observe(movement,self.unit).finished;++n) advance();
+  const auto returned=Observe(movement,self.unit);
+  const auto guard=Observe(movement,lead.unit);
+  const auto error=std::hypot(returned.center.x-start.x,returned.center.z-start.z);
+  const auto postError=std::hypot(guard.center.x-goals[1].x,guard.center.z-goals[1].z);
+  if (returned.routine!=UnitRoutine::MoveTo || !returned.finished || error>radius ||
+      guard.routine!=UnitRoutine::GuardPost || !guard.finished || postError>radius)
+    throw std::runtime_error("follower did not reach its own destination while the leader guarded its post");
+  report<<"follow-unit PASS leader="<<leaderName<<" follower="<<follower->name
+      <<" initial_routine="<<(follower->routine==UnitRoutine::Patrol ? "patrol" : "route")<<" follow_replaced_by=move-to return_error_m="<<error
+      <<" turn_degrees=90 separation_first="
       <<separation[0]<<" separation_final="<<separation[1]<<" min_hull_gap="<<closest-touch
       <<" contact=0 stationary_ticks_per_leg=40"<<std::endl;
 }
