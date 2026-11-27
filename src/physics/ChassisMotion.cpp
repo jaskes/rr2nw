@@ -66,6 +66,7 @@ bool ValidChassis(const BodyDefinition& body) {
   if (p.strafeSpeed && (!p.articulatedPads || !within(*p.strafeSpeed,0.1,100))) return false;
   if ((body.shape!=ShapeKind::Box && body.shape!=ShapeKind::VehicleHull) || p.axles.size()<2 || p.axles.size()>6 ||
       p.trailingSupportAxles>p.axles.size()-2 || (p.trailingSupportAxles && body.motion!=MotionKind::Wheeled) ||
+      !(p.SteeringWheelbase()>0) ||
       !within(p.suspensionMinimum,0.01,10) || !within(p.suspensionMaximum,p.suspensionMinimum+0.02,12) ||
       !within(p.restCompression,0.01,p.suspensionMaximum-p.suspensionMinimum-0.01) ||
       !within(p.speed,0.1,100) || !within(p.reverseSpeed,0,100) || !within(p.acceleration,0.1,200) ||

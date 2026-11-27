@@ -405,9 +405,11 @@ void ChassisPlacement() {
   Require(world.Spawn(blocker).status==SpawnStatus::Created,"wheel blocker fixture failed");
   const auto before=world.Capture();
   Require(world.Spawn(Chassis(101,MotionKind::Wheeled)).status==SpawnStatus::Occupied,"wheel-only occupied volume accepted");
-  auto invalid=Chassis(102,MotionKind::Tracked,6);
-  invalid.body.chassis.axles={{{0.85,-0.3,0},0.3,0.2},{{0.85,-0.3,0},0.3,0.2}};
-  Require(world.Spawn(invalid).status==SpawnStatus::Invalid,"coincident chassis axles accepted");
+  for (const auto kind : {MotionKind::Tracked,MotionKind::Wheeled}) {
+    auto invalid=Chassis(102,kind,6);
+    invalid.body.chassis.axles={{{0.85,-0.3,0},0.3,0.2},{{0.85,-0.3,0},0.3,0.2}};
+    Require(world.Spawn(invalid).status==SpawnStatus::Invalid,"coincident chassis axles passed validation");
+  }
   auto person=Person(103,6);
   person.mode=SpawnMode::Airborne; person.pose.position.y=10;
   person.pose.rotation={std::sin(0.1),0,0,std::cos(0.1)};
