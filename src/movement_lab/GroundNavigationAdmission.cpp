@@ -546,6 +546,30 @@ void TurnAwayFromRearDrop() {
   Require(status==VehicleFollowStatus::Arrived && furthestForward>-31.,
       "car did not use the forward turning room to reach the corner behind it");
 }
+void DoubleSidedDeck() {
+  for (bool topFirst:{false,true}) {
+    auto scene=Scene("double-sided deck");
+    auto& mesh=scene->scene.models[0].mesh;
+    if (topFirst) Floor(*scene,4,20,-14,-2,2);
+    // The underside continues over a different road, 0.25 m below it.
+    Quad(mesh,{4,2,-14},{27,2,-14},{27,2,-2},{4,2,-2});
+    if (!topFirst) Floor(*scene,4,20,-14,-2,2);
+    Floor(*scene,20,30,-14,-2,1.75);
+    PhysicsWorld world(scene);
+    double y=0,up=0;
+    SurfaceId surface=0;
+    Point3 normal{};
+    for (double x:{6.,11.,16.}) for (double z:{-11.,-7.}) {
+      Require(world.SampleDriveSurface(x,z,1,3,y,&surface,0,false,.8,&up,&normal) &&
+          surface==1 && std::abs(y-2)<.001 && up>.999 && normal.y>.999,
+          "coplanar underside hid the deck");
+    }
+    Require(!world.SampleDriveSurface(24,-8,1,3,y,nullptr,1,false,.8),
+        "underside admitted a different road below it");
+    Require(world.SampleDriveSurface(24,-8,1,1.95,y,nullptr,1,false,.8) && std::abs(y-1.75)<.001,
+        "lower road unavailable on its own layer");
+  }
+}
 void TyreWidthOnBridge(bool supported,bool authored) {
   auto scene=Scene("tyre width at a bridge");
   Floor(*scene,0,10);
@@ -1930,6 +1954,7 @@ int main(int argc,char** argv) {
     AvoidSteepBankAtDeparture();
     DriveOverRoadCrest();
     TurnAwayFromRearDrop();
+    DoubleSidedDeck();
     TrackAtDeckEdge(false);
     TrackAtDeckEdge(true);
     for (bool authored:{false,true}) {

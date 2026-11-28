@@ -123,6 +123,30 @@ its goal with peak speed 0.028 m/s during seconds two to four. On 06N the
 robot stayed within 0.886 m with peak speed 0.033 m/s. Each kept a loaded
 foot on every observed tick. The orders used a one-metre arrival radius.
 
+## Road normals on a double-sided deck
+
+On seed 6301 a heavy tank and a medium walker had loaded contacts on a
+flat structure at 115.75 m. The fast mesh ray hit the underside of the
+deck even when an upward triangle occupied the same plane. The follower
+therefore reported zero supported distance at departure.
+
+When a caller needs the road normal and the fast ray selects a downward
+face, the physics query repeats the ray with back-face culling. It accepts
+the front face only within the 1 mm collision skin of the first hit, with
+the same layer filter and slope requirement. A roof above a lower road
+still blocks the probe. The regression covers both triangle orders and
+a road 0.25 m below a single downward face. [Jolt mesh ray overloads](https://github.com/jrouwe/JoltPhysics/blob/cf16769bb0ede9c45d57d06068ff0689e9702f5c/Jolt/Physics/Collision/Shape/MeshShape.cpp#L744-L871)
+
+Of the same 6,142 drives, 40 more reached the destination and 6,102
+kept their previous category. This leaves 25 direct-pass / follower-fail
+pairs. For seed 6301 the count on 01D and 01N together fell from 40 to
+two. The long trailer still stops about 1.12 m from the goal near a real
+drop. In the populated game the medium robot on 01D crossed the deck and
+returned in 508 ticks. The heavy tank on 01N did so in 489 ticks.
+Reproduce these with `build_fleet_route_pack.py`, seed 6301 and course
+`structure`. Use `Route/Pwr_Def/rbt_p00a.rt` with patrol `rbt_p00a` on
+01D and `Route/Pwr_Def/tnk_p01.rt` with patrol `tnk_p01` on 01N.
+
 ## Replaying a surveyed course with a campaign actor
 
 `build_fleet_route_pack.py` runs the survey and places the two endpoints in

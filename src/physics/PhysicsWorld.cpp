@@ -1981,17 +1981,29 @@ bool PhysicsWorld::SampleDriveSurface(double x,double z,double low,double high,d
   const JPH::RRayCast ray({x,high,z},JPH::Vec3(0,float(low-high),0));
   JPH::RayCastResult hit;
   if (!impl_->physics.GetNarrowPhaseQuery().CastRay(ray,hit,{},StaticOnly{},filter)) return false;
-  const auto point=ray.GetPointOnRay(hit.mFraction);
   if (minimumUp>0 || surfaceUp || surfaceNormal) {
-    JPH::BodyLockRead lock(impl_->physics.GetBodyLockInterface(),hit.mBodyID);
-    if (!lock.Succeeded()) return false;
-    const auto normal=lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,point);
-    const double up=normal.GetY();
-    if (up<minimumUp) return false;
-    if (surfaceUp) *surfaceUp=up;
-    if (surfaceNormal) *surfaceNormal={normal.GetX(),normal.GetY(),normal.GetZ()};
+    const auto normalAt=[&](const JPH::RayCastResult& face)->std::optional<JPH::Vec3> {
+      JPH::BodyLockRead lock(impl_->physics.GetBodyLockInterface(),face.mBodyID);
+      if (!lock.Succeeded()) return {};
+      return lock.GetBody().GetWorldSpaceSurfaceNormal(face.mSubShapeID2,ray.GetPointOnRay(face.mFraction));
+    };
+    auto normal=normalAt(hit);
+    if (normal && normal->GetY()<0) {
+      // The fast mesh ray accepts both windings. On a double-sided slab it
+      // may return the underside at exactly the height of the running face.
+      JPH::ClosestHitCollisionCollector<JPH::CastRayCollector> front;
+      JPH::RayCastSettings settings;
+      settings.mTreatConvexAsSolid=false;
+      impl_->physics.GetNarrowPhaseQuery().CastRay(ray,settings,front,{},StaticOnly{},filter);
+      if (!front.HadHit() || std::abs(double(front.mHit.mFraction)-hit.mFraction)*(high-low)>kSkin) return false;
+      hit=front.mHit;
+      normal=normalAt(hit);
+    }
+    if (!normal || normal->GetY()<minimumUp) return false;
+    if (surfaceUp) *surfaceUp=normal->GetY();
+    if (surfaceNormal) *surfaceNormal={normal->GetX(),normal->GetY(),normal->GetZ()};
   }
-  height=point.GetY();
+  height=ray.GetPointOnRay(hit.mFraction).GetY();
   if (surface) *surface=impl_->Surface(hit.mBodyID);
   return true;
 }
