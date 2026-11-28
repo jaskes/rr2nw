@@ -83,6 +83,12 @@ timeouts were the only result changes in 4,703 drives. Across the original
 five seeds, 19 direct-pass / AI-fail cases remain. Six of them reached the
 goal but exceeded the 0.2 m/s stopping-speed limit after braking.
 
+The medium biped on 01D (seed 6047) moved 0.56 m horizontally in the
+first two seconds after arrival. Over the same interval a body point at
+sole height moved 0.002 m and pitch rose from 3.6 to 14.4 degrees. On
+the 06N biped the point at sole height moved 0.20 to 0.22 m on seeds
+8179 and 6047. The two bipeds still need a stable stop on grades.
+
 A new 02D movement checkpoint replayed through tick 160 with 200 bodies
 and 161 routes in a separate process. A checkpoint containing the previous
 wagon hull was rejected on upgrade. Physical slots validate the shape
