@@ -71,9 +71,11 @@ Cockpit BoardParkedAircraft(SimulationContext& context,LegacyLevelMovement& move
     const auto door=world.FindPassengerExit(body,passenger,eye,{1,0,0},stand);
     if (door!=SpawnStatus::Created) {
       double floor=0;
-      world.SampleDriveSurface(eye.x,eye.z,world.WorldBounds().minimum.y,parked.pose.position.y+1,floor);
       std::cout<<"aircraft door center_y="<<eye.y<<" passenger_half_height="<<passenger.dimensions.y+passenger.dimensions.x
-               <<" floor_y="<<floor<<" view_offset_y="<<offset.y<<" body_y="<<parked.pose.position.y<<std::endl;
+               <<" view_offset_y="<<offset.y<<" body_y="<<parked.pose.position.y;
+      if (world.SampleDriveSurface(eye.x,eye.z,world.WorldBounds().minimum.y,parked.pose.position.y+1,floor))
+        std::cout<<" floor_y="<<floor;
+      std::cout<<std::endl;
     }
     Check(door==SpawnStatus::Created,"no clear footing at aircraft door, status="+std::to_string(int(door)));
     const auto at=stand.pose.position;
@@ -161,6 +163,13 @@ void CheckRotorFlight(const Cockpit& cockpit) {
       yaw.pose.position.y-landed.pose.position.y>2 && std::abs(landed.linearVelocity.y)<.5 &&
       std::hypot(yaw.pose.position.x-landed.pose.position.x,yaw.pose.position.z-landed.pose.position.z)<2 &&
       RotateVector(landed.pose.rotation,{0,1,0}).y>.85,"rotor failed stable vertical touchdown");
+  cockpit.Key(CHANGE_VEHICLE,1); cockpit.Key(CHANGE_VEHICLE,0); Frames(8);
+  BodyHandle foot;
+  BodyState walker,parked;
+  CharacterSupport support;
+  Check(cockpit.movement.ReadBody(cockpit.player,foot,walker) && foot.unit!=cockpit.aircraft.unit &&
+      world.ReadCharacterSupport(foot,support) && support.grounded && world.Read(cockpit.aircraft,parked) &&
+      Distance(parked.pose.position,landed.pose.position)<.3,"pilot could not dismount onto ground beside the same rotorcraft");
 }
 void CheckPlaneFlight(const Cockpit& cockpit) {
   const auto& world=cockpit.movement.PhysicsSession().World();
