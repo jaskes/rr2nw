@@ -158,11 +158,14 @@ void CheckRotorFlight(const Cockpit& cockpit) {
   Frames(20);
   const auto landed=cockpit.Read();
   cockpit.Key(STRAFE_DOWN,0);
-  std::cout<<"rotor landing drop_m="<<yaw.pose.position.y-landed.pose.position.y<<" touchdown_mps="<<approachSpeed<<std::endl;
-  Check(world.ReadVehicleGrounded(cockpit.aircraft,grounded) && grounded && approachSpeed>0 && approachSpeed<2.5 &&
-      yaw.pose.position.y-landed.pose.position.y>2 && std::abs(landed.linearVelocity.y)<.5 &&
-      std::hypot(yaw.pose.position.x-landed.pose.position.x,yaw.pose.position.z-landed.pose.position.z)<2 &&
-      RotateVector(landed.pose.rotation,{0,1,0}).y>.85,"rotor failed stable vertical touchdown");
+  const auto driftOnDescent=std::hypot(yaw.pose.position.x-landed.pose.position.x,yaw.pose.position.z-landed.pose.position.z);
+  const auto upright=RotateVector(landed.pose.rotation,{0,1,0}).y;
+  Check(world.ReadVehicleGrounded(cockpit.aircraft,grounded),"rotor landing support unavailable");
+  std::cout<<"rotor landing drop_m="<<yaw.pose.position.y-landed.pose.position.y<<" touchdown_mps="<<approachSpeed
+           <<" grounded="<<grounded<<" vertical_mps="<<landed.linearVelocity.y<<" lateral_m="<<driftOnDescent
+           <<" upright="<<upright<<std::endl;
+  Check(grounded && approachSpeed>0 && approachSpeed<2.5 && yaw.pose.position.y-landed.pose.position.y>2 &&
+      std::abs(landed.linearVelocity.y)<.5 && driftOnDescent<2 && upright>.85,"rotor failed stable vertical touchdown");
   cockpit.Key(CHANGE_VEHICLE,1); cockpit.Key(CHANGE_VEHICLE,0); Frames(8);
   BodyHandle foot;
   BodyState walker,parked;
