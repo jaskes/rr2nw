@@ -112,6 +112,9 @@ struct FlightProfile {
   double speed=30, reverseSpeed=15, strafeSpeed=30, climbSpeed=30;
   double acceleration=60, response=4, turnRate=1.5707963267948966, angularAcceleration=6;
   double gravity=9.81, minimumFlyingSpeed=10;
+  bool liftingRotor=false; // Hover-capable aircraft with thrust along the body's up axis.
+  double RotorHorizontalAcceleration() const;
+  double RotorAttitudeResponse() const;
 };
 // A rigid two-drum chassis turns through differential traction on the drums.
 struct DrumProfile {
@@ -120,7 +123,8 @@ struct DrumProfile {
   double slopeRadians=.6108652381980153,traction=2.1;
 };
 struct FlightIntent {
-  // Local +Z forward, +X right, +Y up. Attitude is a world-space target.
+  // Local +Z forward, +X right, +Y up. A lifting rotor uses the level
+  // heading frame and takes yaw from attitude; cyclic determines its tilt.
   Point3 velocity{0,0,0};
   Quaternion attitude;
   bool powered=true;
@@ -242,6 +246,7 @@ class PhysicsWorld {
  public:
   static constexpr unsigned TicksPerSecond=40;
   static constexpr double TickSeconds=1.0/TicksPerSecond;
+  static constexpr double ContactSkin=.001;
   explicit PhysicsWorld(std::shared_ptr<const WorldDefinition> definition, WorldLimits limits={});
   ~PhysicsWorld();
   PhysicsWorld(const PhysicsWorld&)=delete;

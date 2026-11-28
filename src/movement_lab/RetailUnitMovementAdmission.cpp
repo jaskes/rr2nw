@@ -1336,6 +1336,7 @@ int main(int argc,char** argv) {
   const bool mountedJump=mode=="--runtime-jump-tower-jeep" || mode=="--runtime-jump-dinosaur" ||
       mode=="--runtime-jump-chicken" || mode=="--runtime-jump-grasshopper" || mode=="--runtime-jump-turtle";
   const bool board=mode=="--runtime-board-plane" || mode.rfind("--runtime-board-plane=",0)==0 ||
+      mode=="--runtime-board-rotor" || mode.rfind("--runtime-board-rotor=",0)==0 ||
       mode=="--runtime-board-boat" || mode=="--runtime-board-jeep" || mode=="--runtime-board-tower-jeep" || mountedJump || mode=="--runtime-board-tank" || mode=="--runtime-board-damaged-tank" ||
       mode=="--runtime-board-roller" || mode=="--runtime-board-hover" || mode=="--runtime-eject-jeep" ||
       mode=="--runtime-eject-hover" || mode=="--runtime-bail-hover";
@@ -1381,7 +1382,7 @@ int main(int argc,char** argv) {
               << "  --movement-archive-{write,read}=file, --movement-{s22,s25}-archive-write=file [--mod-dir path] [--at-tick N for writers]\n"
               << "  --movement-actek-archive-write=file [--mod-dir path] records after the original G0 briefing and boarding\n"
               << "  --people-templates, --taxi-templates, --tank-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,actek-submarine,lorry,river-road,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
-              << "  --runtime-{robot-third,rubble,biped-slope}-patrol, --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat,plane},\n"
+              << "  --runtime-{robot-third,rubble,biped-slope}-patrol, --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat,plane,rotor},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;
   }

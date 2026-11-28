@@ -124,9 +124,10 @@ unsigned HoverFollower::Plan(const PhysicsWorld& world,BodyHandle unit,const Bod
   const bool upright=std::hypot(state.pose.rotation.x,state.pose.rotation.z)<.001;
   const bool centered=markerOffset_.x==0 && markerOffset_.z==0;
   path_.resize(3);
-  if ((!fixedGuideway || (upright && centered)) && world.ClearHoverLeg(unit,p,goal)) { path_[0]={goal}; return 1; }
   BodyDefinition body;
   if (!world.ReadDefinition(unit,body)) return 0;
+  flight_=body.flight;
+  if ((!fixedGuideway || (upright && centered)) && world.ClearHoverLeg(unit,p,goal)) { path_[0]={goal}; return 1; }
   const HoverClearance clearance{world,unit,body.flight};
   if (upright && stableHeading) {
     const auto center=CenterForAttitude(goal,markerOffset_,GuidewayAttitude(*stableHeading,0));
@@ -137,7 +138,6 @@ unsigned HoverFollower::Plan(const PhysicsWorld& world,BodyHandle unit,const Bod
   }
   if (fixedGuideway) {
     if (!stableHeading) return 0;
-    flight_=body.flight;
     return PlanGuideway(world,unit,p,goal,state,flight_,arrivalRadius);
   }
   GroundObstacle footprint;
@@ -486,6 +486,14 @@ HoverStatus HoverFollower::Update(PhysicsWorld& world,BodyHandle unit,Point3 goa
   }
   const double gain=std::min(speed/std::max(.001,distance),1.2);
   const double heading=std::hypot(delta.x,delta.z)>.55 ? std::atan2(delta.x,delta.z) : currentYaw;
-  return world.SteerHover(unit,{gain*delta.x,gain*delta.y,gain*delta.z},leg.steering==Steering::AlignFirst ? Yaw(leg.rotation) : heading) ? HoverStatus::Moving : HoverStatus::Invalid;
+  Point3 command{gain*delta.x,gain*delta.y,gain*delta.z};
+  if (flight_.liftingRotor) {
+    // Start counter-tilting before the marker. The body needs time to turn
+    // the rotor axis and then distance to shed horizontal momentum.
+    const double lead=1/flight_.RotorAttitudeResponse()+std::hypot(v.x,v.z)/(2*flight_.RotorHorizontalAcceleration());
+    command.x-=gain*v.x*lead;
+    command.z-=gain*v.z*lead;
+  }
+  return world.SteerHover(unit,command,leg.steering==Steering::AlignFirst ? Yaw(leg.rotation) : heading) ? HoverStatus::Moving : HoverStatus::Invalid;
 }
 }

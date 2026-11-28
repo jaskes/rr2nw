@@ -65,6 +65,7 @@ std::uint64_t BodyProfileFingerprint(const BodyDefinition& b) {
   const auto& f=b.flight;
   h.Fields(f.speed,f.reverseSpeed,f.strafeSpeed,f.climbSpeed,f.acceleration,f.response,f.turnRate,
       f.angularAcceleration,f.gravity,f.minimumFlyingSpeed);
+  if (f.liftingRotor) h.Field(f.liftingRotor);
   const auto& boat=b.boat;
   h.Fields(boat.draft,boat.minimumDepth,boat.speed,boat.reverseSpeed,boat.acceleration,boat.response,
       boat.turnRate,boat.angularAcceleration,boat.linearDrag,boat.angularDrag,boat.submersible);

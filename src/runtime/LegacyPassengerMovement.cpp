@@ -28,9 +28,18 @@ double Heading(Quaternion q) {
 }
 }
 
-Point3 PassengerCenterAtSeat(const Pose& car,const LegacyBodyBinding& binding,Point3 viewOffset) {
-  const auto eye=DriverEye(LegacyModelPlacement(car,binding.modelCOM),binding);
-  return {eye.x-viewOffset.x,eye.y-viewOffset.y,eye.z-viewOffset.z};
+Point3 PassengerCenterAtSeat(const Pose& car,const LegacyBodyBinding& binding,Point3 viewOffset,const BodyDefinition& passenger) {
+  const auto model=LegacyModelPlacement(car,binding.modelCOM);
+  const auto eye=DriverEye(model,binding);
+  const auto sole=TransformPoint(model,{0,binding.soleY,0});
+  const auto up=RotateVector(car.rotation,{0,1,0});
+  // Compress the standing eye offset in a low cockpit. The upright walking
+  // capsule must fit above the landing plane along the whole entry sweep.
+  const double cabinHeight=(eye.x-sole.x)*up.x+(eye.y-sole.y)*up.y+(eye.z-sole.z)*up.z;
+  const double standingOffset=viewOffset.x*up.x+viewOffset.y*up.y+viewOffset.z*up.z;
+  const double clearance=passenger.dimensions.x+passenger.dimensions.y*std::abs(up.y)+PhysicsWorld::ContactSkin;
+  const double scale=standingOffset>0 ? MinMax((cabinHeight-clearance)/standingOffset,0.,1.) : 1.;
+  return {eye.x-viewOffset.x*scale,eye.y-viewOffset.y*scale,eye.z-viewOffset.z*scale};
 }
 
 bool LegacyPhysicsSession::CanBoard(const Vehicle& player,const KR_ObjectID& taxi) const {
@@ -42,7 +51,7 @@ bool LegacyPhysicsSession::CanBoard(const Vehicle& player,const KR_ObjectID& tax
   const auto car=world_.Find(parked->unit);
   BodyState state;
   if (!world_.Read(car,state)) return false;
-  return world_.CanReachCabin(world_.Find(foot->unit),car,PassengerCenterAtSeat(state.pose,*parked,foot->viewOffset),20);
+  return world_.CanReachCabin(world_.Find(foot->unit),car,PassengerCenterAtSeat(state.pose,*parked,foot->viewOffset,walkingBody_),20);
 }
 
 void LegacyPhysicsSession::Board(Vehicle& player,const KR_ObjectID& taxi) {
@@ -75,7 +84,7 @@ bool LegacyPhysicsSession::Dismount(Vehicle& player,double time) {
   SpawnRequest exit;
   const auto& attr=player.CurrentAttribute();
   // Authored X/Z offsets use the model basis (-X,-Z relative to the body).
-  const auto start=PassengerCenterAtSeat(state.pose,seat,standingViewOffset_);
+  const auto start=PassengerCenterAtSeat(state.pose,seat,standingViewOffset_,passenger);
   const Point3 side{-attr.m_outOfsX,0,-attr.m_outOfsZ};
   if (world_.FindPassengerExit(car,passenger,start,side,exit)!=SpawnStatus::Created) {
     if (drivenBody_->motion==MotionKind::Boat) {
@@ -132,7 +141,7 @@ bool LegacyPhysicsSession::Eject(Vehicle& player,double time,bool destroyed) {
   auto passenger=walkingBody_;
   passenger.unit=nextUnit_;
   const auto model=LegacyModelPlacement(state.pose,seat.modelCOM);
-  const auto center=PassengerCenterAtSeat(state.pose,seat,standingViewOffset_);
+  const auto center=PassengerCenterAtSeat(state.pose,seat,standingViewOffset_,passenger);
   const auto& attr=player.CurrentAttribute();
   const Point3 side{-attr.m_outOfsX,0,-attr.m_outOfsZ};
   SpawnRequest door;
@@ -233,7 +242,12 @@ void LegacyPhysicsSession::ApplyDriverInput(Vehicle& player,double time) {
       // Releasing the key rolls out on the new course.
       yaw=course-input.turn-Heading(flightTarget_);
     }
-    flightTarget_=Multiply(Yaw(yaw),Multiply(flightTarget_,
+    if (f.liftingRotor) {
+      // Pitch and roll keys act as cyclic; releasing them levels the rotor.
+      flightTarget_=Yaw(Heading(flightTarget_)+yaw);
+      input.forward=MinMax(input.forward+input.pitch,-1.,1.);
+      input.side=MinMax(input.side+input.roll,-1.,1.);
+    } else flightTarget_=Multiply(Yaw(yaw),Multiply(flightTarget_,
         Multiply({std::sin(pitch),0,0,std::cos(pitch)},{0,0,std::sin(roll),std::cos(roll)})));
     FlightIntent intent;
     intent.attitude=flightTarget_;

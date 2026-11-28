@@ -47,6 +47,7 @@ struct FlightModel {
   int parts;
   Point3 com;
   const char* parkedAlias=nullptr;
+  bool liftingRotor=false;
 };
 void SetParkedChassis(ChassisProfile& c,const LegacyUnitProfile& source) {
   const auto value=[&](const char* key){return LegacySourceValue(source,key);};
@@ -88,10 +89,10 @@ constexpr FlightModel cityShip{"sk.car.starcraft",1216349715573155214ULL,22,{0,1
 constexpr FlightModel cityWagon{"sk.train.wagon",11812352698315587114ULL,22,{0,1.7,0}};
 constexpr FlightModel parkedDragon{"sk.taxi.anl_02",7078435726232477017ULL,34,{0,1.85,4.45}};
 constexpr FlightModel flyingDragon{"sk.peop.anl_02",4250441273521116796ULL,27,{0,1.85,4.45}};
-constexpr FlightModel helix{"sk.peop.vhl_hel",16363328861748316942ULL,30,{0,3,0}};
+constexpr FlightModel helix{"sk.peop.vhl_hel",16363328861748316942ULL,30,{0,3,0},nullptr,true};
 constexpr FlightModel autogyro{"sk.Peop.cln_f00",5167991021584270703ULL,39,{0,1.4,1.2},"sk.Taxi.cln_f00"};
 constexpr FlightModel biplane{"sk.Peop.cln_f01",1239124450967352722ULL,26,{0,1.3,-1},"sk.Taxi.cln_f01"};
-constexpr FlightModel rotorcraft{"sk.Peop.cln_f04",7175435645327029345ULL,28,{0,2,0}};
+constexpr FlightModel rotorcraft{"sk.Peop.cln_f04",7175435645327029345ULL,28,{0,2,0},nullptr,true};
 constexpr FlightModel balloon{"sk.Peop.shiz_f0a",4093581688486022703ULL,29,{0,7,-1}};
 constexpr FlightModel dragonfly{"sk.peop.srg_dfly",8090440729987087515ULL,34,{0,1,3},"sk.taxi.srg_dfly"};
 constexpr FlightModel duck{"sk.peop.srg_duck",8213214807416798530ULL,15,{0,.35,0},"sk.taxi.srg_duck"};
@@ -922,6 +923,7 @@ std::optional<LegacyMovementProfile> SelectLegacyHoverPlacement(SimulationContex
   f.speed=LegacySourceValue(source,"m_speed");
   f.reverseSpeed=f.strafeSpeed=f.climbSpeed=f.speed;
   f.turnRate=LegacySourceValue(source,"m_rollSpeed");
+  f.liftingRotor=chosen->model.liftingRotor;
   return result;
 }
 
@@ -998,6 +1000,7 @@ static std::optional<LegacyMovementProfile> ParkedModel(SimulationContext& conte
   f.turnRate=LegacySourceValue(source,"vessel.fMaxTurnSpeed")*3.14159265358979323846/180;
   f.angularAcceleration=f.turnRate/LegacySourceValue(source,"vessel.fMaxTurnSpeedTime");
   if (body.motion==MotionKind::Plane) f.minimumFlyingSpeed=LegacySourceValue(source,"vessel.fMinFlyingSpeed");
+  f.liftingRotor=chosen->model.liftingRotor;
   return result;
 }
 

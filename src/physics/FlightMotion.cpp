@@ -12,6 +12,26 @@ JPH::Vec3 Limit(JPH::Vec3 value,double maximum) {
   return value.LengthSq()>limit*limit ? value.Normalized()*limit : value;
 }
 
+void StepRotor(JPH::Body& body,const BodyDefinition& definition,const FlightIntent& intent,JPH::Quat& target) {
+  const auto& p=definition.flight;
+  const auto rotation=body.GetRotation();
+  const auto velocity=body.GetLinearVelocity();
+  const auto up=rotation*JPH::Vec3::sAxisY();
+  const float gravity=float(p.gravity);
+  const auto desired=RotorHeading(rotation)*JPH::Vec3(float(intent.velocity.x),0,float(intent.velocity.z));
+  // Keep the velocity loop slower than the attitude loop. Cap cyclic at
+  // about 35 degrees and leave room for collective to hold altitude.
+  const float gain=.5f*float(p.RotorAttitudeResponse());
+  const auto cyclic=Limit((desired-JPH::Vec3(velocity.GetX(),0,velocity.GetZ()))*gain,
+      p.RotorHorizontalAcceleration());
+  const auto normal=JPH::Vec3(cyclic.GetX(),gravity,cyclic.GetZ()).Normalized();
+  target=JPH::Quat::sFromTo(JPH::Vec3::sAxisY(),normal)*RotorHeading(target);
+  const float vertical=gravity+(float(intent.velocity.y)-velocity.GetY())*float(p.response);
+  // A full climb command can be arrested with gravity alone on release.
+  const float thrust=std::clamp(vertical/std::max(.5f,up.GetY()),0.f,gravity+std::min(gravity,float(p.acceleration)));
+  body.AddForce(up*(float(definition.mass)*thrust));
+}
+
 // Engine thrust acts along the fuselage. The wing turns the airflow without
 // adding energy, including after the pilot releases the throttle.
 float StepWing(JPH::Body& body,const BodyDefinition& definition,const FlightIntent& intent,bool grounded,JPH::Quat& target) {
@@ -64,19 +84,28 @@ float StepWing(JPH::Body& body,const BodyDefinition& definition,const FlightInte
 }
 }
 bool IsFlight(MotionKind kind) { return kind==MotionKind::Hover || kind==MotionKind::Plane; }
+double FlightProfile::RotorHorizontalAcceleration() const { return std::min(acceleration,.7*gravity); }
+double FlightProfile::RotorAttitudeResponse() const { return std::min({response,turnRate,std::sqrt(angularAcceleration)}); }
+JPH::Quat RotorHeading(JPH::Quat rotation) {
+  const auto nose=rotation*JPH::Vec3::sAxisZ();
+  const auto right=rotation*JPH::Vec3::sAxisX();
+  const float heading=nose.GetX()*nose.GetX()+nose.GetZ()*nose.GetZ()>1e-6f ?
+      std::atan2(nose.GetX(),nose.GetZ()) : std::atan2(-right.GetZ(),right.GetX());
+  return JPH::Quat::sRotation(JPH::Vec3::sAxisY(),heading);
+}
 bool ValidFlight(const BodyDefinition& definition) {
   const auto& p=definition.flight;
   const auto within=[](double x,double low,double high) { return std::isfinite(x) && x>=low && x<=high; };
   return within(p.speed,0.1,200) && within(p.reverseSpeed,0,200) && within(p.strafeSpeed,0,200) &&
       within(p.climbSpeed,0.1,200) && within(p.acceleration,0.1,1000) && within(p.response,0.1,20) &&
       within(p.turnRate,0.1,10) && within(p.angularAcceleration,0.1,50) && within(p.gravity,0.1,100) &&
-      within(p.minimumFlyingSpeed,0.1,p.speed);
+      within(p.minimumFlyingSpeed,0.1,p.speed) && (!p.liftingRotor || definition.motion==MotionKind::Hover);
 }
 bool SameFlight(const FlightProfile& a,const FlightProfile& b) {
   return a.speed==b.speed && a.reverseSpeed==b.reverseSpeed && a.strafeSpeed==b.strafeSpeed &&
       a.climbSpeed==b.climbSpeed && a.acceleration==b.acceleration && a.response==b.response &&
       a.turnRate==b.turnRate && a.angularAcceleration==b.angularAcceleration &&
-      a.gravity==b.gravity && a.minimumFlyingSpeed==b.minimumFlyingSpeed;
+      a.gravity==b.gravity && a.minimumFlyingSpeed==b.minimumFlyingSpeed && a.liftingRotor==b.liftingRotor;
 }
 void StepFlight(JPH::PhysicsSystem& world,JPH::BodyID id,const BodyDefinition& definition,const FlightIntent& intent,bool grounded) {
   const bool plane=definition.motion==MotionKind::Plane;
@@ -92,6 +121,8 @@ void StepFlight(JPH::PhysicsSystem& world,JPH::BodyID id,const BodyDefinition& d
   if (plane) {
     authority=StepWing(body,definition,intent,grounded,target);
     if (!intent.powered) return;
+  } else if (p.liftingRotor) {
+    StepRotor(body,definition,intent,target);
   } else {
     const auto desired=rotation*JPH::Vec3(float(intent.velocity.x),float(intent.velocity.y),float(intent.velocity.z));
     const auto acceleration=Limit((desired-body.GetLinearVelocity())*float(p.response),p.acceleration);

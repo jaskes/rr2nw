@@ -45,7 +45,7 @@ namespace rr2nw::physics {
 namespace {
 constexpr JPH::ObjectLayer kStatic=0,kUnit=1,kCharacterProxy=2;
 constexpr float kSubstep=float(PhysicsWorld::TickSeconds/2);
-constexpr double kSkin=0.001;
+constexpr double kSkin=PhysicsWorld::ContactSkin;
 void Check(bool valid,const char* message) { if (!valid) throw std::runtime_error(message); }
 bool RefuseSurface(SurfaceAnimationFailure* failure,SurfaceAnimationFailureReason reason,SurfaceId surface) {
   if (failure) *failure={reason,surface};
@@ -102,6 +102,38 @@ struct PairFilter final : JPH::ObjectLayerPairFilter {
 struct StaticOnly final : JPH::ObjectLayerFilter {
   bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer==kStatic; }
 };
+// Sweep the full landing footprint so a roof, bridge, or sloped pad can
+// support one side before the centre crosses it.
+std::optional<float> FloorGap(const JPH::PhysicsSystem& system,JPH::BodyID body,float distance) {
+  const auto& bodies=system.GetBodyInterface();
+  const auto transform=bodies.GetCenterOfMassTransform(body);
+  const JPH::RShapeCast down(bodies.GetShape(body),JPH::Vec3::sOne(),transform,JPH::Vec3(0,-distance,0));
+  struct Floor final:JPH::CastShapeCollector {
+    std::optional<float> fraction;
+    void AddHit(const JPH::ShapeCastResult& hit) override {
+      if (-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetY()<=.6f) return;
+      if (!fraction || hit.mFraction<*fraction) {
+        fraction=hit.mFraction;
+        if (*fraction==0) ForceEarlyOut(); else UpdateEarlyOutFraction(*fraction);
+      }
+    }
+  } floor;
+  system.GetNarrowPhaseQuery().CastShape(down,{},transform.GetTranslation(),floor,{},StaticOnly{});
+  if (!floor.fraction) return {};
+  return *floor.fraction*distance;
+}
+double RotorDescent(const JPH::PhysicsSystem& system,JPH::BodyID body,const FlightProfile& flight,double requested) {
+  // Look down as far as the current stopping distance, allowing for the
+  // collective response. Reserve thrust for tilt and settle at 0.5 m/s.
+  const double brake=.4*std::min(flight.gravity,flight.acceleration);
+  const double down=std::max(0.,-double(system.GetBodyInterface().GetLinearVelocity(body).GetY()));
+  const float range=float(2+down/flight.response+down*down/(2*brake));
+  const auto gap=FloorGap(system,body,range);
+  if (!gap) return requested;
+  const double lag=brake/flight.response;
+  const double approach=std::sqrt((.5+lag)*(.5+lag)+2*brake*(*gap))-lag;
+  return std::max(requested,-approach);
+}
 struct CharacterQuery final : JPH::ObjectLayerFilter {
   bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer!=kCharacterProxy; }
 };
@@ -1484,18 +1516,7 @@ bool PhysicsWorld::ReadVehicleGrounded(BodyHandle handle,bool& grounded) const {
     return true;
   }
   if (!IsFlight(kind) && kind!=MotionKind::Boat) return false;
-  const auto& system=impl_->physics;
-  const auto& bodies=system.GetBodyInterface();
-  const auto transform=bodies.GetCenterOfMassTransform(car->body);
-  const JPH::RShapeCast down(bodies.GetShape(car->body),JPH::Vec3::sOne(),transform,JPH::Vec3(0,-.02f,0));
-  struct Floor final:JPH::CastShapeCollector {
-    bool found=false;
-    void AddHit(const JPH::ShapeCastResult& hit) override {
-      if (-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetY()>.6f) {found=true; ForceEarlyOut();}
-    }
-  } floor;
-  system.GetNarrowPhaseQuery().CastShape(down,{},transform.GetTranslation(),floor,{},StaticOnly{});
-  grounded=floor.found;
+  grounded=FloorGap(impl_->physics,car->body,.02f).has_value();
   return true;
 }
 bool PhysicsWorld::ApplyImpulse(BodyHandle handle,Point3 impulse) {
@@ -1743,7 +1764,8 @@ bool PhysicsWorld::SteerHover(BodyHandle handle,Point3 velocity,Quaternion attit
   const auto* record=impl_->Resolve(handle);
   if (!record || record->definition.motion!=MotionKind::Hover || !Finite(velocity) || !Valid(attitude)) return false;
   const auto q=impl_->physics.GetBodyInterface().GetRotation(record->body);
-  const auto local=q.Conjugated()*V(velocity);
+  const auto basis=record->definition.flight.liftingRotor ? RotorHeading(q) : q;
+  const auto local=basis.Conjugated()*V(velocity);
   return Fly(handle,{{local.GetX(),local.GetY(),local.GetZ()},attitude,true});
 }
 bool PhysicsWorld::ClearHoverMotion(BodyHandle handle,const Pose& from,const Pose& to,double clearance) const {
@@ -2208,7 +2230,11 @@ void PhysicsWorld::Tick() {
         bool grounded=false;
         if (unit.second.definition.motion==MotionKind::Plane && unit.second.flight.powered)
           ReadVehicleGrounded(Find(unit.first),grounded);
-        StepFlight(impl_->physics,unit.second.body,unit.second.definition,unit.second.flight,grounded);
+        auto intent=unit.second.flight;
+        const auto& flight=unit.second.definition.flight;
+        if (flight.liftingRotor && intent.powered && intent.velocity.y<0)
+          intent.velocity.y=RotorDescent(impl_->physics,unit.second.body,flight,intent.velocity.y);
+        StepFlight(impl_->physics,unit.second.body,unit.second.definition,intent,grounded);
       }
       if (unit.second.definition.motion==MotionKind::Boat && impl_->definition->scene.waterHeight) {
         const auto position=impl_->physics.GetBodyInterface().GetPosition(unit.second.body);

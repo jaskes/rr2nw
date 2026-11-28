@@ -140,6 +140,92 @@ void Hover() {
   Require(reversing.linearVelocity.x<-14 && reversing.linearVelocity.x>-15.1,"hover reverse limit or local frame is wrong");
   std::cout << "PASS hover hold-2000-ticks climb brake attitude reverse command-validation\n";
 }
+void LiftingRotor() {
+  auto site=Scene();
+  site->boxSurfaces.push_back({{{0,4,0},{}},{100,1,150},1});
+  PhysicsWorld world(site);
+  auto request=Aircraft(2,MotionKind::Hover);
+  request.body.flight.liftingRotor=true;
+  const auto craft=world.Spawn(request);
+  Require(craft.status==SpawnStatus::Created,"rotor spawn failed");
+  FlightIntent input;
+  input.velocity.y=5;
+  Require(world.Fly(craft.body,input),"collective refused");
+  Ticks(world,100);
+  const auto climb=Read(world,craft.body);
+  Require(climb.pose.position.y>29 && std::hypot(climb.pose.position.x,climb.pose.position.z)<.01,
+      "rotor did not climb vertically");
+  input.velocity={};
+  world.Fly(craft.body,input); Ticks(world,120);
+  const auto hover=Read(world,craft.body);
+  input.velocity.z=14;
+  world.Fly(craft.body,input); world.Tick();
+  Require(std::abs(Read(world,craft.body).linearVelocity.z)<.03,"upright rotor produced instant forward thrust");
+  Ticks(world,35);
+  const auto accelerating=Read(world,craft.body);
+  Require(RotateVector(accelerating.pose.rotation,{0,1,0}).z>.25 && accelerating.linearVelocity.z>1,
+      "forward cyclic failed to tilt the lifting axis");
+  Ticks(world,160);
+  const auto cruise=Read(world,craft.body);
+  Require(cruise.linearVelocity.z>10 && std::abs(cruise.pose.position.y-hover.pose.position.y)<.5,"rotor cruise lost height or speed");
+  input.velocity={};
+  world.Fly(craft.body,input); Ticks(world,45);
+  const auto brake=Read(world,craft.body);
+  Require(RotateVector(brake.pose.rotation,{0,1,0}).z<-.2 && brake.linearVelocity.z>0,"rotor failed to lean back to arrest progress");
+  const auto checkpoint=world.Capture();
+  Ticks(world,320);
+  const auto stopped=Read(world,craft.body);
+  Require(std::abs(stopped.linearVelocity.z)<.1 && std::abs(stopped.pose.position.y-hover.pose.position.y)<.5,"rotor failed to settle");
+  const auto expected=world.Capture();
+  Require(world.Restore(checkpoint),"could not restore rotor during braking");
+  Ticks(world,320);
+  Require(world.SamePhysicalState(expected),"restored rotor diverged from original braking");
+  const auto live=world.Find(request.body.unit);
+  input.attitude={0,std::sin(pi/4),0,std::cos(pi/4)};
+  world.Fly(live,input); Ticks(world,200);
+  const auto yaw=Read(world,live);
+  Require(RotateVector(yaw.pose.rotation,{0,0,1}).x>.99 &&
+      std::hypot(yaw.pose.position.x-stopped.pose.position.x,yaw.pose.position.z-stopped.pose.position.z)<.15,
+      "stationary rotor failed to yaw in place");
+  input.powered=false;
+  world.Fly(live,input); Ticks(world,40);
+  Require(Read(world,live).linearVelocity.y < -8,"unpowered rotor still holds altitude");
+  input.powered=true;
+  input.velocity.y=-request.body.flight.climbSpeed;
+  world.Fly(live,input);
+  double approachSpeed=0;
+  bool support=false;
+  for (unsigned i=0;i<600 && !support;++i) {
+    approachSpeed=-Read(world,live).linearVelocity.y;
+    world.Tick();
+    Require(world.ReadVehicleGrounded(live,support),"lost rotor clearance");
+  }
+  Require(support && approachSpeed>0 && approachSpeed<2.5 && std::abs(Read(world,live).pose.position.y-5.5)<.05,
+      "full descent command missed the raised deck or hit it hard");
+  std::cout<<"PASS rotor vertical-climb banked-acceleration counter-tilt braking restore stationary-yaw engine-out deck-touchdown_mps="<<approachSpeed<<'\n';
+}
+void RotorOrders() {
+  using namespace rr2nw::navigation;
+  PhysicsWorld world(Scene());
+  auto request=Aircraft(3,MotionKind::Hover);
+  request.body.flight.liftingRotor=true;
+  const auto craft=world.Spawn(request);
+  Require(craft.status==SpawnStatus::Created,"rotor route spawn failed");
+  HoverFollower pilot;
+  for (Point3 stop:{Point3{0,24,65},Point3{48,20,65},Point3{-12,26,15}}) {
+    unsigned tick=0;
+    for (;tick<600;++tick) {
+      const auto status=pilot.Update(world,craft.body,stop,25);
+      Require(status==HoverStatus::Moving || status==HoverStatus::Arrived,"clear rotor order rejected");
+      world.Tick();
+      if (status==HoverStatus::Arrived) break;
+    }
+    const auto state=Read(world,craft.body);
+    Require(tick<600 && std::hypot(state.pose.position.x-stop.x,state.pose.position.y-stop.y,state.pose.position.z-stop.z)<.6 &&
+        std::hypot(state.linearVelocity.x,state.linearVelocity.z)<.8,"rotor overshot its marker or failed to settle");
+  }
+  std::cout<<"PASS rotor orders brake to three 3D markers\n";
+}
 void NarrowStationExit() {
   using namespace rr2nw::navigation;
   auto level=Scene();
@@ -568,6 +654,6 @@ void Contacts() {
 }
 int main() {
   try { SkidParking(); ThreeBearingFeet(); Hover(); HoverRoute(); NarrowStationExit(); CornerPost(); OffsetStationMarker(); InclinedPassage(); CookedGuideway();
-    Plane(); PlaneTurn(); TaxiPlane(); CollisionAndRestore(); Contacts(); return 0; }
+    LiftingRotor(); RotorOrders(); Plane(); PlaneTurn(); TaxiPlane(); CollisionAndRestore(); Contacts(); return 0; }
   catch (const std::exception& e) { std::cerr << "flight FAIL " << e.what() << '\n'; return 1; }
 }
