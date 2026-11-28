@@ -122,7 +122,7 @@ std::optional<float> FloorGap(const JPH::PhysicsSystem& system,JPH::BodyID body,
   if (!floor.fraction) return {};
   return *floor.fraction*distance;
 }
-double RotorDescent(const JPH::PhysicsSystem& system,JPH::BodyID body,const FlightProfile& flight,double requested) {
+double RotorDescent(const JPH::PhysicsSystem& system,JPH::BodyID body,const FlightProfile& flight,double requested,bool& grounded) {
   // Look down as far as the current stopping distance, allowing for the
   // collective response. Reserve thrust for tilt and settle at 0.5 m/s.
   const double brake=.4*std::min(flight.gravity,flight.acceleration);
@@ -130,6 +130,7 @@ double RotorDescent(const JPH::PhysicsSystem& system,JPH::BodyID body,const Flig
   const float range=float(2+down/flight.response+down*down/(2*brake));
   const auto gap=FloorGap(system,body,range);
   if (!gap) return requested;
+  grounded=*gap<=.02f;
   const double lag=brake/flight.response;
   const double approach=std::sqrt((.5+lag)*(.5+lag)+2*brake*(*gap))-lag;
   return std::max(requested,-approach);
@@ -2228,12 +2229,12 @@ void PhysicsWorld::Tick() {
       }
       if (IsFlight(unit.second.definition.motion)) {
         bool grounded=false;
-        if (unit.second.definition.motion==MotionKind::Plane && unit.second.flight.powered)
-          ReadVehicleGrounded(Find(unit.first),grounded);
         auto intent=unit.second.flight;
         const auto& flight=unit.second.definition.flight;
         if (flight.liftingRotor && intent.powered && intent.velocity.y<0)
-          intent.velocity.y=RotorDescent(impl_->physics,unit.second.body,flight,intent.velocity.y);
+          intent.velocity.y=RotorDescent(impl_->physics,unit.second.body,flight,intent.velocity.y,grounded);
+        else if (intent.powered && (unit.second.definition.motion==MotionKind::Plane || (flight.liftingRotor && intent.velocity.y==0)))
+          ReadVehicleGrounded(Find(unit.first),grounded);
         StepFlight(impl_->physics,unit.second.body,unit.second.definition,intent,grounded);
       }
       if (unit.second.definition.motion==MotionKind::Boat && impl_->definition->scene.waterHeight) {

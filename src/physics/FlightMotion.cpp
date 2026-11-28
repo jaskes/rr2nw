@@ -110,6 +110,9 @@ bool SameFlight(const FlightProfile& a,const FlightProfile& b) {
 void StepFlight(JPH::PhysicsSystem& world,JPH::BodyID id,const BodyDefinition& definition,const FlightIntent& intent,bool grounded) {
   const bool plane=definition.motion==MotionKind::Plane;
   if (!intent.powered && !plane) return;
+  // Transfer the weight to the gear. Levelling or maintaining hover thrust
+  // on contact would drag a landed craft sideways on an inclined pad.
+  if (definition.flight.liftingRotor && grounded && intent.velocity.y<=0) return;
   JPH::BodyLockWrite lock(world.GetBodyLockInterface(),id);
   if (!lock.Succeeded()) throw std::runtime_error("flight body unavailable");
   auto& body=lock.GetBody();

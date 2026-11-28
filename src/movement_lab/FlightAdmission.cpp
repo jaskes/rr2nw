@@ -204,6 +204,31 @@ void LiftingRotor() {
       "full descent command missed the raised deck or hit it hard");
   std::cout<<"PASS rotor vertical-climb banked-acceleration counter-tilt braking restore stationary-yaw engine-out deck-touchdown_mps="<<approachSpeed<<'\n';
 }
+void RotorSlopeLanding() {
+  auto site=Scene();
+  for (auto& p:site->scene.models.front().mesh.vertices) p.y=.22*p.x;
+  PhysicsWorld world(site);
+  auto request=Aircraft(4,MotionKind::Hover);
+  request.body.flight.liftingRotor=true;
+  const auto craft=world.Spawn(request);
+  Require(craft.status==SpawnStatus::Created,"rotor slope spawn failed");
+  FlightIntent controls; controls.velocity.y=-20;
+  world.Fly(craft.body,controls);
+  Ticks(world,440);
+  const auto down=Read(world,craft.body);
+  controls.velocity.y=0;
+  world.Fly(craft.body,controls); Ticks(world,200);
+  const auto parked=Read(world,craft.body);
+  const auto up=RotateVector(parked.pose.rotation,{0,1,0});
+  bool support=false;
+  Require(world.ReadVehicleGrounded(craft.body,support) && support && std::abs(up.x+.215)<.05 &&
+      std::abs(parked.pose.position.x-down.pose.position.x)<.1 && std::abs(parked.linearVelocity.x)<.1,
+      "collective or levelling pushed the landed rotor off the slope");
+  controls.velocity.y=4;
+  world.Fly(craft.body,controls); Ticks(world,120);
+  Require(Read(world,craft.body).pose.position.y>parked.pose.position.y+8,"rotor could not lift again from slope");
+  std::cout<<"PASS rotor slope landing weight transfer and departure\n";
+}
 void RotorOrders() {
   using namespace rr2nw::navigation;
   PhysicsWorld world(Scene());
@@ -654,6 +679,6 @@ void Contacts() {
 }
 int main() {
   try { SkidParking(); ThreeBearingFeet(); Hover(); HoverRoute(); NarrowStationExit(); CornerPost(); OffsetStationMarker(); InclinedPassage(); CookedGuideway();
-    LiftingRotor(); RotorOrders(); Plane(); PlaneTurn(); TaxiPlane(); CollisionAndRestore(); Contacts(); return 0; }
+    LiftingRotor(); RotorSlopeLanding(); RotorOrders(); Plane(); PlaneTurn(); TaxiPlane(); CollisionAndRestore(); Contacts(); return 0; }
   catch (const std::exception& e) { std::cerr << "flight FAIL " << e.what() << '\n'; return 1; }
 }
