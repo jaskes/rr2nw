@@ -107,7 +107,9 @@ void FlyParkedPlane(SimulationContext& context,LegacyLevelMovement& movement,con
   Check(VehicleRuntimeState_Inspect(&context,player,&cockpit),"lost cockpit before turn");
   const auto v=airborne.linearVelocity;
   const double speed=std::hypot(v.x,v.z);
-  Check(speed>5,"plane lacks forward airspeed");
+  const auto runway=RotateVector(start.pose.rotation,{0,0,1});
+  Check(v.x*runway.x+v.z*runway.z>.866*speed*std::hypot(runway.x,runway.z),
+      "departure deflected more than 30 degrees from the parking heading");
   CFVector3 right(-v.z/speed,0,v.x/speed);
   if (right*cockpit.direction.Row(0)<0) right=-right;
   key(TURN_RIGHT,1);
@@ -134,9 +136,17 @@ void FlyParkedPlane(SimulationContext& context,LegacyLevelMovement& movement,con
   }
   const auto turn=read();
   const double alongTurn=turn.linearVelocity.x*right.x+turn.linearVelocity.z*right.z;
-  key(TURN_RIGHT,0); key(MOVE_FORWARD,0); Frames(40);
+  key(TURN_RIGHT,0); key(MOVE_FORWARD,0);
+  for (unsigned i=0;i<40;++i) {
+    Frames(1);
+    BodyContacts contacts;
+    Check(movement.ReadContacts(player,contacts) && contacts.surfaces.empty() && contacts.units.empty(),
+        "glide encountered an obstacle");
+  }
   const auto glide=read();
-  const double coast=Distance(turn.pose.position,glide.pose.position);
+  const auto exit=turn.linearVelocity;
+  const double coast=((glide.pose.position.x-turn.pose.position.x)*exit.x+
+      (glide.pose.position.z-turn.pose.position.z)*exit.z)/(std::max)(.01,std::hypot(exit.x,exit.z));
   std::cout<<"cockpit turn ticks="<<turning<<" radians="<<angle<<" bank="<<bank<<" turn_mps="<<alongTurn<<" coast_m="<<coast
            <<" velocity="<<turn.linearVelocity.x<<','<<turn.linearVelocity.y<<','<<turn.linearVelocity.z<<std::endl;
   Check(angle>=quarterTurn/2 && bank>.2 && alongTurn>5 && coast>10,"plane turn or glide missing at cockpit controls");
