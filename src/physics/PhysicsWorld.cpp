@@ -122,7 +122,49 @@ std::optional<float> FloorGap(const JPH::PhysicsSystem& system,JPH::BodyID body,
   if (!floor.fraction) return {};
   return *floor.fraction*distance;
 }
-double RotorDescent(const JPH::PhysicsSystem& system,JPH::BodyID body,const FlightProfile& flight,double requested,bool& grounded) {
+FlightContact RotorGround(const JPH::PhysicsSystem& system,JPH::BodyID body) {
+  const auto& bodies=system.GetBodyInterface();
+  const auto transform=bodies.GetCenterOfMassTransform(body);
+  const auto center=transform.GetTranslation();
+  JPH::CollideShapeSettings settings;
+  settings.mMaxSeparationDistance=2*float(kSkin);
+  settings.mCollectFacesMode=JPH::ECollectFacesMode::CollectFaces;
+  JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+  system.GetNarrowPhaseQuery().CollideShape(bodies.GetShape(body),JPH::Vec3::sOne(),transform,settings,center,hits,{},StaticOnly{});
+  if (!hits.HadHit()) return {};
+  const auto up=transform.GetAxisY();
+  const auto linear=bodies.GetLinearVelocity(body),angular=bodies.GetAngularVelocity(body);
+  std::vector<Point3> supports;
+  FlightContact contact;
+  JPH::Vec3 sum=JPH::Vec3::sZero();
+  for (const auto& hit:hits.mHits) {
+    const auto normal=-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+    if (normal.GetY()<=.6f) continue;
+    contact.state=FlightGround::Touching;
+    if (up.Dot(normal)<=.6f) continue;
+    JPH::ContactPoints hull,floor;
+    JPH::ManifoldBetweenTwoFaces(hit.mContactPointOn1,hit.mContactPointOn2,hit.mPenetrationAxis,
+        settings.mMaxSeparationDistance,hit.mShape1Face,hit.mShape2Face,hull,floor JPH_IF_DEBUG_RENDERER(, center));
+    bool gear=false;
+    for (JPH::uint i=0;i<hull.size();++i) {
+      // A rotor or a high wing can catch on both edges of a gap while the
+      // cabin hangs between them. Only the underside below the mass centre
+      // can transfer the aircraft onto its landing gear.
+      if (hull[i].Dot(up)>=0) continue;
+      gear=true;
+      // Points from this query are relative to the COM in world axes. Include
+      // the deck's velocity so a lift carrying a stationary craft can bear it.
+      const auto relative=linear+angular.Cross(hull[i])-bodies.GetPointVelocity(hit.mBodyID2,center+floor[i]);
+      if (relative.LengthSq()*kSubstep*kSubstep<=settings.mMaxSeparationDistance*settings.mMaxSeparationDistance)
+        supports.push_back({floor[i].GetX(),0,floor[i].GetZ()});
+    }
+    if (gear) sum+=normal;
+  }
+  contact.normal=sum.NormalizedOr(JPH::Vec3::sZero());
+  if (SupportsProjectedCenter(std::move(supports))) contact.state=FlightGround::Supported;
+  return contact;
+}
+double RotorDescent(const JPH::PhysicsSystem& system,JPH::BodyID body,const FlightProfile& flight,double requested) {
   // Look down as far as the current stopping distance, allowing for the
   // collective response. Reserve thrust for tilt and settle at 0.5 m/s.
   const double brake=.4*std::min(flight.gravity,flight.acceleration);
@@ -130,7 +172,6 @@ double RotorDescent(const JPH::PhysicsSystem& system,JPH::BodyID body,const Flig
   const float range=float(2+down/flight.response+down*down/(2*brake));
   const auto gap=FloorGap(system,body,range);
   if (!gap) return requested;
-  grounded=*gap<=.02f;
   const double lag=brake/flight.response;
   const double approach=std::sqrt((.5+lag)*(.5+lag)+2*brake*(*gap))-lag;
   return std::max(requested,-approach);
@@ -1180,6 +1221,7 @@ PlacementResult PhysicsWorld::PlacementIgnoring(const SpawnRequest& request,Unit
     result.status=world.Water(request,*shape,pose,occupancy);
     if (result.status!=SpawnStatus::Created) return result;
   }
+  result.pose=pose; // Preserve the fitted pose for clearance diagnostics.
   if (!world.Fits(*shape,pose)) { result.status=SpawnStatus::OutOfBounds; return result; }
   if (world.Occupied(*shape,pose,ignore,occupancy,0,nullptr,&result.blockingUnit)) {
     result.status=SpawnStatus::Occupied; return result;
@@ -1196,7 +1238,6 @@ PlacementResult PhysicsWorld::PlacementIgnoring(const SpawnRequest& request,Unit
     }
   }
   result.status=SpawnStatus::Created;
-  result.pose=pose;
   return result;
 }
 
@@ -1374,6 +1415,7 @@ SpawnStatus PhysicsWorld::PlaceAtExit(BodyHandle handle,Point3 center,double sup
   unit.poseResetTick=impl_->tick;
   unit.swimming=impl_->Swimming(unit.definition,p,false);
   unit.swim={}; unit.boat={}; unit.flight={{},p.rotation,IsFlight(kind)};
+  unit.rotorStation.reset();
   unit.drumSpeed=unit.drumSteer=0;
   unit.drumSupports={}; unit.drumAngleStep={};
   return SpawnStatus::Created;
@@ -1502,6 +1544,11 @@ bool PhysicsWorld::ClearSegment(BodyHandle owner,BodyHandle other,Point3 from,Po
   impl_->physics.GetNarrowPhaseQuery().CastRay({R(from),delta},settings,hits,{},{},ignore);
   return !hits.HadHit();
 }
+std::optional<FlightGround> PhysicsWorld::ReadRotorGround(BodyHandle handle) const {
+  const auto* car=impl_->Resolve(handle);
+  if (!car || !car->definition.flight.liftingRotor) return {};
+  return RotorGround(impl_->physics,car->body).state;
+}
 bool PhysicsWorld::ReadVehicleGrounded(BodyHandle handle,bool& grounded) const {
   const auto* car=impl_->Resolve(handle);
   if (!car) return false;
@@ -1517,6 +1564,10 @@ bool PhysicsWorld::ReadVehicleGrounded(BodyHandle handle,bool& grounded) const {
     return true;
   }
   if (!IsFlight(kind) && kind!=MotionKind::Boat) return false;
+  if (car->definition.flight.liftingRotor) {
+    grounded=RotorGround(impl_->physics,car->body).state==FlightGround::Supported;
+    return true;
+  }
   grounded=FloorGap(impl_->physics,car->body,.02f).has_value();
   return true;
 }
@@ -2228,14 +2279,17 @@ void PhysicsWorld::Tick() {
         }
       }
       if (IsFlight(unit.second.definition.motion)) {
-        bool grounded=false;
+        FlightContact ground;
         auto intent=unit.second.flight;
         const auto& flight=unit.second.definition.flight;
-        if (flight.liftingRotor && intent.powered && intent.velocity.y<0)
-          intent.velocity.y=RotorDescent(impl_->physics,unit.second.body,flight,intent.velocity.y,grounded);
-        else if (intent.powered && (unit.second.definition.motion==MotionKind::Plane || (flight.liftingRotor && intent.velocity.y==0)))
-          ReadVehicleGrounded(Find(unit.first),grounded);
-        StepFlight(impl_->physics,unit.second.body,unit.second.definition,intent,grounded);
+        if (flight.liftingRotor && intent.powered && intent.velocity.y<=0) {
+          ground=RotorGround(impl_->physics,unit.second.body);
+          if (intent.velocity.y<0 && ground.state!=FlightGround::Supported)
+            intent.velocity.y=RotorDescent(impl_->physics,unit.second.body,flight,intent.velocity.y);
+        } else if (intent.powered && unit.second.definition.motion==MotionKind::Plane &&
+            FloorGap(impl_->physics,unit.second.body,.02f))
+          ground.state=FlightGround::Supported;
+        StepFlight(impl_->physics,unit.second.body,unit.second.definition,intent,ground,unit.second.rotorStation);
       }
       if (unit.second.definition.motion==MotionKind::Boat && impl_->definition->scene.waterHeight) {
         const auto position=impl_->physics.GetBodyInterface().GetPosition(unit.second.body);
@@ -2396,7 +2450,7 @@ bool PhysicsWorld::SamePhysicalState(const WorldSnapshot& snapshot) const {
         found->second.drumRotation!=expected.drumRotation || found->second.drumAngleStep!=expected.drumAngleStep ||
         found->second.drumSpeed!=expected.drumSpeed || found->second.drumSteer!=expected.drumSteer)) return false;
     if (IsFlight(a.motion)) {
-      if (!SameFlight(a.flight,b.flight)) return false;
+      if (!SameFlight(a.flight,b.flight) || found->second.rotorStation!=expected.rotorStation) return false;
       const auto& fa=found->second.flight; const auto& fb=expected.flight;
       if (fa.powered!=fb.powered || fa.velocity.x!=fb.velocity.x || fa.velocity.y!=fb.velocity.y || fa.velocity.z!=fb.velocity.z ||
           fa.attitude.x!=fb.attitude.x || fa.attitude.y!=fb.attitude.y || fa.attitude.z!=fb.attitude.z || fa.attitude.w!=fb.attitude.w) return false;

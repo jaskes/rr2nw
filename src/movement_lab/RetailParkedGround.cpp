@@ -55,8 +55,13 @@ void FlyFromParking(PhysicsWorld& world,UnitId unit,Point3 com) {
   landing.pose={state.pose.position,initial.pose.rotation};
   landing.supportMinimumY=initial.pose.position.y-4;
   landing.supportMaximumY=initial.pose.position.y+1;
-  if (world.CheckPlacement(landing).status!=SpawnStatus::NoSupport)
-    throw std::runtime_error("uneven landing site unexpectedly admitted");
+  const auto probe=world.CheckPlacement(landing);
+  std::vector<HullOverlap> contacts;
+  if (probe.status!=SpawnStatus::Occupied || !world.InspectHullOverlaps(handle,probe.pose,contacts))
+    throw std::runtime_error("expected an obstructed fitted landing pose, status="+std::to_string(int(probe.status)));
+  const auto obstruction=std::find_if(contacts.begin(),contacts.end(),[](const HullOverlap& hit){ return hit.surface && hit.depth>0; });
+  if (obstruction==contacts.end()) throw std::runtime_error("uneven landing rejected without a hull intersection with the level");
+  std::cout<<"parked uneven landing surface="<<obstruction->surface<<" overlap_m="<<obstruction->depth<<'\n';
   stage({0,0,-3},80);
   stage({0,0,0},60);
   const double miss=std::hypot(state.pose.position.x-initial.pose.position.x,state.pose.position.z-initial.pose.position.z);
@@ -68,7 +73,7 @@ void FlyFromParking(PhysicsWorld& world,UnitId unit,Point3 com) {
   const auto gap=SkidClearance(world,state.pose,com);
   const double speed=std::hypot(state.linearVelocity.x,state.linearVelocity.y,state.linearVelocity.z);
   std::cout<<"parked flight rise_m="<<rise<<" travel_m="<<travel<<" return_error_m="<<miss
-      <<" rejected_landing=NoSupport landed_skid_error_m="<<gap<<" rest_speed="<<speed<<'\n';
+      <<" rejected_landing=Occupied landed_skid_error_m="<<gap<<" rest_speed="<<speed<<'\n';
   if (gap>.005 || speed>.05) throw std::runtime_error("aircraft failed to settle on its skids");
 }
 

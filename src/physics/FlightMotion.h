@@ -9,5 +9,10 @@ namespace rr2nw::physics {
 bool ValidFlight(const BodyDefinition& definition);
 bool SameFlight(const FlightProfile& a,const FlightProfile& b);
 JPH::Quat RotorHeading(JPH::Quat rotation);
-void StepFlight(JPH::PhysicsSystem& world,JPH::BodyID body,const BodyDefinition& definition,const FlightIntent& intent,bool grounded);
+struct FlightContact {
+  FlightGround state=FlightGround::Airborne;
+  JPH::Vec3 normal=JPH::Vec3::sZero();
+};
+void StepFlight(JPH::PhysicsSystem& world,JPH::BodyID body,const BodyDefinition& definition,const FlightIntent& intent,
+    const FlightContact& ground,std::optional<std::array<double,2>>& station);
 }

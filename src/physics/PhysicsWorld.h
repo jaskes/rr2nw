@@ -122,6 +122,7 @@ struct DrumProfile {
   double turnRate=.5,angularAcceleration=3,angularBrake=6;
   double slopeRadians=.6108652381980153,traction=2.1;
 };
+enum class FlightGround { Airborne, Touching, Supported };
 struct FlightIntent {
   // Local +Z forward, +X right, +Y up. A lifting rotor uses the level
   // heading frame and takes yaw from attitude; cyclic determines its tilt.
@@ -193,6 +194,8 @@ struct SpawnRequest {
 struct SpawnResult { SpawnStatus status=SpawnStatus::Invalid; BodyHandle body; SurfaceId surface=0; };
 struct PlacementResult {
   SpawnStatus status=SpawnStatus::Invalid;
+  // After ground/water fitting, the proposed pose is available even when
+  // the subsequent bounds or volume check rejects it.
   Pose pose;
   SurfaceId surface=0;
   UnitId blockingUnit=0; // A live unit occupying the fitted hull, when identified.
@@ -282,6 +285,8 @@ class PhysicsWorld {
   // controller update this may be ungrounded even after a Grounded spawn.
   bool ReadCharacterSupport(BodyHandle handle,CharacterSupport& support) const;
   bool ReadVehicleGrounded(BodyHandle vehicle,bool& grounded) const;
+  // Distinguishes first contact with a floor from a load-bearing landing.
+  std::optional<FlightGround> ReadRotorGround(BodyHandle vehicle) const;
   bool CanReachCabin(BodyHandle passenger,BodyHandle vehicle,Point3 passengerCenterAtSeat,double activationDistance) const;
   // Test a finite segment against both sides of level surfaces and all bodies
   // except the participants. The second handle can be empty.

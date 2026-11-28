@@ -12,23 +12,39 @@ JPH::Vec3 Limit(JPH::Vec3 value,double maximum) {
   return value.LengthSq()>limit*limit ? value.Normalized()*limit : value;
 }
 
-void StepRotor(JPH::Body& body,const BodyDefinition& definition,const FlightIntent& intent,JPH::Quat& target) {
+void StepRotor(JPH::Body& body,const BodyDefinition& definition,const FlightIntent& intent,const FlightContact& ground,
+    JPH::Quat& target,std::optional<std::array<double,2>>& station) {
   const auto& p=definition.flight;
   const auto rotation=body.GetRotation();
   const auto velocity=body.GetLinearVelocity();
   const auto up=rotation*JPH::Vec3::sAxisY();
   const float gravity=float(p.gravity);
-  const auto desired=RotorHeading(rotation)*JPH::Vec3(float(intent.velocity.x),0,float(intent.velocity.z));
+  auto desired=RotorHeading(rotation)*JPH::Vec3(float(intent.velocity.x),0,float(intent.velocity.z));
   // Keep the velocity loop slower than the attitude loop. Cap cyclic at
   // about 35 degrees and leave room for collective to hold altitude.
   const float gain=.5f*float(p.RotorAttitudeResponse());
-  const auto cyclic=Limit((desired-JPH::Vec3(velocity.GetX(),0,velocity.GetZ()))*gain,
-      p.RotorHorizontalAcceleration());
-  const auto normal=JPH::Vec3(cyclic.GetX(),gravity,cyclic.GetZ()).Normalized();
-  target=JPH::Quat::sFromTo(JPH::Vec3::sAxisY(),normal)*RotorHeading(target);
-  const float vertical=gravity+(float(intent.velocity.y)-velocity.GetY())*float(p.response);
-  // A full climb command can be arrested with gravity alone on release.
+  if (intent.velocity.x || intent.velocity.z) station.reset();
+  else {
+    const auto center=body.GetCenterOfMassPosition();
+    // Finish braking before capturing a point. Releasing cyclic at cruise
+    // must not turn the aircraft back towards the place the key was released.
+    if (!station && std::hypot(velocity.GetX(),velocity.GetZ())<.1f)
+      station=std::array<double,2>{center.GetX(),center.GetZ()};
+    if (station) {
+      const JPH::Vec3 error(float((*station)[0]-center.GetX()),0,float((*station)[1]-center.GetZ()));
+      desired=Limit(error*(.5f*gain),p.speed);
+    }
+  }
+  // Transfer the weight to the gear on contact. Collective can still brake
+  // a hard descent, but maintaining hover thrust on a slope unloads the
+  // gear and pushes the aircraft downhill.
+  const bool touching=ground.state==FlightGround::Touching && !ground.normal.IsNearZero();
+  const float vertical=(touching ? 0.f : gravity)+(float(intent.velocity.y)-velocity.GetY())*float(p.response);
   const float thrust=std::clamp(vertical/std::max(.5f,up.GetY()),0.f,gravity+std::min(gravity,float(p.acceleration)));
+  const JPH::Vec3 horizontal(velocity.GetX(),0,velocity.GetZ());
+  const auto cyclic=Limit((desired-horizontal)*gain,p.RotorHorizontalAcceleration());
+  const auto normal=touching ? ground.normal : JPH::Vec3(cyclic.GetX(),gravity,cyclic.GetZ()).Normalized();
+  target=JPH::Quat::sFromTo(JPH::Vec3::sAxisY(),normal)*RotorHeading(target);
   body.AddForce(up*(float(definition.mass)*thrust));
 }
 
@@ -107,12 +123,16 @@ bool SameFlight(const FlightProfile& a,const FlightProfile& b) {
       a.turnRate==b.turnRate && a.angularAcceleration==b.angularAcceleration &&
       a.gravity==b.gravity && a.minimumFlyingSpeed==b.minimumFlyingSpeed && a.liftingRotor==b.liftingRotor;
 }
-void StepFlight(JPH::PhysicsSystem& world,JPH::BodyID id,const BodyDefinition& definition,const FlightIntent& intent,bool grounded) {
+void StepFlight(JPH::PhysicsSystem& world,JPH::BodyID id,const BodyDefinition& definition,const FlightIntent& intent,
+    const FlightContact& ground,std::optional<std::array<double,2>>& station) {
   const bool plane=definition.motion==MotionKind::Plane;
-  if (!intent.powered && !plane) return;
+  if (!intent.powered && !plane) { station.reset(); return; }
   // Transfer the weight to the gear. Levelling or maintaining hover thrust
   // on contact would drag a landed craft sideways on an inclined pad.
-  if (definition.flight.liftingRotor && grounded && intent.velocity.y<=0) return;
+  if (definition.flight.liftingRotor && ground.state==FlightGround::Supported && intent.velocity.y<=0) {
+    station.reset();
+    return;
+  }
   JPH::BodyLockWrite lock(world.GetBodyLockInterface(),id);
   if (!lock.Succeeded()) throw std::runtime_error("flight body unavailable");
   auto& body=lock.GetBody();
@@ -122,10 +142,10 @@ void StepFlight(JPH::PhysicsSystem& world,JPH::BodyID id,const BodyDefinition& d
   auto target=JPH::Quat(float(q.x),float(q.y),float(q.z),float(q.w)).Normalized();
   float authority=1.f;
   if (plane) {
-    authority=StepWing(body,definition,intent,grounded,target);
+    authority=StepWing(body,definition,intent,ground.state==FlightGround::Supported,target);
     if (!intent.powered) return;
   } else if (p.liftingRotor) {
-    StepRotor(body,definition,intent,target);
+    StepRotor(body,definition,intent,ground,target,station);
   } else {
     const auto desired=rotation*JPH::Vec3(float(intent.velocity.x),float(intent.velocity.y),float(intent.velocity.z));
     const auto acceleration=Limit((desired-body.GetLinearVelocity())*float(p.response),p.acceleration);
@@ -146,7 +166,7 @@ void StepFlight(JPH::PhysicsSystem& world,JPH::BodyID id,const BodyDefinition& d
   if (plane) {
     const float yaw=desiredAngular.GetY();
     desiredAngular*=authority;
-    if (grounded) {
+    if (ground.state==FlightGround::Supported) {
       const auto bounds=body.GetShape()->GetLocalBounds();
       const float run=std::abs(body.GetLinearVelocity().Dot(rotation*JPH::Vec3::sAxisZ()));
       const float radius=std::max(.5f,bounds.GetExtent().GetZ());

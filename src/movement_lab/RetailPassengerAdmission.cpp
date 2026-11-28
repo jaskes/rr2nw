@@ -122,7 +122,8 @@ void CheckRotorFlight(const Cockpit& cockpit,bool returnToPad,const std::functio
   const auto hover=cockpit.Read();
   const auto rise=hover.pose.position.y-start.pose.position.y;
   const auto drift=std::hypot(hover.pose.position.x-start.pose.position.x,hover.pose.position.z-start.pose.position.z);
-  std::cout<<"rotor rise_m="<<rise<<" lateral_m="<<drift<<std::endl;
+  std::cout<<"rotor rise_m="<<rise<<" lateral_m="<<drift
+           <<" horizontal_mps="<<std::hypot(hover.linearVelocity.x,hover.linearVelocity.z)<<std::endl;
   Check(rise>12 && rise<26 && drift<2 && std::abs(hover.linearVelocity.y)<.25,"vertical departure or hover failed");
   const auto nose=RotateVector(hover.pose.rotation,{0,0,1});
   if (!returnToPad) {
@@ -153,15 +154,39 @@ void CheckRotorFlight(const Cockpit& cockpit,bool returnToPad,const std::functio
   for (unsigned i=0;i<120;++i) air();
   const auto yaw=cockpit.Read();
   const auto heading=RotateVector(yaw.pose.rotation,{0,0,1});
+  std::cout<<"rotor yaw drift_m="<<Distance(yaw.pose.position,stop.pose.position)
+           <<" heading_dot="<<nose.x*heading.x+nose.z*heading.z<<std::endl;
   Check(nose.x*heading.x+nose.z*heading.z<.94 && Distance(yaw.pose.position,stop.pose.position)<1,
       "rotor failed to yaw in place");
+  SpawnRequest site;
+  site.body=body;
+  const double bearing=std::atan2(heading.x,heading.z);
+  site.pose={yaw.pose.position,{0,std::sin(bearing*.5),0,std::cos(bearing*.5)}};
+  site.supportMaximumY=yaw.pose.position.y;
+  if (world.SelectGroundLayer(site,false)) {
+    const auto fitted=world.CheckPlacement(site);
+    std::cout<<"rotor site status="<<int(fitted.status)<<" floor="<<*site.centerSupportY<<" surface="<<fitted.surface;
+    if (fitted.status==SpawnStatus::Created || fitted.status==SpawnStatus::Occupied)
+      std::cout<<" fitted_y="<<fitted.pose.position.y<<" fitted_up="<<RotateVector(fitted.pose.rotation,{0,1,0}).y;
+    std::cout<<std::endl;
+  }
   cockpit.Key(STRAFE_DOWN,1);
   bool grounded=false;
-  double approachSpeed=0;
-  for (unsigned i=0;i<400 && !grounded;++i) {
-    approachSpeed=-cockpit.Read().linearVelocity.y;
+  std::optional<double> impactSpeed;
+  unsigned firstContactTick=0;
+  for (unsigned i=0;i<400 && !(grounded && impactSpeed);++i) {
+    const double down=-cockpit.Read().linearVelocity.y;
     Frames(1);
-    Check(world.ReadVehicleGrounded(cockpit.aircraft,grounded),"lost rotor landing support");
+    const auto ground=world.ReadRotorGround(cockpit.aircraft);
+    Check(ground.has_value(),"lost rotor landing support");
+    if (!impactSpeed && *ground!=FlightGround::Airborne) { impactSpeed=down; firstContactTick=i; }
+    grounded=*ground==FlightGround::Supported;
+    if (impactSpeed && (grounded || (i-firstContactTick)%20==0)) {
+      const auto current=cockpit.Read();
+      std::cout<<"rotor approach tick="<<i<<" ground="<<int(*ground)<<" height="<<current.pose.position.y
+               <<" up="<<RotateVector(current.pose.rotation,{0,1,0}).y<<" speed_xz="<<std::hypot(current.linearVelocity.x,current.linearVelocity.z)
+               <<" drift="<<std::hypot(current.pose.position.x-yaw.pose.position.x,current.pose.position.z-yaw.pose.position.z)<<'\n';
+    }
   }
   Frames(20);
   const auto landed=cockpit.Read();
@@ -169,7 +194,7 @@ void CheckRotorFlight(const Cockpit& cockpit,bool returnToPad,const std::functio
   const auto driftOnDescent=std::hypot(yaw.pose.position.x-landed.pose.position.x,yaw.pose.position.z-landed.pose.position.z);
   const auto upright=RotateVector(landed.pose.rotation,{0,1,0}).y;
   Check(world.ReadVehicleGrounded(cockpit.aircraft,grounded),"rotor landing support unavailable");
-  std::cout<<"rotor landing drop_m="<<yaw.pose.position.y-landed.pose.position.y<<" touchdown_mps="<<approachSpeed
+  std::cout<<"rotor landing drop_m="<<yaw.pose.position.y-landed.pose.position.y<<" touchdown_mps="<<impactSpeed.value_or(0.)
            <<" grounded="<<grounded<<" vertical_mps="<<landed.linearVelocity.y<<" lateral_m="<<driftOnDescent
            <<" upright="<<upright<<std::endl;
   const auto center=landed.pose.position;
@@ -179,7 +204,7 @@ void CheckRotorFlight(const Cockpit& cockpit,bool returnToPad,const std::functio
       floor,&surface,0,false,0,&normalY))
     std::cout<<"rotor under center surface="<<surface<<" floor_y="<<floor
              <<" slope_deg="<<std::acos(std::clamp(normalY,0.,1.))*180/std::acos(-1.)<<std::endl;
-  Check(grounded && approachSpeed>0 && approachSpeed<2.5 && yaw.pose.position.y-landed.pose.position.y>2 &&
+  Check(grounded && impactSpeed && *impactSpeed>0 && *impactSpeed<2.5 && yaw.pose.position.y-landed.pose.position.y>2 &&
       std::abs(landed.linearVelocity.y)<.5 && driftOnDescent<2 && upright>.85,"rotor failed stable vertical touchdown");
   if (returnToPad)
     Check(Distance(landed.pose.position,start.pose.position)<2,"vertical flight did not return to original pad");
@@ -194,6 +219,13 @@ void CheckRotorFlight(const Cockpit& cockpit,bool returnToPad,const std::functio
   const double travel=Distance(parked.pose.position,landed.pose.position);
   std::cout<<"rotor after dismount travel_m="<<travel<<std::endl;
   Check(travel<.3,"parked rotorcraft moved during dismount");
+  Frames(40);
+  Check(world.Read(cockpit.aircraft,parked) && world.ReadRotorGround(cockpit.aircraft)==FlightGround::Supported,
+      "parked rotorcraft lost support after exit");
+  const double restSpeed=std::hypot(parked.linearVelocity.x,parked.linearVelocity.y,parked.linearVelocity.z);
+  const double restTravel=Distance(parked.pose.position,landed.pose.position);
+  std::cout<<"rotor parked one second travel_m="<<restTravel<<" speed_mps="<<restSpeed<<std::endl;
+  Check(restTravel<.3 && restSpeed<.1,"parked rotorcraft kept sliding after exit");
 }
 void CheckPlaneFlight(const Cockpit& cockpit) {
   const auto& world=cockpit.movement.PhysicsSession().World();

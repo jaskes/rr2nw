@@ -193,16 +193,70 @@ void LiftingRotor() {
   input.powered=true;
   input.velocity.y=-request.body.flight.climbSpeed;
   world.Fly(live,input);
-  double approachSpeed=0;
+  std::optional<double> approachSpeed;
   bool support=false;
   for (unsigned i=0;i<600 && !support;++i) {
-    approachSpeed=-Read(world,live).linearVelocity.y;
+    const double down=-Read(world,live).linearVelocity.y;
     world.Tick();
-    Require(world.ReadVehicleGrounded(live,support),"lost rotor clearance");
+    const auto ground=world.ReadRotorGround(live);
+    Require(ground.has_value(),"lost rotor clearance");
+    if (!approachSpeed && *ground!=FlightGround::Airborne) approachSpeed=down;
+    support=*ground==FlightGround::Supported;
   }
-  Require(support && approachSpeed>0 && approachSpeed<2.5 && std::abs(Read(world,live).pose.position.y-5.5)<.05,
+  Require(support && approachSpeed && *approachSpeed>0 && *approachSpeed<2.5 && std::abs(Read(world,live).pose.position.y-5.5)<.05,
       "full descent command missed the raised deck or hit it hard");
-  std::cout<<"PASS rotor vertical-climb banked-acceleration counter-tilt braking restore stationary-yaw engine-out deck-touchdown_mps="<<approachSpeed<<'\n';
+  std::cout<<"PASS rotor vertical-climb banked-acceleration counter-tilt braking restore stationary-yaw engine-out deck-touchdown_mps="<<*approachSpeed<<'\n';
+}
+void RotorSupportAtEdge() {
+  auto site=Scene();
+  site->boxSurfaces.push_back({{{-4,4,0},{}},{4,1,25},1});
+  // A pair of independent ledges bears the aircraft with a gap under its centre.
+  for (double x:{8.2,9.8}) site->boxSurfaces.push_back({{{x,4,0},{}},{.2,1,3},1});
+  site->boxSurfaces.push_back({{{20,4,0},{}},{3,1,4},3});
+  for (double x:{28.,32.}) site->boxSurfaces.push_back({{{x,4,0},{}},{.25,1,3},1});
+  PhysicsWorld world(site);
+  auto request=Aircraft(1,MotionKind::Hover);
+  request.body.flight.liftingRotor=true;
+  const auto place=[&](double x,double z,double clearance) {
+    ++request.body.unit;
+    request.pose.position={x,5.5+clearance,z};
+    const auto craft=world.Spawn(request);
+    Require(craft.status==SpawnStatus::Created,"could not stage rotor above deck");
+    return craft.body;
+  };
+  const auto grounded=[&](BodyHandle craft) {
+    bool supported=false;
+    Require(world.ReadVehicleGrounded(craft,supported),"rotor support query failed");
+    return supported;
+  };
+  const auto deck=place(-4,0,.001);
+  Require(grounded(deck),"whole rotor footprint did not bear on the pad");
+  Require(!grounded(place(.7,10,.001)),"one edge over the drop was reported as a landing");
+  Require(!grounded(place(-4,-10,.015)),"hover above the deck was reported as a landing");
+  Require(grounded(place(9,0,.001)),"two separate ledges failed to bear the centre of mass");
+  Require(world.ApplyImpulse(deck,{3000,0,0}) && !grounded(deck),"a craft sliding across its skids was reported as settled");
+  Require(world.ApplyImpulse(deck,{-3000,0,0}),"could not cancel lateral impulse");
+  Require(world.ApplyImpulse(deck,{0,-6000,0}) && !grounded(deck),"a descending impact was reported as a settled landing");
+  const auto lift=place(20,0,.001);
+  const auto part=[](double width,double low,double high) {
+    std::vector<Point3> points;
+    for (double x:{-width,width}) for (double y:{low,high}) for (double z:{-1.,1.}) points.push_back({x,y,z});
+    return points;
+  };
+  ++request.body.unit;
+  request.body.shape=ShapeKind::VehicleHull;
+  request.body.vehicleHull=PrepareLandingHull({part(.5,-1,1),part(2.5,1,1.2)});
+  request.pose.position={30,4.001,0};
+  const auto hung=world.Spawn(request);
+  Require(hung.status==SpawnStatus::Created && world.ReadRotorGround(hung.body)==FlightGround::Touching,
+      "a cabin hanging by its upper surfaces was reported as landed");
+  for (unsigned tick=1;tick<=80;++tick) {
+    Require(world.MoveSurface(world.SurfaceForBox(3),{{20,4+.025*tick,0},{}}),"moving deck command failed");
+    world.Tick();
+    if (tick>5) Require(grounded(lift),"vertical motion with its deck broke rotor support");
+  }
+  Require(std::abs(Read(world,lift).pose.position.y-7.5)<.02,"elevator failed to carry the rotor");
+  std::cout<<"PASS rotor supported on separated ledges and a moving deck; edge, hover and impact refused\n";
 }
 void RotorSlopeLanding() {
   auto site=Scene();
@@ -221,7 +275,10 @@ void RotorSlopeLanding() {
   const auto parked=Read(world,craft.body);
   const auto up=RotateVector(parked.pose.rotation,{0,1,0});
   bool support=false;
-  Require(world.ReadVehicleGrounded(craft.body,support) && support && std::abs(up.x+.215)<.05 &&
+  Require(world.ReadVehicleGrounded(craft.body,support),"lost rotor on slope");
+  std::cout<<"rotor slope grounded="<<support<<" normal_x="<<up.x<<" drift_m="<<parked.pose.position.x-down.pose.position.x
+           <<" horizontal_mps="<<parked.linearVelocity.x<<'\n';
+  Require(support && std::abs(up.x+.215)<.05 &&
       std::abs(parked.pose.position.x-down.pose.position.x)<.1 && std::abs(parked.linearVelocity.x)<.1,
       "collective or levelling pushed the landed rotor off the slope");
   controls.velocity.y=4;
@@ -250,6 +307,73 @@ void RotorOrders() {
         std::hypot(state.linearVelocity.x,state.linearVelocity.z)<.8,"rotor overshot its marker or failed to settle");
   }
   std::cout<<"PASS rotor orders brake to three 3D markers\n";
+}
+void LandOnSlopes() {
+  const auto box=[](Point3 half,double y) {
+    std::vector<Point3> points;
+    for (double x:{-half.x,half.x}) for (double dy:{-half.y,half.y}) for (double z:{-half.z,half.z})
+      points.push_back({x,y+dy,z});
+    return points;
+  };
+  // A narrow gondola below a wide rotor can stand on the slope in a fitted
+  // pose. It also has to reach that pose through a real powered descent.
+  const auto hull=PrepareLandingHull({box({.45,.25,1.1},-.75),box({5,.1,4},2)});
+  for (double grade:{.0,.12,.25,.35}) for (double yaw:{0.,pi/2}) {
+    auto site=Scene();
+    for (auto& p:site->scene.models.front().mesh.vertices) p.y=grade*p.x;
+    PhysicsWorld world(site);
+    auto request=Aircraft(1,MotionKind::Hover);
+    request.body.flight.liftingRotor=true;
+    request.body.shape=ShapeKind::VehicleHull;
+    request.body.vehicleHull=hull;
+    request.pose.rotation={0,std::sin(yaw*.5),0,std::cos(yaw*.5)};
+    auto landing=request;
+    landing.mode=SpawnMode::Grounded;
+    landing.supportMaximumY=request.pose.position.y;
+    Require(world.SelectGroundLayer(landing,false),"slope layer unavailable");
+    const auto fitted=world.CheckPlacement(landing);
+    Require(fitted.status==SpawnStatus::Created,"gondola cannot be parked on the test slope");
+    const auto craft=world.Spawn(request);
+    FlightIntent controls;
+    controls.attitude=request.pose.rotation;
+    controls.velocity.y=-8;
+    Require(craft.status==SpawnStatus::Created && world.Fly(craft.body,controls),"gondola could not descend");
+    Ticks(world,560);
+    const auto rest=Read(world,craft.body);
+    const auto up=RotateVector(rest.pose.rotation,{0,1,0});
+    const auto required=RotateVector(fitted.pose.rotation,{0,1,0});
+    const double alignment=up.x*required.x+up.y*required.y+up.z*required.z;
+    const double drift=std::hypot(rest.pose.position.x,rest.pose.position.z);
+    if (world.ReadRotorGround(craft.body)!=FlightGround::Supported || drift>=1 || alignment<.995 ||
+        std::hypot(rest.linearVelocity.x,rest.linearVelocity.y,rest.linearVelocity.z)>.1) {
+      std::cerr<<"gondola grade="<<grade<<" yaw="<<yaw<<" drift="<<drift<<" alignment="<<alignment<<'\n';
+      throw std::runtime_error("gondola failed to settle on a feasible inclined pad");
+    }
+  }
+  std::cout<<"PASS narrow gondola landed from flight on four grades in two headings\n";
+}
+void RotorHoldsStation() {
+  PhysicsWorld world(Scene());
+  auto request=Aircraft(5,MotionKind::Hover);
+  request.body.flight.liftingRotor=true;
+  const auto craft=world.Spawn(request);
+  Require(craft.status==SpawnStatus::Created && world.Fly(craft.body,{}),"could not establish hover");
+  Ticks(world,40);
+  const auto origin=Read(world,craft.body).pose.position;
+  Require(world.ApplyImpulse(craft.body,{5000,0,0}),"hover disturbance refused");
+  Ticks(world,30);
+  const auto displaced=Read(world,craft.body).pose.position;
+  Require(displaced.x>origin.x+1,"rotor absorbed the impulse without travelling");
+  const auto archive=world.CaptureArchive(15);
+  Ticks(world,600);
+  const auto end=Read(world,craft.body);
+  Require(std::hypot(end.pose.position.x-origin.x,end.pose.position.z-origin.z)<.2 &&
+      std::hypot(end.linearVelocity.x,end.linearVelocity.z)<.1,"rotor could not regain its hover point");
+  const auto expected=world.Capture();
+  Require(world.RestoreArchive(archive,15,[&](auto,auto){return request.body;}),"hover point archive refused");
+  Ticks(world,600);
+  Require(world.SamePhysicalState(expected),"restored hover point or flight diverged");
+  std::cout<<"PASS rotor returns from lateral impulse and restores station from disk format\n";
 }
 void NarrowStationExit() {
   using namespace rr2nw::navigation;
@@ -679,6 +803,6 @@ void Contacts() {
 }
 int main() {
   try { SkidParking(); ThreeBearingFeet(); Hover(); HoverRoute(); NarrowStationExit(); CornerPost(); OffsetStationMarker(); InclinedPassage(); CookedGuideway();
-    LiftingRotor(); RotorSlopeLanding(); RotorOrders(); Plane(); PlaneTurn(); TaxiPlane(); CollisionAndRestore(); Contacts(); return 0; }
+    LiftingRotor(); RotorSupportAtEdge(); RotorSlopeLanding(); RotorOrders(); RotorHoldsStation(); LandOnSlopes(); Plane(); PlaneTurn(); TaxiPlane(); CollisionAndRestore(); Contacts(); return 0; }
   catch (const std::exception& e) { std::cerr << "flight FAIL " << e.what() << '\n'; return 1; }
 }

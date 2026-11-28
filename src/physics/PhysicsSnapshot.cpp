@@ -23,13 +23,18 @@ template<class IO,class Record> void ControlState(IO& io,Record& u) {
 
 std::vector<std::uint8_t> WorldSnapshot::Data::Encode(std::uint64_t buildIdentity) const {
   Writer out;
-  out(magic,std::uint32_t(1),std::uint64_t(backendVersion),buildIdentity,PhysicsGeometryFingerprint(*definition),
+  const bool hasStation=std::any_of(units.begin(),units.end(),[](const UnitRecord& u){ return u.rotorStation.has_value(); });
+  out(magic,std::uint32_t(hasStation ? 2 : 1),std::uint64_t(backendVersion),buildIdentity,PhysicsGeometryFingerprint(*definition),
       limits.bodies,limits.pairs,limits.contacts,tick);
   out.Count(sequences.size()); out.Raw(sequences.data(),sequences.size());
   out.Count(units.size());
   for (const auto& r:units) {
     out(r.definition.unit,r.definition.profile,BodyProfileFingerprint(r.definition),r.body.GetIndexAndSequenceNumber());
     ControlState(out,r);
+    if (hasStation && r.definition.flight.liftingRotor) {
+      out(bool(r.rotorStation));
+      if (r.rotorStation) out((*r.rotorStation)[0],(*r.rotorStation)[1]);
+    }
   }
   out.Count(characters.size());
   for (const auto& c:characters) { out(c.unit,c.desired,c.measuredVelocity); out.Blob(c.state); }
@@ -51,7 +56,9 @@ bool WorldSnapshot::Data::Decode(const std::vector<std::uint8_t>& bytes,std::uin
     const PhysicsWorld::BodyProfileLookup& lookup) {
   try {
     auto in=Reader::Open(bytes);
-    Expect(in.Scalar<std::uint32_t>()==magic && in.Scalar<std::uint32_t>()==1);
+    Expect(in.Scalar<std::uint32_t>()==magic);
+    const auto version=in.Scalar<std::uint32_t>();
+    Expect(version==1 || version==2);
     Expect(in.Scalar<std::uint64_t>()==backendVersion && in.Scalar<std::uint64_t>()==buildIdentity &&
         in.Scalar<std::uint64_t>()==PhysicsGeometryFingerprint(*definition));
     Expect(in.Scalar<std::uint32_t>()==limits.bodies && in.Scalar<std::uint32_t>()==limits.pairs &&
@@ -79,6 +86,11 @@ bool WorldSnapshot::Data::Decode(const std::vector<std::uint8_t>& bytes,std::uin
       Expect(body && body->profile==profile && fingerprint==BodyProfileFingerprint(*body));
       r.definition=std::move(*body); r.definition.unit=id;
       ControlState(in,r);
+      if (version>=2 && r.definition.flight.liftingRotor && in.Scalar<bool>()) {
+        auto& station=r.rotorStation.emplace();
+        in(station[0],station[1]);
+        Expect(std::abs(station[0])<=1e7 && std::abs(station[1])<=1e7);
+      }
       Expect(r.poseResetTick<=tick && r.boatBuoyancy>=0);
       for (const auto& s:r.drumSupports) Expect(s.lowestId<=s.highestId && s.highestId<=staticCount);
       if (r.definition.motion==MotionKind::Character) charactersNeeded.insert(id);
