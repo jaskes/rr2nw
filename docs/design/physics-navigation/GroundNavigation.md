@@ -66,6 +66,53 @@ with the People and Taxi jeep profiles. The other 4,349 result categories
 matched. There were 25 remaining cases where direct input arrived and
 the AI did not, including horse wagons on a grade.
 
+## A horse wagon on uneven ground
+
+The 02D wagon mesh has a carriage, wheels, shafts and torso. Three flat
+panels extend from the torso to the ground across the space between the
+horse's feet. On seed 1987 the crest contacted these panels about halfway
+between the two hoof axles. The body moved less than 0.1 m/s with a 4 m/s
+command while the loaded wheels spun. The hull now ends at the original
+torso. The four hoof supports and the carriage wheels retain their native
+traction, steering, suspension and collision with other units.
+
+All three wagon attributes reached the goal under AI control on 02D and
+02N. The king's wagon stopped 0.46 m from the goal on 02D. Across the five
+seeds above and two additional seeds on 02D/02N (4721 and 9521), these six
+timeouts were the only result changes in 4,703 drives. Across the original
+five seeds, 19 direct-pass / AI-fail cases remain. Six of them reached the
+goal but exceeded the 0.2 m/s stopping-speed limit after braking.
+
+A new 02D movement checkpoint replayed through tick 160 with 200 bodies
+and 161 routes in a separate process. A checkpoint containing the previous
+wagon hull was rejected on upgrade. Physical slots validate the shape
+fingerprint before restore. [Physical campaign sessions](../../LevelContinuation.md#physical-campaign-sessions-versions-2-and-3)
+
+## Replaying a surveyed course with a campaign actor
+
+`build_fleet_route_pack.py` runs the survey and places the two endpoints in
+an existing patrol's route file in a test mod. The scripted actor spawns
+through the normal campaign path. Its model origin, steering and arrival
+radius come from the game. Other patrols continue running.
+
+For the jeep on 06N, the rendered patrol reached the far marker at tick
+240 and the starting marker at tick 487. For the wagon on 02D the same
+checks took 230 and 480 ticks. Each vehicle retained a loaded wheel on
+every observed tick. Both runs used campaign placement pack 1.12.0.
+
+```powershell
+$lab = '.\build\windows-msvc-x86\src\movement_lab\RelWithDebInfo\rr2nw_retail_unit_movement_admission.exe'
+$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.12.0'
+$out = 'build/physics-admission/jeep-deck-check'
+$level = 'E:/Games/The Next Worlds/Level.06N'
+python tools/physics/build_fleet_route_pack.py $lab $level 'Route/CIVIL/jeep0.rt' 6047 structure $pack $out
+& ./tools/physics/Invoke-GameCheck.ps1 -Game $lab -GameArguments @(
+    $level, '--runtime-ground-patrol=m1.route.e.jeep0', '--mod-dir', $out, '--preview', "$out.png")
+```
+
+To repeat the wagon test, use `Level.02D`, `Route/tank8.rt`, seed 1987,
+course `incline`, patrol `ma.route.tank8` and a separate output directory.
+
 ## Route markers and ground contact
 
 For a walking actor the route importer casts down from the mission marker

@@ -524,16 +524,16 @@ LegacyMovementProfile PrepareLegacyCartPlacement(SimulationContext& context,cons
   c.pivotTurnRate=LegacySourceValue(source,"m_rollSpeed");
   const double neutral=c.suspensionMaximum-c.restCompression;
   std::vector<std::vector<Point3>> hulls;
-  for (int i=0;i<parts;++i) {
+  // Wagon parts 13 to 15 span the gap between the horse's feet. Two
+  // pairs of hoof contacts carry them. Part 12 is the solid torso.
+  const int solidParts=wagon ? 13 : parts;
+  for (int i=0;i<solidParts;++i) {
     auto vertices=points({i});
     const bool wheel=mill ? (i==14 || i==16 || i==18 || i==20) : (i==3 || i==4);
     if (wheel) {
       AddModelWheel(c,vertices);
       continue;
     }
-    // On this model the horse's two side panels form its bearing sole.
-    // Keep the shafts and carriage solid while the front contacts steer.
-    if (wagon && i>=13) for (auto& p:vertices) p.y=(std::max)(p.y,neutral-c.suspensionMinimum-com.y);
     hulls.push_back(std::move(vertices));
   }
   if (wagon) for (double z:{1.912,-1.7})
