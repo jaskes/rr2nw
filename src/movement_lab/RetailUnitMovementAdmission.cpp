@@ -1538,6 +1538,11 @@ int main(int argc,char** argv) {
         StageGuideMission(actor.rfind("s25:",0)==0);
         actor.erase(0,4);
       }
+      if (actor.rfind("g0:",0)==0) {
+        Require(directory.filename()=="Level.04D","G0 point orders require Level.04D");
+        StageMission("A.Recr0","ProjectG0");
+        actor.erase(0,3);
+      }
       CheckRetailPointOrder(*g_super.m_context,actor,directory.filename().string(),pointRecord);
       return 0;
     }

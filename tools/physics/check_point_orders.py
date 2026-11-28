@@ -16,6 +16,7 @@ CASES = (
     ("03N-jeep-wall", "s25:m.unit.ms25.jp00", "2759 61.25 -2642 .10 blocked-placement"),
     ("03N-jeep-pocket", "s25:m.unit.ms25.jp00", "2762 61.25 -2640 .85 isolated-placement"),
     ("04D-dock", "Patrol.Peop.37", "4235 42.5 -3093 .35"),
+    ("04D-enemy-tank", "g0:C.Unit.m0g2", "1454 128.75 -3581 .85"),
     ("04D-follow", "Patrol.Peop.37", "4235 42.5 -3093 .35 follow"),
     ("04D-duties", "Patrol.Peop.37", "4235 42.5 -3093 .35 duties"),
     ("04D-across-port", "Patrol.Peop.37", "4430 42.5 -3393 .45"),

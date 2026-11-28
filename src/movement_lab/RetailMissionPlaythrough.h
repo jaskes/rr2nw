@@ -9,6 +9,8 @@ class KR_ObjectID;
 class CFVector3;
 namespace rr2nw {
 void IssueUnitRoutine(SimulationContext& context,const KR_ObjectID& recipient,const char* label,const std::string& payload,double when=0);
+void IssuePointRoutine(SimulationContext& context,const KR_ObjectID& recipient,const char* label,int sequence,
+    const CFVector3& goal,double radius,double when=0);
 void PlayUnitFollowing(SimulationContext& context,const KR_ObjectID& leader,const CFVector3& post,double radius,
     const std::function<void()>& advance,const std::function<void()>& checkpoint,std::ostream& report);
 // The caller advances one ordinary game tick and owns the presentation loop.

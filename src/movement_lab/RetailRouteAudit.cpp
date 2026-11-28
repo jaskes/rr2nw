@@ -1,6 +1,7 @@
 #include "RetailVehicleAdmission.h"
 #include "LegacyLevelMovement.h"
 #include "LegacyPeopleMovement.h"
+#include "RetailMissionPlaythrough.h"
 #include "RecoveredGameServicesRuntime.h"
 #include "kernel/h/context.h"
 #include "obase/people/People.h"
@@ -157,16 +158,23 @@ void CheckRetailPointOrder(SimulationContext& context,const std::string& name,co
   else if (body.motion!=MotionKind::Hover && !world.SampleDriveSurface(start.x,start.z,start.y-20.,start.y+.05,prior.y))
     throw std::runtime_error("could not measure the current road level");
   const auto submit=[&]{return movement.MoveTo(id,2,goal,radius);};
-  if (movement.MoveTo(id,1,prior,radius)!=PointMotion::Moving || submit()!=PointMotion::Moving ||
-      movement.MoveTo(id,1,prior,radius)!=PointMotion::Rejected ||
+  if (movement.MoveTo(id,1,prior,radius)!=PointMotion::Moving)
+    throw std::runtime_error("could not establish the prior order");
+  rr2nw::IssuePointRoutine(context,id,"unit_EV_MOVE_TO",2,goal,radius);
+  AdvanceRetailTicks(1);
+  // Check the older sequence first. Polling the new sequence could itself install it.
+  if (movement.MoveTo(id,1,prior,radius)!=PointMotion::Rejected ||
       movement.MoveTo(id,2,goal+CFVector3(1,0,0),radius)!=PointMotion::Rejected)
     throw std::runtime_error("order submission or sequence validation failed");
+  const auto accepted=submit();
+  if (accepted==PointMotion::Rejected) throw std::runtime_error("script destination did not match the physical order");
   auto impossible=goal;
   impossible.y=body.motion==MotionKind::Hover ? world.WorldBounds().minimum.y : world.WorldBounds().maximum.y;
   const auto noGoal=body.motion==MotionKind::Hover ? PointMotion::Rejected : PointMotion::NoSupport;
-  if (movement.MoveTo(id,3,impossible,radius)!=noGoal || submit()!=PointMotion::Moving)
+  if (movement.MoveTo(id,3,impossible,radius)!=noGoal || submit()!=accepted)
     throw std::runtime_error("invalid destination replaced the accepted point order");
   if (!record.empty()) CheckRetailMovementArchive(context,level,record,BindingArchiveMode::Write,8);
+  const unsigned elapsedBeforePoll=1+(record.empty() ? 0 : 108);
   for (unsigned tick=0;tick<24000;++tick) {
     if (!world.Read(handle,live) || (person && (previous!=person->m_previousRouteNode || next!=person->m_curNode)))
       throw std::runtime_error("point order lost its actor or advanced an authored patrol marker");
@@ -175,7 +183,7 @@ void CheckRetailPointOrder(SimulationContext& context,const std::string& name,co
     const double horizontal=std::hypot(goal.x-p.x,goal.z-p.z);
     const double error=body.motion==MotionKind::Hover ? std::hypot(horizontal,goal.y-p.y) : horizontal;
     if (!expectation.empty() && status==PointMotion::NoPathInRepresentation && error>radius) {
-      std::cout<<"point-order PASS actor="<<name<<" result=NoPathInRepresentation fixture="<<expectation<<" ticks="<<tick<<std::endl;
+      std::cout<<"point-order PASS actor="<<name<<" result=NoPathInRepresentation fixture="<<expectation<<" ticks="<<elapsedBeforePoll+tick<<std::endl;
       return;
     }
     if (status==PointMotion::Arrived) {
@@ -186,7 +194,7 @@ void CheckRetailPointOrder(SimulationContext& context,const std::string& name,co
         if (!world.ReadCharacterSupport(handle,foot) || !foot.grounded)
           throw std::runtime_error("walking arrival without physical support");
       }
-      std::cout<<"point-order PASS actor="<<name<<" ticks="<<tick+(record.empty() ? 0 : 108)
+      std::cout<<"point-order PASS actor="<<name<<" ticks="<<elapsedBeforePoll+tick
           <<" distance_to_goal="<<error<<" radius="<<radius<<std::endl;
       return;
     }

@@ -40,6 +40,15 @@ void IssueUnitRoutine(SimulationContext& context,const KR_ObjectID& recipient,co
       &context,host.CurrentTime(),&host,&run)) throw std::runtime_error(std::string("duty script: ")+run.error);
 }
 
+void IssuePointRoutine(SimulationContext& context,const KR_ObjectID& recipient,const char* label,int sequence,
+    const CFVector3& goal,double radius,double when) {
+  std::ostringstream order;
+  order<<std::fixed<<std::setprecision(std::numeric_limits<double>::max_digits10)
+      <<"s_WriteInt(ev,"<<sequence<<"); s_WriteFloat(ev,"<<goal.x<<"); s_WriteFloat(ev,"<<goal.y
+      <<"); s_WriteFloat(ev,"<<goal.z<<"); s_WriteFloat(ev,"<<radius<<");\n";
+  IssueUnitRoutine(context,recipient,label,order.str(),when);
+}
+
 void PlayUnitFollowing(SimulationContext& context,const KR_ObjectID& leader,const CFVector3& post,double radius,
     const std::function<void()>& advance,const std::function<void()>& checkpoint,std::ostream& report) {
   auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
@@ -83,15 +92,10 @@ void PlayUnitFollowing(SimulationContext& context,const KR_ObjectID& leader,cons
   const CFVector3 goals[]={CFVector3(start.x+12*dx/length,post.y,start.z+12*dz/length),
       CFVector3(start.x+12*(dx-dz)/length,post.y,start.z+12*(dz+dx)/length)};
   Point3 previous=follower->center;
-  const auto issuePoint=[&](const KR_ObjectID& recipient,const char* event,int sequence,const CFVector3& goal,double when) {
-    std::ostringstream order;
-    order<<std::fixed<<std::setprecision(8)<<"s_WriteInt(ev,"<<sequence<<"); s_WriteFloat(ev,"<<goal.x
-        <<"); s_WriteFloat(ev,"<<goal.y<<"); s_WriteFloat(ev,"<<goal.z<<"); s_WriteFloat(ev,"<<radius<<");\n";
-    IssueUnitRoutine(context,recipient,event,order.str(),when);
-  };
   for (unsigned leg=0;leg<2;++leg) {
     // Save the follower's active duty and the leader's pending script order together.
-    issuePoint(leader,leg ? "unit_EV_GUARD_POST" : "unit_EV_MOVE_TO",leg+1,goals[leg],leg ? 0. : movement.NextTickTime()+.2);
+    IssuePointRoutine(context,leader,leg ? "unit_EV_GUARD_POST" : "unit_EV_MOVE_TO",leg+1,goals[leg],radius,
+        leg ? 0. : movement.NextTickTime()+.2);
     if (!leg && checkpoint) checkpoint();
     unsigned stationary=0;
     Point3 stoppedAt{};
@@ -133,7 +137,7 @@ void PlayUnitFollowing(SimulationContext& context,const KR_ObjectID& leader,cons
     }
   }
   const CFVector3 returnPoint(start.x,post.y,start.z);
-  issuePoint(follower->owner,"unit_EV_MOVE_TO",5,returnPoint,0);
+  IssuePointRoutine(context,follower->owner,"unit_EV_MOVE_TO",5,returnPoint,radius);
   advance();
   if (Observe(movement,self.unit).routine!=UnitRoutine::MoveTo || movement.FollowUnit(follower->owner,4,leader,clearance))
     throw std::runtime_error("new individual order did not replace follow");

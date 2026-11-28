@@ -70,10 +70,8 @@ void CheckRetailUnitDuties(SimulationContext& context,const KR_ObjectID& id,cons
   const std::string name=context.searchObject(id);
   const auto waiting=AssignGuide(context,movement,handle,name.c_str(),start,{post.x,post.y,post.z});
   const auto assignPost=[&](int sequence,double when) {
-    std::ostringstream payload;
-    payload<<std::fixed<<std::setprecision(8)<<"s_WriteInt(ev,"<<sequence<<"); s_WriteFloat(ev,"<<post.x
-        <<"); s_WriteFloat(ev,"<<post.y<<"); s_WriteFloat(ev,"<<post.z<<"); s_WriteFloat(ev,"<<radius<<");\n";
-    Issue(context,id,"unit_EV_GUARD_POST",payload.str(),when);
+    rr2nw::IssuePointRoutine(context,id,"unit_EV_GUARD_POST",sequence,post,radius,when);
+    AdvanceRetailTicks(1);
   };
   assignPost(2,0);
   if (Observe(movement,handle.unit).routine!=UnitRoutine::GuardPost || movement.MoveTo(id,2,post,radius)!=PointMotion::Rejected)
