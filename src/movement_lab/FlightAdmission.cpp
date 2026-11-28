@@ -349,8 +349,16 @@ void LandOnSlopes() {
       std::cerr<<"gondola grade="<<grade<<" yaw="<<yaw<<" drift="<<drift<<" alignment="<<alignment<<'\n';
       throw std::runtime_error("gondola failed to settle on a feasible inclined pad");
     }
+    controls.velocity.y=4;
+    controls.attitude={0,std::sin((yaw+pi/2)*.5),0,std::cos((yaw+pi/2)*.5)};
+    Require(world.Fly(craft.body,controls),"vertical departure refused");
+    Ticks(world,100);
+    const auto departure=Read(world,craft.body).pose.position;
+    Require(departure.y-rest.pose.position.y>7 &&
+        std::hypot(departure.x-rest.pose.position.x,departure.z-rest.pose.position.z)<.3,
+        "gondola drifted away from its sloped pad during vertical departure");
   }
-  std::cout<<"PASS narrow gondola landed from flight on four grades in two headings\n";
+  std::cout<<"PASS narrow gondola landed and departed vertically on four grades in two headings\n";
 }
 void RotorHoldsStation() {
   PhysicsWorld world(Scene());

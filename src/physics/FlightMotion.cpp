@@ -40,12 +40,26 @@ void StepRotor(JPH::Body& body,const BodyDefinition& definition,const FlightInte
   // gear and pushes the aircraft downhill.
   const bool touching=ground.state==FlightGround::Touching && !ground.normal.IsNearZero();
   const float vertical=(touching ? 0.f : gravity)+(float(intent.velocity.y)-velocity.GetY())*float(p.response);
-  const float thrust=std::clamp(vertical/std::max(.5f,up.GetY()),0.f,gravity+std::min(gravity,float(p.acceleration)));
   const JPH::Vec3 horizontal(velocity.GetX(),0,velocity.GetZ());
   const auto cyclic=Limit((desired-horizontal)*gain,p.RotorHorizontalAcceleration());
-  const auto normal=touching ? ground.normal : JPH::Vec3(cyclic.GetX(),gravity,cyclic.GetZ()).Normalized();
-  target=JPH::Quat::sFromTo(JPH::Vec3::sAxisY(),normal)*RotorHeading(target);
-  body.AddForce(up*(float(definition.mass)*thrust));
+  const auto cyclicAxis=JPH::Vec3(cyclic.GetX(),gravity,cyclic.GetZ()).Normalized();
+  // On a powered vertical approach the fuselage lines its gear up with the
+  // pad. Cyclic keeps the thrust over the hover point within its tilt limit.
+  // A pilot giving horizontal input retains normal bank-to-accelerate flight.
+  const bool landingTrim=station && ground.state==FlightGround::Airborne && !ground.normal.IsNearZero();
+  const auto normal=landingTrim ? ground.normal : cyclicAxis;
+  // At first contact let the remaining gear settle under its weight. A
+  // torque holding the first triangle's angle can balance the whole craft
+  // on a single edge of an uneven landing site.
+  target=touching ? rotation : JPH::Quat::sFromTo(JPH::Vec3::sAxisY(),normal)*RotorHeading(target);
+  auto thrustAxis=up;
+  if (station) {
+    const float along=std::max(0.f,up.Dot(cyclicAxis));
+    const auto lateral=Limit(cyclicAxis-up*along,along*p.RotorHorizontalAcceleration()/gravity);
+    thrustAxis=(up*along+lateral).NormalizedOr(up);
+  }
+  const float thrust=std::clamp(vertical/std::max(.5f,thrustAxis.GetY()),0.f,gravity+std::min(gravity,float(p.acceleration)));
+  body.AddForce(thrustAxis*(float(definition.mass)*thrust));
 }
 
 // Engine thrust acts along the fuselage. The wing turns the airflow without

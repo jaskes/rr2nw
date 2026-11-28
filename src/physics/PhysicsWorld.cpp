@@ -104,23 +104,37 @@ struct StaticOnly final : JPH::ObjectLayerFilter {
 };
 // Sweep the full landing footprint so a roof, bridge, or sloped pad can
 // support one side before the centre crosses it.
-std::optional<float> FloorGap(const JPH::PhysicsSystem& system,JPH::BodyID body,float distance) {
+std::optional<float> FloorGap(const JPH::PhysicsSystem& system,JPH::BodyID body,float distance,JPH::Vec3* landingNormal=nullptr) {
   const auto& bodies=system.GetBodyInterface();
   const auto transform=bodies.GetCenterOfMassTransform(body);
   const JPH::RShapeCast down(bodies.GetShape(body),JPH::Vec3::sOne(),transform,JPH::Vec3(0,-distance,0));
   struct Floor final:JPH::CastShapeCollector {
     std::optional<float> fraction;
+    JPH::BodyID body;
+    JPH::SubShapeID surface;
+    JPH::Vec3 onSurface;
     void AddHit(const JPH::ShapeCastResult& hit) override {
-      if (-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetY()<=.6f) return;
+      const auto n=-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+      if (n.GetY()<=.6f) return;
       if (!fraction || hit.mFraction<*fraction) {
         fraction=hit.mFraction;
+        body=hit.mBodyID2; surface=hit.mSubShapeID2;
+        onSurface=hit.mContactPointOn2;
         if (*fraction==0) ForceEarlyOut(); else UpdateEarlyOutFraction(*fraction);
       }
     }
   } floor;
   system.GetNarrowPhaseQuery().CastShape(down,{},transform.GetTranslation(),floor,{},StaticOnly{});
   if (!floor.fraction) return {};
-  return *floor.fraction*distance;
+  const float gap=*floor.fraction*distance;
+  if (landingNormal) {
+    JPH::BodyLockRead lock(system.GetBodyLockInterface(),floor.body);
+    if (lock.Succeeded()) {
+      const auto normal=lock.GetBody().GetWorldSpaceSurfaceNormal(floor.surface,transform.GetTranslation()+floor.onSurface);
+      if (normal.GetY()>.6f) *landingNormal=normal;
+    }
+  }
+  return gap;
 }
 FlightContact RotorGround(const JPH::PhysicsSystem& system,JPH::BodyID body) {
   const auto& bodies=system.GetBodyInterface();
@@ -164,13 +178,13 @@ FlightContact RotorGround(const JPH::PhysicsSystem& system,JPH::BodyID body) {
   if (SupportsProjectedCenter(std::move(supports))) contact.state=FlightGround::Supported;
   return contact;
 }
-double RotorDescent(const JPH::PhysicsSystem& system,JPH::BodyID body,const FlightProfile& flight,double requested) {
+double RotorDescent(const JPH::PhysicsSystem& system,JPH::BodyID body,const FlightProfile& flight,double requested,FlightContact& ground) {
   // Look down as far as the current stopping distance, allowing for the
   // collective response. Reserve thrust for tilt and settle at 0.5 m/s.
   const double brake=.4*std::min(flight.gravity,flight.acceleration);
   const double down=std::max(0.,-double(system.GetBodyInterface().GetLinearVelocity(body).GetY()));
   const float range=float(2+down/flight.response+down*down/(2*brake));
-  const auto gap=FloorGap(system,body,range);
+  const auto gap=FloorGap(system,body,range,ground.state==FlightGround::Airborne ? &ground.normal : nullptr);
   if (!gap) return requested;
   const double lag=brake/flight.response;
   const double approach=std::sqrt((.5+lag)*(.5+lag)+2*brake*(*gap))-lag;
@@ -2285,7 +2299,7 @@ void PhysicsWorld::Tick() {
         if (flight.liftingRotor && intent.powered && intent.velocity.y<=0) {
           ground=RotorGround(impl_->physics,unit.second.body);
           if (intent.velocity.y<0 && ground.state!=FlightGround::Supported)
-            intent.velocity.y=RotorDescent(impl_->physics,unit.second.body,flight,intent.velocity.y);
+            intent.velocity.y=RotorDescent(impl_->physics,unit.second.body,flight,intent.velocity.y,ground);
         } else if (intent.powered && unit.second.definition.motion==MotionKind::Plane &&
             FloorGap(impl_->physics,unit.second.body,.02f))
           ground.state=FlightGround::Supported;

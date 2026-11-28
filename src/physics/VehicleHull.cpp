@@ -152,7 +152,8 @@ std::shared_ptr<const VehicleHull> BuildVehicleHull(const std::vector<std::vecto
   Check(!hulls.empty() && hulls.size()<=64,"invalid vehicle hull count");
   JPH::StaticCompoundShapeSettings parts;
   if (drums) AddDrums(parts,*drums);
-  for (const auto& hull:hulls) {
+  auto collisionParts=hulls;
+  for (auto& hull:collisionParts) {
     Check(hull.size()>=3 && hull.size()<=1024,"invalid vehicle hull point count");
     JPH::Array<JPH::Vec3> points;
     for (const auto& p:hull) {
@@ -161,14 +162,29 @@ std::shared_ptr<const VehicleHull> BuildVehicleHull(const std::vector<std::vecto
       points.emplace_back(float(p.x),float(p.y),float(p.z));
     }
     JPH::ConvexHullShapeSettings settings(points,0);
-    const auto hullShape=settings.Create();
+    auto hullShape=settings.Create();
     Check(!hullShape.HasError(),"invalid convex vehicle hull");
+    const auto* convex=static_cast<const JPH::ConvexHullShape*>(hullShape.Get().GetPtr());
+    if (convex->GetNumFaces()==2) {
+      // A compound takes the smallest inner radius of its children. A
+      // double-sided render polygon otherwise gives the entire vehicle a
+      // zero radius, which Jolt does not support for linear casts.
+      const auto offset=convex->GetPlanes().front().GetNormal()*float(PhysicsWorld::ContactSkin);
+      JPH::Array<JPH::Vec3> sheet;
+      for (const auto point:points) { sheet.push_back(point-offset); sheet.push_back(point+offset); }
+      JPH::ConvexHullShapeSettings shell(sheet,0);
+      shell.mHullTolerance=.1f*float(PhysicsWorld::ContactSkin);
+      hullShape=shell.Create();
+      Check(!hullShape.HasError() && hullShape.Get()->GetInnerRadius()>0,"vehicle sheet lacks collision volume");
+      hull.clear();
+      for (const auto p:sheet) hull.push_back({p.GetX(),p.GetY(),p.GetZ()});
+    }
     parts.AddShape(JPH::Vec3::sZero(),JPH::Quat::sIdentity(),hullShape.Get());
   }
   const auto compound=parts.Create();
   Check(!compound.HasError(),"failed to build compound vehicle hull");
   auto result=std::make_shared<VehicleHull>();
-  result->geometryFingerprint=HullGeometryFingerprint(hulls,drums,unsigned(landing),groundBearingPart);
+  result->geometryFingerprint=HullGeometryFingerprint(collisionParts,drums,unsigned(landing),groundBearingPart);
   result->shape=new JPH::OffsetCenterOfMassShape(compound.Get(),-compound.Get()->GetCenterOfMass());
   result->drums=drums;
   if (drums) {
@@ -178,7 +194,8 @@ std::shared_ptr<const VehicleHull> BuildVehicleHull(const std::vector<std::vecto
   } else if (landing==LandingGear::PairedSkids) result->footprint=SkidFootprint(SoleVertices(hulls));
   else if (landing==LandingGear::RigidSole) {
     auto& sites=result->landingVertices;
-    // A keel, claw or tail normally above the feet can touch rough terrain.
+    // Start with the authored keel, claws and feet. FitLandingSole adds
+    // blocking contacts from the full collision shape as it solves.
     for (const auto& part:hulls) for (auto p:part)
       if (std::none_of(sites.begin(),sites.end(),[&](Point3 q){return std::hypot(p.x-q.x,p.y-q.y,p.z-q.z)<1e-6;}))
         sites.push_back(p);

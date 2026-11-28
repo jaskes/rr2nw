@@ -1,5 +1,7 @@
 #include "PhysicsWorld.h"
+#include "PhysicsFingerprint.h"
 #include "PhysicsArchiveFiles.h"
+#include "VehicleHull.h"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -9,6 +11,20 @@
 namespace {
 using namespace rr2nw::physics;
 void Require(bool condition,const char* message) { if (!condition) throw std::runtime_error(message); }
+
+void FlatPanelCollision() {
+  const std::vector<std::vector<Point3>> parts={
+      {{-1,-1,-1},{1,-1,-1},{0,-1,1},{0,0,0}},
+      {{-4,2,-1},{4,2,-1},{0,2,3}}};
+  const auto body=PrepareVehicleHull(parts);
+  const auto radius=body->shape->GetInnerRadius();
+  Require(radius>0 && radius<=PhysicsWorld::ContactSkin*1.01,
+      "a flat panel made the compound invalid for a linear cast");
+  const auto top=body->shape->GetLocalBounds().mMax.GetY();
+  Require(std::abs(top-(2+PhysicsWorld::ContactSkin))<1e-5,"sheet changed the authored silhouette beyond its skin");
+  Require(body->geometryFingerprint!=HullGeometryFingerprint(parts,std::nullopt,0,std::nullopt),
+      "save identity omitted collision sheet thickness");
+}
 
 std::shared_ptr<WorldDefinition> Scene() {
   auto scene=std::make_shared<WorldDefinition>();
@@ -563,6 +579,7 @@ int main(int argc,char** argv) {
   try {
     if (argc==3) { ArchiveTest(argv[1],argv[2]); return 0; }
     Require(argc==1,"expected --write-archive or --read-archive followed by a path");
+    FlatPanelCollision();
     ArchiveTest(); CheckPlacementPoses(); CheckCharacterVelocities(); CheckCharacterSupportReadback(); CheckCylinderOccupancyDepth(); CheckChassisGroundFit(); CheckPerAxleChassis(); SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); CharacterSlopeLanding(); Characters(); CharacterSteps(); CharacterUnitSupport(); ChassisMotionTest(); ChassisPlacement(); BipedStanceStop(); ChassisSlopeAndPivot(); ChassisNeighboursAndRestore(); CheckChassisUnitContacts(); return 0; }
   catch (const std::exception& error) { std::cerr << "physics-owner FAIL " << error.what() << '\n'; return 1; }
 }

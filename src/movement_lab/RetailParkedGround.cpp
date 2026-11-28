@@ -258,7 +258,7 @@ void CheckRetailHeavyWalker(LegacyPhysicsSession& session,const LegacyUnitProfil
 
 void CheckRetailRotorSlopes(SimulationContext& context) {
   std::set<unsigned> tested;
-  unsigned feasible=0,flatFits=0,staticPass=0,flightPass=0;
+  unsigned feasible=0,staticPass=0,flightPass=0;
   for (const auto& source:BuildLegacyTaxiArchetypes(context)) {
     if (source.motionSource.find("Vehicle.CVesselEmv.")==std::string::npos) continue;
     const auto profile=SelectLegacyParkedProfile(context,source,1);
@@ -285,7 +285,6 @@ void CheckRetailRotorSlopes(SimulationContext& context) {
       std::cout<<source.model<<" grade="<<grade<<" heading="<<heading<<" fit="<<int(fit.status);
       if (fit.status!=SpawnStatus::Created) { std::cout<<'\n'; continue; }
       ++feasible;
-      if (grade==0) ++flatFits;
       const auto parked=world.Spawn(pad);
       // Both aircraft face the same way over the same plane. Separate the
       // two starting points along a contour so they cannot touch.
@@ -315,7 +314,12 @@ void CheckRetailRotorSlopes(SimulationContext& context) {
         const double travel=std::hypot(p.x-before.x,p.y-before.y,p.z-before.z);
         const bool support=world.ReadRotorGround(craft)==FlightGround::Supported;
         std::cout<<" drift_m="<<drift<<" alignment="<<alignment<<" speed_mps="<<speed<<" rest_m="<<travel<<" support="<<support;
-        return support && drift<maxDrift && speed<.1 && travel<.3 && alignment>=std::cos(5*std::acos(-1.)/180);
+        const bool settled=support && drift<maxDrift && speed<.1 && travel<.3 && alignment>=std::cos(5*std::acos(-1.)/180);
+        if (!settled) {
+          const auto& q=state.pose.rotation;
+          std::cout<<" center="<<p.x<<','<<p.y<<','<<p.z<<" rotation="<<q.x<<','<<q.y<<','<<q.z<<','<<q.w;
+        }
+        return settled;
       };
       std::cout<<" parked";
       staticPass+=stable(parked.body,firstParked.pose.position,0,.3);
@@ -326,7 +330,7 @@ void CheckRetailRotorSlopes(SimulationContext& context) {
   }
   std::cout<<"rotor-reference profiles="<<tested.size()<<" cases="<<32*tested.size()<<" feasible="<<feasible
            <<" parked="<<staticPass<<" flown="<<flightPass<<std::endl;
-  if (!feasible || flatFits!=8*tested.size() || staticPass!=feasible || flightPass!=feasible)
+  if (tested.empty() || feasible!=32*tested.size() || staticPass!=feasible || flightPass!=feasible)
     throw std::runtime_error("retail rotor failed to hold a feasible reference landing pose");
 }
 
