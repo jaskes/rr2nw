@@ -68,7 +68,7 @@ Cockpit BoardParkedAircraft(SimulationContext& context,LegacyLevelMovement& move
     Check(bay && movement.ReadBody(taxi,body,parked),"parked aircraft has no physical body");
     // Stage only the pedestrian, on the same clear footing used for dismount.
     const auto offset=foot->viewOffset;
-    const auto eye=PassengerCenterAtSeat(parked.pose,*bay,offset,passenger);
+    const auto eye=PassengerCenterAtSeat(world,parked.pose,*bay,offset,passenger);
     SpawnRequest stand;
     const auto door=world.FindPassengerExit(body,passenger,eye,{1,0,0},stand);
     if (door!=SpawnStatus::Created) {

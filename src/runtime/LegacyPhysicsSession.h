@@ -38,7 +38,7 @@ struct LegacyBodyBinding {
   Skin* drumSkin=nullptr;
 };
 Point3 DriverEye(const StaticPlacement& model,const LegacyBodyBinding& binding);
-Point3 PassengerCenterAtSeat(const Pose& car,const LegacyBodyBinding& binding,Point3 viewOffset,const BodyDefinition& passenger);
+Point3 PassengerCenterAtSeat(const PhysicsWorld& world,const Pose& car,const LegacyBodyBinding& binding,Point3 viewOffset,const BodyDefinition& passenger);
 
 struct LegacySpawnFailure : std::runtime_error {
   LegacySpawnFailure(const LegacyUnitProfile& source,SpawnStatus reason,const SpawnRequest* request,bool clearOfLevel);

@@ -331,7 +331,7 @@ void CheckRetailParkedGround(const std::shared_ptr<const WorldDefinition>& defin
     const auto handle=world.Find(p.id);
     BodyState car;
     if (!world.Read(handle,car)) throw std::runtime_error("lost parked vehicle before exit query");
-    const auto seat=PassengerCenterAtSeat(car.pose,*session.Binding(p.owner),session.Binding(player->liveOwner)->viewOffset,passenger);
+    const auto seat=PassengerCenterAtSeat(world,car.pose,*session.Binding(p.owner),session.Binding(player->liveOwner)->viewOffset,passenger);
     const auto status=world.FindPassengerExit(handle,passenger,seat,{1,0,0},exit);
     if (status!=SpawnStatus::Created)
       throw std::runtime_error("no clear parking exit for unit "+std::to_string(p.id)+" status="+std::to_string(int(status)));
