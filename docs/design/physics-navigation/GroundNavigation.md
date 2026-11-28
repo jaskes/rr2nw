@@ -147,6 +147,18 @@ Reproduce these with `build_fleet_route_pack.py`, seed 6301 and course
 `structure`. Use `Route/Pwr_Def/rbt_p00a.rt` with patrol `rbt_p00a` on
 01D and `Route/Pwr_Def/tnk_p01.rt` with patrol `tnk_p01` on 01N.
 
+To repeat the matrix against an installed copy, supply the built movement
+lab and placement pack to the standard runner. Compare the `*-survey-*.log`
+files by map, seed, course, model, attribute and input. The reference, shore
+and rail logs are separate checks. The runner returns a failure while any
+survey cases are outstanding and retains all per-map logs.
+
+```powershell
+& ./tools/physics/Test-FleetMobility.ps1 -DataRoot 'E:/Games/The Next Worlds' `
+    -PlacementPack 'build/physics-admission/distribution/rr2nw.campaign-placement-1.12.0' `
+    -Seed @(6047, 2711, 7439, 1987, 8179, 6301, 3907)
+```
+
 ## Replaying a surveyed course with a campaign actor
 
 `build_fleet_route_pack.py` runs the survey and places the two endpoints in
