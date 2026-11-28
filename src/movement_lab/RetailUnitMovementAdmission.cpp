@@ -1633,8 +1633,13 @@ int main(int argc,char** argv) {
     }
     if (board) {
       if (mode=="--runtime-board-damaged-tank") StageMission("Recruit.Outsider","Mission");
-      CheckRetailBoarding(*g_super.m_context,mode);
-      if (preview) SaveFramePreview(previewFile);
+      bool pending=preview;
+      const auto capture=[&] {
+        if (pending) SaveFramePreview(previewFile);
+        pending=false;
+      };
+      CheckRetailBoarding(*g_super.m_context,mode,capture);
+      capture();
       return 0;
     }
     if (walk) {

@@ -1,6 +1,7 @@
 #include "LegacyLevelMovement.h"
 #include "LegacyPhysicsSession.h"
 #include "LegacyUnitProfiles.h"
+#include "RetailVehicleAdmission.h"
 #include "PhysicsWorld.h"
 #include "RecoveredGameServicesRuntime.h"
 #include "obase/people/People.h"
@@ -101,7 +102,7 @@ Cockpit BoardParkedAircraft(SimulationContext& context,LegacyLevelMovement& move
   }
   return cockpit;
 }
-void CheckRotorFlight(const Cockpit& cockpit,bool returnToPad) {
+void CheckRotorFlight(const Cockpit& cockpit,bool returnToPad,const std::function<void()>& preview) {
   const auto& world=cockpit.movement.PhysicsSession().World();
   const auto start=cockpit.Read();
   BodyDefinition body;
@@ -130,7 +131,10 @@ void CheckRotorFlight(const Cockpit& cockpit,bool returnToPad) {
       return up.x*nose.x+up.z*nose.z;
     };
     cockpit.Key(MOVE_FORWARD,1);
-    for (unsigned i=0;i<100;++i) lean=(std::max)(lean,tilt(air()));
+    for (unsigned i=0;i<100;++i) {
+      lean=(std::max)(lean,tilt(air()));
+      if (i==50) preview();
+    }
     const auto moving=cockpit.Read();
     cockpit.Key(MOVE_FORWARD,0);
     for (unsigned i=0;i<360;++i) brake=(std::min)(brake,tilt(air()));
@@ -140,7 +144,7 @@ void CheckRotorFlight(const Cockpit& cockpit,bool returnToPad) {
              <<" settled_mps="<<std::hypot(stop.linearVelocity.x,stop.linearVelocity.z)<<std::endl;
     Check(speed>3 && lean>.1 && brake<-.1 && std::hypot(stop.linearVelocity.x,stop.linearVelocity.z)<.4 &&
         std::abs(stop.pose.position.y-hover.pose.position.y)<1,"rotor failed forward acceleration or braking into hover");
-  }
+  } else preview();
   const auto stop=cockpit.Read();
   cockpit.Key(TURN_RIGHT,1);
   for (unsigned i=0;i<50;++i) air();
@@ -252,7 +256,7 @@ void CheckPlaneFlight(const Cockpit& cockpit) {
   Check(angle>=quarterTurn/2 && bank>.2 && alongTurn>5 && coast>10,"plane turn or glide missing at cockpit controls");
 }
 }
-void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
+void CheckRetailBoarding(SimulationContext& context,const std::string& mode,const std::function<void()>& preview) {
   auto* movement=dynamic_cast<LegacyLevelMovement*>(context.movement);
   Check(movement!=nullptr,"missing live movement owner");
   const std::string plane="--runtime-board-plane";
@@ -260,7 +264,7 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
   const std::string pad="--runtime-board-rotor-pad";
   for (const auto& kind:{plane,rotor,pad}) if (mode==kind || mode.rfind(kind+"=",0)==0) {
     const auto cockpit=BoardParkedAircraft(context,*movement,mode==kind ? "0" : mode.substr(kind.size()+1),kind!=plane);
-    if (kind==plane) CheckPlaneFlight(cockpit); else CheckRotorFlight(cockpit,kind==pad);
+    if (kind==plane) CheckPlaneFlight(cockpit); else CheckRotorFlight(cockpit,kind==pad,preview);
     return;
   }
   const auto player=context.searchObject("Vehicle.Default");

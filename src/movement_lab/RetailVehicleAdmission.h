@@ -1,6 +1,7 @@
 #pragma once
 #include "LegacyMovementProfiles.h"
 #include <filesystem>
+#include <functional>
 namespace rr2nw::physics { class LegacyPhysicsSession; }
 class People;
 class KR_ObjectID;
@@ -21,7 +22,7 @@ void CheckRetailMovementArchive(SimulationContext& context,const std::string& le
     const std::filesystem::path& path,BindingArchiveMode mode,unsigned saveTick);
 void CheckRetailBindingArchive(SimulationContext& context,const rr2nw::physics::LegacyPhysicsSession& session,
     const std::string& level,const std::filesystem::path& path,BindingArchiveMode mode);
-void CheckRetailBoarding(SimulationContext& context,const std::string& mode);
+void CheckRetailBoarding(SimulationContext& context,const std::string& mode,const std::function<void()>& preview);
 void CheckRetailActekDeparture(SimulationContext& context);
 void CheckRetailActekSupport(SimulationContext& context);
 void CheckRetailActekTanks(SimulationContext& context);
