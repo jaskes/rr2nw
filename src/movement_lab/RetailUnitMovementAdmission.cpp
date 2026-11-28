@@ -981,6 +981,11 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
     auto* actor=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(id,IUnknownIID)));
     BodyHandle body; BodyState state;
     Require(actor && movement.ReadBody(id,body,state),"patrol lost its native body");
+    if (course.air && profile.body.flight.liftingRotor) {
+      BodyContacts contacts;
+      Require(movement.ReadContacts(id,contacts) && contacts.surfaces.empty() && contacts.units.empty(),
+          "airborne rotor patrol made contact with a unit or the level");
+    }
     if (traceTraffic && !observed) {
       for (const auto& unit:BuildLegacyUnitProfiles(context)) {
         BodyHandle bound; BodyState at;
@@ -1117,24 +1122,25 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
   throw std::runtime_error(std::string(course.label)+" patrol stopped after node "+std::to_string(last)+
       " horizontal miss_m="+std::to_string(Horizontal(delta)));
 }
-LegacyUnitProfile GroundPatrolActor(SimulationContext& context,const std::vector<LegacyUnitProfile>& actors,const std::string& name) {
+LegacyUnitProfile PatrolActor(SimulationContext& context,const std::vector<LegacyUnitProfile>& actors,const std::string& name,bool air) {
   for (const auto& actor:actors) {
     if (actor.key.family!=LegacyUnitFamily::People || actor.dead) continue;
     const KR_ObjectID id(actor.liveOwner,actor.liveSlot);
     auto* person=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(id,IUnknownIID)));
     const auto* routeName=person ? context.searchObject(person->m_routeID) : nullptr;
     if (!routeName || name!=routeName) continue;
-    Require(actor.motionSource=="People.ON_OBJ" || actor.motionSource=="People.ON_LAND","expected a ground patrol");
+    Require(air ? actor.motionSource=="People.NO_LAND" : actor.motionSource=="People.ON_OBJ" || actor.motionSource=="People.ON_LAND",
+        "route has a different locomotion type");
     return actor;
   }
-  throw std::runtime_error("no ground patrol on route "+name);
+  throw std::runtime_error("no patrol on route "+name);
 }
-void CheckNamedGroundPatrol(SimulationContext& context,const std::string& name,const std::filesystem::path& directory,
-    const std::filesystem::path& previewFile,bool movementOnly) {
-  const auto actor=GroundPatrolActor(context,BuildLegacyUnitProfiles(context),name);
+void CheckNamedPatrol(SimulationContext& context,const std::string& name,const std::filesystem::path& directory,
+    const std::filesystem::path& previewFile,bool movementOnly,bool air) {
+  const auto actor=PatrolActor(context,BuildLegacyUnitProfiles(context),name,air);
   const auto route=ReadLegacyPeopleRoute(context,actor.key);
   std::cout<<"observing "<<actor.key.name<<" occurrence="<<actor.key.occurrence<<" attribute="<<actor.attribute<<" route="<<name<<std::endl;
-  PatrolCourse course{nullptr,name.c_str(),actor.key.name.c_str(),actor.motionSource.c_str(),route.nodes.size(),160000,false,actor.key.occurrence};
+  PatrolCourse course{nullptr,name.c_str(),actor.key.name.c_str(),actor.motionSource.c_str(),route.nodes.size(),160000,air,actor.key.occurrence};
   course.closeLoop=route.repeatFrom==0u;
   CheckPatrol(context,course,directory,previewFile,movementOnly);
 }
@@ -1314,7 +1320,9 @@ int main(int argc,char** argv) {
   const auto course=std::find_if(patrolCourses.begin(),patrolCourses.end(),
       [&](const PatrolCourse& patrol) { return patrolMode==patrol.mode; });
   const std::string groundPatrolPrefix="--runtime-ground-patrol=";
-  const bool namedPatrol=patrolMode.rfind(groundPatrolPrefix,0)==0 && patrolMode.size()>groundPatrolPrefix.size();
+  const std::string airPatrolPrefix="--runtime-air-patrol=";
+  const bool namedAir=patrolMode.rfind(airPatrolPrefix,0)==0 && patrolMode.size()>airPatrolPrefix.size();
+  const bool namedPatrol=namedAir || (patrolMode.rfind(groundPatrolPrefix,0)==0 && patrolMode.size()>groundPatrolPrefix.size());
   const bool nativePatrol=course!=patrolCourses.end() || namedPatrol;
   const bool infantryFooting=mode=="--infantry-footing";
   const bool shipCourse=mode=="--ship-course";
@@ -1366,7 +1374,7 @@ int main(int argc,char** argv) {
               << "  --runtime-route-audit[=ticks] [--mod-dir path]\n"
               << "  --runtime-point-order=<actor> [--mod-dir path] [--record file] reads world X Y Z radius from stdin\n"
               << "  --runtime-walk-to-centre=<name> walks from the level start and verifies admission at the named centre\n"
-              << "  --runtime-ground-patrol=<route name> follows the first ground actor on that route through every marker\n"
+              << "  --runtime-{ground,air}-patrol=<route name> follows the first matching actor through every marker\n"
               << "  --[runtime-]ground-route-fit=<route name> inspects marker fit on the empty or occupied map\n"
               << "  --ground-columns reads X Z minimumY maximumY rows and prints surface heights and normals\n"
               << "  --runtime-actek-escort [--mod-dir path] includes the mission's combat and scheduler\n"
@@ -1522,7 +1530,7 @@ int main(int argc,char** argv) {
     }
     if (occupiedFit) {
       auto& context=*g_super.m_context;
-      const auto source=GroundPatrolActor(context,BuildLegacyUnitProfiles(context),mode.substr(occupiedFitPrefix.size()));
+      const auto source=PatrolActor(context,BuildLegacyUnitProfiles(context),mode.substr(occupiedFitPrefix.size()),false);
       const auto profiles=BuildLegacyBodyTemplates(context,BuildLegacyPeopleArchetypes(context),BuildLegacyTaxiArchetypes(context));
       auto profile=profiles.at(source.attribute).movement;
       AdvanceRetailTicks(40);
@@ -1549,7 +1557,8 @@ int main(int argc,char** argv) {
       return 0;
     }
     if (nativePatrol) {
-      if (namedPatrol) CheckNamedGroundPatrol(*g_super.m_context,patrolMode.substr(groundPatrolPrefix.size()),directory,previewFile,movementOnly);
+      if (namedPatrol) CheckNamedPatrol(*g_super.m_context,patrolMode.substr(namedAir ? airPatrolPrefix.size() : groundPatrolPrefix.size()),
+          directory,previewFile,movementOnly,namedAir);
       else CheckPatrol(*g_super.m_context,*course,directory,previewFile,movementOnly);
       return 0;
     }
@@ -1885,7 +1894,7 @@ int main(int argc,char** argv) {
     }
     if (walkerRouteFit || groundRouteFit) {
       auto& context=*g_super.m_context;
-      const auto source=groundRouteFit ? GroundPatrolActor(context,sources,mode.substr(groundFitPrefix.size())) :
+      const auto source=groundRouteFit ? PatrolActor(context,sources,mode.substr(groundFitPrefix.size()),false) :
           ExtractLegacyUnitProfile(context,{LegacyUnitFamily::People,mode.substr(fitPrefix.size()),0});
       const PhysicsWorld empty(definition);
       const auto profiles=BuildLegacyBodyTemplates(context,BuildLegacyPeopleArchetypes(context),BuildLegacyTaxiArchetypes(context));
