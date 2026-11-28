@@ -101,7 +101,7 @@ Cockpit BoardParkedAircraft(SimulationContext& context,LegacyLevelMovement& move
   }
   return cockpit;
 }
-void CheckRotorFlight(const Cockpit& cockpit) {
+void CheckRotorFlight(const Cockpit& cockpit,bool returnToPad) {
   const auto& world=cockpit.movement.PhysicsSession().World();
   const auto start=cockpit.Read();
   BodyDefinition body;
@@ -123,22 +123,25 @@ void CheckRotorFlight(const Cockpit& cockpit) {
   std::cout<<"rotor rise_m="<<rise<<" lateral_m="<<drift<<std::endl;
   Check(rise>12 && rise<26 && drift<2 && std::abs(hover.linearVelocity.y)<.25,"vertical departure or hover failed");
   const auto nose=RotateVector(hover.pose.rotation,{0,0,1});
-  double lean=0,brake=0;
-  const auto tilt=[&](const BodyState& state) {
-    const auto up=RotateVector(state.pose.rotation,{0,1,0});
-    return up.x*nose.x+up.z*nose.z;
-  };
-  cockpit.Key(MOVE_FORWARD,1);
-  for (unsigned i=0;i<100;++i) lean=(std::max)(lean,tilt(air()));
-  const auto moving=cockpit.Read();
-  cockpit.Key(MOVE_FORWARD,0);
-  for (unsigned i=0;i<360;++i) brake=(std::min)(brake,tilt(air()));
+  if (!returnToPad) {
+    double lean=0,brake=0;
+    const auto tilt=[&](const BodyState& state) {
+      const auto up=RotateVector(state.pose.rotation,{0,1,0});
+      return up.x*nose.x+up.z*nose.z;
+    };
+    cockpit.Key(MOVE_FORWARD,1);
+    for (unsigned i=0;i<100;++i) lean=(std::max)(lean,tilt(air()));
+    const auto moving=cockpit.Read();
+    cockpit.Key(MOVE_FORWARD,0);
+    for (unsigned i=0;i<360;++i) brake=(std::min)(brake,tilt(air()));
+    const auto stop=cockpit.Read();
+    const auto speed=moving.linearVelocity.x*nose.x+moving.linearVelocity.z*nose.z;
+    std::cout<<"rotor forward_mps="<<speed<<" forward_tilt="<<lean<<" braking_tilt="<<brake
+             <<" settled_mps="<<std::hypot(stop.linearVelocity.x,stop.linearVelocity.z)<<std::endl;
+    Check(speed>3 && lean>.1 && brake<-.1 && std::hypot(stop.linearVelocity.x,stop.linearVelocity.z)<.4 &&
+        std::abs(stop.pose.position.y-hover.pose.position.y)<1,"rotor failed forward acceleration or braking into hover");
+  }
   const auto stop=cockpit.Read();
-  const auto speed=moving.linearVelocity.x*nose.x+moving.linearVelocity.z*nose.z;
-  std::cout<<"rotor forward_mps="<<speed<<" forward_tilt="<<lean<<" braking_tilt="<<brake
-           <<" settled_mps="<<std::hypot(stop.linearVelocity.x,stop.linearVelocity.z)<<std::endl;
-  Check(speed>3 && lean>.1 && brake<-.1 && std::hypot(stop.linearVelocity.x,stop.linearVelocity.z)<.4 &&
-      std::abs(stop.pose.position.y-hover.pose.position.y)<1,"rotor failed forward acceleration or braking into hover");
   cockpit.Key(TURN_RIGHT,1);
   for (unsigned i=0;i<50;++i) air();
   cockpit.Key(TURN_RIGHT,0);
@@ -166,6 +169,8 @@ void CheckRotorFlight(const Cockpit& cockpit) {
            <<" upright="<<upright<<std::endl;
   Check(grounded && approachSpeed>0 && approachSpeed<2.5 && yaw.pose.position.y-landed.pose.position.y>2 &&
       std::abs(landed.linearVelocity.y)<.5 && driftOnDescent<2 && upright>.85,"rotor failed stable vertical touchdown");
+  if (returnToPad)
+    Check(Distance(landed.pose.position,start.pose.position)<2,"vertical flight did not return to original pad");
   cockpit.Key(CHANGE_VEHICLE,1); cockpit.Key(CHANGE_VEHICLE,0); Frames(8);
   BodyHandle foot;
   BodyState walker,parked;
@@ -252,9 +257,10 @@ void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
   Check(movement!=nullptr,"missing live movement owner");
   const std::string plane="--runtime-board-plane";
   const std::string rotor="--runtime-board-rotor";
-  for (const auto& kind:{plane,rotor}) if (mode==kind || mode.rfind(kind+"=",0)==0) {
-    const auto cockpit=BoardParkedAircraft(context,*movement,mode==kind ? "0" : mode.substr(kind.size()+1),kind==rotor);
-    if (kind==rotor) CheckRotorFlight(cockpit); else CheckPlaneFlight(cockpit);
+  const std::string pad="--runtime-board-rotor-pad";
+  for (const auto& kind:{plane,rotor,pad}) if (mode==kind || mode.rfind(kind+"=",0)==0) {
+    const auto cockpit=BoardParkedAircraft(context,*movement,mode==kind ? "0" : mode.substr(kind.size()+1),kind!=plane);
+    if (kind==plane) CheckPlaneFlight(cockpit); else CheckRotorFlight(cockpit,kind==pad);
     return;
   }
   const auto player=context.searchObject("Vehicle.Default");
