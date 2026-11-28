@@ -147,6 +147,11 @@ void CheckRetailPointOrder(SimulationContext& context,const std::string& name,co
     CheckRetailUnitDuties(context,id,goal,radius,level,record);
     return;
   }
+  const bool hold=expectation=="hold";
+  if (hold) {
+    if (!IsChassis(body.motion) || (options>>extra)) throw std::runtime_error("hold requires a grounded chassis order");
+    expectation.clear();
+  }
   if (!expectation.empty() && ((expectation!="blocked-placement" && expectation!="isolated-placement") || (options>>extra)))
     throw std::runtime_error("unknown point-order expectation");
   if (!expectation.empty()) {
@@ -193,6 +198,21 @@ void CheckRetailPointOrder(SimulationContext& context,const std::string& name,co
         CharacterSupport foot;
         if (!world.ReadCharacterSupport(handle,foot) || !foot.grounded)
           throw std::runtime_error("walking arrival without physical support");
+      }
+      if (hold) {
+        std::vector<WheelState> wheels;
+        double maxMiss=error,peakSpeed=0;
+        for (unsigned parked=1;parked<=160;++parked) {
+          AdvanceRetailTicks(1);
+          if (!world.Read(handle,live) || !world.ReadWheels(handle,wheels) ||
+              std::none_of(wheels.begin(),wheels.end(),[](const auto& wheel){return wheel.bearing;}))
+            throw std::runtime_error("parked chassis lost physical support");
+          maxMiss=(std::max)(maxMiss,std::hypot(live.pose.position.x-goal.x,live.pose.position.z-goal.z));
+          if (parked>=80) peakSpeed=(std::max)(peakSpeed,std::hypot(live.linearVelocity.x,live.linearVelocity.z));
+        }
+        std::cout<<"point-order hold actor="<<name<<" ticks=160 max_miss="<<maxMiss
+            <<" peak_speed_2s_to_4s="<<peakSpeed<<std::endl;
+        if (maxMiss>radius+1.e-5 || peakSpeed>.2) throw std::runtime_error("chassis failed to hold ordered stop");
       }
       std::cout<<"point-order PASS actor="<<name<<" ticks="<<elapsedBeforePoll+tick
           <<" distance_to_goal="<<error<<" radius="<<radius<<std::endl;

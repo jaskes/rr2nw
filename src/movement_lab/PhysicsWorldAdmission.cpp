@@ -1,5 +1,6 @@
 #include "PhysicsWorld.h"
 #include "PhysicsArchiveFiles.h"
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -417,6 +418,47 @@ void ChassisPlacement() {
   Require(world.SamePhysicalState(before),"invalid wheel/character placement mutated world");
   std::cout << "PASS wheel-volume spawn axle-validation upright-character\n";
 }
+void BipedStanceStop() {
+  for (double grade:{-.12,.12}) {
+    auto scene=Scene();
+    auto& road=scene->scene.models[0].mesh;
+    road.vertices={{-20,0,-20},{-20,0,-5},{20,0,-5},{20,0,-20},
+        {-20,25*grade,20},{20,25*grade,20}};
+    road.triangles={{0,1,2},{0,2,3},{1,4,5},{1,5,2}};
+    PhysicsWorld world(scene);
+    auto request=Chassis(120,MotionKind::Tracked,9,-9);
+    request.body.dimensions={.65,1.,.55};
+    auto& legs=request.body.chassis;
+    legs.axles={{{.65,-1.5,-.45},.2,.25},{{.65,-1.5,.45},.2,.25}};
+    legs.stanceLeanRadians=std::atan2(.45,2.);
+    const auto spawned=world.Spawn(request);
+    Require(spawned.status==SpawnStatus::Created,"biped stance spawn failed");
+    Require(world.Drive(spawned.body,3,0),"biped drive rejected");
+    for (unsigned i=0;i<120;++i) world.Tick();
+    const auto approach=Read(world,spawned.body);
+    Require(approach.pose.position.z>-4 && approach.linearVelocity.z>2,"biped did not drive onto grade");
+    Require(world.Drive(spawned.body,0,0),"biped brake rejected");
+    for (unsigned i=0;i<12;++i) world.Tick();
+    const auto braking=world.Capture();
+    double peak=0;
+    std::vector<WheelState> feet;
+    for (unsigned tick=13;tick<=160;++tick) {
+      world.Tick();
+      if (tick<80) continue;
+      const auto state=Read(world,spawned.body);
+      Require(world.ReadWheels(spawned.body,feet) &&
+          std::any_of(feet.begin(),feet.end(),[](const auto& foot){return foot.bearing;}),
+          "biped lost stance during stop");
+      peak=std::max(peak,std::hypot(state.linearVelocity.x,state.linearVelocity.z));
+    }
+    std::cout<<"biped stance stop grade="<<grade<<" peak_speed_2s_to_4s="<<peak<<std::endl;
+    Require(peak<.2,"biped rocked beyond stopping speed");
+    const auto expected=world.Capture();
+    Require(world.Restore(braking),"biped braking restore failed");
+    for (unsigned tick=13;tick<=160;++tick) world.Tick();
+    Require(world.SamePhysicalState(expected),"biped braking diverged after restore");
+  }
+}
 void ChassisSlopeAndPivot() {
   for (const auto kind : {MotionKind::Wheeled,MotionKind::Tracked}) {
     auto scene=Scene(); scene->scene.placements.resize(1);
@@ -521,6 +563,6 @@ int main(int argc,char** argv) {
   try {
     if (argc==3) { ArchiveTest(argv[1],argv[2]); return 0; }
     Require(argc==1,"expected --write-archive or --read-archive followed by a path");
-    ArchiveTest(); CheckPlacementPoses(); CheckCharacterVelocities(); CheckCharacterSupportReadback(); CheckCylinderOccupancyDepth(); CheckChassisGroundFit(); CheckPerAxleChassis(); SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); CharacterSlopeLanding(); Characters(); CharacterSteps(); CharacterUnitSupport(); ChassisMotionTest(); ChassisPlacement(); ChassisSlopeAndPivot(); ChassisNeighboursAndRestore(); CheckChassisUnitContacts(); return 0; }
+    ArchiveTest(); CheckPlacementPoses(); CheckCharacterVelocities(); CheckCharacterSupportReadback(); CheckCylinderOccupancyDepth(); CheckChassisGroundFit(); CheckPerAxleChassis(); SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); CharacterSlopeLanding(); Characters(); CharacterSteps(); CharacterUnitSupport(); ChassisMotionTest(); ChassisPlacement(); BipedStanceStop(); ChassisSlopeAndPivot(); ChassisNeighboursAndRestore(); CheckChassisUnitContacts(); return 0; }
   catch (const std::exception& error) { std::cerr << "physics-owner FAIL " << error.what() << '\n'; return 1; }
 }

@@ -79,20 +79,49 @@ traction, steering, suspension and collision with other units.
 All three wagon attributes reached the goal under AI control on 02D and
 02N. The king's wagon stopped 0.46 m from the goal on 02D. Across the five
 seeds above and two additional seeds on 02D/02N (4721 and 9521), these six
-timeouts were the only result changes in 4,703 drives. Across the original
-five seeds, 19 direct-pass / AI-fail cases remain. Six of them reached the
+timeouts were the only result changes in 4,703 drives. At that revision the
+original five seeds had 19 direct-pass / AI-fail cases. Six reached the
 goal but exceeded the 0.2 m/s stopping-speed limit after braking.
-
-The medium biped on 01D (seed 6047) moved 0.56 m horizontally in the
-first two seconds after arrival. Over the same interval a body point at
-sole height moved 0.002 m and pitch rose from 3.6 to 14.4 degrees. On
-the 06N biped the point at sole height moved 0.20 to 0.22 m on seeds
-8179 and 6047. The two bipeds still need a stable stop on grades.
 
 A new 02D movement checkpoint replayed through tick 160 with 200 bodies
 and 161 routes in a separate process. A checkpoint containing the previous
 wagon hull was rejected on upgrade. Physical slots validate the shape
 fingerprint before restore. [Physical campaign sessions](../../LevelContinuation.md#physical-campaign-sessions-versions-2-and-3)
+
+## Braking on sprung feet
+
+The medium biped on 01D (seed 6047) originally moved 0.56 m horizontally
+in the first two seconds after arrival. A body point at sole height moved
+0.002 m while pitch rose from 3.6 to 14.4 degrees. Increasing tyre grip
+would leave that rotation free.
+
+When the track drivetrain receives a stop order on sprung feet, the legs
+can shift load towards the foot that opposes pitch or roll. The available
+angular impulse is the difference between the current moment of the upward
+loads and their moment at that foot. The brake uses at most this impulse
+and at most the impulse needed to cancel tilt relative to the support.
+It adds no lift. A disconnected foot contributes zero load. A dynamic
+support leaves the response to the contact solver. The brake engages only
+when rocking at a loaded foot exceeds Jolt's point-velocity rest threshold.
+On the flat start of seed 6301, reacting to smaller motion changed the
+02D mount's heading during its subsequent straight drive.
+
+The physics regression drives a tall biped off a flat approach onto +12%
+and -12% grades, brakes, and checks every tick from two to four seconds
+after the order. Uphill peak horizontal speed fell from 0.959 to 0.149 m/s.
+Both grades kept a loaded foot and replayed exactly from a mid-braking save.
+
+Across all nine installed maps and seven seeds (the original five plus 6301
+and 3907), 34 of 6,142 direct or follower drives changed to a pass. The
+remaining 6,108 retained their previous result category. There were 65
+direct-pass / follower-fail pairs, including 40 on a level built surface
+shared by 01D and 01N for seed 6301.
+
+Two populated campaign checks use the scripted point order and observe 160
+more ticks after arrival. On 01D the medium patrol stayed within 0.890 m of
+its goal with peak speed 0.028 m/s during seconds two to four. On 06N the
+robot stayed within 0.886 m with peak speed 0.033 m/s. Each kept a loaded
+foot on every observed tick. The orders used a one-metre arrival radius.
 
 ## Replaying a surveyed course with a campaign actor
 
@@ -118,6 +147,20 @@ python tools/physics/build_fleet_route_pack.py $lab $level 'Route/CIVIL/jeep0.rt
 
 To repeat the wagon test, use `Level.02D`, `Route/tank8.rt`, seed 1987,
 course `incline`, patrol `ma.route.tank8` and a separate output directory.
+
+For a parked stance check, create the test mod as above with the route,
+seed and `incline` course from the table. Pass the order through standard
+input. Coordinates are rounded to the nearest 1/16 m for the script.
+
+| Level | Route file | Seed | Actor | Order (world X Y Z, radius, check) |
+| --- | --- | --- | --- | --- |
+| 01D | `Route/Pwr_Def/rbt_p00a.rt` | 6047 | `Rbt_Patrol.01a` | `2331.4375 151.0625 -3880.125 1 hold` |
+| 06N | `Route/PART1/robt0.rt` | 8179 | `E.Unit.01G.robt0` | `2736.1875 122.5 -971.5 1 hold` |
+
+```powershell
+& ./tools/physics/Invoke-GameCheck.ps1 -Game $lab -GameArguments @(
+    $level, "--runtime-point-order=$actor", '--mod-dir', $out) -StandardInput $order
+```
 
 ## Route markers and ground contact
 

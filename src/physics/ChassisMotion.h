@@ -34,6 +34,7 @@ class ChassisMotion {
   std::vector<Point3> contactFeet_,supportPolygon_;
   bool TravelClear() const;
   void UpdateFootBalance();
+  void BrakeStanceTilt();
   void DrivePads(float target,float yawRate,float seconds);
   void ApplyTrackInput(double target,float velocity,float sign,bool pivot,float seconds,float throttle,float brake);
   struct SupportFilter final : JPH::ObjectLayerFilter {

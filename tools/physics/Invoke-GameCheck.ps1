@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)] [string] $Game,
-    [Parameter(Mandatory)] [string[]] $GameArguments
+    [Parameter(Mandatory)] [string[]] $GameArguments,
+    [string] $StandardInput
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,7 +18,11 @@ try {
     if ($clients) { throw "Game already running (PID $($clients.Id -join ', '))." }
 
     # A pipeline waits for a native GUI executable in both Windows PowerShell and pwsh.
-    & $executable @GameArguments | Write-Output
+    if ($PSBoundParameters.ContainsKey('StandardInput')) {
+        $StandardInput | & $executable @GameArguments | Write-Output
+    } else {
+        & $executable @GameArguments | Write-Output
+    }
     if ($LASTEXITCODE -ne 0) { throw "Game exited with code $LASTEXITCODE." }
 } finally {
     $gate.Dispose()

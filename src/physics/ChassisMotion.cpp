@@ -373,6 +373,51 @@ void ChassisMotion::UpdateFootBalance() {
   vehicle->SetMaxPitchRollAngle(limit);
 }
 
+void ChassisMotion::BrakeStanceTilt() {
+  auto* body=vehicle->GetVehicleBody();
+  const auto& feet=vehicle->GetWheels();
+  const auto upwardImpulse=[](const JPH::Wheel* foot) {
+    return foot->HasContact() ? foot->GetSuspensionLambda()*std::max(0.f,foot->GetContactNormal().GetY()) : 0.f;
+  };
+  float total=0;
+  auto weightedArm=JPH::Vec3::sZero(),floorSpin=JPH::Vec3::sZero();
+  for (const auto* foot:feet) {
+    const float load=upwardImpulse(foot);
+    if (load<=0) continue;
+    const auto* floor=physics.GetBodyLockInterfaceNoLock().TryGetBody(foot->GetContactBodyID());
+    if (!floor || floor->IsDynamic()) return;
+    total+=load;
+    weightedArm+=load*foot->GetSettings()->mSuspensionForcePoint;
+    floorSpin+=load*floor->GetAngularVelocity();
+  }
+  if (total<=0) return;
+  const auto up=JPH::Vec3::sAxisY();
+  const auto relative=body->GetAngularVelocity()-floorSpin/total;
+  const auto tilt=relative-up*relative.GetY();
+  const auto axis=tilt.NormalizedOr(JPH::Vec3::sZero());
+  const float inverseInertia=axis.Dot(body->GetInverseInertia().Multiply3x3(axis));
+  if (inverseInertia<=0) return;
+
+  // Shift the existing upward impulse towards the bearing foot that best
+  // opposes the tilt. This bounds the couple without adding lift or yaw.
+  const auto inverseRotation=body->GetRotation().Conjugated();
+  const auto lever=inverseRotation*up.Cross(axis);
+  const float currentMoment=weightedArm.Dot(lever);
+  float edge=currentMoment/total;
+  float maxFootSpeedSq=0;
+  const auto localTilt=inverseRotation*tilt;
+  for (const auto* foot:feet) if (upwardImpulse(foot)>0) {
+    const auto arm=foot->GetSettings()->mSuspensionForcePoint;
+    edge=std::min(edge,arm.Dot(lever));
+    maxFootSpeedSq=std::max(maxFootSpeedSq,localTilt.Cross(arm).LengthSq());
+  }
+  // At the solver's rest speed the normal suspension already holds the pose.
+  const float restSpeed=physics.GetPhysicsSettings().mPointVelocitySleepThreshold;
+  if (maxFootSpeedSq<=restSpeed*restSpeed) return;
+  const float available=std::max(0.f,currentMoment-total*edge);
+  body->AddAngularImpulse(-axis*std::min(tilt.Length()/inverseInertia,available));
+}
+
 void ChassisMotion::DrivePads(float target,float yawRate,float seconds) {
   auto* body=vehicle->GetVehicleBody();
   const auto& feet=vehicle->GetWheels();
@@ -413,6 +458,7 @@ void ChassisMotion::DrivePads(float target,float yawRate,float seconds) {
 
 void ChassisMotion::ApplyTrackInput(double target,float velocity,float sign,bool pivot,float seconds,float throttle,float brake) {
   const auto& p=profile.chassis;
+  if (p.stanceLeanRadians && speed==0 && steering==0) BrakeStanceTilt();
   auto* controller=static_cast<JPH::TrackedVehicleController*>(vehicle->GetController());
   controller->GetTransmission().Set(speed<0 ? -1 : 1,1);
   const float divisor=1+float(std::abs(steering))*0.8f;
