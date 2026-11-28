@@ -12,6 +12,7 @@ class CGRPanel;
 #include "obase/taxi/TaxiSubjectState.h"
 #include "obase/orphan/OrphanSubjectState.h"
 #include "obase/vehicle/VehicleRuntimeState.h"
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <iostream>
@@ -171,6 +172,13 @@ void CheckRotorFlight(const Cockpit& cockpit,bool returnToPad,const std::functio
   std::cout<<"rotor landing drop_m="<<yaw.pose.position.y-landed.pose.position.y<<" touchdown_mps="<<approachSpeed
            <<" grounded="<<grounded<<" vertical_mps="<<landed.linearVelocity.y<<" lateral_m="<<driftOnDescent
            <<" upright="<<upright<<std::endl;
+  const auto center=landed.pose.position;
+  double floor=0,normalY=0;
+  SurfaceId surface=0;
+  if (world.SampleDriveSurface(center.x,center.z,world.WorldBounds().minimum.y,center.y+PhysicsWorld::ContactSkin,
+      floor,&surface,0,false,0,&normalY))
+    std::cout<<"rotor under center surface="<<surface<<" floor_y="<<floor
+             <<" slope_deg="<<std::acos(std::clamp(normalY,0.,1.))*180/std::acos(-1.)<<std::endl;
   Check(grounded && approachSpeed>0 && approachSpeed<2.5 && yaw.pose.position.y-landed.pose.position.y>2 &&
       std::abs(landed.linearVelocity.y)<.5 && driftOnDescent<2 && upright>.85,"rotor failed stable vertical touchdown");
   if (returnToPad)
@@ -179,9 +187,13 @@ void CheckRotorFlight(const Cockpit& cockpit,bool returnToPad,const std::functio
   BodyHandle foot;
   BodyState walker,parked;
   CharacterSupport support;
-  Check(cockpit.movement.ReadBody(cockpit.player,foot,walker) && foot.unit!=cockpit.aircraft.unit &&
-      world.ReadCharacterSupport(foot,support) && support.grounded && world.Read(cockpit.aircraft,parked) &&
-      Distance(parked.pose.position,landed.pose.position)<.3,"pilot could not dismount onto ground beside the same rotorcraft");
+  Check(cockpit.movement.ReadBody(cockpit.player,foot,walker),"lost the pilot during dismount");
+  Check(foot.unit!=cockpit.aircraft.unit,"pilot stayed in the rotorcraft after the exit command");
+  Check(world.ReadCharacterSupport(foot,support) && support.grounded,"dismounted pilot did not find footing");
+  Check(world.Read(cockpit.aircraft,parked),"dismount removed the rotorcraft");
+  const double travel=Distance(parked.pose.position,landed.pose.position);
+  std::cout<<"rotor after dismount travel_m="<<travel<<std::endl;
+  Check(travel<.3,"parked rotorcraft moved during dismount");
 }
 void CheckPlaneFlight(const Cockpit& cockpit) {
   const auto& world=cockpit.movement.PhysicsSession().World();
