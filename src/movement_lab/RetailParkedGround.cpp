@@ -4,6 +4,7 @@
 #include <cmath>
 #include <iostream>
 #include <map>
+#include <set>
 #include <stdexcept>
 
 using namespace rr2nw::physics;
@@ -253,6 +254,80 @@ void CheckRetailHeavyWalker(LegacyPhysicsSession& session,const LegacyUnitProfil
   const auto* replacement=session.Binding(source.liveOwner);
   if (!replacement || replacement->unit<=id || !world.Read(world.Find(replacement->unit),initial))
     throw std::runtime_error("respawn failed to acquire a fresh live body");
+}
+
+void CheckRetailRotorSlopes(SimulationContext& context) {
+  std::set<unsigned> tested;
+  unsigned feasible=0,flatFits=0,staticPass=0,flightPass=0;
+  for (const auto& source:BuildLegacyTaxiArchetypes(context)) {
+    if (source.motionSource.find("Vehicle.CVesselEmv.")==std::string::npos) continue;
+    const auto profile=SelectLegacyParkedProfile(context,source,1);
+    if (!profile || !profile->body.flight.liftingRotor || !tested.insert(profile->body.profile).second) continue;
+    for (double grade:{0.,.125,.25,.35}) for (int heading=0;heading<360;heading+=45) {
+      auto site=std::make_shared<WorldDefinition>();
+      site->identity="original rotor on a planar ramp";
+      site->bounds={{-120,-60,-120},{120,120,120}};
+      StaticModel ramp;
+      ramp.mesh.vertices={{-100,-100*grade,-100},{0,0,100},{100,100*grade,-100}};
+      ramp.mesh.triangles={{0,1,2}};
+      site->scene.models.push_back(std::move(ramp));
+      StaticPlacement surface{};
+      for (unsigned axis=0;axis<3;++axis) surface.transform[axis][axis]=1;
+      site->scene.placements.push_back(surface);
+      PhysicsWorld world(site);
+      const double halfAngle=heading*std::acos(-1.)/360;
+      SpawnRequest pad;
+      pad.body=profile->body;
+      pad.pose={{0,20,0},{0,std::sin(halfAngle),0,std::cos(halfAngle)}};
+      pad.supportMaximumY=20;
+      if (!world.SelectGroundLayer(pad,false)) throw std::runtime_error("reference ramp missing");
+      const auto fit=world.CheckPlacement(pad);
+      std::cout<<source.model<<" grade="<<grade<<" heading="<<heading<<" fit="<<int(fit.status);
+      if (fit.status!=SpawnStatus::Created) { std::cout<<'\n'; continue; }
+      ++feasible;
+      if (grade==0) ++flatFits;
+      const auto parked=world.Spawn(pad);
+      // Both aircraft face the same way over the same plane. Separate the
+      // two starting points along a contour so they cannot touch.
+      auto air=pad;
+      air.body.unit=2; air.mode=SpawnMode::Airborne; air.pose.position.z=30;
+      const auto flying=world.Spawn(air);
+      FlightIntent down;
+      down.attitude=air.pose.rotation; down.velocity.y=-profile->body.flight.climbSpeed;
+      if (parked.status!=SpawnStatus::Created || flying.status!=SpawnStatus::Created || !world.Fly(flying.body,down))
+        throw std::runtime_error("reference aircraft failed to start");
+      for (unsigned tick=0;tick<560;++tick) world.Tick();
+      BodyState firstParked,firstFlown;
+      if (!world.Read(parked.body,firstParked) || !world.Read(flying.body,firstFlown))
+        throw std::runtime_error("missing aircraft before engine shutdown");
+      down.powered=false;
+      if (!world.Fly(flying.body,down)) throw std::runtime_error("reference rotor could not shut down");
+      for (unsigned tick=0;tick<40;++tick) world.Tick();
+      const auto stable=[&](BodyHandle craft,Point3 before,double z,double maxDrift) {
+        BodyState state;
+        if (!world.Read(craft,state)) throw std::runtime_error("missing reference aircraft");
+        const auto up=RotateVector(state.pose.rotation,{0,1,0});
+        const auto fitted=RotateVector(fit.pose.rotation,{0,1,0});
+        const double alignment=up.x*fitted.x+up.y*fitted.y+up.z*fitted.z;
+        const double drift=std::hypot(state.pose.position.x,state.pose.position.z-z);
+        const double speed=std::hypot(state.linearVelocity.x,state.linearVelocity.y,state.linearVelocity.z);
+        const auto p=state.pose.position;
+        const double travel=std::hypot(p.x-before.x,p.y-before.y,p.z-before.z);
+        const bool support=world.ReadRotorGround(craft)==FlightGround::Supported;
+        std::cout<<" drift_m="<<drift<<" alignment="<<alignment<<" speed_mps="<<speed<<" rest_m="<<travel<<" support="<<support;
+        return support && drift<maxDrift && speed<.1 && travel<.3 && alignment>=std::cos(5*std::acos(-1.)/180);
+      };
+      std::cout<<" parked";
+      staticPass+=stable(parked.body,firstParked.pose.position,0,.3);
+      std::cout<<" flown";
+      flightPass+=stable(flying.body,firstFlown.pose.position,30,1.);
+      std::cout<<'\n';
+    }
+  }
+  std::cout<<"rotor-reference profiles="<<tested.size()<<" cases="<<32*tested.size()<<" feasible="<<feasible
+           <<" parked="<<staticPass<<" flown="<<flightPass<<std::endl;
+  if (!feasible || flatFits!=8*tested.size() || staticPass!=feasible || flightPass!=feasible)
+    throw std::runtime_error("retail rotor failed to hold a feasible reference landing pose");
 }
 
 void CheckRetailParkedGround(const std::shared_ptr<const WorldDefinition>& definition,

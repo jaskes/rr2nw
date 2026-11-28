@@ -1372,6 +1372,7 @@ int main(int argc,char** argv) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --fleet-mobility=<seed> drives the level's mobile ground and water profiles on shared surveyed courses\n"
               << "  --fleet-reference[=radius_m] drives the level's ground profiles on an empty deck, ramp and two turns\n"
+              << "  --rotor-reference compares parked and flown landings with original aircraft on generated slopes\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path]\n"
               << "  --runtime-point-order=<actor> [--mod-dir path] [--record file] reads world X Y Z radius from stdin\n"
               << "  --runtime-walk-to-centre=<name> walks from the level start and verifies admission at the named centre\n"
@@ -1473,6 +1474,10 @@ int main(int argc,char** argv) {
           saveDriver ? BindingArchiveMode::Driver : saveGuide ? BindingArchiveMode::Guide :
           mode.rfind(ownerRead,0)==0 ? BindingArchiveMode::Read : BindingArchiveMode::Write);
       else CheckRetailPhysicsArchive(archivePath,archiveWrite,movement.PhysicsSession());
+      return 0;
+    }
+    if (mode=="--rotor-reference") {
+      CheckRetailRotorSlopes(*g_super.m_context);
       return 0;
     }
     if (templates) {
