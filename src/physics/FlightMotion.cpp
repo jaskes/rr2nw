@@ -46,12 +46,11 @@ void StepRotor(JPH::Body& body,const BodyDefinition& definition,const FlightInte
   // On a powered vertical approach the fuselage lines its gear up with the
   // pad. Cyclic keeps the thrust over the hover point within its tilt limit.
   // A pilot giving horizontal input retains normal bank-to-accelerate flight.
-  const bool landingTrim=station && ground.state==FlightGround::Airborne && !ground.normal.IsNearZero();
+  const bool landingTrim=station && (ground.state==FlightGround::Airborne || ground.gearTrim) && !ground.normal.IsNearZero();
   const auto normal=landingTrim ? ground.normal : cyclicAxis;
-  // At first contact let the remaining gear settle under its weight. A
-  // torque holding the first triangle's angle can balance the whole craft
-  // on a single edge of an uneven landing site.
-  target=touching ? rotation : JPH::Quat::sFromTo(JPH::Vec3::sAxisY(),normal)*RotorHeading(target);
+  // During load transfer trim only towards measured gear clearances. A
+  // single contact normal cannot determine how a hull rests across a seam.
+  target=touching && !ground.gearTrim ? rotation : JPH::Quat::sFromTo(JPH::Vec3::sAxisY(),normal)*RotorHeading(target);
   auto thrustAxis=up;
   if (station) {
     const float along=std::max(0.f,up.Dot(cyclicAxis));

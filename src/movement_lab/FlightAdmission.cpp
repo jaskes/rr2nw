@@ -360,6 +360,44 @@ void LandOnSlopes() {
   }
   std::cout<<"PASS narrow gondola landed and departed vertically on four grades in two headings\n";
 }
+void LandAcrossTriangleSeam() {
+  auto site=Scene();
+  auto& ground=site->scene.models.front().mesh;
+  // Two upward-facing triangles meet along X + Z = 0. One slopes in
+  // both horizontal directions, the other slopes only along Z.
+  ground.vertices={{-50,-12.5,50},{50,0,50},{50,12.5,-50},{-50,12.5,-50}};
+  ground.triangles={{0,1,2},{0,2,3}};
+  const auto hull=PrepareLandingHull({
+      {{-.55,-1,-.65},{.55,-1,-.65},{-.3,-1,.9},{.3,-1,.9},
+       {-.95,.1,-1.3},{.95,.1,-1.3},{-.65,.1,1.6},{.65,.1,1.6}},
+      {{-.1,-1,-.6},{.1,-1,-.6},{0,-1,-4},{-.1,-.7,-.6},{.1,-.7,-.6},{0,-.7,-4.2}},
+      {{-5,2,0},{5,2,0},{0,2,4},{0,2,-4},{0,2.3,0}}});
+  for (unsigned heading=0;heading<360;heading+=45) {
+    PhysicsWorld world(site);
+    auto request=Aircraft(1,MotionKind::Hover);
+    request.body.shape=ShapeKind::VehicleHull;
+    request.body.vehicleHull=hull;
+    auto& flight=request.body.flight;
+    flight.liftingRotor=true; flight.speed=20; flight.climbSpeed=30; flight.acceleration=80;
+    flight.turnRate=pi/2; flight.angularAcceleration=flight.turnRate/.8;
+    const double halfYaw=heading*pi/360;
+    request.pose.rotation={0,std::sin(halfYaw),0,std::cos(halfYaw)};
+    const auto craft=world.Spawn(request);
+    FlightIntent down; down.attitude=request.pose.rotation; down.velocity.y=-flight.climbSpeed;
+    Require(craft.status==SpawnStatus::Created && world.Fly(craft.body,down),"seam approach refused");
+    Ticks(world,560);
+    Require(world.ReadRotorGround(craft.body)==FlightGround::Supported,"gear failed to bear across the seam");
+    down.powered=false;
+    Require(world.Fly(craft.body,down),"seam landing engine shutdown refused");
+    Ticks(world,40);
+    const auto state=Read(world,craft.body);
+    Require(world.ReadRotorGround(craft.body)==FlightGround::Supported &&
+        std::hypot(state.pose.position.x,state.pose.position.z)<.3 &&
+        std::hypot(state.linearVelocity.x,state.linearVelocity.y,state.linearVelocity.z)<.1,
+        "landed aircraft drifted or lost its footing with power off");
+  }
+  std::cout<<"PASS rotor landed across two grades at all eight headings\n";
+}
 void RotorHoldsStation() {
   PhysicsWorld world(Scene());
   auto request=Aircraft(5,MotionKind::Hover);
@@ -811,6 +849,6 @@ void Contacts() {
 }
 int main() {
   try { SkidParking(); ThreeBearingFeet(); Hover(); HoverRoute(); NarrowStationExit(); CornerPost(); OffsetStationMarker(); InclinedPassage(); CookedGuideway();
-    LiftingRotor(); RotorSupportAtEdge(); RotorSlopeLanding(); RotorOrders(); RotorHoldsStation(); LandOnSlopes(); Plane(); PlaneTurn(); TaxiPlane(); CollisionAndRestore(); Contacts(); return 0; }
+    LiftingRotor(); RotorSupportAtEdge(); RotorSlopeLanding(); RotorOrders(); RotorHoldsStation(); LandOnSlopes(); LandAcrossTriangleSeam(); Plane(); PlaneTurn(); TaxiPlane(); CollisionAndRestore(); Contacts(); return 0; }
   catch (const std::exception& e) { std::cerr << "flight FAIL " << e.what() << '\n'; return 1; }
 }

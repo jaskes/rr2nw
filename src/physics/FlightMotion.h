@@ -11,6 +11,7 @@ bool SameFlight(const FlightProfile& a,const FlightProfile& b);
 JPH::Quat RotorHeading(JPH::Quat rotation);
 struct FlightContact {
   FlightGround state=FlightGround::Airborne;
+  bool gearTrim=false;
   JPH::Vec3 normal=JPH::Vec3::sZero();
 };
 void StepFlight(JPH::PhysicsSystem& world,JPH::BodyID body,const BodyDefinition& definition,const FlightIntent& intent,

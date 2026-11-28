@@ -112,7 +112,7 @@ struct FlightProfile {
   double speed=30, reverseSpeed=15, strafeSpeed=30, climbSpeed=30;
   double acceleration=60, response=4, turnRate=1.5707963267948966, angularAcceleration=6;
   double gravity=9.81, minimumFlyingSpeed=10;
-  bool liftingRotor=false; // Hover-capable aircraft with thrust along the body's up axis.
+  bool liftingRotor=false; // Collective and cyclic govern the thrust of a lifting rotor.
   double RotorHorizontalAcceleration() const;
   double RotorAttitudeResponse() const;
 };
