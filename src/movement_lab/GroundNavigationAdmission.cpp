@@ -546,6 +546,38 @@ void TurnAwayFromRearDrop() {
   Require(status==VehicleFollowStatus::Arrived && furthestForward>-31.,
       "car did not use the forward turning room to reach the corner behind it");
 }
+void TyreWidthOnBridge(bool supported,bool authored) {
+  auto scene=Scene("tyre width at a bridge");
+  Floor(*scene,0,10);
+  const double halfDeck=supported ? .75 : .3;
+  Floor(*scene,10,30,-8-halfDeck,-8+halfDeck);
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Wheeled);
+  for (auto& axle:body.chassis.axles) axle.width=.8;
+  auto request=Request(body,{5,0,-8});
+  request.pose.rotation={0,std::sin(kPi/4),0,std::cos(kPi/4)};
+  const auto unit=world.Spawn(request);
+  BodyState state;
+  Require(unit.status==SpawnStatus::Created && world.Read(unit.body,state),"missing bridge test vehicle");
+  VehiclePathPoint goal{{23,state.pose.position.y,-8},.45,.4,unit.surface};
+  if (authored) goal.marker=VehicleRouteMarker{goal.center,{}};
+  GroundVehicleFollower driver(world,unit.body,{goal},3.);
+  auto status=VehicleFollowStatus::Driving;
+  for (unsigned tick=0;tick<800 && status==VehicleFollowStatus::Driving;++tick) {
+    status=driver.Update(); world.Tick();
+    Require(world.Read(unit.body,state) && state.pose.position.y>=goal.center.y-.25,"chassis fell below its bridge");
+  }
+  std::vector<WheelState> wheels;
+  Require(world.ReadWheels(unit.body,wheels),"missing bridge wheel contacts");
+  const auto loads=std::count_if(wheels.begin(),wheels.end(),[](const auto& wheel){return wheel.bearing;});
+  std::cout<<"tyre bridge half_deck="<<halfDeck<<" authored="<<authored<<" status="<<int(status)
+      <<" x="<<state.pose.position.x<<" loaded="<<loads<<'\n';
+  if (supported) Require(status==VehicleFollowStatus::Arrived && loads==4 && driver.AtDestination(),
+      "usable tread across both deck edges was rejected");
+  else Require(status==VehicleFollowStatus::Stalled && state.pose.position.x<10.,
+      "chassis entered a deck narrower than the gap between the tyres");
+}
+
 void TrackAtDeckEdge(bool corner) {
   auto scene=Scene("track support at a deck edge");
   Floor(*scene,0,12);
@@ -1900,6 +1932,10 @@ int main(int argc,char** argv) {
     TurnAwayFromRearDrop();
     TrackAtDeckEdge(false);
     TrackAtDeckEdge(true);
+    for (bool authored:{false,true}) {
+      TyreWidthOnBridge(false,authored);
+      TyreWidthOnBridge(true,authored);
+    }
     LeaveSteepContact();
     DriveAlongBevel(MotionKind::Wheeled);
     DriveAlongBevel(MotionKind::Tracked);

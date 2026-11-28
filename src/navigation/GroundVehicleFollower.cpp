@@ -26,21 +26,33 @@ bool AdvanceRoadSurface(const PhysicsWorld& world,const WorldDefinition& definit
   }
   return hit && (amphibious || !water || floor>*water);
 }
+struct TyreLane {
+  const ChassisAxle& axle;
+  Point3 axis;
+  // Horizontal displacement from the current contact witness to the wheel centre.
+  double dx,dz;
+};
 // A tyre may bear on the bevel beside a deck while its opposite tyre is
 // on the deck. The chassis rests across both lanes. Measure pitch along
 // the requested travel and bank across the axle at the predicted position.
 bool AdvanceAxleSurface(const PhysicsWorld& world,const WorldDefinition& definition,bool amphibious,
-    double x,double z,double band,double& floor,double minimumUp,Point3 direction,std::optional<Point3> across) {
+    double x,double z,double band,double& floor,double minimumUp,Point3 direction,std::optional<Point3> across,
+    const TyreLane* tyre=nullptr) {
   const double from=floor;
   if (AdvanceRoadSurface(world,definition,amphibious,x,z,band,floor,minimumUp)) return true;
   const double horizontal=std::hypot(direction.x,direction.z);
-  if (!across || horizontal<.1 || minimumUp<=0) return false;
+  if ((!across && !tyre) || horizontal<.1 || minimumUp<=0) return false;
+  Point3 normal{};
+  if (!world.SampleDriveSurface(x,z,from-band,from+band,floor,nullptr,0,false,0,nullptr,&normal)) {
+    // A cylinder can bear across a deck edge even when its previous point
+    // of contact translates over air. Ask the wheel volume on this layer.
+    return tyre && world.SampleTyreSupport(tyre->axle,tyre->axis,{x+tyre->dx,from,z+tyre->dz},band,minimumUp,floor)
+        && (!definition.scene.waterHeight || floor>*definition.scene.waterHeight);
+  }
+  if (!across || normal.y<=0 || (definition.scene.waterHeight && floor<=*definition.scene.waterHeight)) return false;
   const double dx=direction.x/horizontal,dz=direction.z/horizontal;
   const double width=std::abs(across->x*dz-across->z*dx);
   if (width<.01) return false;
-  Point3 normal{};
-  if (!world.SampleDriveSurface(x,z,from-band,from+band,floor,nullptr,0,false,0,nullptr,&normal)
-      || normal.y<=0 || (definition.scene.waterHeight && floor<=*definition.scene.waterHeight)) return false;
   double otherY=floor+across->y;
   if (!AdvanceRoadSurface(world,definition,false,x+across->x,z+across->z,band,otherY,minimumUp)) return false;
   const double pitch=-(normal.x*dx+normal.z*dz)/normal.y;
@@ -347,7 +359,8 @@ bool GroundVehicleFollower::CheckDepartureRoad(const BodyState& state,const Vehi
       double y=floor;
       std::optional<Point3> across;
       if (!axle.single) across=RotateVector(facing,{-2*axle.WheelX(i!=0),0,0});
-      if (!AdvanceAxleSurface(world_,*definition,false,x,z,band,y,up,direction,across)) return false;
+      const TyreLane tyre{axle,RotateVector(facing,{1,0,0}),0,0};
+      if (!AdvanceAxleSurface(world_,*definition,false,x,z,band,y,up,direction,across,&tyre)) return false;
     }
   }
   return true;
@@ -373,6 +386,14 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
     if (!foot.bearing) continue;
     if (!foot.surface) return 0;
     const auto [x,contactY,z]=foot.contactPoint;
+    const auto& geometry=chassis_.axles[axle];
+    std::optional<TyreLane> tyre;
+    if (motion_==MotionKind::Wheeled) {
+      const auto arm=RotateVector(state.pose.rotation,{geometry.WheelX(i==firstWheel),
+          geometry.attachment.y-foot.suspensionLength,geometry.attachment.z});
+      const auto axis=RotateVector(state.pose.rotation,{std::cos(foot.steering),0,-std::sin(foot.steering)});
+      tyre.emplace(TyreLane{geometry,axis,state.pose.position.x+arm.x-x,state.pose.position.z+arm.z-z});
+    }
     std::optional<Point3> across;
     if (!chassis_.axles[axle].single) {
       const auto& other=wheels_[firstWheel+(i==firstWheel ? 1 : 0)];
@@ -388,7 +409,7 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
       // Supported() checks the requested layer at the destination.
       const auto sample=[&](double at,double previous,double& y) {
         return AdvanceAxleSurface(world_,*definition,amphibious_,x+at*direction.x,z+at*direction.z,
-            chassis_.suspensionMaximum+(at-previous)*grade,y,minimumUp,direction,across);
+            chassis_.suspensionMaximum+(at-previous)*grade,y,minimumUp,direction,across,tyre ? &*tyre : nullptr);
       };
       double y=floor;
       if (!sample(next,d,y)) {

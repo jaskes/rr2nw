@@ -1995,6 +1995,31 @@ bool PhysicsWorld::SampleDriveSurface(double x,double z,double low,double high,d
   if (surface) *surface=impl_->Surface(hit.mBodyID);
   return true;
 }
+bool PhysicsWorld::SampleTyreSupport(const ChassisAxle& wheel,Point3 axis,Point3 road,double band,double minimumUp,double& height) const {
+  if (!Finite(road) || !Finite(axis) || !Finite(band) || band<=0 || !(minimumUp>0 && minimumUp<=1) ||
+      !Finite(wheel.radius) || !Finite(wheel.width) || wheel.radius<=0 || wheel.width<=0) return false;
+  const auto lateral=V(axis);
+  if (!lateral.IsNormalized()) return false;
+  const auto rotation=JPH::Quat::sFromTo(JPH::Vec3::sAxisY(),lateral);
+  JPH::CylinderShape tyre(float(.5*wheel.width),float(wheel.radius),0);
+  tyre.SetEmbedded();
+  const double extent=wheel.radius*std::hypot(axis.x,axis.z)+.5*wheel.width*std::abs(axis.y);
+  const JPH::RVec3 start(road.x,road.y+band+extent,road.z);
+  const JPH::RShapeCast cast(&tyre,JPH::Vec3::sReplicate(1),RigidTransform(rotation,start),{0,float(-2*band),0});
+  JPH::ShapeCastSettings settings;
+  settings.mUseShrunkenShapeAndConvexRadius=true;
+  settings.mReturnDeepestPoint=true;
+  JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hit;
+  impl_->physics.GetNarrowPhaseQuery().CastShape(cast,settings,start,hit,{},StaticOnly{});
+  if (!hit.HadHit()) return false;
+  const auto& contact=hit.mHit;
+  const auto point=start+contact.mContactPointOn2;
+  if (std::abs(point.GetY()-road.y)>band || -contact.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetY()<minimumUp) return false;
+  JPH::BodyLockRead lock(impl_->physics.GetBodyLockInterface(),contact.mBodyID2);
+  if (!lock.Succeeded() || lock.GetBody().GetWorldSpaceSurfaceNormal(contact.mSubShapeID2,point).GetY()<minimumUp) return false;
+  height=point.GetY();
+  return true;
+}
 SurfaceId PhysicsWorld::SurfaceForBox(std::size_t box) const {
   return box<impl_->boxSurfaceIds.size() ? impl_->boxSurfaceIds[box] : 0;
 }

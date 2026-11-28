@@ -39,6 +39,33 @@ and 01N, across heavy tank, medium tank and bulldozer meshes. Other course
 outcomes, including remaining failures, stayed in the same result category.
 To reproduce a map/seed pair, run `rr2nw_retail_unit_movement_admission <Level directory> --fleet-mobility=1987`.
 
+## Wheeled vehicles on the edge of a deck
+
+On 06N a jeep under direct input crossed a 24 m deck with four loaded
+tyres. The driver stopped at 7.84 m. Projecting one contact point forward
+had put it over air while part of the tread was still on the deck.
+
+The driver keeps the point probe for ordinary road. When that probe
+finds no surface within suspension travel and the permitted grade, it
+casts the wheel cylinder down at its projected centre. Both the contact
+normal and the struck face must support the vehicle at its permitted
+grade. The live probe uses the steered axle and suspension position.
+Checking an authored destination uses the tyre positions at the intended
+heading. The rule uses the vehicle profile and world collision geometry.
+
+In `ground-navigation-admission` the tyre centres are 1.8 m apart and
+each tyre is 0.8 m wide. The vehicle crosses a 1.5 m deck with all four
+tyres loaded at arrival. It brakes before a 0.6 m deck that fits entirely
+between its tyres. With an authored destination it rejects the latter
+at departure.
+
+The fleet comparison used identical starts for 4,353 direct or AI drives
+on the nine installed levels with seeds 6047, 2711, 7439, 1987 and 8179.
+Four outcomes changed from stalled to arrived, all on 06N built surfaces
+with the People and Taxi jeep profiles. The other 4,349 result categories
+matched. There were 25 remaining cases where direct input arrived and
+the AI did not, including horse wagons on a grade.
+
 ## Route markers and ground contact
 
 For a walking actor the route importer casts down from the mission marker
