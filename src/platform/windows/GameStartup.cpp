@@ -391,9 +391,9 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
       options->runtimeSmoke=true;
     } else if (argument == L"--s22-encounter-smoke") {
       if (!ParseOptionValue(argc,argv,&index,L"--s22-encounter-smoke",&options->s22Encounter,failure)) return false;
-      if (options->s22Encounter!=L"open" && options->s22Encounter!=L"covered" &&
+      if (options->s22Encounter!=L"open" && options->s22Encounter!=L"lethal" && options->s22Encounter!=L"covered" &&
           options->s22Encounter!=L"entry" && options->s22Encounter!=L"exit" && options->s22Encounter!=L"sortie") {
-        *failure=L"--s22-encounter-smoke expects open, covered, entry, exit or sortie";
+        *failure=L"--s22-encounter-smoke expects open, lethal, covered, entry, exit or sortie";
         return false;
       }
       options->newMovement=true;
@@ -2242,7 +2242,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                 L"           --mission-reached-script-smoke |\n"
                 L"           --mission-combat-smoke |\n"
                 L"           --mission-natural-combat-smoke |\n"
-                L"           --s22-encounter-smoke open|covered|entry|exit|sortie | --actek-escort-smoke | --follow-unit-smoke |\n"
+                L"           --s22-encounter-smoke open|lethal|covered|entry|exit|sortie | --actek-escort-smoke | --follow-unit-smoke |\n"
                 L"           --mission-guide-route-smoke |\n"
                 L"           --mission-continuation-smoke |\n"
                  L"           --mission-result-smoke |\n"
@@ -4597,6 +4597,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
         result=options.followUnitSmoke ? "success" : "success project=ProjectG0";
       } else {
         const auto scenario=options.s22Encounter==L"open" ? S22Encounter::Open :
+            options.s22Encounter==L"lethal" ? S22Encounter::Lethal :
             options.s22Encounter==L"covered" ? S22Encounter::Covered :
             options.s22Encounter==L"entry" ? S22Encounter::Entry :
             options.s22Encounter==L"sortie" ? S22Encounter::Sortie : S22Encounter::Exit;

@@ -99,6 +99,46 @@ unsigned WalkIntoCenter(SimulationContext& context,KR_ObjectID player,bool retai
          <<end.x<<','<<end.y<<','<<end.z<<") nearest_m="<<nearest<<" trigger_radius_m="<<threshold;
   throw std::runtime_error(failure.str());
 }
+// Observe the real projectiles and health owner, including whichever patrol member lands the final shot.
+std::string ObserveLethalFire(SimulationContext& context,const KR_ObjectID& player,const std::function<void()>& advance,
+    std::ostream& report) {
+  SRecoveredVehicleRuntimeState state{};
+  Require(VehicleRuntimeState_Inspect(&context,player,&state) && !state.dead && state.damage>0 &&
+      state.attribute==context.searchObject("Vehicle.Attr.default"),"lethal encounter requires a live player on foot");
+  const double initial=state.damage;
+  double previousHit=g_vehicle->lastDamageHit.time;
+  unsigned hitTicks=0;
+  for (unsigned tick=1;tick<=800;++tick) {
+    advance();
+    Require(VehicleRuntimeState_Inspect(&context,player,&state),"lost player during lethal encounter");
+    const auto& hit=g_vehicle->lastDamageHit;
+    if (hit.time<=previousHit) {
+      Require(!state.dead,"player died without an observed impact");
+      continue;
+    }
+    previousHit=hit.time;
+    const char* source=context.searchObject(hit.source);
+    const std::string shooter=source ? source : "";
+    const bool patrol=shooter=="r.unit.ms22.rb00" || shooter=="r.unit.ms22.rb01" ||
+        shooter=="r.unit.ms22.rb02" || shooter=="r.unit.ms22.rb03";
+    BulletRuntimeTelemetry weapon{};
+    Require(patrol && hit.healthAfter<hit.healthBefore &&
+        BulletSubjectState_OwnerRuntimeTelemetry(&context,shooter.c_str(),&weapon) && weapon.playerImpacts>0,
+        "could not attribute player damage to a mission patrol projectile");
+    ++hitTicks;
+    report<<"impact tick="<<tick<<" source="<<shooter<<" health="<<hit.healthBefore<<"->"<<hit.healthAfter
+        <<" dead="<<state.dead<<std::endl;
+    if (state.dead) {
+      Require(hit.healthBefore>0 && hit.healthAfter<=0,"invalid fatal health transition");
+      std::ostringstream result;
+      result<<"lethal death_tick="<<tick<<" lethal_owner="<<shooter<<" initial_health="<<initial
+          <<" final_health="<<hit.healthAfter<<" damaged_ticks="<<hitTicks<<" on_foot_death=1";
+      return result.str();
+    }
+  }
+  throw std::runtime_error("exposed player survived 800 ticks");
+}
+
 }
 
 void RunFollowUnitSmoke(SimulationContext& context,const std::function<bool()>& runFrame,std::ostream& report) {
@@ -156,6 +196,7 @@ std::string RunS22EncounterSmoke(SimulationContext& context,S22Encounter scenari
     throw std::runtime_error("S22 sortie requires a build with movement enabled");
 #endif
   }
+  if (scenario==S22Encounter::Lethal) return ObserveLethalFire(context,player,advance,report);
   constexpr auto shooterName="r.unit.ms22.rb00";
   if (scenario==S22Encounter::Exit || scenario==S22Encounter::Entry) {
     const int visits=RecruitCenterSubjectState_AdmissionCount();
