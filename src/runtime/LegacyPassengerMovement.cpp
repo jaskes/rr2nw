@@ -21,6 +21,11 @@ Quaternion Multiply(Quaternion a,Quaternion b) {
   return {a.w*b.x+a.x*b.w+a.y*b.z-a.z*b.y,a.w*b.y-a.x*b.z+a.y*b.w+a.z*b.x,
           a.w*b.z+a.x*b.y-a.y*b.x+a.z*b.w,a.w*b.w-a.x*b.x-a.y*b.y-a.z*b.z};
 }
+Quaternion Yaw(double angle) { return {0,std::sin(.5*angle),0,std::cos(.5*angle)}; }
+double Heading(Quaternion q) {
+  const auto nose=RotateVector(q,{0,0,1});
+  return std::atan2(nose.x,nose.z);
+}
 }
 
 Point3 PassengerCenterAtSeat(const Pose& car,const LegacyBodyBinding& binding,Point3 viewOffset) {
@@ -212,8 +217,23 @@ void LegacyPhysicsSession::ApplyDriverInput(Vehicle& player,double time) {
   if (body.motion==MotionKind::Hover || body.motion==MotionKind::Plane) {
     const auto& f=body.flight;
     const double step=f.turnRate*PhysicsWorld::TickSeconds*.5;
-    const auto pitch=input.pitch*step,yaw=-input.turn*step,roll=input.roll*step;
-    flightTarget_=Multiply({0,std::sin(yaw),0,std::cos(yaw)},Multiply(flightTarget_,
+    const auto pitch=input.pitch*step,roll=input.roll*step;
+    double yaw=-input.turn*step*2;
+    if (body.motion==MotionKind::Plane) {
+      BodyState state;
+      if (!world_.Read(handle,state)) throw std::runtime_error("lost aircraft before input");
+      const auto& v=state.linearVelocity;
+      const double course=std::hypot(v.x,v.z)>1. ? std::atan2(v.x,v.z) : Heading(state.pose.rotation);
+      // Pull up relative to the runway during takeoff. Once the wing carries
+      // the aircraft, centring the controls selects level flight.
+      const auto nose=RotateVector(state.pose.rotation,{0,0,1});
+      if (!input.up && !input.pitch && !input.roll && v.x*nose.x+v.y*nose.y+v.z*nose.z>=f.minimumFlyingSpeed)
+        flightTarget_=Yaw(Heading(flightTarget_));
+      // Holding turn requests a bank relative to the course being flown.
+      // Releasing the key rolls out on the new course.
+      yaw=course-input.turn-Heading(flightTarget_);
+    }
+    flightTarget_=Multiply(Yaw(yaw),Multiply(flightTarget_,
         Multiply({std::sin(pitch),0,0,std::cos(pitch)},{0,0,std::sin(roll),std::cos(roll)})));
     FlightIntent intent;
     intent.attitude=flightTarget_;

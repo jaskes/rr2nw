@@ -11,6 +11,57 @@ JPH::Vec3 Limit(JPH::Vec3 value,double maximum) {
   const float limit=float(maximum);
   return value.LengthSq()>limit*limit ? value.Normalized()*limit : value;
 }
+
+// Engine thrust acts along the fuselage. The wing turns the airflow without
+// adding energy, including after the pilot releases the throttle.
+float StepWing(JPH::Body& body,const BodyDefinition& definition,const FlightIntent& intent,bool grounded,JPH::Quat& target) {
+  const auto& p=definition.flight;
+  const auto rotation=body.GetRotation();
+  const auto forward=rotation*JPH::Vec3::sAxisZ();
+  const auto right=rotation*JPH::Vec3::sAxisX();
+  const auto up=rotation*JPH::Vec3::sAxisY();
+  const auto velocity=body.GetLinearVelocity();
+  const float speed=velocity.Dot(forward);
+  // The landing gear rolls along the fuselage. Use the hull's full static
+  // friction when parked, then oppose sideways slip separately while taxiing.
+  const bool rolling=grounded && (intent.velocity.z>0 || std::abs(speed)>1.f);
+  body.SetFriction(float(definition.friction)*(rolling ? .15f : 1.f));
+  if (!intent.powered && speed<=0.f) return 0.f;
+  const float speedRatio=std::max(0.f,speed/float(p.minimumFlyingSpeed));
+  const float authority=std::min(speedRatio,1.f);
+  const float thrust=intent.powered && intent.velocity.z>0 ?
+      std::clamp((float(intent.velocity.z)-speed)*float(p.response),0.f,float(p.acceleration)) : 0.f;
+  const auto liftDirection=velocity.Cross(right).NormalizedOr(JPH::Vec3::sZero());
+  const float gravity=float(p.gravity);
+  const float availableLift=gravity*std::min(speedRatio*speedRatio,3.f);
+  // Unload the wing while levelling out of a climb. Reversing its lift here
+  // would turn a freshly banked plane away from the pilot's requested turn.
+  const float lift=std::clamp(gravity-velocity.Dot(up)*float(p.response)*authority,0.f,availableLift);
+  const float slip=std::clamp(velocity.Dot(right)*float(p.response)*(rolling ? 1.f : authority),-gravity,gravity);
+  body.AddForce(float(definition.mass)*(forward*thrust+liftDirection*lift-right*slip));
+  if (!intent.powered) return authority;
+
+  // A heading command banks into the turn. The old strafe and climb inputs
+  // request bank and pitch; neither can translate a stopped aeroplane.
+  const float pitch=float(intent.velocity.y/p.climbSpeed)*.35f;
+  const auto elevator=JPH::Quat::sRotation(JPH::Vec3::sAxisX(),-pitch);
+  if (grounded) {
+    // Steer the nose on its landing gear. Bank becomes available at liftoff.
+    target=target*elevator;
+    return authority;
+  }
+  // Point the nose along the actual course. Banking curves the course
+  // towards the requested heading instead of pivoting the fuselage in yaw.
+  const auto direction=target*JPH::Vec3::sAxisZ();
+  const auto course=velocity.GetX()*velocity.GetX()+velocity.GetZ()*velocity.GetZ()>1.f ? velocity : forward;
+  const float heading=std::atan2(course.Cross(direction).GetY(),
+      course.GetX()*direction.GetX()+course.GetZ()*direction.GetZ());
+  const float side=p.strafeSpeed>0 ? float(intent.velocity.x/p.strafeSpeed) : 0.f;
+  const float bank=std::clamp(heading+side,-1.f,1.f);
+  target=JPH::Quat::sRotation(JPH::Vec3::sAxisY(),-heading)*target*
+      JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),-bank)*elevator;
+  return authority;
+}
 }
 bool IsFlight(MotionKind kind) { return kind==MotionKind::Hover || kind==MotionKind::Plane; }
 bool ValidFlight(const BodyDefinition& definition) {
@@ -27,31 +78,27 @@ bool SameFlight(const FlightProfile& a,const FlightProfile& b) {
       a.turnRate==b.turnRate && a.angularAcceleration==b.angularAcceleration &&
       a.gravity==b.gravity && a.minimumFlyingSpeed==b.minimumFlyingSpeed;
 }
-void StepFlight(JPH::PhysicsSystem& world,JPH::BodyID id,const BodyDefinition& definition,const FlightIntent& intent) {
-  if (!intent.powered) return;
+void StepFlight(JPH::PhysicsSystem& world,JPH::BodyID id,const BodyDefinition& definition,const FlightIntent& intent,bool grounded) {
+  const bool plane=definition.motion==MotionKind::Plane;
+  if (!intent.powered && !plane) return;
   JPH::BodyLockWrite lock(world.GetBodyLockInterface(),id);
   if (!lock.Succeeded()) throw std::runtime_error("flight body unavailable");
   auto& body=lock.GetBody();
   const auto& p=definition.flight;
   const auto rotation=body.GetRotation();
-  const auto velocity=body.GetLinearVelocity();
-  const auto forward=rotation*JPH::Vec3::sAxisZ();
-  const float lift=definition.motion==MotionKind::Plane ?
-      std::clamp(velocity.Dot(forward)/float(p.minimumFlyingSpeed),0.0f,1.0f) : 1.0f;
-  const auto desired=rotation*JPH::Vec3(float(intent.velocity.x),float(intent.velocity.y),float(intent.velocity.z));
-  auto acceleration=(desired-velocity)*float(p.response);
-  // A plane cannot cancel its fall with the hover velocity servo at zero
-  // airspeed. Its lift and vertical control become available with forward speed.
-  // Below flying speed an upward velocity request must not synthesize enough
-  // extra thrust to defeat the missing lift. Downward control remains available.
-  if (definition.motion==MotionKind::Plane && lift<0.999f)
-    acceleration.SetY((std::min)(0.0f,acceleration.GetY())*lift);
-  acceleration=Limit(acceleration,p.acceleration);
-  const auto gravity=world.GetGravity()*body.GetMotionProperties()->GetGravityFactor();
-  body.AddForce(float(definition.mass)*(acceleration-gravity*lift));
-
   const auto q=intent.attitude;
-  auto error=(JPH::Quat(float(q.x),float(q.y),float(q.z),float(q.w)).Normalized()*rotation.Conjugated()).Normalized();
+  auto target=JPH::Quat(float(q.x),float(q.y),float(q.z),float(q.w)).Normalized();
+  float authority=1.f;
+  if (plane) {
+    authority=StepWing(body,definition,intent,grounded,target);
+    if (!intent.powered) return;
+  } else {
+    const auto desired=rotation*JPH::Vec3(float(intent.velocity.x),float(intent.velocity.y),float(intent.velocity.z));
+    const auto acceleration=Limit((desired-body.GetLinearVelocity())*float(p.response),p.acceleration);
+    const auto gravity=world.GetGravity()*body.GetMotionProperties()->GetGravityFactor();
+    body.AddForce(float(definition.mass)*(acceleration-gravity));
+  }
+  auto error=(target*rotation.Conjugated()).Normalized();
   if (error.GetW()<0) error=-error;
   const auto axis=error.GetXYZ();
   const float sine=axis.Length();
@@ -62,7 +109,17 @@ void StepFlight(JPH::PhysicsSystem& world,JPH::BodyID id,const BodyDefinition& d
   }
   // Plane steering authority decreases with speed; contact impulses remain
   // entirely with Jolt. No direct pose or velocity replacement is used.
-  if (definition.motion==MotionKind::Plane) desiredAngular*=lift;
+  if (plane) {
+    const float yaw=desiredAngular.GetY();
+    desiredAngular*=authority;
+    if (grounded) {
+      const auto bounds=body.GetShape()->GetLocalBounds();
+      const float run=std::abs(body.GetLinearVelocity().Dot(rotation*JPH::Vec3::sAxisZ()));
+      const float radius=std::max(.5f,bounds.GetExtent().GetZ());
+      const float rate=run/radius;
+      desiredAngular.SetY(std::clamp(yaw,-rate,rate));
+    }
+  }
   const auto angularAcceleration=Limit((desiredAngular-body.GetAngularVelocity())*float(p.response),p.angularAcceleration);
   body.AddTorque(body.GetInverseInertia().Inversed3x3().Multiply3x3(angularAcceleration));
 }

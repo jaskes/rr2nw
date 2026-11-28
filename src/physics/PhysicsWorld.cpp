@@ -2204,7 +2204,12 @@ void PhysicsWorld::Tick() {
                 *impl_->chassis.at(unit.first)->Hull(),*impl_->definition->scene.waterHeight);
         }
       }
-      if (IsFlight(unit.second.definition.motion)) StepFlight(impl_->physics,unit.second.body,unit.second.definition,unit.second.flight);
+      if (IsFlight(unit.second.definition.motion)) {
+        bool grounded=false;
+        if (unit.second.definition.motion==MotionKind::Plane && unit.second.flight.powered)
+          ReadVehicleGrounded(Find(unit.first),grounded);
+        StepFlight(impl_->physics,unit.second.body,unit.second.definition,unit.second.flight,grounded);
+      }
       if (unit.second.definition.motion==MotionKind::Boat && impl_->definition->scene.waterHeight) {
         const auto position=impl_->physics.GetBodyInterface().GetPosition(unit.second.body);
         double floor=0;

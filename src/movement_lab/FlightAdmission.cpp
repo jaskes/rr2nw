@@ -445,9 +445,78 @@ void Plane() {
   Ticks(world,80);
   const auto after=Read(world,flying.body);
   Require(std::abs(after.pose.position.y-before.pose.position.y)<0.03,"plane cannot hold height at flying speed");
-  cruise.powered=false; world.Fly(flying.body,cruise); Ticks(world,20);
-  Require(Read(world,flying.body).pose.position.y<after.pose.position.y-0.5,"unpowered plane retains lift controller");
-  std::cout << "PASS plane minimum-speed-lift no-stationary-or-slow-hover profile-gravity power-off\n";
+  // Keep the stick centred and cut the throttle. A moving wing carries the
+  // fuselage through the first second of the glide, even with the engine off.
+  cruise.velocity={}; cruise.powered=false;
+  world.Fly(flying.body,cruise); Ticks(world,40);
+  const auto glide=Read(world,flying.body);
+  Require(glide.pose.position.z>after.pose.position.z+15 && glide.pose.position.y>after.pose.position.y-1 &&
+      glide.linearVelocity.z<after.linearVelocity.z,"plane lost its wing or did not shed speed in the glide");
+  bool grounded=false;
+  for (unsigned i=0;i<2400 && !grounded;++i) {
+    world.Tick();
+    Require(world.ReadVehicleGrounded(flying.body,grounded),"lost gliding aircraft");
+  }
+  const auto touchdown=Read(world,flying.body);
+  Ticks(world,300);
+  const auto parked=Read(world,flying.body);
+  Require(grounded && touchdown.linearVelocity.z>2 && parked.pose.position.z>touchdown.pose.position.z+1 &&
+      std::hypot(parked.linearVelocity.x,parked.linearVelocity.z)<.1,"wing failed touchdown and rollout");
+  std::cout << "PASS plane minimum-speed-lift no-stationary-or-slow-hover profile-gravity glide rollout_m="
+            <<parked.pose.position.z-touchdown.pose.position.z<<'\n';
+}
+void PlaneTurn() {
+  PhysicsWorld world(Scene());
+  const auto plane=world.Spawn(Aircraft(1,MotionKind::Plane));
+  Require(plane.status==SpawnStatus::Created,"banked turn fixture");
+  FlightIntent intent; intent.velocity.z=20;
+  world.Fly(plane.body,intent); Ticks(world,120);
+  const auto start=Read(world,plane.body);
+  // Ask for a heading off the nose. The lift from the banked wing has to
+  // change the flight path. The pilot never requests lateral velocity.
+  intent.attitude={0,std::sin(pi/4),0,std::cos(pi/4)};
+  world.Fly(plane.body,intent);
+  double bank=0;
+  for (unsigned tick=0;tick<120;++tick) {
+    world.Tick();
+    const auto body=Read(world,plane.body);
+    bank=std::max(bank,RotateVector(body.pose.rotation,{0,1,0}).x);
+  }
+  const auto end=Read(world,plane.body);
+  Require(bank>.5 && end.pose.position.x>start.pose.position.x+6 && end.linearVelocity.x>8,
+      "heading command did not fly a banked turn");
+  const auto turning=world.Capture();
+  Ticks(world,120);
+  const auto expected=world.Capture();
+  Require(world.Restore(turning),"banked turn restore refused");
+  Ticks(world,120);
+  Require(world.SamePhysicalState(expected),"banked turn diverged after restore");
+  std::cout<<"PASS plane banked-turn bank_x="<<bank<<" crossrange="<<end.pose.position.x-start.pose.position.x<<'\n';
+}
+void TaxiPlane() {
+  PhysicsWorld world(Scene());
+  auto request=Aircraft(1,MotionKind::Plane);
+  request.mode=SpawnMode::Grounded;
+  request.supportMinimumY=-1; request.supportMaximumY=1;
+  const auto plane=world.Spawn(request);
+  Require(plane.status==SpawnStatus::Created,"taxi fixture refused");
+  FlightIntent taxi; taxi.velocity.z=5;
+  world.Fly(plane.body,taxi); Ticks(world,80);
+  const auto start=Read(world,plane.body);
+  taxi.attitude={0,std::sin(pi/4),0,std::cos(pi/4)};
+  world.Fly(plane.body,taxi); Ticks(world,40);
+  const auto corner=world.Capture();
+  Ticks(world,160);
+  const auto end=Read(world,plane.body);
+  bool onGround=false;
+  const auto nose=RotateVector(end.pose.rotation,{0,0,1});
+  Require(world.ReadVehicleGrounded(plane.body,onGround) && onGround && nose.x>.6 &&
+      end.pose.position.x>start.pose.position.x+2,"plane could not taxi around a ground corner below flying speed");
+  const auto expected=world.Capture();
+  Require(world.Restore(corner),"taxi checkpoint refused");
+  Ticks(world,160);
+  Require(world.SamePhysicalState(expected),"ground steering changed after restore");
+  std::cout<<"PASS plane taxi below flying speed crossrange="<<end.pose.position.x-start.pose.position.x<<'\n';
 }
 void CollisionAndRestore() {
   for (const auto kind : {MotionKind::Hover,MotionKind::Plane}) {
@@ -499,6 +568,6 @@ void Contacts() {
 }
 int main() {
   try { SkidParking(); ThreeBearingFeet(); Hover(); HoverRoute(); NarrowStationExit(); CornerPost(); OffsetStationMarker(); InclinedPassage(); CookedGuideway();
-    Plane(); CollisionAndRestore(); Contacts(); return 0; }
+    Plane(); PlaneTurn(); TaxiPlane(); CollisionAndRestore(); Contacts(); return 0; }
   catch (const std::exception& e) { std::cerr << "flight FAIL " << e.what() << '\n'; return 1; }
 }

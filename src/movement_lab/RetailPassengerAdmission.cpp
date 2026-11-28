@@ -1,4 +1,5 @@
 #include "LegacyLevelMovement.h"
+#include "LegacyPhysicsSession.h"
 #include "LegacyUnitProfiles.h"
 #include "PhysicsWorld.h"
 #include "RecoveredGameServicesRuntime.h"
@@ -23,10 +24,132 @@ void Frames(unsigned count) {
     if (!RecoveredGameServices_RunScheduledPresentation(PhysicsWorld::TickSeconds))
       throw std::runtime_error(RecoveredGameServices_LastFrameFailure());
 }
+void FlyParkedPlane(SimulationContext& context,LegacyLevelMovement& movement,const std::string& selection) {
+  // Let the campaign publish its initial player and dispatch the centre exit
+  // before staging the pedestrian at the aircraft door.
+  Frames(80);
+  const auto& session=movement.PhysicsSession();
+  const auto& world=session.World();
+  const auto player=context.searchObject("Vehicle.Default");
+  const auto* foot=session.Binding(player.id);
+  BodyDefinition passenger;
+  Check(foot && world.ReadDefinition(world.Find(foot->unit),passenger),"missing pilot at start");
+  passenger.unit=(std::numeric_limits<UnitId>::max)(); // Probe an unoccupied dismount slot.
+  BodyHandle aircraft;
+  auto parking=KR_ObjectID::NUL();
+  BodyState parked;
+  unsigned index=0;
+  for (const auto& source:BuildLegacyUnitProfiles(context)) {
+    if (source.motionSource!="Taxi.parked/Vehicle.CVesselEmv.Plane" || source.notCreated || source.dead) continue;
+    if (std::to_string(index++)!=selection) continue;
+    std::cout<<"cockpit aircraft="<<source.attribute<<" parking="<<selection<<std::endl;
+    const KR_ObjectID taxi(source.liveOwner,source.liveSlot);
+    const auto* bay=session.Binding(taxi.id);
+    BodyHandle body;
+    if (!bay || !movement.ReadBody(taxi,body,parked)) continue;
+    // Stage only the pedestrian, on the same clear footing used for dismount.
+    const auto offset=foot->viewOffset;
+    const auto eye=PassengerCenterAtSeat(parked.pose,*bay,offset);
+    SpawnRequest stand;
+    if (world.FindPassengerExit(body,passenger,eye,{1,0,0},stand)!=SpawnStatus::Created) continue;
+    const auto at=stand.pose.position;
+    if (!movement.PlaceAtExit(*g_vehicle,{at.x+offset.x,at.y+offset.y+.05,at.z+offset.z}) ||
+        !movement.CanBoard(*g_vehicle,taxi)) continue;
+    aircraft=body;
+    parking=taxi;
+    break;
+  }
+  Check(aircraft.unit!=0,"no reachable selected plane cockpit");
+  Check(g_vehicle->taxiChangeEnabled(),"boarding disabled for this player by the campaign");
+  Check(g_vehicle->nearestBoardableTaxi()==parking,"selected aircraft is not the cockpit offered at this door");
+  const auto key=[&](int action,double value) {
+    Check(VehicleRuntimeState_ApplyControl(&context,action,value),"plane control refused");
+  };
+  key(CHANGE_VEHICLE,1); key(CHANGE_VEHICLE,0);
+  for (unsigned i=0;i<240 && context.isExist(parking);++i) Frames(1);
+  if (context.isExist(parking)) {
+    SRecoveredVehicleRuntimeState pilot{};
+    Check(VehicleRuntimeState_Inspect(&context,player,&pilot),"lost pilot during boarding");
+    std::cout<<"boarding dead="<<pilot.dead<<" pending="<<pilot.takingTaxi<<" player="<<pilot.position.x<<','
+             <<pilot.position.y<<','<<pilot.position.z<<" plane="<<parked.pose.position.x<<','
+             <<parked.pose.position.y<<','<<parked.pose.position.z<<std::endl;
+    throw std::runtime_error("plane boarding did not complete");
+  }
+  const auto read=[&] {
+    BodyHandle handle;
+    BodyState state;
+    Check(movement.ReadBody(player,handle,state) && handle.unit==aircraft.unit,"pilot lost plane");
+    return state;
+  };
+  const auto start=read();
+  key(STRAFE_UP,1); Frames(40);
+  Check(std::abs(read().pose.position.y-start.pose.position.y)<.2,"stationary plane lifted vertically");
+  key(MOVE_FORWARD,1);
+  unsigned takeoffTicks=0;
+  for (;takeoffTicks<400;++takeoffTicks) {
+    Frames(1);
+    const auto state=read();
+    const auto nose=RotateVector(state.pose.rotation,{0,0,1});
+    const auto v=state.linearVelocity;
+    bool grounded=false;
+    Check(world.ReadVehicleGrounded(aircraft,grounded),"lost takeoff contact state");
+    if (!grounded && state.pose.position.y>start.pose.position.y+12 && v.y>0 &&
+        v.x*nose.x+v.y*nose.y+v.z*nose.z>15 && std::hypot(v.x,v.z)>15) break;
+  }
+  key(STRAFE_UP,0);
+  const auto airborne=read();
+  const auto height=airborne.pose.position.y-start.pose.position.y;
+  const auto run=std::hypot(airborne.pose.position.x-start.pose.position.x,airborne.pose.position.z-start.pose.position.z);
+  std::cout<<"cockpit takeoff ticks="<<takeoffTicks<<" rise_m="<<height<<" run_m="<<run
+           <<" velocity="<<airborne.linearVelocity.x<<','<<airborne.linearVelocity.y<<','<<airborne.linearVelocity.z<<std::endl;
+  Check(takeoffTicks<400 && run>15,"plane did not take off from its parking");
+  SRecoveredVehicleRuntimeState cockpit{};
+  Check(VehicleRuntimeState_Inspect(&context,player,&cockpit),"lost cockpit before turn");
+  const auto v=airborne.linearVelocity;
+  const double speed=std::hypot(v.x,v.z);
+  Check(speed>5,"plane lacks forward airspeed");
+  CFVector3 right(-v.z/speed,0,v.x/speed);
+  if (right*cockpit.direction.Row(0)<0) right=-right;
+  key(TURN_RIGHT,1);
+  double bank=0,angle=0,lastBearing=0;
+  unsigned turning=0;
+  const double quarterTurn=std::acos(0.);
+  for (;turning<400 && angle<quarterTurn/2;++turning) {
+    Frames(1);
+    const auto state=read();
+    BodyContacts contacts;
+    Check(movement.ReadContacts(player,contacts),"lost plane contact state");
+    if (!contacts.surfaces.empty() || !contacts.units.empty()) {
+      std::cout<<"turn contact tick="<<turning<<" surfaces="<<contacts.surfaces.size()
+               <<" units="<<contacts.units.size()<<std::endl;
+      throw std::runtime_error("turn encountered an obstacle");
+    }
+    const auto up=RotateVector(state.pose.rotation,{0,1,0});
+    bank=(std::max)(bank,up.x*right.x+up.z*right.z);
+    const auto velocity=state.linearVelocity;
+    const double bearing=std::atan2(velocity.x*right.x+velocity.z*right.z,
+        (velocity.x*v.x+velocity.z*v.z)/speed);
+    angle+=std::remainder(bearing-lastBearing,4*quarterTurn);
+    lastBearing=bearing;
+  }
+  const auto turn=read();
+  const double alongTurn=turn.linearVelocity.x*right.x+turn.linearVelocity.z*right.z;
+  key(TURN_RIGHT,0); key(MOVE_FORWARD,0); Frames(40);
+  const auto glide=read();
+  const double coast=Distance(turn.pose.position,glide.pose.position);
+  std::cout<<"cockpit turn ticks="<<turning<<" radians="<<angle<<" bank="<<bank<<" turn_mps="<<alongTurn<<" coast_m="<<coast
+           <<" velocity="<<turn.linearVelocity.x<<','<<turn.linearVelocity.y<<','<<turn.linearVelocity.z<<std::endl;
+  Check(angle>=quarterTurn/2 && bank>.2 && alongTurn>5 && coast>10,"plane turn or glide missing at cockpit controls");
+}
 }
 void CheckRetailBoarding(SimulationContext& context,const std::string& mode) {
   auto* movement=dynamic_cast<LegacyLevelMovement*>(context.movement);
   Check(movement!=nullptr,"missing live movement owner");
+  const std::string plane="--runtime-board-plane";
+  if (mode==plane || mode.rfind(plane+"=",0)==0) {
+    FlyParkedPlane(context,*movement,mode==plane ? "0" : mode.substr(plane.size()+1));
+    return;
+  }
   const auto player=context.searchObject("Vehicle.Default");
   const auto control=[&](int action,double down) { Check(VehicleRuntimeState_ApplyControl(&context,action,down),"control refused"); };
   const auto actor=[&] {
