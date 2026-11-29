@@ -81,15 +81,22 @@ float StepWing(JPH::Body& body,const BodyDefinition& definition,const FlightInte
   const float thrust=intent.powered && intent.velocity.z>0 ?
       std::clamp((float(intent.velocity.z)-speed)*float(p.response),0.f,float(p.acceleration)) : 0.f;
   const auto liftDirection=velocity.Cross(right).NormalizedOr(JPH::Vec3::sZero());
+  const auto airDirection=velocity.NormalizedOr(forward);
   const float gravity=float(p.gravity);
   const float availableLift=gravity*std::min(speedRatio*speedRatio,3.f);
+  // A coordinated bank needs extra lift to support the same weight. Use the
+  // plane perpendicular to the flight path so a climb is not read as bank.
+  const auto vertical=JPH::Vec3::sAxisY()-airDirection*airDirection.GetY();
+  const float verticalFraction=vertical.Length();
+  const float bankCos=verticalFraction>.001f ? liftDirection.Dot(vertical)/verticalFraction : 1.f;
+  const float trimLift=intent.powered && !grounded ?
+      gravity*verticalFraction/std::max(1.f/3.f,bankCos) : gravity;
   // The automatic trim unloads in a climb. A pilot commanding a complete
   // attitude can also push over during an inverted manoeuvre.
   const float requestedLift=intent.wing ? gravity*float(intent.wing->loadFactor) :
-      gravity-velocity.Dot(up)*float(p.response)*authority;
+      trimLift-velocity.Dot(up)*float(p.response)*authority;
   const float lift=std::clamp(requestedLift,intent.wing ? -.5f*availableLift : 0.f,availableLift);
   const float rudder=intent.wing ? gravity*authority*float(intent.wing->rudder) : 0.f;
-  const auto airDirection=velocity.NormalizedOr(forward);
   const auto sideDirection=liftDirection.Cross(airDirection);
   const float slipAuthority=rolling ? 1.f : std::min(1.f,velocity.Length()/float(p.minimumFlyingSpeed));
   const float slip=std::clamp(velocity.Dot(right)*float(p.response)*slipAuthority,-gravity,gravity);

@@ -933,8 +933,7 @@ constexpr std::array<PatrolCourse,27> patrolCourses{{
     {"--runtime-ship-patrol","ship","k.unit.mdef.sh00","People.ON_WATER",50,40000,false}
 }};
 void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std::filesystem::path& directory,
-    const std::filesystem::path& previewFile,bool movementOnly) {
-  const auto profiles=BuildLegacyBodyTemplates(context,BuildLegacyPeopleArchetypes(context),BuildLegacyTaxiArchetypes(context));
+    const std::filesystem::path& previewFile,bool movementOnly,const LegacyBodyTemplates& profiles) {
   if (course.center) StageMission(course.center,course.project);
   const LegacyUnitKey key{LegacyUnitFamily::People,course.actor,course.occurrence};
   const auto source=ExtractLegacyUnitProfile(context,key);
@@ -1168,7 +1167,7 @@ LegacyUnitProfile PatrolActor(SimulationContext& context,const std::vector<Legac
   throw std::runtime_error(std::string("no ")+(air ? "air" : "ground")+" patrol on route "+name);
 }
 void CheckNamedPatrol(SimulationContext& context,const std::string& name,const std::filesystem::path& directory,
-    const std::filesystem::path& previewFile,bool movementOnly,bool air,const std::string& owner) {
+    const std::filesystem::path& previewFile,bool movementOnly,bool air,const std::string& owner,const LegacyBodyTemplates& profiles) {
   const auto actor=PatrolActor(context,BuildLegacyUnitProfiles(context),name,air,owner);
   if (actor.notCreated) {
     const KR_ObjectID id(actor.liveOwner,actor.liveSlot);
@@ -1181,7 +1180,7 @@ void CheckNamedPatrol(SimulationContext& context,const std::string& name,const s
   std::cout<<"observing "<<actor.key.name<<" occurrence="<<actor.key.occurrence<<" attribute="<<actor.attribute<<" route="<<name<<std::endl;
   PatrolCourse course{nullptr,name.c_str(),actor.key.name.c_str(),actor.motionSource.c_str(),route.nodes.size(),160000,air,actor.key.occurrence};
   course.closeLoop=route.repeatFrom==0u;
-  CheckPatrol(context,course,directory,previewFile,movementOnly);
+  CheckPatrol(context,course,directory,previewFile,movementOnly,profiles);
 }
 void CheckGroundTemplates(const LegacyBodyTemplates& profiles) {
   auto floor=std::make_shared<WorldDefinition>();
@@ -1603,9 +1602,13 @@ int main(int argc,char** argv) {
       return 0;
     }
     if (nativePatrol) {
+      auto& context=*g_super.m_context;
+      // Later patrol owners can appear after several seconds. Capture rest
+      // geometry before running the scheduler or animating any shared skin.
+      const auto profiles=BuildLegacyBodyTemplates(context,BuildLegacyPeopleArchetypes(context),BuildLegacyTaxiArchetypes(context));
       if (namedPatrol) CheckNamedPatrol(*g_super.m_context,patrolMode.substr(namedAir ? airPatrolPrefix.size() : groundPatrolPrefix.size()),
-          directory,previewFile,movementOnly,namedAir,patrolOwner ? argv[previewArg+1] : "");
-      else CheckPatrol(*g_super.m_context,*course,directory,previewFile,movementOnly);
+          directory,previewFile,movementOnly,namedAir,patrolOwner ? argv[previewArg+1] : "",profiles);
+      else CheckPatrol(context,*course,directory,previewFile,movementOnly,profiles);
       return 0;
     }
     if (routeAudit) {
