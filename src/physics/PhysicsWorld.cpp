@@ -1813,10 +1813,16 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,dou
 }
 bool PhysicsWorld::Fly(BodyHandle handle,const FlightIntent& intent) {
   const auto* record=impl_->Resolve(handle);
-  if (!record || impl_->failed || !IsFlight(record->definition.motion) || !Finite(intent.velocity) || !Valid(intent.attitude)) return false;
+  if (!record || impl_->failed || !IsFlight(record->definition.motion) || !Finite(intent.velocity) || !Valid(intent.attitude) ||
+      (intent.wing && (record->definition.motion!=MotionKind::Plane || !std::isfinite(intent.wing->loadFactor) ||
+          !std::isfinite(intent.wing->rudder)))) return false;
   auto& accepted=impl_->units.at(handle.unit).flight;
   const auto& p=record->definition.flight;
   accepted=intent;
+  if (accepted.wing) {
+    accepted.wing->loadFactor=std::clamp(accepted.wing->loadFactor,-1.,3.);
+    accepted.wing->rudder=std::clamp(accepted.wing->rudder,-1.,1.);
+  }
   accepted.velocity.x=std::clamp(intent.velocity.x,-p.strafeSpeed,p.strafeSpeed);
   accepted.velocity.y=std::clamp(intent.velocity.y,-p.climbSpeed,p.climbSpeed);
   accepted.velocity.z=std::clamp(intent.velocity.z,record->definition.motion==MotionKind::Plane ? 0.0 : -p.reverseSpeed,p.speed);
@@ -2466,7 +2472,7 @@ bool PhysicsWorld::SamePhysicalState(const WorldSnapshot& snapshot) const {
     if (IsFlight(a.motion)) {
       if (!SameFlight(a.flight,b.flight) || found->second.rotorStation!=expected.rotorStation) return false;
       const auto& fa=found->second.flight; const auto& fb=expected.flight;
-      if (fa.powered!=fb.powered || fa.velocity.x!=fb.velocity.x || fa.velocity.y!=fb.velocity.y || fa.velocity.z!=fb.velocity.z ||
+      if (fa.powered!=fb.powered || !(fa.wing==fb.wing) || fa.velocity.x!=fb.velocity.x || fa.velocity.y!=fb.velocity.y || fa.velocity.z!=fb.velocity.z ||
           fa.attitude.x!=fb.attitude.x || fa.attitude.y!=fb.attitude.y || fa.attitude.z!=fb.attitude.z || fa.attitude.w!=fb.attitude.w) return false;
     }
     if (a.motion==MotionKind::Boat && (!SameBoat(a.boat,b.boat) || found->second.boatBuoyancy!=expected.boatBuoyancy ||

@@ -24,14 +24,20 @@ template<class IO,class Record> void ControlState(IO& io,Record& u) {
 std::vector<std::uint8_t> WorldSnapshot::Data::Encode(std::uint64_t buildIdentity) const {
   Writer out;
   const bool hasStation=std::any_of(units.begin(),units.end(),[](const UnitRecord& u){ return u.rotorStation.has_value(); });
-  out(magic,std::uint32_t(hasStation ? 2 : 1),std::uint64_t(backendVersion),buildIdentity,PhysicsGeometryFingerprint(*definition),
+  const bool hasWingPilot=std::any_of(units.begin(),units.end(),[](const UnitRecord& u){ return u.flight.wing.has_value(); });
+  const std::uint32_t version=hasWingPilot ? 3 : hasStation ? 2 : 1;
+  out(magic,version,std::uint64_t(backendVersion),buildIdentity,PhysicsGeometryFingerprint(*definition),
       limits.bodies,limits.pairs,limits.contacts,tick);
   out.Count(sequences.size()); out.Raw(sequences.data(),sequences.size());
   out.Count(units.size());
   for (const auto& r:units) {
     out(r.definition.unit,r.definition.profile,BodyProfileFingerprint(r.definition),r.body.GetIndexAndSequenceNumber());
     ControlState(out,r);
-    if (hasStation && r.definition.flight.liftingRotor) {
+    if (version>=3 && r.definition.motion==MotionKind::Plane) {
+      out(bool(r.flight.wing));
+      if (r.flight.wing) out(r.flight.wing->loadFactor,r.flight.wing->rudder);
+    }
+    if (version>=2 && r.definition.flight.liftingRotor) {
       out(bool(r.rotorStation));
       if (r.rotorStation) out((*r.rotorStation)[0],(*r.rotorStation)[1]);
     }
@@ -58,7 +64,7 @@ bool WorldSnapshot::Data::Decode(const std::vector<std::uint8_t>& bytes,std::uin
     auto in=Reader::Open(bytes);
     Expect(in.Scalar<std::uint32_t>()==magic);
     const auto version=in.Scalar<std::uint32_t>();
-    Expect(version==1 || version==2);
+    Expect(version>=1 && version<=3);
     Expect(in.Scalar<std::uint64_t>()==backendVersion && in.Scalar<std::uint64_t>()==buildIdentity &&
         in.Scalar<std::uint64_t>()==PhysicsGeometryFingerprint(*definition));
     Expect(in.Scalar<std::uint32_t>()==limits.bodies && in.Scalar<std::uint32_t>()==limits.pairs &&
@@ -86,6 +92,11 @@ bool WorldSnapshot::Data::Decode(const std::vector<std::uint8_t>& bytes,std::uin
       Expect(body && body->profile==profile && fingerprint==BodyProfileFingerprint(*body));
       r.definition=std::move(*body); r.definition.unit=id;
       ControlState(in,r);
+      if (version>=3 && r.definition.motion==MotionKind::Plane && in.Scalar<bool>()) {
+        auto& wing=r.flight.wing.emplace();
+        in(wing.loadFactor,wing.rudder);
+        Expect(wing.loadFactor>=-1 && wing.loadFactor<=3 && wing.rudder>=-1 && wing.rudder<=1);
+      }
       if (version>=2 && r.definition.flight.liftingRotor && in.Scalar<bool>()) {
         auto& station=r.rotorStation.emplace();
         in(station[0],station[1]);

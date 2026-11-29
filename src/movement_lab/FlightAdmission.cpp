@@ -1,5 +1,6 @@
 #include "PhysicsWorld.h"
 #include "HoverFollower.h"
+#include "PlaneFollower.h"
 #include "PhysicsArchiveIO.h"
 #include <chrono>
 #include <cmath>
@@ -736,6 +737,56 @@ void PlaneTurn() {
   Require(world.SamePhysicalState(expected),"banked turn diverged after restore");
   std::cout<<"PASS plane banked-turn bank_x="<<bank<<" crossrange="<<end.pose.position.x-start.pose.position.x<<'\n';
 }
+void WingPatrol() {
+  using rr2nw::navigation::FlyPlaneLeg;
+  using rr2nw::navigation::PlaneLeg;
+  // A rising and descending circuit, flown in both senses from different
+  // spawn positions. Its markers and headings come from no campaign map.
+  for (int side:{-1,1}) {
+    PhysicsWorld world(Scene());
+    auto request=Aircraft(1,MotionKind::Plane);
+    constexpr unsigned count=12;
+    std::vector<Point3> points(count);
+    for (unsigned i=0;i<count;++i) {
+      const double a=2*pi*i/count;
+      points[i]={side*(90-90*std::cos(a))+side*120,70+12*std::sin(2*a),110*std::sin(a)};
+    }
+    request.pose.position=points.front();
+    const auto cruise=rr2nw::navigation::PlanPlaneCruise(points,0,request.body.flight,18.);
+    const auto craft=world.Spawn(request);
+    Require(craft.status==SpawnStatus::Created,"fixed-wing patrol fixture refused");
+    auto handle=craft.body;
+    unsigned from=0;
+    double worst=0,lowestSpeed=100;
+    for (unsigned tick=0;tick<3600 && from<count;++tick) {
+      const auto body=Read(world,handle);
+      const auto leg=rr2nw::navigation::PatrolLeg(points,0,from,(from+1)%count);
+      const auto intent=FlyPlaneLeg(leg,body,request.body.flight,cruise[from],cruise[(from+1)%count]);
+      Require(world.Fly(handle,intent),"fixed-wing pilot was refused");
+      if (tick==350) {
+        const auto archive=world.CaptureArchive(19);
+        Ticks(world,20);
+        const auto expected=world.Capture();
+        Require(world.RestoreArchive(archive,19,[&](auto,auto){return request.body;}),"wing pilot archive refused");
+        Ticks(world,20);
+        Require(world.SamePhysicalState(expected),"wing pilot controls changed across archive");
+        Require(world.RestoreArchive(archive,19,[&](auto,auto){return request.body;}),"wing patrol rewind refused");
+        handle=world.Find(request.body.unit);
+      }
+      world.Tick();
+      const auto after=Read(world,handle);
+      const auto p=after.pose.position;
+      const double error=std::hypot(p.x-leg.end.x,p.y-leg.end.y,p.z-leg.end.z);
+      if (error<.55) {
+        lowestSpeed=std::min(lowestSpeed,std::hypot(after.linearVelocity.x,after.linearVelocity.y,after.linearVelocity.z));
+        worst=std::max(worst,error);
+        ++from;
+      }
+    }
+    Require(from==count && lowestSpeed>request.body.flight.minimumFlyingSpeed,"wing missed or stopped at a circuit marker");
+    std::cout<<"PASS wing circuit side="<<side<<" markers="<<from<<" worst_m="<<worst<<" minimum_marker_mps="<<lowestSpeed<<'\n';
+  }
+}
 void TaxiPlane() {
   PhysicsWorld world(Scene());
   auto request=Aircraft(1,MotionKind::Plane);
@@ -811,6 +862,6 @@ void Contacts() {
 }
 int main() {
   try { SkidParking(); ThreeBearingFeet(); Hover(); HoverRoute(); NarrowStationExit(); CornerPost(); OffsetStationMarker(); InclinedPassage(); CookedGuideway();
-    LiftingRotor(); RotorSupportAtEdge(); RotorSlopeLanding(); RotorOrders(); RotorHoldsStation(); LandOnSlopes(); Plane(); PlaneTurn(); TaxiPlane(); CollisionAndRestore(); Contacts(); return 0; }
+    LiftingRotor(); RotorSupportAtEdge(); RotorSlopeLanding(); RotorOrders(); RotorHoldsStation(); LandOnSlopes(); Plane(); PlaneTurn(); WingPatrol(); TaxiPlane(); CollisionAndRestore(); Contacts(); return 0; }
   catch (const std::exception& e) { std::cerr << "flight FAIL " << e.what() << '\n'; return 1; }
 }

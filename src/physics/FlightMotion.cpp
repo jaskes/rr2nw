@@ -76,7 +76,6 @@ float StepWing(JPH::Body& body,const BodyDefinition& definition,const FlightInte
   // friction when parked, then oppose sideways slip separately while taxiing.
   const bool rolling=grounded && (intent.velocity.z>0 || std::abs(speed)>1.f);
   body.SetFriction(float(definition.friction)*(rolling ? .15f : 1.f));
-  if (!intent.powered && speed<=0.f) return 0.f;
   const float speedRatio=std::max(0.f,speed/float(p.minimumFlyingSpeed));
   const float authority=std::min(speedRatio,1.f);
   const float thrust=intent.powered && intent.velocity.z>0 ?
@@ -84,12 +83,26 @@ float StepWing(JPH::Body& body,const BodyDefinition& definition,const FlightInte
   const auto liftDirection=velocity.Cross(right).NormalizedOr(JPH::Vec3::sZero());
   const float gravity=float(p.gravity);
   const float availableLift=gravity*std::min(speedRatio*speedRatio,3.f);
-  // Unload the wing while levelling out of a climb. Reversing its lift here
-  // would turn a freshly banked plane away from the pilot's requested turn.
-  const float lift=std::clamp(gravity-velocity.Dot(up)*float(p.response)*authority,0.f,availableLift);
-  const float slip=std::clamp(velocity.Dot(right)*float(p.response)*(rolling ? 1.f : authority),-gravity,gravity);
-  body.AddForce(float(definition.mass)*(forward*thrust+liftDirection*lift-right*slip));
-  if (!intent.powered) return authority;
+  // The automatic trim unloads in a climb. A pilot commanding a complete
+  // attitude can also push over during an inverted manoeuvre.
+  const float requestedLift=intent.wing ? gravity*float(intent.wing->loadFactor) :
+      gravity-velocity.Dot(up)*float(p.response)*authority;
+  const float lift=std::clamp(requestedLift,intent.wing ? -.5f*availableLift : 0.f,availableLift);
+  const float rudder=intent.wing ? gravity*authority*float(intent.wing->rudder) : 0.f;
+  const auto airDirection=velocity.NormalizedOr(forward);
+  const auto sideDirection=liftDirection.Cross(airDirection);
+  const float slipAuthority=rolling ? 1.f : std::min(1.f,velocity.Length()/float(p.minimumFlyingSpeed));
+  const float slip=std::clamp(velocity.Dot(right)*float(p.response)*slipAuthority,-gravity,gravity);
+  // The rudder turns the airflow. Fuselage sideslip drag dissipates energy,
+  // including when a collision sends the aircraft sideways on its gear.
+  const float steering=std::clamp(rudder,slip-gravity,slip+gravity);
+  // A loaded wing sheds energy in turns. Dynamic pressure determines the
+  // parasite drag and the angle of attack needed to generate the lift.
+  const float dynamicPressure=velocity.LengthSq()/float(p.minimumFlyingSpeed*p.minimumFlyingSpeed);
+  const float drag=gravity*velocity.LengthSq()/(2*float(p.speed*p.speed))+
+      lift*lift/(gravity*std::max(1.f,dynamicPressure)*4);
+  body.AddForce(float(definition.mass)*(forward*thrust+liftDirection*lift+sideDirection*steering-right*slip-airDirection*drag));
+  if (!intent.powered || intent.wing) return authority;
 
   // A heading command banks into the turn. The old strafe and climb inputs
   // request bank and pitch; neither can translate a stopped aeroplane.

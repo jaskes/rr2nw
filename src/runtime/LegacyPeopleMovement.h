@@ -90,6 +90,8 @@ private:
     Bounds waitingRegion{};
     std::vector<Bounds> waitingObstacles;
     MotionKind motion=MotionKind::Rigid;
+    FlightProfile flight;
+    std::vector<double> wingSpeeds;
     bool walkingChassis=false;
     double speed=0;
     std::size_t target=1;

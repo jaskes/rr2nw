@@ -1,4 +1,5 @@
 #include "LegacyPeopleMovement.h"
+#include "PlaneFollower.h"
 #include "LegacyUnitProfilesInternal.h"
 #include "RecoveredModRuntime.h"
 #include "obase/people/People.h"
@@ -62,6 +63,13 @@ bool HoldMovement(PhysicsWorld& world,BodyHandle unit,MotionKind motion,double s
   if (motion==MotionKind::Hover) {
     BodyState state;
     return world.Read(unit,state) && world.Fly(unit,{{},state.pose.rotation,true});
+  }
+  // Cancelling a wing pilot releases its controls. The aircraft continues
+  // gliding with its current momentum until it receives a new order.
+  if (motion==MotionKind::Plane) {
+    FlightIntent glide;
+    glide.powered=false;
+    return world.Fly(unit,glide);
   }
   // An unprepared route has issued no controls. A fixed mount has no drive.
   return motion==MotionKind::Rigid || motion==MotionKind::Fixed || world.Drive(unit,0,steering);
@@ -737,9 +745,11 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
   if (!world.ReadDefinition(handle,body) || !world.Read(handle,state))
     throw std::runtime_error("route owner lost its physical body");
   r.motion=body.motion;
+  r.flight=body.flight;
   r.walkingChassis=body.chassis.articulatedPads;
   if (binding.fixedGuideway) r.hover.SetPassageDirectory(archive_.Directory(),false,LevelGuidewayFiles(level_->identity));
   if (r.actor) r.speed=r.actor->movementSpeed();
+  if (r.motion==MotionKind::Plane) r.wingSpeeds=PlanPlaneCruise(r.source.nodes,r.source.repeatFrom,r.flight,r.speed);
   const auto com=binding.modelCOM;
   const double rideHeight=com.y-binding.soleY;
   r.path.push_back({state.pose.position,1,.8});
@@ -758,7 +768,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     const double fx=len>.001 ? dx/len : 0,fz=len>.001 ? dz/len : 1;
     const double x=marker.x-com.z*fx-com.x*fz,z=marker.z-com.z*fz+com.x*fx;
     visited.emplace(to,r.path.size());
-    if (body.motion==MotionKind::Hover) {
+    if (IsFlight(body.motion)) {
       const Point3 center=binding.fixedGuideway ? Point3{marker.x,marker.y+binding.subjectToModelY,marker.z} :
           Point3{x,marker.y+binding.subjectToModelY+com.y,z};
       r.path.push_back({center,.55,.55});
@@ -1012,7 +1022,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     const auto p=r.path[i].center;
     echo("Movement route trace %s point %u at %.2f %.2f %.2f reverse %d",r.source.name.c_str(),unsigned(i),p.x,p.y,p.z,int(r.path[i].use==VehiclePathUse::Retreat));
   }
-  if (body.motion!=MotionKind::Character && body.motion!=MotionKind::Hover && body.motion!=MotionKind::Boat)
+  if (body.motion!=MotionKind::Character && !IsFlight(body.motion) && body.motion!=MotionKind::Boat)
     r.vehicle=std::make_unique<GroundVehicleFollower>(world,handle,r.path,r.speed,VehiclePathTraversal{1,r.repeat});
   if (body.motion!=MotionKind::Wheeled || !r.detourAttempts)
     r.bestDistance=std::numeric_limits<double>::infinity();
@@ -1259,6 +1269,29 @@ void LegacyPeopleMovement::Update() {
       if (before!=r.target && !r.finished &&
           (r.path[before].use==VehiclePathUse::Retreat || r.path[before].use==VehiclePathUse::PullForward))
         BeginSteeringSearch(r,handle);
+    } else if (r.motion==MotionKind::Plane) {
+      BodyState aircraft;
+      if (!world.Read(handle,aircraft)) throw std::runtime_error("lost patrol aircraft");
+      // Original route points describe the subject origin. In a loop its
+      // offset from the centre of mass rotates along with the fuselage.
+      const auto arm=RotateVector(aircraft.pose.rotation,LegacyModelToPhysicsLocal(binding->modelCOM));
+      auto& p=aircraft.pose.position;
+      p={p.x-arm.x,p.y-arm.y-binding->subjectToModelY,p.z-arm.z};
+      const auto omega=aircraft.angularVelocity;
+      auto& v=aircraft.linearVelocity;
+      v={v.x-omega.y*arm.z+omega.z*arm.y,v.y-omega.z*arm.x+omega.x*arm.z,v.z-omega.x*arm.y+omega.y*arm.x};
+      const auto start=std::size_t(r.Previous()),end=std::size_t(r.Next());
+      const auto& markers=r.source.nodes;
+      const auto leg=PatrolLeg(markers,r.source.repeatFrom,start,end);
+      if (!world.Fly(handle,FlyPlaneLeg(leg,aircraft,r.flight,r.wingSpeeds.at(start),r.wingSpeeds.at(end))))
+        throw std::runtime_error("wing patrol command refused");
+      // The simulation publishes the next pose after evaluating this command.
+      // Pick the tick whose end is closest to the marker along the flight path.
+      const double dt=PhysicsWorld::TickSeconds;
+      if (std::hypot(p.x+v.x*dt-leg.end.x,p.y+v.y*dt-leg.end.y,p.z+v.z*dt-leg.end.z)<.55) {
+        advance();
+        if (r.finished) HoldMovement(world,handle,r.motion);
+      }
     } else if (r.motion==MotionKind::Hover) {
       const auto loaded=r.hover.LoadedPassages();
       const auto status=r.hover.Update(world,handle,r.path[r.target].center,r.speed,binding->fixedGuideway,

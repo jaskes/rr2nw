@@ -1,6 +1,7 @@
 #include "LegacyPeopleMovement.h"
 #include "LegacyUnitProfilesInternal.h"
 #include "NavigationArchive.h"
+#include "PlaneFollower.h"
 #include "FollowingSlot.h"
 #include "obase/people/People.h"
 #include "obase/tank/Tank.h"
@@ -173,12 +174,15 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
       const int previous=in.Scalar<int>(),next=in.Scalar<int>();
       if (const auto* trace=std::getenv("RR2NW_ROUTE_TRACE")) r.trace=r.source.name==trace;
       r.motion=MotionKind(in.Scalar<std::uint8_t>());
+      r.flight=body.flight;
       in(r.walkingChassis);
       Timing(in,r);
       Expect(previous==r.Previous() && next==r.Next());
       Expect(!r.pointOrder || !r.finished || r.prepared);
       Expect((r.motion==body.motion || (!r.prepared && r.motion==MotionKind::Rigid)) &&
           (!r.walkingChassis || body.chassis.articulatedPads) && r.progressTick<=result.tick && r.speed>=0);
+      if (r.prepared && r.motion==MotionKind::Plane)
+        r.wingSpeeds=PlanPlaneCruise(r.source.nodes,r.source.repeatFrom,r.flight,r.speed);
       r.bestDistance=in.Scalar<bool>() ? in.Scalar<double>() : std::numeric_limits<double>::infinity();
       Expect(r.bestDistance>=0);
       const auto blocker=in.Scalar<UnitId>();

@@ -123,12 +123,20 @@ struct DrumProfile {
   double slopeRadians=.6108652381980153,traction=2.1;
 };
 enum class FlightGround { Airborne, Touching, Supported };
+struct WingControls {
+  double loadFactor=1; // Signed acceleration perpendicular to the wing, in g.
+  double rudder=0;     // Signed fraction of available slip-control force.
+  bool operator==(const WingControls& other) const {
+    return loadFactor==other.loadFactor && rudder==other.rudder;
+  }
+};
 struct FlightIntent {
   // Local +Z forward, +X right, +Y up. A lifting rotor uses the level
   // heading frame and takes yaw from attitude; cyclic determines its tilt.
   Point3 velocity{0,0,0};
   Quaternion attitude;
   bool powered=true;
+  std::optional<WingControls> wing; // Explicit bank and pitch in attitude, throttle target in velocity.z.
 };
 struct BoatProfile {
   double draft=0.5, minimumDepth=0.7;

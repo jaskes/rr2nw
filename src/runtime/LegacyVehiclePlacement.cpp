@@ -886,10 +886,17 @@ LegacyMovementProfile PrepareLegacyHighwayGroundPlacement(SimulationContext& con
 
 std::optional<LegacyMovementProfile> SelectLegacyHoverPlacement(SimulationContext& context,
     const LegacyUnitProfile& source,UnitId unit) {
-  struct Patrol { const char* attribute; const FlightModel& model; const char* name; unsigned id; double mass; };
+  struct Patrol {
+    const char* attribute;
+    const FlightModel& model;
+    const char* name;
+    unsigned id;
+    double mass;
+    const char* sharedAircraft=nullptr;
+  };
   static constexpr Patrol patrols[]={
       {"Peop.Attr.cln_f00",autogyro,"patrol_autogyro",2040,1000},
-      {"Peop.Attr.cln_f01",biplane,"patrol_biplane",2041,1000},
+      {"Peop.Attr.cln_f01",biplane,"patrol_biplane",2041,1000,"Taxi.Attr.cln_f01"},
       {"Peop.Attr.cln_f04",rotorcraft,"patrol_helicopter",2042,1000},
       {"Peop.Attr.shiz_f0a",balloon,"patrol_balloon",2043,2000},
       {"peop.attr.srg_dfly",dragonfly,"patrol_dragonfly",2075,1000},
@@ -913,6 +920,15 @@ std::optional<LegacyMovementProfile> SelectLegacyHoverPlacement(SimulationContex
   if (chosen==std::end(patrols)) return std::nullopt;
   if (source.key.family!=LegacyUnitFamily::People || source.motionSource!="People.NO_LAND" || !unit)
     throw std::runtime_error("unsupported airborne patrol: "+source.attribute);
+  if (chosen->sharedAircraft) {
+    if (!sameSkin(*chosen)) throw std::runtime_error("unexpected patrol aircraft model: "+source.model);
+    Baseline(context,source,chosen->model.fingerprint,chosen->model.parts);
+    const auto taxi=legacy_profiles::TaxiArchetype(context,chosen->sharedAircraft);
+    auto result=PrepareLegacyParkedProfile(context,taxi,unit);
+    result.name=chosen->name;
+    result.body.profile=chosen->id;
+    return result;
+  }
   LegacyMovementProfile result{chosen->name,{},chosen->model.com};
   result.fixedGuideway=&chosen->model==&cityWagon;
   auto& body=result.body;
@@ -999,7 +1015,10 @@ static std::optional<LegacyMovementProfile> ParkedModel(SimulationContext& conte
   f.acceleration=f.speed/LegacySourceValue(source,"vessel.fMaxSpeedTime");
   f.turnRate=LegacySourceValue(source,"vessel.fMaxTurnSpeed")*3.14159265358979323846/180;
   f.angularAcceleration=f.turnRate/LegacySourceValue(source,"vessel.fMaxTurnSpeedTime");
-  if (body.motion==MotionKind::Plane) f.minimumFlyingSpeed=LegacySourceValue(source,"vessel.fMinFlyingSpeed");
+  if (body.motion==MotionKind::Plane) {
+    f.minimumFlyingSpeed=LegacySourceValue(source,"vessel.fMinFlyingSpeed");
+    f.gravity=LegacySourceValue(source,"vessel.g");
+  }
   f.liftingRotor=chosen->model.liftingRotor;
   return result;
 }

@@ -960,6 +960,8 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
   const double subjectOffset=source.modelOrigin.y-source.subjectOrigin.y;
   Point3 lastMovingPosition=previous;
   unsigned lastMovingTick=0;
+  double nearestWingMarker=std::numeric_limits<double>::infinity();
+  double minimumWingUp=1;
   const auto preview=[&] {
     if (previewFile.empty()) return;
     const auto terrain=LoadLegacyTerrain(directory/"1.sce",directory/"covh7.spr");
@@ -981,10 +983,17 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
     auto* actor=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(id,IUnknownIID)));
     BodyHandle body; BodyState state;
     Require(actor && movement.ReadBody(id,body,state),"patrol lost its native body");
-    if (course.air && profile.body.flight.liftingRotor) {
+    if (course.air && (profile.body.flight.liftingRotor || profile.body.motion==MotionKind::Plane)) {
       BodyContacts contacts;
-      Require(movement.ReadContacts(id,contacts) && contacts.surfaces.empty() && contacts.units.empty(),
-          "airborne rotor patrol made contact with a unit or the level");
+      Require(movement.ReadContacts(id,contacts),"airborne patrol lost contact telemetry");
+      if (!contacts.surfaces.empty() || !contacts.units.empty()) {
+        std::ostringstream error;
+        error<<"air patrol contact at tick "<<tick<<" on leg "<<last<<" towards "<<actor->m_curNode
+             <<" position="<<state.pose.position.x<<','<<state.pose.position.y<<','<<state.pose.position.z
+             <<" speed="<<Length(state.linearVelocity)<<" surface="<<(contacts.surfaces.empty()?0:contacts.surfaces.front())
+             <<" unit="<<(contacts.units.empty()?0:contacts.units.front());
+        throw std::runtime_error(error.str());
+      }
     }
     if (traceTraffic && !observed) {
       for (const auto& unit:BuildLegacyUnitProfiles(context)) {
@@ -1029,6 +1038,22 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
     }
     const auto v=actor->getPosition();
     const Point3 p{v.x,v.y,v.z};
+    if (profile.body.motion==MotionKind::Plane && course.air) {
+      minimumWingUp=(std::min)(minimumWingUp,RotateVector(state.pose.rotation,{0,1,0}).y);
+      if (!observed || (std::getenv("RR2NW_WING_TRACE") && tick%40==0)) {
+        std::cout<<"wing tick="<<tick<<" node="<<actor->m_curNode<<" position="; PrintPoint(p);
+        std::cout<<" velocity="; PrintPoint(state.linearVelocity);
+        std::cout<<" heading="; PrintPoint(RotateVector(state.pose.rotation,{0,0,1}));
+        std::cout<<std::endl;
+      }
+      const auto goal=route.nodes.at(actor->m_curNode);
+      const double distance=Length(Sub(p,goal));
+      if (actor->m_previousRouteNode!=last) nearestWingMarker=distance;
+      nearestWingMarker=(std::min)(nearestWingMarker,distance);
+      if (nearestWingMarker<profile.body.flight.speed && distance>nearestWingMarker+profile.body.flight.speed*2)
+        throw std::runtime_error("plane flew past node "+std::to_string(actor->m_curNode)+
+            " closest_m="+std::to_string(nearestWingMarker)+" speed_mps="+std::to_string(Length(state.linearVelocity)));
+    }
     if (!observed && profile.body.motion==MotionKind::Character) {
       CharacterSupport foot;
       Require(world.ReadCharacterSupport(body,foot) && foot.grounded,"walking patrol started without physical support");
@@ -1092,6 +1117,11 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
     const auto delta=Sub(route.nodes[last],p);
     const double miss=course.air ? Length(delta) : Horizontal(delta);
     std::cout<<course.label<<" patrol node="<<last<<" tick="<<tick<<" miss_m="<<miss<<" altitude="<<p.y;
+    if (profile.body.motion==MotionKind::Plane) {
+      const double speed=Length(state.linearVelocity);
+      std::cout<<" speed_mps="<<speed<<" up_y="<<RotateVector(state.pose.rotation,{0,1,0}).y;
+      Require(speed>=profile.body.flight.minimumFlyingSpeed,"fixed-wing patrol reached a marker below flying speed");
+    }
     if (profile.body.motion==MotionKind::Character) {
       CharacterSupport foot;
       Require(world.ReadCharacterSupport(body,foot) && foot.grounded,"walking patrol reported arrival without ground contact");
@@ -1110,6 +1140,7 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
       }
       if (!course.air) preview();
       if (dryRoad) std::cout<<"road minimum_up_y="<<minimumUp<<" longest_airborne_ticks="<<longestAirborne<<'\n';
+      if (profile.body.motion==MotionKind::Plane) std::cout<<"wing minimum_up_y="<<minimumWingUp<<'\n';
       std::cout<<(movementOnly ? "movement-only-" : "game-")<<course.label<<"-patrol PASS legs="
                <<(closing ? route.nodes.size() : std::size_t(last))<<" ticks="<<tick<<'\n';
       return;
@@ -1122,9 +1153,10 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
   throw std::runtime_error(std::string(course.label)+" patrol stopped after node "+std::to_string(last)+
       " horizontal miss_m="+std::to_string(Horizontal(delta)));
 }
-LegacyUnitProfile PatrolActor(SimulationContext& context,const std::vector<LegacyUnitProfile>& actors,const std::string& name,bool air) {
+LegacyUnitProfile PatrolActor(SimulationContext& context,const std::vector<LegacyUnitProfile>& actors,const std::string& name,bool air,
+    const std::string& owner={}) {
   for (const auto& actor:actors) {
-    if (actor.key.family!=LegacyUnitFamily::People || actor.dead) continue;
+    if (actor.key.family!=LegacyUnitFamily::People || actor.dead || (!owner.empty() && actor.key.name!=owner)) continue;
     const KR_ObjectID id(actor.liveOwner,actor.liveSlot);
     auto* person=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(id,IUnknownIID)));
     const auto* routeName=person ? context.searchObject(person->m_routeID) : nullptr;
@@ -1136,8 +1168,15 @@ LegacyUnitProfile PatrolActor(SimulationContext& context,const std::vector<Legac
   throw std::runtime_error(std::string("no ")+(air ? "air" : "ground")+" patrol on route "+name);
 }
 void CheckNamedPatrol(SimulationContext& context,const std::string& name,const std::filesystem::path& directory,
-    const std::filesystem::path& previewFile,bool movementOnly,bool air) {
-  const auto actor=PatrolActor(context,BuildLegacyUnitProfiles(context),name,air);
+    const std::filesystem::path& previewFile,bool movementOnly,bool air,const std::string& owner) {
+  const auto actor=PatrolActor(context,BuildLegacyUnitProfiles(context),name,air,owner);
+  if (actor.notCreated) {
+    const KR_ObjectID id(actor.liveOwner,actor.liveSlot);
+    auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+    for (unsigned tick=0;tick<4800 && !movement.Owns(id);++tick)
+      Require(RecoveredGameServices_RunScheduledPresentation(kTick),"campaign failed before scheduled patrol activation");
+    Require(movement.Owns(id),"scheduled patrol did not become active within two minutes");
+  }
   const auto route=ReadLegacyPeopleRoute(context,actor.key);
   std::cout<<"observing "<<actor.key.name<<" occurrence="<<actor.key.occurrence<<" attribute="<<actor.attribute<<" route="<<name<<std::endl;
   PatrolCourse course{nullptr,name.c_str(),actor.key.name.c_str(),actor.motionSource.c_str(),route.nodes.size(),160000,air,actor.key.occurrence};
@@ -1366,9 +1405,10 @@ int main(int argc,char** argv) {
   const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || templates || missionFooting || walkerRouteFit || groundRouteFit || columns || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) && std::string(argv[3])=="--mod-dir";
   const int previewArg=withPack ? 5 : 3;
   const bool recordPoint=pointOrder && argc==previewArg+2 && std::string(argv[previewArg])=="--record";
+  const bool patrolOwner=namedPatrol && argc==previewArg+2 && std::string(argv[previewArg])=="--patrol-owner";
   const bool atTick=saveMovement && !readMovement && argc==previewArg+2 && std::string(argv[previewArg])=="--at-tick";
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && !routeAudit && !physicsArchive && !saveOwners && std::string(argv[previewArg])=="--preview";
-  if ((movementOnly && !nativePatrol && !actek) || (argc!=3 && !(argc==5 && withPack) && !preview && !atTick && !recordPoint)) {
+  if ((movementOnly && !nativePatrol && !actek) || (argc!=3 && !(argc==5 && withPack) && !preview && !atTick && !recordPoint && !patrolOwner)) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --fleet-mobility=<seed> drives the level's mobile ground and water profiles on shared surveyed courses\n"
               << "  --fleet-reference[=radius_m] drives the level's ground profiles on an empty deck, ramp and two turns\n"
@@ -1376,7 +1416,7 @@ int main(int argc,char** argv) {
               << "  --runtime-route-audit[=ticks] [--mod-dir path]\n"
               << "  --runtime-point-order=<actor> [--mod-dir path] [--record file] reads world X Y Z radius from stdin\n"
               << "  --runtime-walk-to-centre=<name> walks from the level start and verifies admission at the named centre\n"
-              << "  --runtime-{ground,air}-patrol=<route name> follows the first matching actor through every marker\n"
+              << "  --runtime-{ground,air}-patrol=<route name> [--mod-dir path] [--patrol-owner name] follows an actor through every marker\n"
               << "  --[runtime-]ground-route-fit=<route name> inspects marker fit on the empty or occupied map\n"
               << "  --ground-columns reads X Z minimumY maximumY rows and prints surface heights and normals\n"
               << "  --runtime-actek-escort [--mod-dir path] includes the mission's combat and scheduler\n"
@@ -1564,7 +1604,7 @@ int main(int argc,char** argv) {
     }
     if (nativePatrol) {
       if (namedPatrol) CheckNamedPatrol(*g_super.m_context,patrolMode.substr(namedAir ? airPatrolPrefix.size() : groundPatrolPrefix.size()),
-          directory,previewFile,movementOnly,namedAir);
+          directory,previewFile,movementOnly,namedAir,patrolOwner ? argv[previewArg+1] : "");
       else CheckPatrol(*g_super.m_context,*course,directory,previewFile,movementOnly);
       return 0;
     }
