@@ -200,6 +200,48 @@ class WheelArc {
 };
 }
 
+std::optional<VehiclePathPoint> FitWheeledMarkerRegion(const PhysicsWorld& world,BodyHandle vehicle,
+    const BodyDefinition& body,Point3 from,const VehiclePathPoint& goal,Point3 next) {
+  if (!goal.marker || body.motion!=MotionKind::Wheeled) return {};
+  const auto marker=goal.marker->position;
+  const double incoming=std::atan2(marker.x-from.x,marker.z-from.z);
+  const double outgoing=std::atan2(next.x-marker.x,next.z-marker.z);
+  constexpr double pi=3.141592653589793;
+  const double middle=incoming+.5*std::remainder(outgoing-incoming,2*pi);
+  WheelArc arc(world,vehicle,body,goal.terrainOnly);
+  const auto supportedHeadings=[&](const VehiclePathPoint& point) {
+    unsigned count=0;
+    for (const double yaw:{incoming,middle,outgoing}) {
+      if (arc.AtMarker(point,yaw)) ++count;
+    }
+    return count;
+  };
+  unsigned best=supportedHeadings(goal);
+  if (best==3) return {};
+  std::optional<VehiclePathPoint> result;
+  // Try the nearest offsets first. Shrinking the steering disc by its offset
+  // keeps it inside the authored horizontal tolerance at every vehicle heading.
+  for (double fraction:{.5,.75,.875}) for (unsigned i=0;i<8;++i) {
+    const double angle=incoming+i*pi/4;
+    const double length=fraction*goal.radius;
+    const double dx=length*std::cos(angle),dz=-length*std::sin(angle);
+    auto candidate=goal;
+    candidate.center.x+=dx; candidate.center.z+=dz;
+    const auto y=goal.ArrivalHeight(world.Definition()->terrain,candidate.center);
+    if (!y) continue;
+    candidate.center.y=*y;
+    candidate.marker->position.x+=dx; candidate.marker->position.z+=dz;
+    candidate.radius-=length;
+    const unsigned score=supportedHeadings(candidate);
+    if (score>best) {
+      if (score==3) return candidate;
+      best=score;
+      result=candidate;
+    }
+  }
+  return result;
+}
+
 std::optional<WheeledArrival> FindWheeledArrival(const PhysicsWorld& world,BodyHandle vehicle,
     const BodyDefinition& body,Point3 from,const VehiclePathPoint& goal,std::optional<Point3> next,bool terrainOnly) {
   if (body.motion!=MotionKind::Wheeled || !goal.marker) return {};

@@ -864,6 +864,15 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     if (visited.count(to)) r.repeat=visited.at(to);
   }
   if (r.repeat && *r.repeat==r.path.size()-1) r.repeat.reset();
+  std::optional<VehiclePathPoint> authoredThroughMarker;
+  if (body.motion==MotionKind::Wheeled && !r.pointOrder && r.path.size()>2 && r.path[2].marker) {
+    if (auto region=FitWheeledMarkerRegion(world,handle,body,state.pose.position,r.path[1],r.path[2].marker->position)) {
+      authoredThroughMarker=r.path[1];
+      r.path[1]=*region;
+      if (r.trace) echo("Movement route %s fitted marker region at %.3f %.3f radius %.3f",
+          r.source.name.c_str(),region->center.x,region->center.z,region->radius);
+    }
+  }
   std::optional<WalkerWallApproach> approach;
   if (body.chassis.articulatedPads && r.detourAttempts && r.detourAttempts<3 && r.path.size()>1) {
     const auto began=std::chrono::steady_clock::now();
@@ -1072,6 +1081,17 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     }
     BeginSteeringSearch(r,handle);
     if (r.detourAttempts && r.path.size()>goals.size()) ++r.detours;
+  }
+  if (authoredThroughMarker) {
+    // The fitted approach steers. The original marker owns the script event,
+    // including its orientation-dependent height on terrain and its support layer.
+    const auto marker=std::find(r.nodes.begin()+1,r.nodes.end(),std::size_t(r.source.next));
+    if (marker==r.nodes.end()) throw std::logic_error("wheeled approach lost its mission marker");
+    const auto after=std::size_t(marker-r.nodes.begin())+1;
+    *marker=std::nullopt;
+    r.nodes.insert(marker+1,std::size_t(r.source.next));
+    r.path.insert(r.path.begin()+after,*authoredThroughMarker);
+    if (r.repeat && *r.repeat>=after) ++*r.repeat;
   }
   if (r.trace && r.detourAttempts) for (std::size_t i=0;i<r.path.size() && (i<2 || !r.nodes[i-1]);++i) {
     const auto p=r.path[i].center;

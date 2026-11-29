@@ -10,6 +10,9 @@ std::optional<VehiclePathPoint> FindWheeledPassingPlace(const physics::PhysicsWo
 struct WheeledArrival {
   VehiclePathPoint entry,turnStart,turnEnd,arrival;
 };
+// A steering region inside the authored disc, if an offset fits more route headings.
+std::optional<VehiclePathPoint> FitWheeledMarkerRegion(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
+    const physics::BodyDefinition& body,physics::Point3 from,const VehiclePathPoint& goal,physics::Point3 next);
 // Find a supported entry lane for a marker which cannot be driven into head-on.
 std::optional<WheeledArrival> FindWheeledArrival(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
     const physics::BodyDefinition& body,physics::Point3 from,const VehiclePathPoint& goal,

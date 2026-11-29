@@ -41,6 +41,24 @@ To reproduce a map/seed pair, run `rr2nw_retail_unit_movement_admission <Level d
 
 ## Wheeled vehicles on the edge of a deck
 
+For a wheeled patrol, the planner can use the supported part of a mission
+marker near a road edge. When preparing the next through marker, it fits
+the chassis at the incoming heading, the outgoing heading and their
+bisector. If all three fit at the centre, the driver uses the ordinary
+route. Otherwise the planner samples eight directions on three rings
+inside the arrival disc and selects an offset that fits more headings.
+Subtracting the offset distance from the steering radius keeps the whole
+steering disc inside the mission disc. The original marker checks the
+vehicle's position, height and support before advancing the script.
+The game's suspension and steering take the vehicle through both checks.
+
+While rolling past a mesh seam, the ray from a wheel's previous contact
+can hit the steep face while part of the tyre still bears on the road.
+The braking probe checks the physical tyre width and the slope of its
+contact before rejecting that lane. The ground-navigation admission
+drives both sides of a convex bank and both mirrored quay approaches,
+and checks that a marker on another deck cannot be reached from below.
+
 On 06N a jeep under direct input crossed a 24 m deck with four loaded
 tyres. The driver stopped at 7.84 m. Projecting one contact point forward
 had put it over air while part of the tread was still on the deck.
