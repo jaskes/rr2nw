@@ -232,12 +232,32 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
                 ((b"Init=2462.448 64.157 -2635.833", b"Init=2197.000 69.000 -2631.000"),),
                 "maps/03N/LEVEL.CFG")
         manifest["id"] = f"rr2nw.test-encounter-s22-{encounter_s22}"
-    if encounter_s22 in ("open", "covered"):
-        exits = {"open": b"[-182.910,19.200,90.300]", "covered": b"[-67.910,20.750,80.300]"}
+    if encounter_s22 in ("open", "guard", "covered"):
+        # The open street starts at least 68 m from every authored robot spawn.
+        exit_offset = b"[-67.910,20.750,80.300]" if encounter_s22 == "covered" else b"[-192.000,19.000,15.000]"
         overlay("Level.03N/Scinc/RECRCEN.SCI",
                 "9eac5741143951c5edfd34a9eda2bdccac08fed8517eda84bbcf9f992a5d624e",
-                ((b"SetRCEject(oRCID,oRCCP,[10,1,0])", b"SetRCEject(oRCID,oRCCP," + exits[encounter_s22] + b")"),),
+                ((b"SetRCEject(oRCID,oRCCP,[10,1,0])", b"SetRCEject(oRCID,oRCCP," + exit_offset + b")"),),
                 "scripts/03N/RECRCEN.SCI")
+    if encounter_s22 == "guard":
+        # The four mission actors spawn normally. Their first patrol command
+        # falls beyond the 20-second encounter so shooting cannot use MOVE.
+        header = b"func void CreateGroupsS22()"
+        guard = b"""func void CreateS22Guard(str unitName,str road,str file,int delay)
+ var int routes,people;
+{routes:=s_SearchSeanceClassTable("Route");
+ people:=s_SearchSeanceClassTable("People");
+ s_LoadRoute(routes,file,road);
+ CreateManEx(people,"peop.attr.war_t05",road,delay,unitName,0,1,30);
+ s_SetCommander(unitName,"Robots");
+}
+"""
+        changes = [(header, guard.replace(b"\n", b"\r\n") + header)]
+        for index in range(4):
+            call = f'CreateRobotsRobotThird("r.unit.ms22.rb0{index}"'.encode("ascii")
+            changes.append((call, call.replace(b"CreateRobotsRobotThird", b"CreateS22Guard")))
+        overlay("Level.03N/Brief/ms22.sc", "a82e738dbf8a38bfbb38807b8e7fae4458b481f925bc3a07dcede8bfaaa8f6af",
+                tuple(changes), "scripts/03N/ms22.sc")
     write_pack(destination, manifest, files)
 
 
@@ -249,7 +269,7 @@ if __name__ == "__main__":
     fixture.add_argument("--submarine-shoal", action="store_true", help="use 04D route nodes 174 through 180 for the regression")
     fixture.add_argument("--follow-observer", action="store_true", help="watch the two 04D walkers from the quay")
     fixture.add_argument("--damaged-garage", action="store_true", help="start the 01N player beside the damaged mission tank")
-    fixture.add_argument("--encounter-s22", choices=("entry", "open", "covered"),
+    fixture.add_argument("--encounter-s22", choices=("entry", "open", "guard", "covered"),
                          help="stage a walk into the original 03N centre or an encounter at its scripted exit")
     fixture.add_argument("--four-legged-corner", action="store_true", help="start the 03N patrol at retail nodes 22 through 27")
     arguments = parser.parse_args()

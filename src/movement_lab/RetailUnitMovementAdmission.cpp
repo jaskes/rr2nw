@@ -2506,11 +2506,15 @@ int main(int argc,char** argv) {
       std::cout<<mode<<" PASS markers="<<placed<<std::endl;
       return 0;
     }
-    if (mode=="--player-start") {
+    if (mode=="--player-start" || mode=="--station-departure") {
       const auto player=std::find_if(sources.begin(),sources.end(),[](const auto& unit){return unit.key.family==LegacyUnitFamily::Vehicle;});
       Require(player!=sources.end() && player->wheelSphere,"missing original walking player");
       PhysicsWorld world(definition);
       const auto request=LegacyPlayerSpawn(*player,1,world);
+      if (mode=="--station-departure") {
+        CheckRetailStationDeparture(definition,request);
+        return 0;
+      }
       const auto marker=player->wheelSphere->center;
       const auto spawn=world.Spawn(request);
       Require(spawn.status==SpawnStatus::Created,"viewpoint placement refused: "+std::to_string(int(spawn.status)));

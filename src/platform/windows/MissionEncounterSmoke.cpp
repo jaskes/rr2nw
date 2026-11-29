@@ -30,7 +30,16 @@ void Require(bool value,const char* reason) {
 
 void AdvanceEncounterFrame(SimulationContext& context,const std::function<bool()>& runFrame) {
   const auto before=Session::m_simulationTick;
-  if (!runFrame()) throw std::runtime_error(RecoveredGameServices_LastFrameFailure());
+  if (!runFrame()) {
+    std::ostringstream error;
+    error<<"encounter frame failed after tick "<<before<<" ("<<RecoveredGameServices_LastFrameFailure()<<')';
+    if (g_super.m_context==&context && g_vehicle) {
+      const auto& hit=g_vehicle->lastDamageHit;
+      const char* source=context.searchObject(hit.source);
+      error<<" last_hit="<<(source ? source : "<none>")<<" health="<<hit.healthBefore<<"->"<<hit.healthAfter;
+    }
+    throw std::runtime_error(error.str());
+  }
   Require(g_super.m_context==&context && Session::m_simulationTick==before+1,
       "expected one full simulation tick on the encounter level");
 }
@@ -196,8 +205,6 @@ std::string RunS22EncounterSmoke(SimulationContext& context,S22Encounter scenari
     throw std::runtime_error("S22 sortie requires a build with movement enabled");
 #endif
   }
-  if (scenario==S22Encounter::Lethal) return ObserveLethalFire(context,player,advance,report);
-  constexpr auto shooterName="r.unit.ms22.rb00";
   if (scenario==S22Encounter::Exit || scenario==S22Encounter::Entry) {
     const int visits=RecruitCenterSubjectState_AdmissionCount();
     double maximumMiss=0;
@@ -223,89 +230,98 @@ std::string RunS22EncounterSmoke(SimulationContext& context,S22Encounter scenari
         " background_ticks="+std::to_string(backgroundTicks);
   }
   const bool covered=scenario==S22Encounter::Covered;
+  const bool beforePatrol=scenario==S22Encounter::Guard;
   auto* playerObject=static_cast<IDynamicObject*>(context.queryInterface(player,IDynamicObjectIID));
   Require(playerObject!=nullptr,"missing player after S22 briefing");
   const auto exit=playerObject->getPos();
-  if (std::hypot(exit.x-(covered ? 2119.09 : 2004.09),exit.z+(covered ? 2550.7 : 2540.7))>.25) {
+  if (std::hypot(exit.x-(covered ? 2119.09 : 1995.),exit.z+(covered ? 2550.7 : 2616.))>.25) {
     std::ostringstream failure;
     failure<<"wrong encounter exit ("<<exit.x<<','<<exit.y<<','<<exit.z<<")";
     throw std::runtime_error(failure.str());
   }
-  unsigned firstTarget=0,firstShot=0,observations=0,clearTicks=0,launches=0;
-  double firstRange=0;
+  if (scenario==S22Encounter::Lethal) return ObserveLethalFire(context,player,advance,report);
+  struct Sight {
+    std::string name;
+    unsigned observations=0,firstClear=0,firstTarget=0,firstShot=0,unanswered=0,launches=0;
+    double range=0;
+    BulletRuntimeTelemetry weapon{};
+  };
+  std::vector<Sight> patrol(covered ? 1 : 4);
+  for (std::size_t i=0;i<patrol.size();++i) {
+    auto& watch=patrol[i];
+    watch.name="r.unit.ms22.rb0"+std::to_string(i);
+    Require(BulletSubjectState_OwnerRuntimeTelemetry(&context,watch.name.c_str(),&watch.weapon),
+        "could not inspect mission shooter");
+  }
   SRecoveredVehicleRuntimeState playerState{};
   Require(VehicleRuntimeState_Inspect(&context,player,&playerState) && playerState.damage>0,"expected a live player");
-  const double initialHealth=playerState.damage;
-  CFVector3 lastEye(0,0,0),lastMuzzle(0,0,0);
   for (unsigned tick=1;tick<=800;++tick) {
-    BulletRuntimeTelemetry before{},after{};
-    Require(BulletSubjectState_OwnerRuntimeTelemetry(&context,shooterName,&before),"could not inspect mission shooter");
     const double previousHit=g_vehicle->lastDamageHit.time;
     advance();
-    Require(BulletSubjectState_OwnerRuntimeTelemetry(&context,shooterName,&after) &&
-        VehicleRuntimeState_Inspect(&context,player,&playerState),"lost projectile or player telemetry");
-    launches+=after.acceptedStarts-before.acceptedStarts;
-    const auto& hit=g_vehicle->lastDamageHit;
-    if (!covered && firstShot && hit.time>previousHit && hit.healthAfter<hit.healthBefore) {
-      const auto* name=context.searchObject(hit.source);
-      const std::string source=name ? name : "";
-      Require(source=="r.unit.ms22.rb00" || source=="r.unit.ms22.rb01" || source=="r.unit.ms22.rb02" ||
-          source=="r.unit.ms22.rb03","damage came from outside the mission patrol");
-      BulletRuntimeTelemetry weapon{};
-      Require(BulletSubjectState_OwnerRuntimeTelemetry(&context,name,&weapon) && weapon.acceptedStarts &&
-          (weapon.dynamicImpacts || weapon.sceneImpacts),"damage owner has no recorded projectile impact");
-      std::ostringstream result;
-      result<<"open walk_ticks="<<entryTick<<" shooter="<<shooterName<<" first_target_tick="<<firstTarget
-            <<" first_ranged_shot_tick="<<firstShot<<" muzzle_range_m="<<firstRange<<" damage_tick="<<tick
-            <<" damage_owner="<<source<<" direct_player_impacts="<<weapon.playerImpacts
-            <<" health_before="<<hit.healthBefore<<" health_after="<<(std::max)(0.,hit.healthAfter)
-            <<" dead="<<playerState.dead<<" background_ticks="<<backgroundTicks;
-      return result.str();
-    }
-    const auto shooter=context.searchObject(shooterName);
-    auto* actor=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(shooter,IUnknownIID)));
-    if (!actor || !context.movement->Owns(shooter)) continue;
+    Require(VehicleRuntimeState_Inspect(&context,player,&playerState),"lost player telemetry");
     auto* playerUnit=static_cast<IUnit*>(context.queryInterface(player,IUnitIID));
-    if (!playerUnit) {
-      std::ostringstream failure;
-      const auto* source=context.searchObject(hit.source);
-      failure<<"S22 player unavailable at tick "<<tick<<" dead="<<playerState.dead<<" health="<<playerState.damage
-             <<" last_attacker="<<(source ? source : "<none>")<<" first_target="<<firstTarget
-             <<" first_shot="<<firstShot<<" launches="<<launches<<" clear_ticks="<<clearTicks;
-      throw std::runtime_error(failure.str());
+    for (auto& w:patrol) {
+      const auto previous=w.weapon.acceptedStarts;
+      Require(BulletSubjectState_OwnerRuntimeTelemetry(&context,w.name.c_str(),&w.weapon),"lost mission shooter telemetry");
+      w.launches+=w.weapon.acceptedStarts-previous;
+      if (!playerUnit) continue;
+      const auto shooter=context.searchObject(w.name.c_str());
+      auto* actor=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(shooter,IUnknownIID)));
+      if (!actor || !context.movement->Owns(shooter)) continue;
+      Require(actor->isShooter() && !playerUnit->isFriend(actor->m_commanderID),"expected a hostile armed S22 robot");
+      if (beforePatrol) {
+        KR_Event pending[2];
+        Require(context.copyEvents(pe_EVC_MOVE,shooter,pending,2)==0 &&
+            context.copyEvents(pe_EV_STARTMOVE,shooter,pending,2)==1 && pending[0].timeStamp>Session::m_moment,
+            "guard fired or moved after its patrol had started");
+      }
+      const auto eye=playerObject->getPos();
+      if (covered) Require(Abs(eye-actor->getPosition())<120,"covered shooter left the authored sight radius");
+      CFVector3 muzzle,facing;
+      const bool clear=actor->physicalWeaponSight(player,eye,muzzle,facing);
+      const bool targeted=actor->getEnemyID()==player;
+      ++w.observations;
+      if (clear && !w.firstClear) w.firstClear=tick;
+      if (targeted && !w.firstTarget) w.firstTarget=tick;
+      // A shooter already fighting another visible enemy need not change targets.
+      w.unanswered=clear && !w.firstTarget && actor->getState()==pe_STATE_DEFAULT ? w.unanswered+1 : 0;
+      Require(w.unanswered<=4,"idle S22 shooter missed a full sensor period of visibility");
+      if (covered) Require(!clear && !targeted,"covered S22 shooter acquired the hidden player");
+      if (!w.firstShot && targeted && w.weapon.acceptedStarts>previous) {
+        Require(clear,"first aimed shot traversed an obstruction");
+        w.range=Abs(eye-muzzle);
+        w.firstShot=tick;
+      }
     }
-    Require(actor->isShooter(),"S22 shooter has no registered bullet attribute");
-    if (playerUnit->isFriend(actor->m_commanderID))
-      throw std::runtime_error("S22 shooter is friendly to the player at tick "+std::to_string(tick));
-    const auto eye=playerObject->getPos();
-    Require(Abs(eye-actor->getPosition())<120,"encounter fixture left the authored sight radius");
-    CFVector3 muzzle(0,0,0),facing(0,0,0);
-    const bool clear=actor->physicalWeaponSight(player,eye,muzzle,facing);
-    if (clear) ++clearTicks;
-    lastEye=eye;
-    lastMuzzle=muzzle;
-    const bool targeted=actor->getEnemyID()==player;
-    if (targeted && !firstTarget) firstTarget=tick;
-    ++observations;
-    if (covered) {
-      Require(!clear && !targeted,"covered S22 encounter acquired a sight line or selected the hidden player");
-    } else if (!firstShot && targeted && after.acceptedStarts>before.acceptedStarts) {
-      Require(clear,"first shot traversed an obstruction");
-      firstRange=Abs(eye-muzzle);
-      firstShot=tick;
-      Require(firstRange>35 && tick-firstTarget<=80,"first shot was close or late");
+    const auto& hit=g_vehicle->lastDamageHit;
+    if (!covered && hit.time>previousHit && hit.healthAfter<hit.healthBefore) {
+      const auto* name=context.searchObject(hit.source);
+      const auto attacker=std::find_if(patrol.begin(),patrol.end(),[&](const Sight& w){return name && w.name==name;});
+      Require(attacker!=patrol.end(),"damage came from outside the mission patrol");
+      if (attacker->firstShot) {
+        const auto& w=*attacker;
+        report<<"damage source="<<w.name<<" first_clear="<<w.firstClear<<" first_target="<<w.firstTarget
+            <<" first_shot="<<w.firstShot<<" range="<<w.range<<" damage_tick="<<tick<<" impacts="
+            <<w.weapon.dynamicImpacts<<'/'<<w.weapon.sceneImpacts<<std::endl;
+        Require(w.firstClear && w.firstTarget && w.range>35 && w.firstShot-w.firstTarget<=80 &&
+            (w.weapon.dynamicImpacts || w.weapon.sceneImpacts),"damaging attack lacks a timely ranged shot and impact");
+        std::ostringstream result;
+        result<<(beforePatrol ? "guard" : "open")<<" walk_ticks="<<entryTick<<" shooter="<<w.name<<" first_clear_tick="<<w.firstClear
+              <<" first_target_tick="<<w.firstTarget<<" first_ranged_shot_tick="<<w.firstShot<<" muzzle_range_m="<<w.range
+              <<" damage_tick="<<tick<<" damage_owner="<<w.name<<" direct_player_impacts="<<w.weapon.playerImpacts
+              <<" health_before="<<hit.healthBefore<<" health_after="<<(std::max)(0.,hit.healthAfter)
+              <<" dead="<<playerState.dead<<" background_ticks="<<backgroundTicks;
+        return result.str();
+      }
     }
+    if (!playerUnit) throw std::runtime_error("S22 player lost before a verified ranged hit at tick "+std::to_string(tick));
   }
-  if (!covered || observations<720 || launches) {
-    std::ostringstream failure;
-    failure<<"S22 shot check: observations="<<observations<<" clear_ticks="<<clearTicks<<" first_target="<<firstTarget
-           <<" launches="<<launches<<" health="<<initialHealth<<"->"<<playerState.damage
-           <<" player=("<<lastEye.x<<','<<lastEye.y<<','<<lastEye.z
-           <<") muzzle=("<<lastMuzzle.x<<','<<lastMuzzle.y<<','<<lastMuzzle.z<<")";
-    throw std::runtime_error(failure.str());
-  }
-  return "covered walk_ticks="+std::to_string(entryTick)+" shooter="+shooterName+" observed_ticks="+std::to_string(observations)+
-      " total_launches="+std::to_string(launches)+" background_ticks="+std::to_string(backgroundTicks);
+  for (const auto& w:patrol) report<<w.name<<" observations="<<w.observations<<" first_clear="<<w.firstClear
+      <<" first_target="<<w.firstTarget<<" first_shot="<<w.firstShot<<" launches="<<w.launches<<std::endl;
+  const auto& guard=patrol.front();
+  Require(covered && guard.observations>=720 && guard.launches==0,"S22 encounter lacked a verified attack or cover");
+  return "covered walk_ticks="+std::to_string(entryTick)+" shooter="+guard.name+" observed_ticks="+std::to_string(guard.observations)+
+      " total_launches="+std::to_string(guard.launches)+" background_ticks="+std::to_string(backgroundTicks);
 }
 
 std::string ObserveMissionArrival(SimulationContext& context,KR_ObjectID actor,double x,double z,double radius,

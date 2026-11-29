@@ -54,6 +54,7 @@ public:
     void Remove(const KR_ObjectID &object) override;
     void StartRoute(People &actor) override;
     void StopRoute(People &actor) override;
+    void AimWithoutRoute(People &actor,const CFVector3 *target) override;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

@@ -1,4 +1,5 @@
 #include "RetailMissionPlaythrough.h"
+#include "MovementTickTiming.h"
 #include "LegacyLevelMovement.h"
 #include "LegacyPhysicsSession.h"
 #include "LegacyPeopleMovement.h"
@@ -151,8 +152,10 @@ void PlayActekBoarding(SimulationContext& context,const std::function<void()>& t
   log<<"actek-departure PASS entry_ticks="<<entry<<" approach_ticks="<<ride.approachTicks<<" vehicle_unit="<<ride.body.unit<<std::endl;
 }
 
-void PlayActekEscort(SimulationContext& context,const std::function<void()>& advance,std::ostream& log) {
+void PlayActekEscort(SimulationContext& context,const std::function<void()>& runFrame,std::ostream& log) {
   auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+  MovementTickTiming timing;
+  const auto advance=[&]{timing.Measure(movement,runFrame);};
   auto& world=movement.PhysicsSession().World();
   const auto player=context.searchObject("Vehicle.Default");
   const auto escort=context.searchObject("A.Unit.pm0");
@@ -294,6 +297,7 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& adv
         Check(mission.missions==1 && std::hypot(e.x-1390,e.z+3180)<=100 && bullets.dynamicImpacts>0,
             "G0 victory lacks a physical arrival or player projectile impact");
         log<<"actek-support PASS ticks="<<tick<<" shots="<<bullets.acceptedStarts<<" hits="<<bullets.dynamicImpacts<<std::endl;
+        timing.Report(log,"G0");
         return;
       }
     }
@@ -302,9 +306,11 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& adv
 }
 
 void PlayS22Sortie(SimulationContext& context,const std::vector<KR_ObjectID>* previousTaxis,
-    const std::function<void()>& advance,const std::function<void()>& save,std::ostream& log) {
+    const std::function<void()>& runFrame,const std::function<void()>& save,std::ostream& log) {
   const auto player=context.searchObject("Vehicle.Default");
   auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+  MovementTickTiming timing;
+  const auto advance=[&]{timing.Measure(movement,runFrame);};
   auto& world=movement.PhysicsSession().World();
   const auto guide=ReadLegacyPeopleRoute(context,{LegacyUnitFamily::People,"i.unit.ms22.rl00",0});
   Check(guide.nodes.size()==15,"S22 guide road is missing");
@@ -335,49 +341,78 @@ void PlayS22Sortie(SimulationContext& context,const std::vector<KR_ObjectID>* pr
   std::vector<CFVector3> streetPath;
   std::size_t corner=0;
   unsigned stalled=0;
+  unsigned stoppedOnSide=0;
   CFVector3 lastProgress=Inspect(context,player).position;
+  BodyDefinition profile;
+  Check(world.ReadDefinition(roller,profile),"S22 lost the occupied roller profile");
+  std::optional<Point3> reverseTo;
   // The guide enters the plateau by road. Search the streets shown in the briefing.
   const std::array<CFVector3,4> streets{{{2005,85,-2680},{1990,83,-2570},{1998,83,-2470},{2050,85,-2605}}};
   for (unsigned tick=0;tick<16000;++tick) {
     const auto driver=Inspect(context,player);
     const auto p=driver.position,up=driver.direction.Row(1),forward=-driver.direction.Row(2),right=driver.direction.Row(0);
+    BodyState body;
+    Check(world.Read(roller,body),"S22 lost the roller body");
+    const auto center=body.pose.position;
+    if (next<guide.nodes.size() && std::hypot(guide.nodes[next].x-p.x,guide.nodes[next].z-p.z)<4.) {
+      ++next; streetPath.clear();
+    }
+    const bool onRoad=next<guide.nodes.size();
     CFVector3 waypoint=streets[patrol];
-    if (next<guide.nodes.size()) {
+    if (onRoad) {
       const auto node=guide.nodes[next];
       waypoint={node.x,node.y,node.z};
-      if (std::hypot(waypoint.x-p.x,waypoint.z-p.z)<4.) ++next;
-    } else {
-      if (!streetPath.empty() && corner+1==streetPath.size() &&
-          std::hypot(streetPath.back().x-p.x,streetPath.back().z-p.z)<2.) {
-        patrol=(patrol+1)%streets.size();
-        waypoint=streets[patrol];
-        streetPath.clear();
-      }
-      if (streetPath.empty() || stalled>=100) {
-        const auto obstruction=corner<streetPath.size() ? streetPath[corner] : waypoint;
-        streetPath.clear();
-        std::string pathFailure;
-        // A district can include a raised platform without a vehicle ramp.
-        // Look for a reachable street on its perimeter.
-        for (double radius:{3.,12.,24.}) {
-          try { streetPath=movement.GroundApproach(player,waypoint,radius,stalled>=100 ? &obstruction : nullptr); }
-          catch (const navigation::GroundNavigationError& error) {
-            pathFailure=error.what();
-            if (error.Reason()!=navigation::GroundReason::NoPolygon && error.Reason()!=navigation::GroundReason::NoSupport &&
-                error.Reason()!=navigation::GroundReason::Occupied && error.Reason()!=navigation::GroundReason::UnknownCoverage &&
-                error.Reason()!=navigation::GroundReason::None) throw;
+    } else if (!streetPath.empty() && corner+1==streetPath.size() &&
+        std::hypot(streetPath.back().x-center.x,streetPath.back().z-center.z)<2.) {
+      patrol=(patrol+1)%streets.size();
+      waypoint=streets[patrol];
+      streetPath.clear();
+    }
+    if (reverseTo && (std::hypot(reverseTo->x-center.x,reverseTo->z-center.z)<.5 || stalled>=100)) {
+      reverseTo.reset(); streetPath.clear(); stalled=0;
+    }
+    if (stalled>=100) {
+      double gap=0; UnitId other=0; SurfaceId wall=0;
+      if (world.ChassisHullClearance(roller,8.,profile.drum.slopeRadians,gap,&other,&wall)) {
+        log<<"stalled at "<<center.x<<' '<<center.z<<" forward_gap="<<gap<<" unit="<<other<<" surface="<<wall<<std::endl;
+        if (gap<.5) {
+          const auto retreat=navigation::FindVehicleRetreat(world,roller,profile,body,{other,wall,false});
+          if (retreat) {
+            reverseTo=retreat->center;
+            streetPath.clear(); stalled=0; lastProgress=p;
+            log<<"backing to "<<reverseTo->x<<' '<<reverseTo->z<<std::endl;
           }
-          if (!streetPath.empty()) break;
         }
-        Check(!streetPath.empty(),"roller could not enter station street "+std::to_string(patrol)+" ("+pathFailure+")");
-        corner=0; stalled=0; lastProgress=p;
-        log<<"station street="<<patrol<<" corners="<<streetPath.size()<<std::endl;
       }
-      while (corner+1<streetPath.size() && std::hypot(streetPath[corner].x-p.x,streetPath[corner].z-p.z)<1.5) ++corner;
+    }
+    if (!reverseTo && (stalled>=100 || streetPath.empty())) {
+      const auto obstruction=corner<streetPath.size() ? streetPath[corner] : waypoint;
+      streetPath.clear();
+      std::string pathFailure;
+      // A district can include a raised platform without a vehicle ramp.
+      // Look for a reachable street on its perimeter.
+      for (double radius:{3.,12.,24.}) {
+        if (onRoad && radius>3.) break;
+        try { streetPath=movement.GroundApproach(player,waypoint,radius,stalled>=100 ? &obstruction : nullptr); }
+        catch (const navigation::GroundNavigationError& error) {
+          pathFailure=error.what();
+          if (error.Reason()!=navigation::GroundReason::NoPolygon && error.Reason()!=navigation::GroundReason::NoSupport &&
+              error.Reason()!=navigation::GroundReason::Occupied && error.Reason()!=navigation::GroundReason::UnknownCoverage &&
+              error.Reason()!=navigation::GroundReason::None) throw;
+        }
+        if (!streetPath.empty()) break;
+      }
+      Check(!streetPath.empty(),"roller could not approach "+std::string(onRoad ? "road node " : "station street ")+
+          std::to_string(onRoad ? next : patrol)+" ("+pathFailure+")");
+      corner=0; stalled=0; lastProgress=p;
+      log<<(onRoad ? "road node=" : "station street=")<<(onRoad ? next : patrol)<<" corners="<<streetPath.size()<<std::endl;
+    }
+    if (!streetPath.empty()) {
+      while (corner+1<streetPath.size() && std::hypot(streetPath[corner].x-center.x,streetPath[corner].z-center.z)<1.5) ++corner;
       waypoint=streetPath[corner];
     }
     const CFVector3 muzzle=p-up*.7;
-    CFVector3 aim(waypoint.x-p.x,0,waypoint.z-p.z);
+    CFVector3 aim(waypoint.x-center.x,0,waypoint.z-center.z);
     double nearest=160.;
     int selected=-1,alive=0;
     for (unsigned i=0;i<robots.size();++i) {
@@ -398,9 +433,30 @@ void PlayS22Sortie(SimulationContext& context,const std::vector<KR_ObjectID>* pr
     }
     const double yaw=std::atan2(aim*right,aim*forward);
     const double pitch=std::atan2(aim*up,std::hypot(aim*right,aim*forward));
-    ApplyInput(context,TURN_RIGHT,3*yaw);
+    const double turn=selected<0 && reverseTo ? 0. : std::clamp(3*yaw,-1.,1.);
+    ApplyInput(context,TURN_RIGHT,turn);
     ApplyInput(context,LOOK_DOWN,selected>=0 ? 3*pitch : 0.);
-    ApplyInput(context,MOVE_FORWARD,selected<0 && std::abs(yaw)<.55 ? 1. : 0.);
+    // A driver can roll into a turn when a wall prevents a stationary pivot.
+    const double throttle=reverseTo ? -.45 : (std::max)(0.,1.-std::abs(yaw)/1.5707963267948966);
+    const double drive=selected<0 ? throttle : 0.;
+    ApplyInput(context,MOVE_FORWARD,drive);
+    const auto vertical=RotateVector(body.pose.rotation,{0,1,0}).y;
+    const auto v=body.linearVelocity;
+    stoppedOnSide=vertical<.35 && std::hypot(v.x,v.y,v.z)<.25 ? stoppedOnSide+1 : 0;
+    if ((vertical<.9 && tick%10==0) || stoppedOnSide==80) {
+      std::array<DrumSupport,2> drums;
+      BodyContacts contacts;
+      Check(world.ReadDrumSupports(roller,drums) && world.ReadContacts(roller,contacts),"S22 lost chassis contacts");
+      const auto q=body.pose.rotation;
+      log<<"S22 chassis tick="<<tick<<" center="<<center.x<<','<<center.y<<','<<center.z
+          <<" rotation_xyzw="<<q.x<<','<<q.y<<','<<q.z<<','<<q.w<<" velocity="<<v.x<<','<<v.y<<','<<v.z
+          <<" up_y="<<vertical<<" drive="<<drive<<" turn_input="<<turn
+          <<" rear="<<drums[0].lowestId<<','<<drums[0].highestId<<" front="<<drums[1].lowestId<<','<<drums[1].highestId;
+      for (auto unit:contacts.units) log<<" unit="<<unit;
+      for (auto surface:contacts.surfaces) log<<" surface="<<surface;
+      log<<std::endl;
+    }
+    Check(stoppedOnSide<80,"S22 Roller remained on its side for two seconds (see chassis trace)");
     if (selected>=0 || std::hypot(p.x-lastProgress.x,p.z-lastProgress.z)>.5) { stalled=0; lastProgress=p; }
     else ++stalled;
     ApplyInput(context,FIRE_PRIMARY,selected>=0 && std::hypot(yaw,pitch)<.045 ? 1. : 0.);
@@ -431,10 +487,22 @@ void PlayS22Sortie(SimulationContext& context,const std::vector<KR_ObjectID>* pr
     ApplyInput(context,CHANGE_VEHICLE,1); ApplyInput(context,CHANGE_VEHICLE,0);
     for (unsigned i=0;i<4;++i) advance();
     Check(g_vehicle->taxiChangeEnabled(),"could not leave the roller at the station");
+    BodyHandle pedestrian;
+    BodyState foot,parked;
+    Check(movement.ReadBody(player,pedestrian,foot) && world.Read(world.Find(roller.unit),parked),
+        "station exit lost the pedestrian or the parked Roller");
+    const auto& location=parked.pose.position;
+    const auto& rotation=parked.pose.rotation;
+    const auto& at=foot.pose.position;
+    log.precision(15);
+    log<<"S22 dismount walker="<<at.x<<','<<at.y<<','<<at.z
+        <<" roller="<<location.x<<','<<location.y<<','<<location.z
+        <<" rotation_xyzw="<<rotation.x<<','<<rotation.y<<','<<rotation.z<<','<<rotation.w<<std::endl;
     const auto returning=WalkToRecruitment(context,"Inhabitants.Recruit.0",advance);
     auto reward=context.searchObject("Artifact");
     Check(!reward.isNUL() && ArtefactActiveWorldState_IsReady(&context,reward),"the centre did not issue the S22 artefact");
     log<<"S22 reward received return_ticks="<<returning<<std::endl;
+    timing.Report(log,"S22");
     return;
   }
   throw std::runtime_error("the S22 sortie did not defeat the four robots");
