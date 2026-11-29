@@ -741,6 +741,45 @@ void FitArrivalBeforeWall() {
       "fitted arrival lost the mission radius or touched the wall");
 }
 
+void DriveAroundBankCorner(bool mirrored) {
+  auto scene=Scene("wheel-tread-at-convex-bank");
+  scene->bounds={{0,-20,-80},{64,20,0}};
+  const double edge=32,side=mirrored ? -1. : 1.,outer=edge+8*side;
+  Floor(*scene,mirrored ? edge : 0,mirrored ? 64 : edge,-80,0);
+  Floor(*scene,std::min(edge,outer),std::max(edge,outer),-36,0);
+  // Beyond this corner the ground slopes away in both directions.
+  const Point3 a{edge,0,-36},b{outer,0,-36},c{outer,-9,-44},d{edge,0,-44},e{edge,0,-80},f{outer,-9,-80};
+  auto& mesh=scene->scene.models[0].mesh;
+  if (mirrored) { Quad(mesh,a,d,c,b); Quad(mesh,d,e,f,c); }
+  else { Quad(mesh,a,b,c,d); Quad(mesh,d,c,f,e); }
+  PhysicsWorld world(scene);
+  const auto car=Chassis(MotionKind::Wheeled);
+  auto request=Request(car,{edge-2.5*side,0,-6});
+  request.pose.rotation={0,1,0,0};
+  const auto unit=world.Spawn(request);
+  Require(unit.status==SpawnStatus::Created,"bank approach spawn failed");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(unit.body,state),"bank approach lost its body");
+  VehiclePathPoint corner{{edge-.5*side,state.pose.position.y,-37.25},1,.8,unit.surface};
+  auto end=corner;
+  end.center.x-=side*30*std::sin(35*kPi/180);
+  end.center.z-=30*std::cos(35*kPi/180);
+  corner.marker=VehicleRouteMarker{corner.center,{}};
+  end.marker=VehicleRouteMarker{end.center,{}};
+  GroundVehicleFollower driver(world,unit.body,{corner,end},7.);
+  auto status=VehicleFollowStatus::Driving;
+  double closest=std::numeric_limits<double>::infinity();
+  for (unsigned i=0;i<2000 && status==VehicleFollowStatus::Driving;++i) {
+    status=driver.Update(); world.Tick();
+    Require(world.Read(unit.body,state) && RotateVector(state.pose.rotation,{0,1,0}).y>=std::cos(car.chassis.slopeRadians),
+        "car tipped at the bank corner");
+    closest=std::min(closest,std::hypot(state.pose.position.x-corner.center.x,state.pose.position.z-corner.center.z));
+  }
+  Require(closest<=corner.radius && status==VehicleFollowStatus::Arrived && driver.AtDestination(),
+      "supported tyre could not drive through the marker and leave the bank");
+}
+
 void TurnAlongQuay() {
   auto scene=Scene("lorry-turn-on-quay");
   scene->bounds={{0,-10,-60},{64,30,0}};
@@ -1966,6 +2005,7 @@ int main(int argc,char** argv) {
     DriveAlongBevel(MotionKind::Tracked);
     DriveAlongBevel(MotionKind::Wheeled,true);
     FitArrivalBeforeWall();
+    DriveAroundBankCorner(false); DriveAroundBankCorner(true);
     TurnAlongQuay();
     for (const auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) {
       VehicleCrossing(kind,false); VehicleCrossing(kind,true);

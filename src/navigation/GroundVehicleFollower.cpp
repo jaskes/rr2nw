@@ -42,13 +42,12 @@ bool AdvanceAxleSurface(const PhysicsWorld& world,const WorldDefinition& definit
   if (AdvanceRoadSurface(world,definition,amphibious,x,z,band,floor,minimumUp)) return true;
   const double horizontal=std::hypot(direction.x,direction.z);
   if ((!across && !tyre) || horizontal<.1 || minimumUp<=0) return false;
+  // A ray through the previous contact may already be on the steep side
+  // of a seam while the rolling tread still has a load-bearing contact.
+  if (tyre && world.SampleTyreSupport(tyre->axle,tyre->axis,{x+tyre->dx,from,z+tyre->dz},band,minimumUp,floor) &&
+      (!definition.scene.waterHeight || floor>*definition.scene.waterHeight)) return true;
   Point3 normal{};
-  if (!world.SampleDriveSurface(x,z,from-band,from+band,floor,nullptr,0,false,0,nullptr,&normal)) {
-    // A cylinder can bear across a deck edge even when its previous point
-    // of contact translates over air. Ask the wheel volume on this layer.
-    return tyre && world.SampleTyreSupport(tyre->axle,tyre->axis,{x+tyre->dx,from,z+tyre->dz},band,minimumUp,floor)
-        && (!definition.scene.waterHeight || floor>*definition.scene.waterHeight);
-  }
+  if (!world.SampleDriveSurface(x,z,from-band,from+band,floor,nullptr,0,false,0,nullptr,&normal)) return false;
   if (!across || normal.y<=0 || (definition.scene.waterHeight && floor<=*definition.scene.waterHeight)) return false;
   const double dx=direction.x/horizontal,dz=direction.z/horizontal;
   const double width=std::abs(across->x*dz-across->z*dx);
