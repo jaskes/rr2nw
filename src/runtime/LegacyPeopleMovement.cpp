@@ -866,7 +866,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
   if (r.repeat && *r.repeat==r.path.size()-1) r.repeat.reset();
   std::optional<VehiclePathPoint> authoredThroughMarker;
   if (body.motion==MotionKind::Wheeled && !r.pointOrder && r.path.size()>2 && r.path[2].marker) {
-    if (auto region=FitWheeledMarkerRegion(world,handle,body,state.pose.position,r.path[1],r.path[2].marker->position)) {
+    if (auto region=FitWheeledMarkerRegion(world,handle,body,state.pose,r.path[1],r.path[2].marker->position)) {
       authoredThroughMarker=r.path[1];
       r.path[1]=*region;
       if (r.trace) echo("Movement route %s fitted marker region at %.3f %.3f radius %.3f",

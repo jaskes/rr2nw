@@ -201,8 +201,13 @@ class WheelArc {
 }
 
 std::optional<VehiclePathPoint> FitWheeledMarkerRegion(const PhysicsWorld& world,BodyHandle vehicle,
-    const BodyDefinition& body,Point3 from,const VehiclePathPoint& goal,Point3 next) {
+    const BodyDefinition& body,const Pose& start,const VehiclePathPoint& goal,Point3 next) {
   if (!goal.marker || body.motion!=MotionKind::Wheeled) return {};
+  const auto from=start.position,here=goal.CenterAt(start.rotation);
+  if (std::hypot(here.x-from.x,here.z-from.z)<=goal.radius) {
+    const auto y=goal.ArrivalHeight(world.Definition()->terrain,here);
+    if (y && std::abs(*y-from.y)<=goal.verticalTolerance) return {};
+  }
   const auto marker=goal.marker->position;
   const double incoming=std::atan2(marker.x-from.x,marker.z-from.z);
   const double outgoing=std::atan2(next.x-marker.x,next.z-marker.z);

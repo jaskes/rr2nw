@@ -796,16 +796,16 @@ void FitThroughMarkerAtQuayEdge(bool mirrored) {
   corner.marker=VehicleRouteMarker{corner.center,{0,0,.3}};
   VehiclePathPoint end{{32-8*side,state.pose.position.y,-53},1.,.6,unit.surface};
   end.marker=VehicleRouteMarker{end.center,{}};
-  const auto from=state.pose.position;
-  const auto fit=FitWheeledMarkerRegion(world,unit.body,car,from,corner,end.center);
+  const auto start=state.pose;
+  const auto fit=FitWheeledMarkerRegion(world,unit.body,car,start,corner,end.center);
   Require(fit && fit->radius>0 && fit->requiredSurface==corner.requiredSurface,
       "wheel fit missed supported part of the through marker");
   const double shift=std::hypot(corner.marker->position.x-fit->marker->position.x,corner.marker->position.z-fit->marker->position.z);
   Require(shift+fit->radius<=corner.radius+1.e-9,"steering region exceeds the authored radius");
   auto wrongDeck=corner;
   wrongDeck.center.y+=4;
-  Require(!FitWheeledMarkerRegion(world,unit.body,car,from,wrongDeck,end.center),"wheel fit changed the requested deck");
-  Require(!FitWheeledMarkerRegion(world,unit.body,car,from,end,corner.center),"flat road marker was displaced");
+  Require(!FitWheeledMarkerRegion(world,unit.body,car,start,wrongDeck,end.center),"wheel fit changed the requested deck");
+  Require(!FitWheeledMarkerRegion(world,unit.body,car,start,end,corner.center),"flat road marker was displaced");
   GroundVehicleFollower driver(world,unit.body,{*fit,corner,end},4.);
   auto status=VehicleFollowStatus::Driving;
   bool crossed=false;
@@ -813,7 +813,11 @@ void FitThroughMarkerAtQuayEdge(bool mirrored) {
     status=driver.Update(); world.Tick();
     Require(world.Read(unit.body,state) && state.pose.position.y>0,"vehicle left the quay");
     const auto goal=corner.CenterAt(state.pose.rotation);
-    crossed|=std::hypot(state.pose.position.x-goal.x,state.pose.position.z-goal.z)<=corner.radius;
+    if (!crossed && std::hypot(state.pose.position.x-goal.x,state.pose.position.z-goal.z)<=corner.radius) {
+      Require(!FitWheeledMarkerRegion(world,unit.body,car,state.pose,corner,end.center),
+          "a replan inside the original arrival volume displaced its goal");
+      crossed=true;
+    }
   }
   Require(crossed && status==VehicleFollowStatus::Arrived && driver.AtDestination(),
       "vehicle missed the authored marker or could not drive out of it");
