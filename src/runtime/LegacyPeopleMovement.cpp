@@ -749,7 +749,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
   r.walkingChassis=body.chassis.articulatedPads;
   if (binding.fixedGuideway) r.hover.SetPassageDirectory(archive_.Directory(),false,LevelGuidewayFiles(level_->identity));
   if (r.actor) r.speed=r.actor->movementSpeed();
-  if (r.motion==MotionKind::Plane) r.wingSpeeds=PlanPlaneCruise(r.source.nodes,r.source.repeatFrom,r.flight,r.speed);
+  if (r.motion==MotionKind::Plane) r.wingCourse=PlanPlaneCourse(r.source.nodes,r.source.repeatFrom,r.flight,r.speed);
   const auto com=binding.modelCOM;
   const double rideHeight=com.y-binding.soleY;
   r.path.push_back({state.pose.position,1,.8});
@@ -1282,8 +1282,10 @@ void LegacyPeopleMovement::Update() {
       v={v.x-omega.y*arm.z+omega.z*arm.y,v.y-omega.z*arm.x+omega.x*arm.z,v.z-omega.x*arm.y+omega.y*arm.x};
       const auto start=std::size_t(r.Previous()),end=std::size_t(r.Next());
       const auto& markers=r.source.nodes;
-      const auto leg=PatrolLeg(markers,r.source.repeatFrom,start,end);
-      if (!world.Fly(handle,FlyPlaneLeg(leg,aircraft,r.flight,r.wingSpeeds.at(start),r.wingSpeeds.at(end))))
+      const auto& planned=r.wingCourse.at(start);
+      const auto successor=start+1<markers.size() ? start+1 : r.source.repeatFrom.value_or(start);
+      const auto leg=end==successor ? planned : PatrolLeg(markers,r.source.repeatFrom,start,end);
+      if (!world.Fly(handle,FlyPlaneLeg(leg,aircraft,r.flight,planned.cruise,r.wingCourse.at(end).cruise)))
         throw std::runtime_error("wing patrol command refused");
       // The simulation publishes the next pose after evaluating this command.
       // Pick the tick whose end is closest to the marker along the flight path.

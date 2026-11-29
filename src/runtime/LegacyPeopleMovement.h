@@ -5,6 +5,7 @@
 #include "WheeledManeuver.h"
 #include "GroundCharacterFollower.h"
 #include "HoverFollower.h"
+#include "PlaneFollower.h"
 #include "WaterFollower.h"
 #include "GroundNavigation.h"
 #include "GroundTileArchive.h"
@@ -91,7 +92,7 @@ private:
     std::vector<Bounds> waitingObstacles;
     MotionKind motion=MotionKind::Rigid;
     FlightProfile flight;
-    std::vector<double> wingSpeeds;
+    std::vector<navigation::PlaneLeg> wingCourse;
     bool walkingChassis=false;
     double speed=0;
     std::size_t target=1;

@@ -182,7 +182,7 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
       Expect((r.motion==body.motion || (!r.prepared && r.motion==MotionKind::Rigid)) &&
           (!r.walkingChassis || body.chassis.articulatedPads) && r.progressTick<=result.tick && r.speed>=0);
       if (r.prepared && r.motion==MotionKind::Plane)
-        r.wingSpeeds=PlanPlaneCruise(r.source.nodes,r.source.repeatFrom,r.flight,r.speed);
+        r.wingCourse=PlanPlaneCourse(r.source.nodes,r.source.repeatFrom,r.flight,r.speed);
       r.bestDistance=in.Scalar<bool>() ? in.Scalar<double>() : std::numeric_limits<double>::infinity();
       Expect(r.bestDistance>=0);
       const auto blocker=in.Scalar<UnitId>();

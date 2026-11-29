@@ -752,7 +752,7 @@ void WingPatrol() {
       points[i]={side*(90-90*std::cos(a))+side*120,70+12*std::sin(2*a),110*std::sin(a)};
     }
     request.pose.position=points.front();
-    const auto cruise=rr2nw::navigation::PlanPlaneCruise(points,0,request.body.flight,18.);
+    const auto course=rr2nw::navigation::PlanPlaneCourse(points,0,request.body.flight,18.);
     const auto craft=world.Spawn(request);
     Require(craft.status==SpawnStatus::Created,"fixed-wing patrol fixture refused");
     auto handle=craft.body;
@@ -760,8 +760,8 @@ void WingPatrol() {
     double worst=0,lowestSpeed=100;
     for (unsigned tick=0;tick<3600 && from<count;++tick) {
       const auto body=Read(world,handle);
-      const auto leg=rr2nw::navigation::PatrolLeg(points,0,from,(from+1)%count);
-      const auto intent=FlyPlaneLeg(leg,body,request.body.flight,cruise[from],cruise[(from+1)%count]);
+      const auto& leg=course[from];
+      const auto intent=FlyPlaneLeg(leg,body,request.body.flight,leg.cruise,course[(from+1)%count].cruise);
       Require(world.Fly(handle,intent),"fixed-wing pilot was refused");
       if (tick==350) {
         const auto archive=world.CaptureArchive(19);

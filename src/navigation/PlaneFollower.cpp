@@ -27,6 +27,10 @@ double ApproachSpeed(double exitSpeed,Vec3 remaining,const FlightProfile& flight
 }
 Curve Segment(const PlaneLeg& leg) {
   const auto chord=Delta(leg.end,leg.start);
+  if (leg.secondDerivatives) {
+    const auto entry=Delta((*leg.secondDerivatives)[0],{}),exit=Delta((*leg.secondDerivatives)[1],{});
+    return {chord-(2*entry+exit)/6,entry/2,(exit-entry)/6,Vec3::sZero(),Vec3::sZero()};
+  }
   const auto axis=chord.NormalizedOr(Vec3::sAxisZ());
   const auto previous=Delta(leg.start,leg.before),next=Delta(leg.after,leg.end);
   const auto incoming=previous.NormalizedOr(axis),outgoing=next.NormalizedOr(axis);
@@ -43,22 +47,57 @@ PlaneLeg PatrolLeg(const std::vector<Point3>& points,std::optional<std::size_t> 
   const auto after=end+1<points.size() ? end+1 : repeat.value_or(end);
   return {points.at(before),points.at(start),points.at(end),points.at(after)};
 }
-std::vector<double> PlanPlaneCruise(const std::vector<Point3>& points,std::optional<std::size_t> repeat,
+namespace {
+void FitClosedCircuit(const std::vector<Point3>& points,std::vector<PlaneLeg>& legs) {
+  const auto count=points.size();
+  std::vector<float> spans(count);
+  for (std::size_t i=0;i<count;++i) {
+    spans[i]=Delta(points[(i+1)%count],points[i]).Length();
+    if (spans[i]<.001f) return;
+  }
+  // Solve for periodic cubic spline second derivatives in chord-length
+  // coordinates. Each Jacobi sweep contracts the error by at least half.
+  // 24 sweeps cover the mantissa of the single-precision flight vectors.
+  std::vector<Vec3> bends(count,Vec3::sZero()),updated=bends;
+  for (unsigned iteration=0;iteration<24;++iteration) {
+    for (std::size_t i=0;i<count;++i) {
+      const auto prior=(i+count-1)%count,next=(i+1)%count;
+      const auto a=spans[prior],b=spans[i];
+      const auto rhs=6*(Delta(points[next],points[i])/b-Delta(points[i],points[prior])/a);
+      updated[i]=(rhs-a*bends[prior]-b*bends[next])/(2*(a+b));
+    }
+    bends.swap(updated);
+  }
+  const auto point=[](Vec3 v) {return Point3{v.GetX(),v.GetY(),v.GetZ()};};
+  for (std::size_t i=0;i<count;++i) {
+    const auto h2=spans[i]*spans[i];
+    legs[i].secondDerivatives=std::array<Point3,2>{point(bends[i]*h2),point(bends[(i+1)%count]*h2)};
+  }
+}
+}
+std::vector<PlaneLeg> PlanPlaneCourse(const std::vector<Point3>& points,std::optional<std::size_t> repeat,
     const FlightProfile& flight,double cruise) {
   const double maximum=std::clamp(cruise,flight.minimumFlyingSpeed,flight.speed);
   const double minimum=std::min(maximum,1.35*flight.minimumFlyingSpeed);
-  std::vector<double> speeds(points.size(),maximum);
+  std::vector<PlaneLeg> legs;
+  legs.reserve(points.size());
+  for (std::size_t i=0;i<points.size();++i) {
+    const auto next=i+1<points.size() ? i+1 : repeat.value_or(i);
+    legs.push_back(PatrolLeg(points,repeat,i,next));
+    legs.back().cruise=maximum;
+  }
+  if (repeat==0u && points.size()>=3) FitClosedCircuit(points,legs);
   for (std::size_t i=0;i<points.size();++i) {
     const auto next=i+1<points.size() ? i+1 : repeat.value_or(i);
     if (next==i) continue;
-    const auto curve=Segment(PatrolLeg(points,repeat,i,next));
+    const auto curve=Segment(legs[i]);
     for (unsigned sample=0;sample<=8;++sample) {
       const float t=sample/8.f;
       const auto derivative=curve.Tangent(t);
       const auto axis=derivative.NormalizedOr(Vec3::sAxisZ());
       const double curvature=Across(curve.Bending(t),axis).Length()/std::max(.001f,derivative.LengthSq());
       if (curvature>.0001)
-        speeds[i]=std::min(speeds[i],std::max(minimum,std::sqrt(.85*flight.gravity/curvature)));
+        legs[i].cruise=std::min(legs[i].cruise,std::max(minimum,std::sqrt(.85*flight.gravity/curvature)));
     }
   }
   // A second pass propagates constraints across the closure of a loop.
@@ -66,10 +105,10 @@ std::vector<double> PlanPlaneCruise(const std::vector<Point3>& points,std::optio
     for (std::size_t i=points.size();i--;) {
       const auto next=i+1<points.size() ? i+1 : repeat.value_or(i);
       if (next==i) continue;
-      speeds[i]=ApproachSpeed(speeds[next],Delta(points[next],points[i]),flight,minimum,speeds[i]);
+      legs[i].cruise=ApproachSpeed(legs[next].cruise,Delta(points[next],points[i]),flight,minimum,legs[i].cruise);
     }
   }
-  return speeds;
+  return legs;
 }
 FlightIntent FlyPlaneLeg(const PlaneLeg& leg,const BodyState& body,const FlightProfile& flight,double cruise,double exitSpeed) {
   const auto curve=Segment(leg);
@@ -88,7 +127,6 @@ FlightIntent FlyPlaneLeg(const PlaneLeg& leg,const BodyState& body,const FlightP
   const auto course=speed>float(flight.minimumFlyingSpeed*.5) ? v/speed : direction;
   const auto error=Across(curve.Position(t)-p,direction);
   const float response=float(flight.response);
-  const float gain=.45f*response;
   // Centripetal acceleration follows the changing tangent. Track the line
   // transversely, leaving along-track speed to the throttle.
   const float lead=1/response;
@@ -115,7 +153,7 @@ FlightIntent FlyPlaneLeg(const PlaneLeg& leg,const BodyState& body,const FlightP
   const auto bodyRight=Delta(RotateVector(body.pose.rotation,{1,0,0}),{});
   const auto wing=course.Cross(bodyRight).NormalizedOr(currentUp);
   const auto now=speed*speed*Across(curve.Bending(t),direction)/std::max(.001f,tangent.LengthSq())+
-      gain*gain*error-2*gain*Across(v,direction)+Vec3(0,g,0);
+      response*response*error-2*response*Across(v,direction)+Vec3(0,g,0);
   const auto rudderAxis=wing.Cross(course);
   control.wing=WingControls{std::clamp(now.Dot(wing)/g,-1.f,3.f),
       std::clamp((now.Dot(rudderAxis)+v.Dot(bodyRight)*response)/g,-1.f,1.f)};
