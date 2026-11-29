@@ -52,14 +52,21 @@ FixedFootprint SkidFootprint(const std::vector<Point3>& feet) {
 // Each point's Y is the upward correction needed to clear the ground.
 // The top of their convex hull at X=Z=0 gives the smallest correction at
 // the mass centre supported by a facet. Its normal gives the tilt update.
-const JPH::ConvexHullBuilder::Face* BearingFace(const JPH::ConvexHullBuilder& hull,float& height) {
-  const JPH::ConvexHullBuilder::Face* best=nullptr;
-  height=std::numeric_limits<float>::infinity();
+struct BearingPlane {
+  JPH::Vec3 normal;
+  float height;
+};
+std::optional<BearingPlane> FitBearingPlane(const JPH::ConvexHullBuilder::Positions& points) {
+  JPH::ConvexHullBuilder hull(points);
+  const char* error=nullptr;
+  // Leave room for the builder to discover that every point is extreme.
+  if (hull.Initialize(static_cast<int>(points.size())+1,1e-5f,error)!=JPH::ConvexHullBuilder::EResult::Success) return {};
+  std::optional<BearingPlane> best;
   for (const auto* face:hull.GetFaces()) {
     const auto n=face->mNormal;
     if (n.GetY()<=1e-6f*n.Length()) continue;
-    const auto intercept=n.Dot(face->mCentroid)/n.GetY();
-    if (intercept<height) { best=face; height=intercept; }
+    const auto height=n.Dot(face->mCentroid)/n.GetY();
+    if (!best || height<best->height) best=BearingPlane{n.Normalized(),height};
   }
   return best;
 }
@@ -99,15 +106,9 @@ SpawnStatus FitLandingSole(const std::vector<Point3>& sole,const SpawnRequest& r
       if (intersections(rotation,sites)) continue;
       return SpawnStatus::Created;
     }
-    JPH::ConvexHullBuilder hull(hits);
-    const char* error=nullptr;
-    // Jolt checks its vertex cap before checking for remaining points.
-    // A footprint whose every point is extreme must still finish the hull.
-    if (hull.Initialize(static_cast<int>(hits.size())+1,1e-5f,error)!=JPH::ConvexHullBuilder::EResult::Success) break;
-    float height;
-    const auto* face=BearingFace(hull,height);
-    if (!face) break;
-    const auto normal=JPH::Quat::sFromTo(vertical,face->mNormal.Normalized())*up;
+    const auto plane=FitBearingPlane(hits);
+    if (!plane) break;
+    const auto normal=JPH::Quat::sFromTo(vertical,plane->normal)*up;
     if (normal.GetY()<=0) break;
     const auto target=(JPH::Quat::sFromTo(vertical,normal)*heading).Normalized();
     // The extremal contact can switch between the ground and a ledge as a
@@ -116,7 +117,7 @@ SpawnStatus FitLandingSole(const std::vector<Point3>& sole,const SpawnRequest& r
     const auto trial=rotation.SLERP(target,step).Normalized();
     if ((trial*vertical).GetY()<std::cos(request.maximumSlopeRadians)) break;
     rotation=trial;
-    pose.position.y+=step*(height+skin/normal.GetY());
+    pose.position.y+=step*(plane->height+skin/normal.GetY());
   }
   return SpawnStatus::NoSupport;
 }
@@ -145,6 +146,14 @@ std::optional<unsigned> DriveDrumIndex(const JPH::Shape& shape,const JPH::SubSha
   const auto tag=shape.GetSubShapeUserData(subShape);
   if (tag==kDriveDrumTag || tag==kDriveDrumTag+1) return unsigned(tag-kDriveDrumTag);
   return std::nullopt;
+}
+std::optional<JPH::Vec3> LandingTrim(const std::vector<Point3>& clearances) {
+  if (!SupportsProjectedCenter(clearances)) return {};
+  JPH::ConvexHullBuilder::Positions points;
+  for (const auto p:clearances) points.emplace_back(float(p.x),float(p.y),float(p.z));
+  const auto plane=FitBearingPlane(points);
+  if (!plane) return {};
+  return plane->normal;
 }
 std::shared_ptr<const VehicleHull> BuildVehicleHull(const std::vector<std::vector<Point3>>& hulls,
     std::optional<std::array<SupportDrum,2>> drums,LandingGear landing,

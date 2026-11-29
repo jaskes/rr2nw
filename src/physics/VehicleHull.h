@@ -18,6 +18,8 @@ struct VehicleHull {
   std::vector<Point3> rigidSole;
 };
 std::optional<unsigned> DriveDrumIndex(const JPH::Shape& shape,const JPH::SubShapeID& subShape);
+// Y is the vertical gap to close at each world-space offset from the mass centre.
+std::optional<JPH::Vec3> LandingTrim(const std::vector<Point3>& clearances);
 float DrumRimRadius(const SupportDrum& drum);
 enum class LandingGear { None, PairedSkids, RigidSole };
 std::shared_ptr<const VehicleHull> BuildVehicleHull(const std::vector<std::vector<Point3>>& hulls,

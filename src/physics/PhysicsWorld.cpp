@@ -136,25 +136,27 @@ std::optional<float> FloorGap(const JPH::PhysicsSystem& system,JPH::BodyID body,
   }
   return gap;
 }
-FlightContact RotorGround(const JPH::PhysicsSystem& system,JPH::BodyID body) {
+FlightContact RotorGround(const JPH::PhysicsSystem& system,JPH::BodyID body,bool measureTrim=false) {
   const auto& bodies=system.GetBodyInterface();
   const auto transform=bodies.GetCenterOfMassTransform(body);
   const auto center=transform.GetTranslation();
   JPH::CollideShapeSettings settings;
-  settings.mMaxSeparationDistance=2*float(kSkin);
+  const float contactDistance=2*float(kSkin);
+  settings.mMaxSeparationDistance=measureTrim ? 2*system.GetPhysicsSettings().mSpeculativeContactDistance : contactDistance;
   settings.mCollectFacesMode=JPH::ECollectFacesMode::CollectFaces;
   JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
   system.GetNarrowPhaseQuery().CollideShape(bodies.GetShape(body),JPH::Vec3::sOne(),transform,settings,center,hits,{},StaticOnly{});
   if (!hits.HadHit()) return {};
   const auto up=transform.GetAxisY();
   const auto linear=bodies.GetLinearVelocity(body),angular=bodies.GetAngularVelocity(body);
-  std::vector<Point3> supports;
+  std::vector<Point3> supports,clearances;
   FlightContact contact;
   JPH::Vec3 sum=JPH::Vec3::sZero();
   for (const auto& hit:hits.mHits) {
     const auto normal=-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
     if (normal.GetY()<=.6f) continue;
-    contact.state=FlightGround::Touching;
+    const bool touching=hit.mPenetrationDepth>=-contactDistance;
+    if (touching) contact.state=FlightGround::Touching;
     if (up.Dot(normal)<=.6f) continue;
     JPH::ContactPoints hull,floor;
     JPH::ManifoldBetweenTwoFaces(hit.mContactPointOn1,hit.mContactPointOn2,hit.mPenetrationAxis,
@@ -165,17 +167,29 @@ FlightContact RotorGround(const JPH::PhysicsSystem& system,JPH::BodyID body) {
       // cabin hangs between them. Only the underside below the mass centre
       // can transfer the aircraft onto its landing gear.
       if (hull[i].Dot(up)>=0) continue;
+      const auto gap=(hull[i]-floor[i]).Dot(normal);
+      // Project the face gap onto gravity so points from adjacent slopes
+      // describe the attitude at which the remaining gear would touch.
+      if (measureTrim)
+        clearances.push_back({hull[i].GetX(),-gap/normal.GetY(),hull[i].GetZ()});
+      if (!touching || gap>contactDistance) continue;
       gear=true;
       // Points from this query are relative to the COM in world axes. Include
       // the deck's velocity so a lift carrying a stationary craft can bear it.
       const auto relative=linear+angular.Cross(hull[i])-bodies.GetPointVelocity(hit.mBodyID2,center+floor[i]);
-      if (relative.LengthSq()*kSubstep*kSubstep<=settings.mMaxSeparationDistance*settings.mMaxSeparationDistance)
+      if (relative.LengthSq()*kSubstep*kSubstep<=contactDistance*contactDistance)
         supports.push_back({floor[i].GetX(),0,floor[i].GetZ()});
     }
     if (gear) sum+=normal;
   }
   contact.normal=sum.NormalizedOr(JPH::Vec3::sZero());
   if (SupportsProjectedCenter(std::move(supports))) contact.state=FlightGround::Supported;
+  else if (measureTrim && contact.state==FlightGround::Touching && !contact.normal.IsNearZero()) {
+    if (const auto tilt=LandingTrim(clearances)) {
+      const auto normal=JPH::Quat::sFromTo(JPH::Vec3::sAxisY(),*tilt)*up;
+      if (normal.GetY()>.6f) { contact.normal=normal; contact.gearTrim=true; }
+    }
+  }
   return contact;
 }
 double RotorDescent(const JPH::PhysicsSystem& system,JPH::BodyID body,const FlightProfile& flight,double requested,FlightContact& ground) {
@@ -2303,7 +2317,8 @@ void PhysicsWorld::Tick() {
         auto intent=unit.second.flight;
         const auto& flight=unit.second.definition.flight;
         if (flight.liftingRotor && intent.powered && intent.velocity.y<=0) {
-          ground=RotorGround(impl_->physics,unit.second.body);
+          const bool settling=unit.second.rotorStation && intent.velocity.y<0 && !intent.velocity.x && !intent.velocity.z;
+          ground=RotorGround(impl_->physics,unit.second.body,settling);
           if (intent.velocity.y<0 && ground.state!=FlightGround::Supported)
             intent.velocity.y=RotorDescent(impl_->physics,unit.second.body,flight,intent.velocity.y,ground);
         } else if (intent.powered && unit.second.definition.motion==MotionKind::Plane &&
