@@ -787,6 +787,35 @@ void WingPatrol() {
     std::cout<<"PASS wing circuit side="<<side<<" markers="<<from<<" worst_m="<<worst<<" minimum_marker_mps="<<lowestSpeed<<'\n';
   }
 }
+void CoordinatedTurn() {
+  // Hold the same level-turn command as the cockpit at two world gravities.
+  // Heading is measured from velocity, so yawing the model alone cannot pass.
+  for (double gravity:{6.,9.81}) {
+    PhysicsWorld world(Scene());
+    auto request=Aircraft(2,MotionKind::Plane);
+    request.pose.position.y=150;
+    request.body.flight.gravity=gravity;
+    request.body.flight.speed=35;
+    const auto craft=world.Spawn(request);
+    Require(craft.status==SpawnStatus::Created,"coordinated turn spawn refused");
+    FlightIntent intent;
+    intent.velocity.z=request.body.flight.speed;
+    world.Fly(craft.body,intent); Ticks(world,160);
+    const auto start=Read(world,craft.body).pose.position;
+    double course=0;
+    unsigned tick=0;
+    for (;tick<400 && course<pi/4;++tick) {
+      const double command=course+1.;
+      intent.attitude={0,std::sin(command/2),0,std::cos(command/2)};
+      world.Fly(craft.body,intent); world.Tick();
+      const auto body=Read(world,craft.body);
+      course=std::atan2(body.linearVelocity.x,body.linearVelocity.z);
+    }
+    const double descent=start.y-Read(world,craft.body).pose.position.y;
+    std::cout<<"coordinated turn gravity="<<gravity<<" ticks="<<tick<<" descent_m="<<descent<<'\n';
+    Require(course>=pi/4 && std::abs(descent)<2.,"centred elevator failed to maintain height in a banked turn");
+  }
+}
 void TaxiPlane() {
   PhysicsWorld world(Scene());
   auto request=Aircraft(1,MotionKind::Plane);
@@ -862,6 +891,6 @@ void Contacts() {
 }
 int main() {
   try { SkidParking(); ThreeBearingFeet(); Hover(); HoverRoute(); NarrowStationExit(); CornerPost(); OffsetStationMarker(); InclinedPassage(); CookedGuideway();
-    LiftingRotor(); RotorSupportAtEdge(); RotorSlopeLanding(); RotorOrders(); RotorHoldsStation(); LandOnSlopes(); Plane(); PlaneTurn(); WingPatrol(); TaxiPlane(); CollisionAndRestore(); Contacts(); return 0; }
+    LiftingRotor(); RotorSupportAtEdge(); RotorSlopeLanding(); RotorOrders(); RotorHoldsStation(); LandOnSlopes(); Plane(); PlaneTurn(); CoordinatedTurn(); WingPatrol(); TaxiPlane(); CollisionAndRestore(); Contacts(); return 0; }
   catch (const std::exception& e) { std::cerr << "flight FAIL " << e.what() << '\n'; return 1; }
 }
