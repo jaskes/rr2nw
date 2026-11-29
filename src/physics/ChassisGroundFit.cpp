@@ -476,8 +476,13 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
   const auto solve=[&]() {
     Evaluation state;
     double fitted[3];
-    if (!Balance(fit,wheelSeed,0,state,fitted) && !Balance(fit,seed,request.body.chassis.restCompression,state,fitted))
-      return ChassisGroundResult{};
+    const double preload=request.body.chassis.restCompression;
+    if (!Balance(fit,wheelSeed,0,state,fitted) && !Balance(fit,seed,preload,state,fitted)) {
+      // Raising the initial pose by the full preload can unload every
+      // spring, leaving no usable pitch or roll derivative. Start with
+      // partial compression if the springs alone are fitting the chassis.
+      if (fit.soleCount || !Balance(fit,seed,.5*preload,state,fitted)) return ChassisGroundResult{};
+    }
     if (fit.soleCount==0) std::copy(fitted,fitted+3,wheelSeed);
     return ValidatePose(fit,state,bounds,ignoredUnit,occupancy);
   };
