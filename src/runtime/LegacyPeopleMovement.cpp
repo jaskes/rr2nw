@@ -147,6 +147,13 @@ LegacyPeopleMovement::LegacyPeopleMovement(std::shared_ptr<const WorldDefinition
 KR_ObjectID LegacyPeopleMovement::Route::Owner() const { return actor ? actor->getObjectID() : tank->getObjectID(); }
 int LegacyPeopleMovement::Route::Previous() const { return Patrol() ? actor->m_previousRouteNode : (finished ? 1 : 0); }
 int LegacyPeopleMovement::Route::Next() const { return Patrol() ? actor->m_curNode : 1; }
+void LegacyPeopleMovement::Route::KeepAuthoredMarker(std::size_t approach,const VehiclePathPoint& original) {
+  const auto node=nodes.at(approach);
+  nodes[approach].reset();
+  nodes.insert(nodes.begin()+approach+1,node);
+  path.insert(path.begin()+approach+1,original);
+  if (repeat && *repeat>approach) ++*repeat;
+}
 
 UnitRoutine LegacyPeopleMovement::Route::Routine() const {
   if (follow) return UnitRoutine::FollowUnit;
@@ -1087,11 +1094,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     // including its orientation-dependent height on terrain and its support layer.
     const auto marker=std::find(r.nodes.begin()+1,r.nodes.end(),std::size_t(r.source.next));
     if (marker==r.nodes.end()) throw std::logic_error("wheeled approach lost its mission marker");
-    const auto after=std::size_t(marker-r.nodes.begin())+1;
-    *marker=std::nullopt;
-    r.nodes.insert(marker+1,std::size_t(r.source.next));
-    r.path.insert(r.path.begin()+after,*authoredThroughMarker);
-    if (r.repeat && *r.repeat>=after) ++*r.repeat;
+    r.KeepAuthoredMarker(std::size_t(marker-r.nodes.begin()),*authoredThroughMarker);
   }
   if (r.trace && r.detourAttempts) for (std::size_t i=0;i<r.path.size() && (i<2 || !r.nodes[i-1]);++i) {
     const auto p=r.path[i].center;
@@ -1103,6 +1106,29 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     r.bestDistance=std::numeric_limits<double>::infinity();
   r.progressTick=world.TickNumber();
   r.prepared=true;
+}
+
+void LegacyPeopleMovement::FitNextThroughMarker(Route& r,BodyHandle handle) {
+  // Only direct authored legs need fitting here. A detour or a previously
+  // fitted steering point already guides the vehicle to its original marker.
+  if (!r.nodes[r.target] || r.path[r.target].use!=VehiclePathUse::Destination) return;
+  const auto node=*r.nodes[r.target];
+  auto after=node+1;
+  if (after==r.source.nodes.size()) {
+    if (!r.source.repeatFrom) return;
+    after=*r.source.repeatFrom;
+  }
+  auto& world=session_.World();
+  BodyState state;
+  BodyDefinition body;
+  if (!world.Read(handle,state) || !world.ReadDefinition(handle,body)) throw std::runtime_error("lost wheeled route owner");
+  const auto original=r.path[r.target];
+  const auto region=FitWheeledMarkerRegion(world,handle,body,state.pose,original,r.source.nodes[after]);
+  if (!region) return;
+  r.path[r.target]=*region;
+  r.KeepAuthoredMarker(r.target,original);
+  r.vehicle=std::make_unique<GroundVehicleFollower>(world,handle,r.path,r.speed,VehiclePathTraversal{r.target,r.repeat});
+  if (r.trace) echo("Movement route %s fitted through marker %d radius %.3f",r.source.name.c_str(),int(node),region->radius);
 }
 
 void LegacyPeopleMovement::BeginSteeringSearch(Route& r,BodyHandle handle) {
@@ -1453,6 +1479,7 @@ void LegacyPeopleMovement::Update() {
         r.actor->m_curNode=int(*r.nodes[next]);
         const auto p=r.source.nodes[r.Next()];
         r.actor->m_stateNextNode[0]=r.actor->m_nextNode=CFVector3(p.x,p.y,p.z);
+        if (r.motion==MotionKind::Wheeled && r.nodes[before]) FitNextThroughMarker(r,handle);
       }
     }
   }

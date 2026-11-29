@@ -73,6 +73,7 @@ private:
     KR_ObjectID Owner() const;
     int Previous() const;
     int Next() const;
+    void KeepAuthoredMarker(std::size_t approach,const navigation::VehiclePathPoint& original);
     LegacyPeopleRoute source;
     std::vector<navigation::VehiclePathPoint> path;
     std::vector<std::optional<std::size_t>> nodes;
@@ -123,6 +124,7 @@ private:
       Point3 destination,double radius,PointDuty duty,std::optional<Route::Follow> follow);
   void UpdateFollowing(Route& route,BodyHandle handle);
   void Prepare(Route& route,const LegacyBodyBinding& binding,BodyHandle handle,const navigation::GroundNavMesh* ready);
+  void FitNextThroughMarker(Route& route,BodyHandle handle);
   void BeginSteeringSearch(Route& route,BodyHandle handle);
   bool AdvanceSteeringSearch(Route& route,const LegacyBodyBinding& binding,BodyHandle handle);
   void Retry(Route& route,BodyHandle handle);
