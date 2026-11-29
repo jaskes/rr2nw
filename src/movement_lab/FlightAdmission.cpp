@@ -739,16 +739,17 @@ void PlaneTurn() {
 }
 void WingPatrol() {
   using rr2nw::navigation::FlyPlaneLeg;
-  using rr2nw::navigation::PlaneLeg;
   // A rising and descending circuit, flown in both senses from different
-  // spawn positions. Its markers and headings come from no campaign map.
-  for (int side:{-1,1}) {
+  // spawn positions. The third circuit has a short closing segment between
+  // two ordinary, separately observed markers.
+  for (unsigned variant=0;variant<3;++variant) {
+    const int side=variant==0 ? -1 : 1;
     PhysicsWorld world(Scene());
     auto request=Aircraft(1,MotionKind::Plane);
-    constexpr unsigned count=12;
+    const unsigned count=variant==2 ? 13 : 12;
     std::vector<Point3> points(count);
     for (unsigned i=0;i<count;++i) {
-      const double a=2*pi*i/count;
+      const double a=i==12 ? 2*pi-.0125 : 2*pi*i/12;
       points[i]={side*(90-90*std::cos(a))+side*120,70+12*std::sin(2*a),110*std::sin(a)};
     }
     request.pose.position=points.front();
