@@ -41,6 +41,7 @@ void CheckRetailPublishedPoses(rr2nw::physics::LegacyPhysicsSession& session,Sim
 void CheckRetailParkedGround(const std::shared_ptr<const rr2nw::physics::WorldDefinition>& definition,
     SimulationContext& context,const std::vector<rr2nw::physics::LegacyUnitProfile>& sources);
 void CheckRetailRotorSlopes(SimulationContext& context);
+void CheckRetailMountSlope(const rr2nw::physics::LegacyMovementProfile& profile);
 
 void CheckRetailRollerPatrol(rr2nw::physics::PhysicsWorld& world,const std::shared_ptr<const rr2nw::physics::WorldDefinition>& definition,
     rr2nw::physics::UnitId id,rr2nw::physics::Point3 modelCOM,const rr2nw::physics::LegacyPeopleRoute& route,unsigned waitTicks);

@@ -49,7 +49,10 @@ struct FlightModel {
   const char* parkedAlias=nullptr;
   bool liftingRotor=false;
 };
-void SetParkedChassis(ChassisProfile& c,const LegacyUnitProfile& source) {
+bool IsBipedMount(const LegacyUnitProfile& source) {
+  return source.attribute=="Taxi.Attr.anl_00" || source.attribute=="Taxi.Attr.anl_01";
+}
+void SetParkedChassis(ChassisProfile& c,const LegacyUnitProfile& source,bool sprungLegs=false) {
   const auto value=[&](const char* key){return LegacySourceValue(source,key);};
   c.speed=value("vessel.fMaxSpeed"); c.reverseSpeed=value("vessel.fMaxBackSpeed");
   c.acceleration=c.speed/value("vessel.fMaxSpeedTime"); c.brakeAcceleration=c.speed/value("vessel.fStopTime");
@@ -57,6 +60,15 @@ void SetParkedChassis(ChassisProfile& c,const LegacyUnitProfile& source) {
   c.pivotTurnRate=value("vessel.fMaxTurnSpeed")*3.14159265358979323846/180;
   c.suspensionMaximum=c.suspensionMinimum+value("vessel.fMaxRessoreWay");
   c.restCompression=value("vessel.fNormalRessoreWay");
+  if (sprungLegs) {
+    const double step=value("vessel.fStepUp");
+    if (step>c.suspensionMaximum-c.suspensionMinimum) {
+      // Opposite feet can rise and fall. Their combined travel spans the
+      // authored step, with the level stance midway between the limits.
+      c.suspensionMaximum=c.suspensionMinimum+step;
+      c.restCompression=.5*step;
+    }
+  }
 }
 void AddModelWheel(ChassisProfile& chassis,const std::vector<Point3>& vertices,bool single=false) {
   if (vertices.empty()) throw std::runtime_error("missing wheel geometry");
@@ -422,7 +434,7 @@ static LegacyMovementProfile BipedMount(SimulationContext& context,const LegacyU
   body.shape=ShapeKind::VehicleHull; body.motion=MotionKind::Tracked;
   auto& c=body.chassis;
   c.suspensionMinimum=.03;
-  SetParkedChassis(c,source);
+  SetParkedChassis(c,source,true);
   const double neutral=c.suspensionMaximum-c.restCompression;
   std::vector<std::vector<Point3>> hulls;
   for (int i=0;i<parts;++i) {
@@ -963,7 +975,7 @@ static std::optional<LegacyMovementProfile> ParkedModel(SimulationContext& conte
   }
   if (source.attribute=="taxi.attr.vhl_roll") return PrepareLegacyRollerPlacement(context,source,unit);
   if (source.attribute=="taxi.attr.wtr_boat") return PrepareLegacyShipPlacement(context,source,unit);
-  if (source.attribute=="Taxi.Attr.anl_00" || source.attribute=="Taxi.Attr.anl_01") return BipedMount(context,source,unit);
+  if (IsBipedMount(source)) return BipedMount(context,source,unit);
   if (source.attribute=="taxi.attr.srg_ghop" || source.attribute=="taxi.attr.wtr_t06") return AmphibiousMount(context,source,unit);
   if (source.attribute=="Taxi.Attr.cln_f03" || source.attribute=="Taxi.Attr.cln_f05") return SteamArmour(context,source,unit);
   if (source.attribute=="taxi.attr.war_t07" || source.attribute=="Taxi.Attr.Jeep") return PrepareLegacyJeepPlacement(context,source,unit);
@@ -1089,7 +1101,7 @@ std::optional<LegacyMovementProfile> ShareLegacyChassis(SimulationContext& conte
   if (parked) {
     // Re-anchor the springs so changing suspension travel preserves the loaded stance.
     const auto oldNeutral=c.suspensionMaximum-c.restCompression;
-    SetParkedChassis(c,source);
+    SetParkedChassis(c,source,IsBipedMount(donor));
     for (auto& axle:c.axles) axle.attachment.y+=c.suspensionMaximum-c.restCompression-oldNeutral;
     body.mass=LegacySourceValue(source,"vessel.fMass");
     if (LegacySourceValue(source,"vessel.bJump")!=0) c.gravity=LegacySourceValue(source,"vessel.g");

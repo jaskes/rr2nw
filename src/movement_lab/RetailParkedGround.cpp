@@ -10,6 +10,19 @@
 using namespace rr2nw::physics;
 
 namespace {
+std::shared_ptr<WorldDefinition> PlanarRamp(double grade) {
+  auto site=std::make_shared<WorldDefinition>();
+  site->identity="planar ramp";
+  site->bounds={{-120,-60,-120},{120,120,120}};
+  StaticModel ramp;
+  ramp.mesh.vertices={{-100,-100*grade,-100},{0,0,100},{100,100*grade,-100}};
+  ramp.mesh.triangles={{0,1,2}};
+  site->scene.models.push_back(std::move(ramp));
+  StaticPlacement surface{};
+  for (unsigned axis=0;axis<3;++axis) surface.transform[axis][axis]=1;
+  site->scene.placements.push_back(surface);
+  return site;
+}
 struct Parked {
   UnitId id;
   Point3 start,forward;
@@ -256,6 +269,33 @@ void CheckRetailHeavyWalker(LegacyPhysicsSession& session,const LegacyUnitProfil
     throw std::runtime_error("respawn failed to acquire a fresh live body");
 }
 
+void CheckRetailMountSlope(const LegacyMovementProfile& profile) {
+  PhysicsWorld world(PlanarRamp(.25));
+  SpawnRequest request;
+  request.body=profile.body;
+  request.supportMaximumY=.3;
+  if (!world.SelectGroundLayer(request,false)) throw std::runtime_error("mount ramp missing");
+  for (unsigned i=0;i<16;++i) {
+    const double yaw=i*std::acos(-1.)/8;
+    request.pose.rotation={0,std::sin(yaw/2),0,std::cos(yaw/2)};
+    const auto placed=world.Spawn(request);
+    const auto label=std::string(profile.name)+" ramp heading "+std::to_string(i*22.5);
+    if (placed.status!=SpawnStatus::Created) throw std::runtime_error(label+" refused grounded spawn");
+    for (unsigned tick=0;tick<100;++tick) world.Tick();
+    BodyState start,end;
+    if (!world.Read(placed.body,start) || !world.Drive(placed.body,3,0)) throw std::runtime_error(label+" drive refused");
+    for (unsigned tick=0;tick<120;++tick) world.Tick();
+    std::vector<WheelState> feet;
+    if (!world.Read(placed.body,end) || !world.ReadWheels(placed.body,feet) ||
+        std::none_of(feet.begin(),feet.end(),[](const WheelState& foot){return foot.bearing;}) ||
+        RotateVector(end.pose.rotation,{0,1,0}).y<=.85) throw std::runtime_error(label+" lost footing");
+    const double travel=(end.pose.position.x-start.pose.position.x)*std::sin(yaw)+
+        (end.pose.position.z-start.pose.position.z)*std::cos(yaw);
+    if (travel<=5 || !world.Remove(placed.body)) throw std::runtime_error(label+" failed powered departure");
+  }
+  std::cout<<"mount-ramp "<<profile.name<<" grade=0.25 headings=16 PASS"<<std::endl;
+}
+
 void CheckRetailRotorSlopes(SimulationContext& context) {
   std::set<unsigned> tested;
   unsigned feasible=0,staticPass=0,flightPass=0;
@@ -264,17 +304,7 @@ void CheckRetailRotorSlopes(SimulationContext& context) {
     const auto profile=SelectLegacyParkedProfile(context,source,1);
     if (!profile || !profile->body.flight.liftingRotor || !tested.insert(profile->body.profile).second) continue;
     for (double grade:{0.,.125,.25,.35}) for (int heading=0;heading<360;heading+=45) {
-      auto site=std::make_shared<WorldDefinition>();
-      site->identity="original rotor on a planar ramp";
-      site->bounds={{-120,-60,-120},{120,120,120}};
-      StaticModel ramp;
-      ramp.mesh.vertices={{-100,-100*grade,-100},{0,0,100},{100,100*grade,-100}};
-      ramp.mesh.triangles={{0,1,2}};
-      site->scene.models.push_back(std::move(ramp));
-      StaticPlacement surface{};
-      for (unsigned axis=0;axis<3;++axis) surface.transform[axis][axis]=1;
-      site->scene.placements.push_back(surface);
-      PhysicsWorld world(site);
+      PhysicsWorld world(PlanarRamp(grade));
       const double halfAngle=heading*std::acos(-1.)/360;
       SpawnRequest pad;
       pad.body=profile->body;

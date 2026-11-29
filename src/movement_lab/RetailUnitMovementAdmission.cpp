@@ -2378,6 +2378,7 @@ int main(int argc,char** argv) {
     if (groundCourse) {
       const bool walker=mode=="--walker-footing";
       PhysicsWorld world(definition);
+      std::set<unsigned> testedMounts;
       unsigned placed=0,examined=0;
       for (const auto& source:sources) {
         if (!roadCourse && (source.key.family!=footing->family || (source.attribute!=footing->firstAttribute &&
@@ -2386,6 +2387,7 @@ int main(int argc,char** argv) {
             SelectLegacyRoadVehicle(*g_super.m_context,source,1) : footing->profile(*g_super.m_context,source,1);
         if (!movement) continue;
         const auto& profile=*movement;
+        if (mode=="--mount-footing" && testedMounts.insert(profile.body.profile).second) CheckRetailMountSlope(profile);
         const auto origin=source.modelOrigin;
         const bool parked=source.key.family==LegacyUnitFamily::Taxi;
         const auto grounded=GroundSpawnAtLegacyMarker(world,source,profile);
