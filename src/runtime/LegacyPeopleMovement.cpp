@@ -17,6 +17,28 @@
 namespace rr2nw::physics {
 using namespace navigation;
 namespace {
+// Diagnostic only. An ordinal and a route name tie a slow search to a fixed
+// tick without using elapsed time to schedule any work.
+class RouteWorkTimer {
+  using Clock=std::chrono::steady_clock;
+  const char* operation_;
+  const std::string& name_;
+  std::uint64_t tick_;
+  std::optional<Clock::time_point> start_;
+public:
+  RouteWorkTimer(const char* operation,const std::string& name,std::uint64_t tick)
+      :operation_(operation),name_(name),tick_(tick) {
+    static const bool enabled=std::getenv("RR2NW_PROFILE_ROUTES")!=nullptr;
+    if (enabled) start_=Clock::now();
+  }
+  ~RouteWorkTimer() {
+    if (!start_) return;
+    const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-*start_).count();
+    if (ms>=5.) echo("Movement slow route %s tick %llu work %s ms %.2f",name_.c_str(),
+        static_cast<unsigned long long>(tick_),operation_,ms);
+  }
+};
+
 void FaceCharacter(PhysicsWorld& world,BodyHandle handle,const BodyState& state,double dx,double dz,double turnRate) {
   if (std::hypot(dx,dz)<.001) return;
   const auto forward=RotateVector(state.pose.rotation,{0,0,1});
@@ -25,6 +47,12 @@ void FaceCharacter(PhysicsWorld& world,BodyHandle handle,const BodyState& state,
   const double limit=std::abs(turnRate)*PhysicsWorld::TickSeconds;
   if (!world.SetCharacterHeading(handle,yaw+std::clamp(turn,-limit,limit)))
     throw std::runtime_error("walking turn refused");
+}
+double WalkerSteering(const BodyState& state,double dx,double dz,double turnRate) {
+  if (turnRate<=0 || std::hypot(dx,dz)<.001) return 0.;
+  const auto forward=RotateVector(state.pose.rotation,{0,0,1});
+  const double error=std::remainder(std::atan2(dx,dz)-std::atan2(forward.x,forward.z),6.283185307179586);
+  return std::clamp(2*error/turnRate,-1.,1.);
 }
 GroundTileRect RouteTiles(const WorldDefinition& level,const std::vector<VehiclePathPoint>& path,
     std::size_t count,double tile,double margin) {
@@ -311,6 +339,22 @@ void LegacyPeopleMovement::Stop(std::int32_t owner) {
   routes_.erase(found);
 }
 
+void LegacyPeopleMovement::AimWithoutRoute(std::int32_t owner,const CFVector3* target) {
+  const auto* binding=session_.Binding(owner);
+  if (!binding || HasOrder(binding->unit)) return;
+  auto& world=session_.World();
+  const auto handle=world.Find(binding->unit);
+  BodyState state;
+  BodyDefinition body;
+  if (!world.Read(handle,state) || !world.ReadDefinition(handle,body))
+    throw std::logic_error("stationary shooter lost its body");
+  const double dx=target ? target->x-state.pose.position.x : 0.;
+  const double dz=target ? target->z-state.pose.position.z : 0.;
+  if (body.motion==MotionKind::Character) FaceCharacter(world,handle,state,dx,dz,binding->turnRate);
+  else if (body.chassis.articulatedPads && !world.Drive(handle,0,WalkerSteering(state,dx,dz,binding->turnRate)))
+    throw std::logic_error("stationary walker rejected its turn");
+}
+
 unsigned LegacyPeopleMovement::Detours(std::int32_t owner) const {
   const auto* binding=session_.Binding(owner);
   if (!binding) return 0;
@@ -405,8 +449,17 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
   if (start.reason!=GroundReason::None) {
     const auto p=state.pose.position;
     std::ostringstream message;
+    message.precision(15);
     message<<"approach departure at "<<p.x<<','<<p.y<<','<<p.z<<" on surface "<<surface
         <<" in height band ["<<request.supportMinimumY<<','<<request.supportMaximumY<<"]: "<<GroundReasonName(start.reason);
+    if (blockedToward) {
+      message<<" while routing around "<<blockedToward->x<<','<<blockedToward->y<<','<<blockedToward->z
+          <<" with "<<settings.obstacles.size()<<" traffic footprints";
+      for (const auto& obstacle:settings.obstacles) {
+        message<<" footprint";
+        for (const auto point:obstacle.base) message<<' '<<point.x<<','<<point.y<<','<<point.z;
+      }
+    }
     throw GroundNavigationError(start.reason,message.str().c_str());
   }
   const double bearing=std::atan2(state.pose.position.z-destination.z,state.pose.position.x-destination.x);
@@ -499,6 +552,7 @@ bool LegacyPeopleMovement::OfferPassingPlace(Route& yielding,BodyHandle handle,c
 void LegacyPeopleMovement::SelectPassingPlace(Route& r,BodyHandle handle,const Route& driver,
     const GroundObstacle& footprint,bool turning) {
   auto& world=session_.World();
+  const RouteWorkTimer timer("passing",r.source.name,world.TickNumber());
   const auto from=driver.source.nodes.at(driver.Previous());
   const auto to=driver.source.nodes.at(driver.Next());
   const Point3 direction{to.x-from.x,0,to.z-from.z};
@@ -732,6 +786,7 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
 
 void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,BodyHandle handle,const GroundNavMesh* ready) {
   auto& world=session_.World();
+  const RouteWorkTimer timer("prepare",r.source.name,world.TickNumber());
   BodyDefinition body;
   BodyState state;
   if (!world.ReadDefinition(handle,body) || !world.Read(handle,state))
@@ -1047,6 +1102,7 @@ void LegacyPeopleMovement::BeginSteeringSearch(Route& r,BodyHandle handle) {
 }
 bool LegacyPeopleMovement::AdvanceSteeringSearch(Route& r,const LegacyBodyBinding& binding,BodyHandle handle) {
   auto& world=session_.World();
+  const RouteWorkTimer timer("steering",r.source.name,world.TickNumber());
   BodyDefinition body;
   if (!world.ReadDefinition(handle,body)) throw std::runtime_error("steering search lost its vehicle");
   const auto via=r.steeringSearch->Target();
@@ -1116,9 +1172,7 @@ void LegacyPeopleMovement::Update() {
       if (!world.Read(handle,state)) throw std::runtime_error("walking shooter lost body");
       const double dx=aim.x-state.pose.position.x,dz=aim.z-state.pose.position.z;
       if (r.walkingChassis) {
-        const auto forward=RotateVector(state.pose.rotation,{0,0,1});
-        const double error=std::remainder(std::atan2(dx,dz)-std::atan2(forward.x,forward.z),6.283185307179586);
-        const double steering=std::clamp(2*error/binding->turnRate,-1.,1.);
+        const double steering=WalkerSteering(state,dx,dz,binding->turnRate);
         walkerAim=WalkerAim{steering,hold};
       } else {
         FaceCharacter(world,handle,state,dx,dz,binding->turnRate);

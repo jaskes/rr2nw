@@ -30,6 +30,35 @@ double DrumRoadGap(const PhysicsWorld& world,const Pose& pose,Point3 com) {
 }
 }
 
+void CheckRetailStationDeparture(const std::shared_ptr<const WorldDefinition>& definition,const SpawnRequest& player) {
+  PhysicsWorld world(definition);
+  auto spawn=player;
+  const Point3 departure{1997.47,84.0579,-2496.19}; // Recorded after leaving the Roller.
+  spawn.pose.position=departure;
+  spawn.requiredSurface=0;
+  spawn.terrainOnly=false;
+  spawn.supportMinimumY=82.4; spawn.supportMaximumY=83.55;
+  spawn.maximumSlopeRadians=spawn.body.character.slopeRadians;
+  Require(world.SelectGroundLayer(spawn,false),"station exit surface missing");
+  const auto actor=world.Spawn(spawn);
+  Require(actor.status==SpawnStatus::Created,"station exit capsule could not stand on the roadside");
+  for (unsigned i=0;i<4;++i) world.Tick();
+  GroundBakeSettings settings;
+  settings.tileSize=16;
+  const unsigned x=unsigned((departure.x-definition->bounds.minimum.x)/settings.tileSize);
+  const unsigned z=unsigned((departure.z-definition->bounds.minimum.z)/settings.tileSize);
+  const auto mesh=BakeGroundNavigation(definition,spawn.body,{x-1,z-1,3,3},settings);
+  CharacterSupport foot;
+  BodyState state;
+  Require(world.Read(actor.body,state) && world.ReadCharacterSupport(actor.body,foot) && foot.grounded,
+      "station exit capsule lost support");
+  const auto start=ResolveWalkingDeparture(mesh,world,actor.body,1.);
+  std::cout<<"station departure xyz="<<state.pose.position.x<<','<<state.pose.position.y<<','<<state.pose.position.z
+      <<" surface="<<foot.surface<<" contact="<<foot.point.x<<','<<foot.point.y<<','<<foot.point.z
+      <<" start="<<GroundReasonName(start.reason)<<'\n';
+  Require(start.reason==GroundReason::None,"grounded station passenger has no walking departure");
+}
+
 // The road beside the S22 station drops one metre across its bevel. Start on
 // the upper road, then brake and turn on the bevel as when acquiring a target.
 void CheckRetailRollerStation(const std::shared_ptr<const WorldDefinition>& definition,const BodyDefinition& roller) {

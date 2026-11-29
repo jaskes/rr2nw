@@ -48,4 +48,6 @@ public:
     virtual void Remove(const KR_ObjectID &object) = 0;
     virtual void StartRoute(People &actor) = 0;
     virtual void StopRoute(People &actor) = 0;
+    // A guard can turn towards a visible enemy before its first patrol order.
+    virtual void AimWithoutRoute(People &actor,const CFVector3 *target) = 0;
 };

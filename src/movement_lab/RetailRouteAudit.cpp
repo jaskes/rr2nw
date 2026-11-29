@@ -1,4 +1,5 @@
 #include "RetailVehicleAdmission.h"
+#include "MovementTickTiming.h"
 #include "LegacyLevelMovement.h"
 #include "LegacyPeopleMovement.h"
 #include "RetailMissionPlaythrough.h"
@@ -6,8 +7,6 @@
 #include "kernel/h/context.h"
 #include "obase/people/People.h"
 #include <algorithm>
-#include <array>
-#include <chrono>
 #include <cmath>
 #include <iostream>
 #include <map>
@@ -46,34 +45,18 @@ bool SampleDestinationFits(const PhysicsWorld& world,const BodyDefinition& body,
   }
   return false;
 }
-void ReportTickTimes(const char* name,std::vector<double>& samples) {
-  const auto slowest=std::max_element(samples.begin(),samples.end());
-  const auto tick=1+std::distance(samples.begin(),slowest);
-  std::sort(samples.begin(),samples.end());
-  const auto rank=[&](double fraction) {return samples[std::size_t(std::ceil(samples.size()*fraction))-1];};
-  std::cout<<"route-audit timing phase="<<name<<" p50_ms="<<rank(.50)<<" p95_ms="<<rank(.95)
-      <<" p99_ms="<<rank(.99)<<" max_ms="<<samples.back()<<" slowest_tick="<<tick<<'\n';
-}
 }
 
 void AuditRetailRoutes(SimulationContext& context,unsigned ticks) {
   const auto& movement=dynamic_cast<const LegacyLevelMovement&>(*context.movement);
   std::map<std::pair<UnitId,std::string>,Patrol> patrols;
-  std::array<std::vector<double>,6> timings;
+  rr2nw::MovementTickTiming timings;
   constexpr unsigned interval=10;
   for (unsigned tick=1;tick<=ticks;++tick) {
-    const auto start=std::chrono::steady_clock::now();
-    if (!RecoveredGameServices_RunScheduledPresentation(PhysicsWorld::TickSeconds))
-      throw std::runtime_error(RecoveredGameServices_LastFrameFailure());
-    const auto elapsed=std::chrono::steady_clock::now()-start;
-    const auto movementTimes=movement.LastTickTimes();
-    timings[0].push_back(movementTimes.controlsMs);
-    timings[1].push_back(movementTimes.physicsMs);
-    timings[2].push_back(movementTimes.totalMs);
-    timings[3].push_back(std::chrono::duration<double,std::milli>(elapsed).count());
-    timings[4].push_back(movementTimes.mechanismsMs);
-    // Includes player commands and combat targeting alongside route control.
-    timings[5].push_back(movementTimes.controlsMs-movementTimes.mechanismsMs+movementTimes.physicsMs);
+    timings.Measure(movement,[]{
+      if (!RecoveredGameServices_RunScheduledPresentation(PhysicsWorld::TickSeconds))
+        throw std::runtime_error(RecoveredGameServices_LastFrameFailure());
+    });
     if (tick!=1 && tick!=ticks && tick%interval) continue;
     for (const auto& r:movement.ObserveRoutes()) {
       auto& patrol=patrols[{r.unit,r.name}];
@@ -104,8 +87,7 @@ void AuditRetailRoutes(SimulationContext& context,unsigned ticks) {
         <<" since_marker_ticks="<<p.lastSeen-p.lastMarker<<" stationary_ticks="<<p.lastSeen-p.lastMotion
         <<" last_seen="<<p.lastSeen<<" blocker="<<p.blocker<<" surface="<<p.surface<<'\n';
   }
-  const std::array<const char*,6> names{{"controls","physics","movement","scheduled","mechanisms","physics_and_controls"}};
-  for (std::size_t i=0;i<names.size();++i) ReportTickTimes(names[i],timings[i]);
+  timings.Report(std::cout,"route-audit");
   std::cout<<"route-audit observed="<<patrols.size()<<" ticks="<<ticks<<" sample_ticks="<<interval<<std::endl;
 }
 

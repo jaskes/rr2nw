@@ -38,6 +38,7 @@ public:
   bool HasIndividualOrder(UnitId unit) const;
   bool HasOrder(UnitId unit) const { return routes_.count(unit)!=0; }
   void Stop(std::int32_t owner);
+  void AimWithoutRoute(std::int32_t owner,const CFVector3* target);
   void Update();
   unsigned Detours(std::int32_t owner) const;
   std::vector<Point3> GroundApproach(BodyHandle unit,Point3 destination,double radius,std::optional<Point3> blockedToward);

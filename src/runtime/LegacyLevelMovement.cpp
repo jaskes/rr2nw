@@ -384,6 +384,9 @@ bool LegacyLevelMovement::PlaceAtExit(Vehicle& player,const CFVector3& viewpoint
   return impl_->session.PlaceAtExit(player,{viewpoint.x,viewpoint.y,viewpoint.z});
 }
 void LegacyLevelMovement::StopRoute(People& actor) { impl_->people.Stop(actor.getObjectID().id); }
+void LegacyLevelMovement::AimWithoutRoute(People& actor,const CFVector3* target) {
+  impl_->people.AimWithoutRoute(actor.getObjectID().id,target);
+}
 std::vector<CFVector3> LegacyLevelMovement::GroundApproach(const KR_ObjectID& actor,const CFVector3& destination,double radius,const CFVector3* blockedToward) {
   const auto* binding=impl_->session.Binding(actor.id);
   if (!binding || binding->slot!=actor.getCachePos()) return {};

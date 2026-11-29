@@ -391,9 +391,9 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
       options->runtimeSmoke=true;
     } else if (argument == L"--s22-encounter-smoke") {
       if (!ParseOptionValue(argc,argv,&index,L"--s22-encounter-smoke",&options->s22Encounter,failure)) return false;
-      if (options->s22Encounter!=L"open" && options->s22Encounter!=L"lethal" && options->s22Encounter!=L"covered" &&
+      if (options->s22Encounter!=L"open" && options->s22Encounter!=L"lethal" && options->s22Encounter!=L"guard" && options->s22Encounter!=L"covered" &&
           options->s22Encounter!=L"entry" && options->s22Encounter!=L"exit" && options->s22Encounter!=L"sortie") {
-        *failure=L"--s22-encounter-smoke expects open, lethal, covered, entry, exit or sortie";
+        *failure=L"--s22-encounter-smoke expects open, lethal, guard, covered, entry, exit or sortie";
         return false;
       }
       options->newMovement=true;
@@ -2242,7 +2242,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                 L"           --mission-reached-script-smoke |\n"
                 L"           --mission-combat-smoke |\n"
                 L"           --mission-natural-combat-smoke |\n"
-                L"           --s22-encounter-smoke open|lethal|covered|entry|exit|sortie | --actek-escort-smoke | --follow-unit-smoke |\n"
+                L"           --s22-encounter-smoke open|lethal|guard|covered|entry|exit|sortie | --actek-escort-smoke | --follow-unit-smoke |\n"
                 L"           --mission-guide-route-smoke |\n"
                 L"           --mission-continuation-smoke |\n"
                  L"           --mission-result-smoke |\n"
@@ -4584,8 +4584,8 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
   if (!loopFailed && (options.followUnitSmoke || options.actekEscortSmoke || !options.s22Encounter.empty())) {
     const std::string key=options.followUnitSmoke ? "follow_unit" : options.actekEscortSmoke ? "actek_escort" : "s22_encounter";
     const std::wstring artifact=options.followUnitSmoke ? L"follow-unit" : options.actekEscortSmoke ? L"actek-escort" : L"s22-encounter";
+    std::string result;
     try {
-      std::string result;
       if (options.actekEscortSmoke || options.followUnitSmoke) {
         if (!options.s22Encounter.empty() || (options.actekEscortSmoke && options.followUnitSmoke)) throw std::runtime_error("select one encounter on its retail level");
         std::ofstream report(JoinPath(options.diagnosticsDirectory,(artifact+L".log").c_str()).c_str());
@@ -4598,6 +4598,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
       } else {
         const auto scenario=options.s22Encounter==L"open" ? S22Encounter::Open :
             options.s22Encounter==L"lethal" ? S22Encounter::Lethal :
+            options.s22Encounter==L"guard" ? S22Encounter::Guard :
             options.s22Encounter==L"covered" ? S22Encounter::Covered :
             options.s22Encounter==L"entry" ? S22Encounter::Entry :
             options.s22Encounter==L"sortie" ? S22Encounter::Sortie : S22Encounter::Exit;
@@ -4612,6 +4613,11 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
         report.close();
         if (!report) throw std::runtime_error("could not write the S22 report");
       }
+    } catch (const std::exception& error) {
+      log.Line(key+"_failure="+error.what());
+      loopFailed=true;
+    }
+    try {
       std::vector<std::uint8_t> png;
       SRecoveredFramePreviewSummary frame{};
       std::string failure;
@@ -4621,9 +4627,9 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
       output.write(reinterpret_cast<const char*>(png.data()),static_cast<std::streamsize>(png.size()));
       output.close();
       if (!output) throw std::runtime_error("could not write the encounter frame");
-      log.Line(key+"="+result);
+      if (!loopFailed) log.Line(key+"="+result);
     } catch (const std::exception& error) {
-      log.Line(key+"_failure="+error.what());
+      log.Line(key+"_frame_failure="+error.what());
       loopFailed=true;
     }
   }

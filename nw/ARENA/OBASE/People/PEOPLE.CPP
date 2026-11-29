@@ -1165,7 +1165,7 @@ int People::receiveEvent( KR_Event &event )
               }
              }
 
-             if(  getState()==pe_STATE_ATTACK  && 
+             if(  !context->movement && getState()==pe_STATE_ATTACK &&
                   event.timeStamp-m_prevShootTime > m_attr->m_cannonSpeed &&
                   m_attr->m_bulletIndex != -1
                )
@@ -1206,11 +1206,8 @@ int People::receiveEvent( KR_Event &event )
          // the May movement helper below this frontier is recovered.
          event.timeStamp += 0.3;
          if (context->movement && context->movement->Owns(getObjectID())) {
-             // The physical route keeps its waypoint during a fight. Release
-             // a lost target even when the renderer cannot see this actor.
-             CFVector3 aim;
-             bool hold=false;
-             if (getState()==pe_STATE_ATTACK && !trackPhysicalTarget(aim,hold)) popState();
+             // Physical combat owns target loss. Keep the retail route event
+             // cadence without replacing the waypoint with an enemy position.
              issueEvent(event);
              break;
          }
@@ -1282,12 +1279,11 @@ int People::receiveEvent( KR_Event &event )
     case pe_EVC_FIND_ENEMY:
          {
              const bool physicalShooter = context->movement && context->movement->Owns(getObjectID()) && isShooter();
-             event.timeStamp += physicalShooter ? 2.0 : 2.0+(!m_isVisible)*5;
-             issueEvent(event);
-             if (physicalShooter && getState()==pe_STATE_ATTACK) {
-                 CFVector3 aim;
+             if (context->movement && isShooter() && (!physicalShooter || m_killed!=KILL_NONE || m_commanderID.isNUL())) break;
+             CFVector3 aim;
+             if (physicalShooter) {
                  bool hold=false;
-                 if (!trackPhysicalTarget(aim,hold)) popState();
+                 while (getState()==pe_STATE_ATTACK && !trackPhysicalTarget(aim,hold)) popState();
              }
              
              if(  getState() == pe_STATE_DEFAULT  )
@@ -1323,17 +1319,16 @@ int People::receiveEvent( KR_Event &event )
                             {
 
                                  CFVector3 pos(dobj->getPos());
+                                 const double curK=power/(1+Abs(CFVector2(m_position.x,m_position.z)-CFVector2(pos.x,pos.z)));
+                                 if (!(curK>K)) continue;
                                  if (physicalShooter) {
                                      CFVector3 muzzle,forward;
                                      if (u->getDamage()<=0 || !physicalWeaponSight(enemyID,pos,muzzle,forward))
                                          continue;
+                                     aim=pos;
                                  }
-                                 double curK = power/(1+Abs(CFVector2(m_position.x,m_position.z)-CFVector2(pos.x,pos.z)));
-                                 if(  curK > K  )
-                                 {
-                                      K   = curK;
-                                      eID = enemyID;
-                                 }
+                                 K=curK;
+                                 eID=enemyID;
                            }
                        }
                   }
@@ -1345,7 +1340,17 @@ int People::receiveEvent( KR_Event &event )
                   else popState();
              }
 
-
+             const bool engaged=physicalShooter && getState()==pe_STATE_ATTACK;
+             const double now=event.timeStamp;
+             // Keep one serializable Arena event. While engaged, reconsider the
+             // turn and the weapon cooldown at each simulation boundary.
+             event.timeStamp += physicalShooter ? (engaged ? physicalAimPeriod : physicalSensePeriod)
+                                                : 2.0+(!m_isVisible)*5;
+             issueEvent(event);
+             if (engaged) {
+                 context->movement->AimWithoutRoute(*this,&aim);
+                 if (now-m_prevShootTime>m_attr->m_cannonSpeed) onShoot(now);
+             }
          }
          break;
 
@@ -2132,6 +2137,8 @@ void People::popState()
 {
    if(  m_stateSP > 0  )
    {
+        if (getState()==pe_STATE_ATTACK && context->movement)
+            context->movement->AimWithoutRoute(*this,nullptr);
         --m_stateSP;
         m_nextNode = m_stateNextNode[m_stateSP];
    }
