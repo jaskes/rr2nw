@@ -317,6 +317,8 @@ class PhysicsWorld {
   // Signed local forward speed; steering [-1,1], positive yaw turns +Z to +X.
   // Zero speed brakes. Tracks and drive drums can pivot with nonzero steering.
   bool Drive(BodyHandle handle, double speed, double steering,double sideSpeed=0);
+  // Commanded local translation. A driver can request motion while physically blocked.
+  bool ReadChassisTravel(BodyHandle handle,Point3& localVelocity) const;
   // The drive refuses a stationary pivot if another unit occupies its turning circle.
   bool CanPivotInTraffic(BodyHandle handle) const;
   // Linear cast of the oriented chassis hull and, for a wheeled drive, its tyres.

@@ -28,6 +28,21 @@ double Heading(Quaternion q) {
 }
 }
 
+bool LegacyPhysicsSession::FriendlyDriverCourse(BodyHandle driver,UnitId obstacle,const KR_ObjectID& commander,Point3& direction) const {
+  if (!drivenBody_ || drivenBody_->unit!=driver.unit || !g_vehicle || !g_vehicle->isFriend(commander)) return false;
+  Point3 travel;
+  BodyState state;
+  if (!world_.ReadChassisTravel(driver,travel) || !world_.Read(driver,state)) return false;
+  // Only request space from the first body actually in the driver's way.
+  // The swept distance is one second of the current forward and strafe command.
+  double gap=0;
+  UnitId hit=0;
+  if (std::hypot(travel.x,travel.z)<.1 || !world_.ChassisHullClearance(driver,travel,drivenBody_->chassis.slopeRadians,gap,&hit,nullptr) ||
+      hit!=obstacle) return false;
+  direction=RotateVector(state.pose.rotation,travel);
+  return true;
+}
+
 Point3 PassengerCenterAtSeat(const PhysicsWorld& world,const Pose& car,const LegacyBodyBinding& binding,Point3 viewOffset,
     const BodyDefinition& passenger) {
   const auto eye=DriverEye(LegacyModelPlacement(car,binding.modelCOM),binding);

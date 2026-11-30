@@ -96,6 +96,7 @@ public:
   void Publish(double time);
   const LegacyBodyBinding* Binding(std::int32_t liveOwner) const;
   bool ReadPlayerView(std::int32_t liveOwner,Point3& view) const;
+  bool FriendlyDriverCourse(BodyHandle driver,UnitId obstacle,const KR_ObjectID& commander,Point3& direction) const;
   bool CanBoard(const Vehicle& player,const KR_ObjectID& taxi) const;
   void Board(Vehicle& player,const KR_ObjectID& taxi);
   bool Dismount(Vehicle& player,double time);

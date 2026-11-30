@@ -130,6 +130,8 @@ private:
   void Retry(Route& route,BodyHandle handle);
   void WaitForPassage(Route& route,BodyHandle handle);
   bool OfferPassingPlace(Route& yielding,BodyHandle handle,const Route& driver,BodyHandle vehicle);
+  bool YieldToDrivenChassis(Route& route,BodyHandle handle);
+  bool BeginPassing(Route& route,BodyHandle handle,const navigation::GroundPassingPlace& place,int node,const char* driver);
   void SelectPassingPlace(Route& route,BodyHandle handle,const Route& driver,const GroundObstacle& footprint,bool turning);
   bool YieldToVehicle(Route& route,BodyHandle handle);
   const navigation::GroundNavMesh& RouteMesh(const BodyDefinition& body,navigation::GroundTileRect area,

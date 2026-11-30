@@ -1692,6 +1692,13 @@ bool PhysicsWorld::MoveCharacter(BodyHandle handle,Point3 desiredVelocity) {
   impl_->characters.at(handle.unit).desired=P(JPH::RVec3(desired));
   return true;
 }
+bool PhysicsWorld::ReadChassisTravel(BodyHandle handle,Point3& localVelocity) const {
+  const auto* record=impl_->Resolve(handle);
+  if (!record || !IsChassis(record->definition.motion)) return false;
+  const auto& drive=*impl_->chassis.at(handle.unit);
+  localVelocity={drive.sideSpeed,0,drive.speed};
+  return true;
+}
 bool PhysicsWorld::Drive(BodyHandle handle,double speed,double steering,double sideSpeed) {
   const auto* record=impl_->Resolve(handle);
   if (!record || impl_->failed || !Finite(speed) || !Finite(steering) || !Finite(sideSpeed) ||
