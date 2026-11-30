@@ -918,43 +918,79 @@ void SetCharacterDepartureBand(SpawnRequest& request,const CharacterSupport& sup
   request.supportMaximumY=support.point.y+.025;
 }
 
-GroundEndpoint ResolveWalkingDeparture(const GroundNavMesh& mesh,const PhysicsWorld& world,BodyHandle walker,double snap) {
-  SpawnRequest request;
-  BodyState live;
-  CharacterSupport foot;
-  if (!world.Read(walker,live) || !world.ReadDefinition(walker,request.body) || !world.ReadCharacterSupport(walker,foot))
-    return {GroundReason::InvalidProfile};
-  if (!foot.grounded) return {GroundReason::NoSupport};
-  request.pose=live.pose;
-  request.terrainOnly=world.IsTerrainSurface(foot.surface);
-  request.requiredSurface=request.terrainOnly ? 0 : foot.surface;
-  SetCharacterDepartureBand(request,foot);
-  const auto start=ResolveGroundEndpoint(mesh,world,request,snap);
-  if (start.reason!=GroundReason::NoSupport && start.reason!=GroundReason::NoPolygon) return start;
-  // At the toe of a ramp, the centre ray can miss the face already bearing
-  // the round foot. Try that measured contact and check the full capsule's
-  // movement to the projected start before using the polygon.
-  const auto center=live.pose.position;
-  const double offset=std::hypot(center.x-foot.point.x,center.z-foot.point.z);
-  if (offset<.001 || offset>request.body.dimensions.x+kPadding) return start;
-  request.pose.position.x=foot.point.x;
-  request.pose.position.z=foot.point.z;
-  request.supportMaximumY+=offset*std::tan(request.body.character.slopeRadians);
-  const auto anchor=ResolveGroundEndpoint(mesh,world,request,snap);
-  if (anchor.reason!=GroundReason::None) return start;
-  request.pose.position.x=anchor.point.x;
-  request.pose.position.z=anchor.point.z;
-  const auto fit=world.CheckPlacement(request);
-  if (fit.status!=SpawnStatus::Created || !world.ClearCharacterSweep(walker,center,fit.pose.position)) return start;
-  return anchor;
+std::optional<Point3> FitWalkingLeg(const PhysicsWorld& world,BodyHandle walker,SpawnRequest request,
+    Point3 from,Point3 to) {
+  const auto& body=request.body;
+  const double radius=body.dimensions.x;
+  const double span=std::hypot(to.x-from.x,to.z-from.z);
+  if (body.motion!=MotionKind::Character || !(radius>0.) || !std::isfinite(span)) return {};
+  if (!span) return from;
+  const double grade=std::tan(body.character.slopeRadians);
+  const double stride=std::min(1.,radius/std::max(1.,grade));
+  const double samples=std::ceil(span/stride);
+  if (samples>=(std::numeric_limits<unsigned>::max)()) return {};
+  const unsigned steps=static_cast<unsigned>(samples);
+  const double cosine=std::cos(body.character.slopeRadians);
+  const double gradeRise=span/steps*grade;
+  const double climb=std::max(gradeRise,body.character.stepUp)+.025;
+  const double drop=std::max(gradeRise,body.character.stepDown)+.025;
+  const double rayDepth=(radius+PhysicsWorld::ContactSkin)/cosine-radius;
+  const auto water=world.Definition()->scene.waterHeight;
+  Point3 last=from;
+  for (unsigned i=1;i<=steps;++i) {
+    const double t=double(i)/steps;
+    request.pose.position={from.x+t*(to.x-from.x),last.y,from.z+t*(to.z-from.z)};
+    // The centre ray can hit below the capsule's bottom on a slope, while
+    // the uphill contact on the sphere can lie above it.
+    const double bottom=last.y-body.dimensions.y-radius;
+    request.supportMinimumY=bottom-drop-rayDepth;
+    request.supportMaximumY=bottom+climb+radius*(1-cosine);
+    const auto fit=world.CheckPlacement(request);
+    if (fit.status!=SpawnStatus::Created || !world.ClearCharacterSweep(walker,last,fit.pose.position)) return {};
+    const double change=fit.pose.position.y-last.y;
+    if (change>climb || -change>drop) return {};
+    // Where the capsule can reach the water, check the actual floor rather
+    // than its centre height. Walking polygons exclude submerged floors.
+    const double fittedBottom=fit.pose.position.y-body.dimensions.y-radius;
+    if (water && fittedBottom-rayDepth<=*water) {
+      double floor=0;
+      if (!world.SampleWalkingFloor(request.pose.position.x,request.pose.position.z,fittedBottom-rayDepth-.025,
+          fittedBottom+.025,body.character.slopeRadians,floor) || floor<=*water) return {};
+    }
+    last=fit.pose.position;
+  }
+  return last;
 }
 
-GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& owner,const PhysicsWorld& world,
-    const SpawnRequest& request,double snap,GroundEndpointUse use) try {
+namespace {
+struct WalkingLink {
+  BodyHandle walker;
+  Point3 from;
+  bool exitsTraffic=false;
+};
+
+bool ReachesWalkingPolygon(const PhysicsWorld& world,const WalkingLink& link,SpawnRequest candidate,
+    Point3 fitted,double polygonY,double tolerance) {
+  if (!link.exitsTraffic && std::hypot(fitted.x-link.from.x,fitted.z-link.from.z)<=kPadding) return true;
+  const double halfCylinder=candidate.body.dimensions.y,radius=candidate.body.dimensions.x;
+  const double slope=candidate.body.character.slopeRadians;
+  candidate.requiredSurface=0; // Flush faces on one deck can have different IDs.
+  candidate.terrainOnly=false;
+  const auto reached=FitWalkingLeg(world,link.walker,std::move(candidate),link.from,fitted);
+  if (!reached || std::abs(reached->y-fitted.y)>PhysicsWorld::ContactSkin) return false;
+  if (!link.exitsTraffic) return true;
+  // The recovery query spans more than the original contact band. Match
+  // this polygon to the floor below the sphere at the end of the walk.
+  const double sphereY=reached->y-halfCylinder;
+  double floor=0;
+  return world.SampleWalkingFloor(reached->x,reached->z,sphereY-(radius+kPadding)/std::cos(slope)-.025,
+      sphereY-radius+.025,slope,floor) && std::abs(floor-polygonY)<=tolerance;
+}
+
+GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld& world,
+    const SpawnRequest& request,double snap,GroundEndpointUse use,const WalkingLink* link=nullptr) try {
   GroundEndpoint result;
-  if (!owner.impl_||!Finite(snap)||snap<0||snap>2||request.mode!=SpawnMode::Grounded ||
-      (use!=GroundEndpointUse::Placement && use!=GroundEndpointUse::SurfaceTransit)) return result;
-  const auto& mesh=*owner.impl_; result.meshIdentity=mesh.report.identity;
+  result.meshIdentity=mesh.report.identity;
   if (!world.UsesDefinition(mesh.definition)) { result.reason=GroundReason::IdentityMismatch; return result; }
   if (!SameProfile(mesh.profile,request.body)) { result.reason=GroundReason::InvalidProfile; return result; }
   if (!Inside(request.pose.position,mesh.definition->bounds)) { result.reason=GroundReason::OutOfBounds; return result; }
@@ -974,7 +1010,7 @@ GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& owner,const PhysicsWor
     if ((!IsChassis(request.body.motion) && request.body.motion!=MotionKind::Drum) ||
         !Finite(request.pose.position) || !Finite(request.supportMinimumY) || !Finite(request.supportMaximumY) ||
         request.supportMinimumY>=request.supportMaximumY) return result;
-  } else {
+  } else if (!link || !link->exitsTraffic) {
     const auto original=world.CheckPlacement(request);
     result.blockingUnit=original.blockingUnit;
     result.reason=PlacementReason(original.status); if (result.reason!=GroundReason::None) return result;
@@ -1004,6 +1040,12 @@ GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& owner,const PhysicsWor
     if (dtStatusFailed(query->closestPointOnPoly(refs[i],center,projected,&over))) continue;
     const double dx=projected[0]-request.pose.position.x,dz=projected[2]-request.pose.position.z;
     const double distance=dx*dx+dz*dz;
+    double rankDistance=distance;
+    if (link && link->exitsTraffic) {
+      const double x=projected[0]-link->from.x,z=projected[2]-link->from.z;
+      rankDistance=x*x+z*z;
+      if (rankDistance>bestDistance) continue;
+    }
     if (distance>snap*snap+1e-12||projected[1]<request.supportMinimumY-tolerance||projected[1]>request.supportMaximumY+tolerance) continue;
     if (!Inside({projected[0],projected[1],projected[2]},mesh.coverage)) continue;
     SurfaceId surface=0;
@@ -1021,6 +1063,8 @@ GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& owner,const PhysicsWor
       if (candidate.supportMinimumY>=candidate.supportMaximumY) continue;
       const auto placement=world.CheckPlacement(candidate);
       if (placement.status!=SpawnStatus::Created) continue;
+      if (link && !ReachesWalkingPolygon(world,*link,std::move(candidate),placement.pose.position,projected[1],tolerance))
+        continue;
       surface=placement.surface;
     }
     if (!surface || (request.requiredSurface && request.requiredSurface!=surface)) continue;
@@ -1028,11 +1072,11 @@ GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& owner,const PhysicsWor
     // COM-halfHeight is NOT the surface height on a tilted support plane.
     // The terrain is a height field. Neighbouring projected points can be
     // metres apart vertically on a hillside, but cannot be separate storeys.
-    if (found && !request.terrainOnly && std::abs(projected[1]-layerY)>tolerance*2) {
+    if (found && (!link || !link->exitsTraffic) && !request.terrainOnly && std::abs(projected[1]-layerY)>tolerance*2) {
       result.reason=GroundReason::AmbiguousLayer; result.polygon=0; return result;
     }
-    if (!found||distance<bestDistance||(distance==bestDistance&&refs[i]<result.polygon)) {
-      found=true; bestDistance=distance; layerY=projected[1];
+    if (!found||rankDistance<bestDistance||(rankDistance==bestDistance&&refs[i]<result.polygon)) {
+      found=true; bestDistance=rankDistance; layerY=projected[1];
       result.point={projected[0],projected[1],projected[2]}; result.surface=surface; result.polygon=refs[i];
     }
   }
@@ -1040,6 +1084,103 @@ GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& owner,const PhysicsWor
   return result;
 } catch (const NativeBudgetExceeded&) {
   GroundEndpoint result; result.reason=GroundReason::AllocationCapacity; return result;
+}
+
+// Probe a small patch beyond each face. A train can be long and the nearest
+// shoulder may be walled off. Querying the whole bounding circle in one go
+// would also spend the polygon budget on unrelated streets.
+GroundEndpoint WalkingTrafficExit(const GroundNavMesh::Impl& mesh,const PhysicsWorld& world,SpawnRequest request,
+    WalkingLink link,double snap,GroundEndpoint failure) {
+  link.exitsTraffic=true;
+  const auto center=link.from;
+  const double halfHeight=request.body.dimensions.y+mesh.radius;
+  const double cellDiagonal=std::sqrt(2.)*mesh.settings.cellSize;
+  const double clearance=(mesh.report.radiusCells+1)*mesh.settings.cellSize;
+  const double patch=snap+cellDiagonal;
+  const auto& gait=request.body.character;
+  const double low=request.supportMinimumY,high=request.supportMaximumY;
+  request.requiredSurface=0;
+  request.terrainOnly=false;
+  GroundEndpoint best=failure;
+  double shortest=std::numeric_limits<double>::infinity();
+  for (const auto& obstacle:mesh.settings.obstacles) {
+    const auto a=obstacle.base[0];
+    if (center.y+halfHeight<a.y || center.y-halfHeight>obstacle.top) continue;
+    struct Axis { double x,z,length,along; };
+    const auto axis=[&](Point3 end) {
+      const double dx=end.x-a.x,dz=end.z-a.z,length=std::hypot(dx,dz);
+      return Axis{dx/length,dz/length,length,((center.x-a.x)*dx+(center.z-a.z)*dz)/length};
+    };
+    const std::array<Axis,2> axes={axis(obstacle.base[1]),axis(obstacle.base[3])};
+    const auto withinMargin=[&](const Axis& v){return std::min(v.along,v.length-v.along)>=-clearance-cellDiagonal;};
+    if (!withinMargin(axes[0]) || !withinMargin(axes[1])) continue;
+    struct Probe { double distance; Point3 point; };
+    std::array<Probe,4> probes;
+    std::size_t count=0;
+    for (const auto& v:axes) for (double delta:{-clearance-v.along,v.length+clearance-v.along})
+      probes[count++]={std::abs(delta),{center.x+v.x*delta,center.y,center.z+v.z*delta}};
+    std::sort(probes.begin(),probes.end(),[](const Probe& a,const Probe& b){return a.distance<b.distance;});
+    for (const auto& probe:probes) {
+      if (probe.distance-patch>shortest) break;
+      request.pose.position=probe.point;
+      const double rise=(probe.distance+patch)*std::tan(gait.slopeRadians);
+      request.supportMinimumY=low-rise-gait.stepDown;
+      request.supportMaximumY=high+rise+gait.stepUp;
+      const auto exit=QueryEndpoint(mesh,world,request,patch,GroundEndpointUse::Placement,&link);
+      if (exit.reason==GroundReason::None) {
+        const double distance=std::hypot(exit.point.x-center.x,exit.point.z-center.z);
+        if (distance<shortest || (distance==shortest && exit.polygon<best.polygon)) {
+          shortest=distance; best=exit;
+        }
+      } else if (exit.reason==GroundReason::AllocationCapacity || exit.reason==GroundReason::EndpointCapacity ||
+                 exit.reason==GroundReason::BackendFailure) {
+        if (best.reason!=GroundReason::None) best=exit;
+      } else if (exit.reason==GroundReason::UnknownCoverage && best.reason==failure.reason) {
+        best=exit;
+      }
+    }
+  }
+  return best;
+}
+} // namespace
+
+GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& owner,const PhysicsWorld& world,
+    const SpawnRequest& request,double snap,GroundEndpointUse use) {
+  if (!owner.impl_ || !Finite(snap) || snap<0 || snap>2 || request.mode!=SpawnMode::Grounded ||
+      (use!=GroundEndpointUse::Placement && use!=GroundEndpointUse::SurfaceTransit)) return {};
+  return QueryEndpoint(*owner.impl_,world,request,snap,use);
+}
+
+GroundEndpoint ResolveWalkingDeparture(const GroundNavMesh& mesh,const PhysicsWorld& world,BodyHandle walker,double snap) {
+  if (!mesh.impl_ || !Finite(snap) || snap<0 || snap>2) return {};
+  SpawnRequest request;
+  BodyState live;
+  CharacterSupport foot;
+  if (!world.Read(walker,live) || !world.ReadDefinition(walker,request.body) || !world.ReadCharacterSupport(walker,foot))
+    return {GroundReason::InvalidProfile};
+  if (!foot.grounded) return {GroundReason::NoSupport};
+  request.pose=live.pose;
+  request.terrainOnly=world.IsTerrainSurface(foot.surface);
+  request.requiredSurface=request.terrainOnly ? 0 : foot.surface;
+  SetCharacterDepartureBand(request,foot);
+  WalkingLink link{walker,live.pose.position};
+  const auto locate=[&](const SpawnRequest& probe,double reach) {
+    return QueryEndpoint(*mesh.impl_,world,probe,reach,GroundEndpointUse::Placement,&link);
+  };
+  const auto start=locate(request,snap);
+  const auto missing=[](GroundReason r) { return r==GroundReason::NoSupport || r==GroundReason::NoPolygon; };
+  if (!missing(start.reason) && start.reason!=GroundReason::Occupied) return start;
+  // At a ramp toe the foot can rest uphill of the capsule's centre ray.
+  const double offset=std::hypot(link.from.x-foot.point.x,link.from.z-foot.point.z);
+  if (missing(start.reason) && offset>=.001 && offset<=request.body.dimensions.x+kPadding) {
+    auto toe=request;
+    toe.pose.position.x=foot.point.x;
+    toe.pose.position.z=foot.point.z;
+    toe.supportMaximumY+=offset*std::tan(request.maximumSlopeRadians);
+    const auto anchor=locate(toe,snap);
+    if (!missing(anchor.reason) && anchor.reason!=GroundReason::Occupied) return anchor;
+  }
+  return WalkingTrafficExit(*mesh.impl_,world,std::move(request),link,snap,start);
 }
 
 GroundPathSearch BeginGroundPath(const GroundNavMesh& owner,const GroundEndpoint& start,

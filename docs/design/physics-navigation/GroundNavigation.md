@@ -486,6 +486,33 @@ reached the original briefing in 612 ticks. The analytical admission also
 places an obstruction in front of a supported ramp contact and checks that
 the blocked start is refused.
 
+### Walking out of a parked vehicle's navigation footprint
+
+The saved S22 sortie (`build/physics-admission/station-exit-20261128001151/save/rr2nw-startup.log`)
+records a grounded player on surface 1490 whose centre
+was 0.536 m inside the nearest edge of the parked vehicle's horizontal
+outline. The original station fixture baked an empty road. A parked vehicle
+cuts its outline out of Recast at every overlapping walking height, then
+Recast removes an additional band for the pedestrian's radius. A person can
+therefore stand beside a drum or under an overhang and have no polygon at
+their feet.
+
+If the usual departure fails beside such an outline, the planner queries
+small patches outside its four faces, nearest first. The clearance comes
+from the erosion radius and cell size used for that mesh. For each candidate
+it fits the walking body at successive points up to one radius apart, checks
+its swept volume and matches the reached floor to the polygon height. A wall
+on one side can leave an exit at the other end. The planner returns a first
+corner and the movement controller walks the body to it using normal input.
+
+Runtime verification is pending for this change. The navigation admission
+includes an open shoulder, a side wall with an open end, and a platform where
+the only outside floor lies behind a wall. The 03N `--station-departure`
+fixture places the retail Roller at its recorded dismount attitude, lets it
+settle, and requires the player to walk onto the mesh with the Roller still
+present. The continuous S22 sortie remains the check for returning to the
+recruitment centre and receiving the reward.
+
 Full requires the requested final polygon and no native partial, node-limit or
 buffer-limit detail flags. Partial preserves a reachable prefix; it never means
 Arrived or physically Unreachable. Capacity, work budget, unsupported geometry,

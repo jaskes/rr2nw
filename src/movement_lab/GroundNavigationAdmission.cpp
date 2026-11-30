@@ -1472,6 +1472,65 @@ void DenseGroundContours() {
         "diagonal water-side boundary admitted an unsupported body");
   }
 }
+void DepartBelowOverhang() {
+  const auto person=Soldier();
+  enum class Exit { Open, SideWall, Enclosed };
+  for (auto course:{Exit::Open,Exit::SideWall,Exit::Enclosed}) {
+    auto scene=Scene("walking below a parked overhang");
+    if (course==Exit::Enclosed) Floor(*scene,14.5,32,-11.15,-4.85);
+    else Floor(*scene);
+    if (course!=Exit::Open) Box(*scene,{17.95,0,-16},{18.05,4,0});
+    PhysicsWorld world(scene);
+    const auto part=[](double width,double low,double high) {
+      std::vector<Point3> points;
+      for (double x:{-width,width}) for (double y:{low,high}) for (double z:{-3.,3.}) points.push_back({x,y,z});
+      return points;
+    };
+    BodyDefinition blocker;
+    blocker.unit=77; blocker.profile=77; blocker.motion=MotionKind::Fixed;
+    blocker.shape=ShapeKind::VehicleHull;
+    blocker.vehicleHull=PrepareLandingHull({part(.5,-1,1.5),part(1.85,1.5,1.7)});
+    const auto parked=world.Spawn(Request(blocker,{16,0,-8}));
+    auto grid=Settings(person);
+    GroundObstacle outline;
+    Require(parked.status==SpawnStatus::Created && world.ReadObstacle(parked.body,outline),"missing obstacle overhang");
+    grid.obstacles.push_back(outline);
+    const auto mesh=BakeGroundNavigation(scene,person,{0,0,4,2},grid);
+    auto request=Request(person,{17.5,0,-8});
+    const auto walker=world.Spawn(request);
+    Require(walker.status==SpawnStatus::Created,"free space below overhang did not fit pedestrian");
+    for (unsigned i=0;i<4;++i) world.Tick();
+    BodyState before,after;
+    Require(world.Read(walker.body,before),"lost pedestrian below overhang");
+    request.pose=before.pose;
+    Require(ResolveGroundEndpoint(mesh,world,request).reason==GroundReason::NoPolygon,
+        "fixture start should be on the floor cut from the mesh");
+    const auto start=ResolveWalkingDeparture(mesh,world,walker.body);
+    Require(world.Read(walker.body,after) && before.pose.position.x==after.pose.position.x &&
+        before.pose.position.y==after.pose.position.y && before.pose.position.z==after.pose.position.z,
+        "walk planning displaced the live pedestrian");
+    if (course==Exit::Enclosed) {
+      Require(start.reason==GroundReason::NoPolygon,"walking departure crossed a solid partition");
+      continue;
+    }
+    Require(start.reason==GroundReason::None,"pedestrian below overhang has no departure");
+    GroundDestination goal{23,-8,-.2,.2};
+    if (course==Exit::Open)
+      Require(start.point.x>outline.Envelope().maximum.x,"pedestrian missed the open side of the overhang");
+    else {
+      Require(start.point.x<17.95 && std::abs(start.point.z+8)>3,"pedestrian missed the open end beside the wall");
+      goal.x=17.5; goal.z=start.point.z<-8 ? -14 : -2;
+    }
+    GroundCharacterFollower follower(world,mesh,walker.body);
+    Require(follower.Begin(1,goal),"walking route from overhang was refused");
+    for (unsigned i=0;i<240 && follower.Status()!=FollowStatus::Arrived;++i) {
+      follower.Update();
+      world.Tick();
+    }
+    Require(follower.Status()==FollowStatus::Arrived,"pedestrian could not walk clear and reach the destination");
+  }
+}
+
 void DepartAtRampToe() {
   auto scene=Scene("separate-floor-and-ramp");
   Floor(*scene);
@@ -2025,6 +2084,7 @@ int main(int argc,char** argv) {
     }
     OccupiedFollowingSlot(false); OccupiedFollowingSlot(true);
     DepartAtRampToe(); EmptyMemory();
+    DepartBelowOverhang(); EmptyMemory();
     GeometryCases(Soldier()); EmptyMemory();
     GeometryCases(Walker()); EmptyMemory();
     FailureAndLifetimeCases(); EmptyMemory();
