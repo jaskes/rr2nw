@@ -15,9 +15,9 @@ $results = New-Item -ItemType Directory -Path "$PSScriptRoot/../../build/physics
 function Test-Course([string] $level, [string] $name, [string[]] $options) {
     $log = Join-Path $results.FullName "$level-$name.log"
     # Preserve diagnostics from failed courses and continue with the other profiles.
-    $PSNativeCommandUseErrorActionPreference = $false
-    & $exe (Join-Path $data "Level.$level") @options *> $log
-    $code = $LASTEXITCODE
+    $code = 0
+    $arguments = @((Join-Path $data "Level.$level")) + $options
+    & "$PSScriptRoot/Invoke-GameCheck.ps1" -Game $exe -GameArguments $arguments -ExitCode ([ref]$code) *> $log
     Write-Host "$level $name exit=$code  $log"
     return $code
 }
