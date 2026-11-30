@@ -806,6 +806,15 @@ void FitThroughMarkerAtQuayEdge(bool mirrored) {
   wrongDeck.center.y+=4;
   Require(!FitWheeledMarkerRegion(world,unit.body,car,start,wrongDeck,end.center),"wheel fit changed the requested deck");
   Require(!FitWheeledMarkerRegion(world,unit.body,car,start,end,corner.center),"flat road marker was displaced");
+  SpawnRequest traffic;
+  traffic.body.unit=2; traffic.body.profile=2; traffic.body.dimensions={4,.15,4};
+  traffic.mode=SpawnMode::Airborne; traffic.pose.position=fit->center;
+  const auto blocker=world.Spawn(traffic);
+  Require(blocker.status==SpawnStatus::Created,"could not occupy the quay marker");
+  const auto occupied=FitWheeledMarkerRegion(world,unit.body,car,start,corner,end.center);
+  Require(occupied && occupied->center.x==fit->center.x && occupied->center.z==fit->center.z &&
+      occupied->radius==fit->radius,"traffic changed the permanent steering point");
+  Require(world.Remove(blocker.body),"could not clear quay traffic");
   GroundVehicleFollower driver(world,unit.body,{*fit,corner,end},4.);
   auto status=VehicleFollowStatus::Driving;
   bool crossed=false;

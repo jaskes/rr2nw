@@ -24,14 +24,14 @@ class WheelArc {
     request_.maximumSlopeRadians=body.chassis.slopeRadians;
   }
   double Radius() const { return radius_; }
-  std::optional<WheelPose> AtMarker(const VehiclePathPoint& goal,double yaw,double side=0) {
+  std::optional<WheelPose> AtMarker(const VehiclePathPoint& goal,double yaw,double side=0,bool levelOnly=false) {
     const Quaternion q{0,std::sin(yaw*.5),0,std::cos(yaw*.5)};
     auto center=goal.CenterAt(q);
     center.x+=side*std::cos(yaw);
     center.z-=side*std::sin(yaw);
     request_.pose={center,q};
     request_.supportMaximumY=center.y;
-    const auto fit=Fit();
+    const auto fit=Fit(levelOnly);
     const auto y=goal.ArrivalHeight(world_.Definition()->terrain,center);
     if (fit.status!=SpawnStatus::Created || !y || std::abs(fit.pose.position.y-*y)>goal.verticalTolerance ||
         (goal.requiredSurface && fit.surface!=goal.requiredSurface) ||
@@ -139,7 +139,7 @@ class WheelArc {
     return result;
   }
  private:
-  PlacementResult Fit() {
+  PlacementResult Fit(bool levelOnly=false) {
     // On level ground the search can transport the observed ride height.
     // The selected path still runs the full suspension fit at every sample.
     if (flatFloor_) {
@@ -154,7 +154,7 @@ class WheelArc {
       }
     }
     if (!world_.SelectGroundLayer(request_,terrainOnly_)) return {};
-    const auto fit=world_.CheckPlacement(request_);
+    const auto fit=levelOnly ? world_.CheckLevelPlacement(request_) : world_.CheckPlacement(request_);
     if (fitLane_ && fit.status==SpawnStatus::Created && !HasTyreLane(fit.pose)) return {};
     return fit;
   }
@@ -217,7 +217,9 @@ std::optional<VehiclePathPoint> FitWheeledMarkerRegion(const PhysicsWorld& world
   const auto supportedHeadings=[&](const VehiclePathPoint& point) {
     unsigned count=0;
     for (const double yaw:{incoming,middle,outgoing}) {
-      if (arc.AtMarker(point,yaw)) ++count;
+      // This steering point is kept on later laps. Passing traffic still
+      // participates in live clearance, braking and detour planning.
+      if (arc.AtMarker(point,yaw,0,true)) ++count;
     }
     return count;
   };

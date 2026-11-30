@@ -270,9 +270,9 @@ class PhysicsWorld {
   // Read-only geometry/support check. Created means feasible, without creating
   // a body or reserving capacity. An existing request.body.unit is ignored.
   PlacementResult CheckPlacement(const SpawnRequest& request) const;
-  // Read-only diagnostic after an occupied spawn. Includes all level geometry and
-  // mechanisms; the normal spawn path always includes other actors as well.
-  bool PlacementClearOfLevel(const SpawnRequest& request) const;
+  // Fit against the level and its mechanisms, independently of traffic.
+  PlacementResult CheckLevelPlacement(const SpawnRequest& request) const;
+  bool PlacementClearOfLevel(const SpawnRequest& request) const { return CheckLevelPlacement(request).status==SpawnStatus::Created; }
   // Find a grounded door-side exit. The returned request can be passed to
   // Spawn immediately. Both the passenger's path out and final volume must
   // be clear. The occupied vehicle remains present throughout the query.

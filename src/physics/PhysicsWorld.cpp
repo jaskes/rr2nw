@@ -1227,8 +1227,8 @@ PlacementResult PhysicsWorld::CheckPlacement(const SpawnRequest& request) const 
   return PlacementIgnoring(request,request.body.unit);
 }
 
-bool PhysicsWorld::PlacementClearOfLevel(const SpawnRequest& request) const {
-  return PlacementIgnoring(request,request.body.unit,true).status==SpawnStatus::Created;
+PlacementResult PhysicsWorld::CheckLevelPlacement(const SpawnRequest& request) const {
+  return PlacementIgnoring(request,request.body.unit,true);
 }
 
 PlacementResult PhysicsWorld::PlacementIgnoring(const SpawnRequest& request,UnitId ignore,bool levelOnly) const {
