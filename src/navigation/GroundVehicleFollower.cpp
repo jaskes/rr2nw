@@ -492,15 +492,23 @@ VehicleFollowStatus GroundVehicleFollower::Drive(const BodyState& state,double t
     if (supported<clearance) { clearance=supported; obstacle={}; }
   }
   cursor_.obstacle=requested && clearance<horizon ? obstacle : VehicleObstruction{};
-  if (IsChassis(motion_) && point.marker && !obstacle.unit && clearance<horizon && !cursor_.shunting) {
-    // The cruising gap can itself cover an otherwise reachable marker.
-    // Creep the last few centimetres only with a swept gap beyond arrival.
+  if (IsChassis(motion_) && requested>0 && (point.marker || point.use==VehiclePathUse::Destination) &&
+      !obstacle.unit && clearance<horizon && !cursor_.shunting) {
     const auto goal=point.CenterAt(state.pose.rotation);
     const auto p=state.pose.position;
-    const double remaining=std::hypot(goal.x-p.x,goal.z-p.z)-point.radius;
     const double closeGap=.05+PhysicsWorld::TickSeconds*speed;
-    if (remaining>=0 && remaining<chassis_.SteeringWheelbase() && remaining+closeGap<clearance)
-      reserve=closeGap;
+    const double dx=goal.x-p.x,dz=goal.z-p.z;
+    const double remaining=std::hypot(dx,dz)-point.radius;
+    if (remaining>=0 && remaining<chassis_.SteeringWheelbase() && remaining+closeGap<clearance) {
+      // Leave a gap beyond arrival. Only use the smaller margin when the
+      // actual swept direction crosses the destination's horizontal disc.
+      const auto axis=RotateVector(state.pose.rotation,{sideTarget/requested,0,target/requested});
+      const double horizontal=axis.x*axis.x+axis.z*axis.z;
+      if (horizontal>0) {
+        const double travel=std::clamp((dx*axis.x+dz*axis.z)/horizontal,0.,clearance-closeGap);
+        if (std::hypot(dx-travel*axis.x,dz-travel*axis.z)<=point.radius) reserve=closeGap;
+      }
+    }
   }
   if (chassis_.articulatedPads && point.marker && !plannedStep && speed<.15 && clearance<=reserve &&
       cursor_.obstacle.surface && !world_.IsTerrainSurface(cursor_.obstacle.surface))
