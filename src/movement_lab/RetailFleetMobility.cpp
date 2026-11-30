@@ -9,6 +9,7 @@
 #include <optional>
 #include <random>
 #include <stdexcept>
+#include <string_view>
 
 namespace {
 using namespace rr2nw::physics;
@@ -237,6 +238,20 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
       result=sideError>2. ? "left-lane" : miss>2. ? "missed-stop" :
           std::hypot(v.x,v.z)>.2 ? "still-moving" : "pass";
       break;
+    }
+  }
+  if (boat && course.water && std::string_view(result)=="pass") {
+    // A hull can slide up a bank, brake within the arrival radius and still
+    // be aground. Compare the stopped hull with its normal floating trim.
+    BodyContacts contacts;
+    BoatTrim trim;
+    if (!world.ReadContacts(spawn.body,contacts) || !world.ReadBoatTrim(spawn.body,trim))
+      throw std::runtime_error("lost open-water finish state");
+    const auto bow=RotateVector(state.pose.rotation,{0,0,1});
+    const auto p=state.pose.position;
+    if (!contacts.surfaces.empty() && !world.ClearWaterLeg(spawn.body,p,p,std::atan2(bow.x,bow.z),trim.target)) {
+      std::cout<<" stopped_against_surface="<<contacts.surfaces.front();
+      result="no-floating-stop";
     }
   }
   std::cout<<" advance_m="<<advance<<" lateral_m="<<sideError<<" min_up="<<minUp
