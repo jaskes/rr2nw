@@ -150,6 +150,31 @@ std::string ObserveLethalFire(SimulationContext& context,const KR_ObjectID& play
 
 }
 
+std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string& centre,
+    const std::function<bool()>& runFrame,std::ostream& report) {
+#ifdef RR2NW_GAME_MOVEMENT
+  const auto player=context.searchObject("Vehicle.Default");
+  Require(context.movement && context.movement->Owns(player),"centre walk requires the physical player");
+  const auto advance=[&]{AdvanceEncounterFrame(context,runFrame);};
+  for (unsigned tick=0;tick<40;++tick) advance();
+  SRecoveredVehicleRuntimeState foot{};
+  Require(VehicleRuntimeState_Inspect(&context,player,&foot) && !foot.dead && foot.touchingGround &&
+      foot.attribute==context.searchObject("Vehicle.Attr.default"),"centre walk requires a grounded player on foot");
+  report<<"start x="<<foot.position.x<<" y="<<foot.position.y<<" z="<<foot.position.z<<std::endl;
+  const auto visits=RecruitCenterSubjectState_AdmissionCount(),exits=RecruitCenterSubjectState_EjectionCount();
+  const auto ticks=WalkToRecruitment(context,centre.c_str(),advance);
+  RecruitCenterMissionProbeSummary mission{};
+  Require(RecruitCenterSubjectState_AdmissionCount()==visits+1 && RecruitCenterSubjectState_EjectionCount()==exits+1 &&
+      RecruitCenterSubjectState_LastMissionSummary(&mission) && centre==mission.centerName && mission.presentedBriefings==1 &&
+      !mission.centerPresentationFailures && mission.projectName[0],"centre walk did not present a mission and release the player");
+  const auto result="success centre="+centre+" project="+mission.projectName+" walk_ticks="+std::to_string(ticks);
+  report<<result<<std::endl;
+  return result;
+#else
+  throw std::runtime_error("centre walk requires a build with movement enabled");
+#endif
+}
+
 void RunFollowUnitSmoke(SimulationContext& context,const std::function<bool()>& runFrame,std::ostream& report) {
 #ifdef RR2NW_GAME_MOVEMENT
   Require(context.movement && context.isExist("Patrol.Peop.37"),"follow check requires populated 04D");

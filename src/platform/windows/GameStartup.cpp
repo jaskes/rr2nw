@@ -107,6 +107,7 @@ struct StartupOptions {
   bool missionCombatSmoke = false;
   bool missionNaturalCombatSmoke = false;
   std::wstring s22Encounter;
+  std::wstring walkToCentre;
   bool actekEscortSmoke=false;
   bool followUnitSmoke=false;
   bool missionGuideRouteSmoke = false;
@@ -381,6 +382,11 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
       options->runtimeSmoke = true;
       options->missionSmoke = true;
       options->missionCombatSmoke = true;
+    } else if (argument == L"--walk-to-centre-smoke") {
+      if (!ParseOptionValue(argc,argv,&index,L"--walk-to-centre-smoke",&options->walkToCentre,failure)) return false;
+      if (options->walkToCentre.empty()) { *failure=L"expected a recruitment centre name"; return false; }
+      options->newMovement=true;
+      options->runtimeSmoke=true;
     } else if (argument == L"--follow-unit-smoke") {
       options->followUnitSmoke=true;
       options->newMovement=true;
@@ -657,6 +663,11 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
       options->startupSaveSlot >= 0 && options->startupLoadSlot >= 0 &&
       (options->missionNoRewardResultSmoke ||
        options->missionTerminalNoRewardResultSmoke);
+  if (int(options->followUnitSmoke)+int(options->actekEscortSmoke)+int(!options->s22Encounter.empty())+
+      int(!options->walkToCentre.empty())>1) {
+    *failure=L"select one physical encounter on its retail level";
+    return false;
+  }
   if (options->startupSaveSlot >= 0 && options->startupLoadSlot >= 0 &&
       !chainedNoRewardResultSave) {
     *failure = L"--save-slot and --load-slot cannot be used together";
@@ -2243,6 +2254,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                 L"           --mission-combat-smoke |\n"
                 L"           --mission-natural-combat-smoke |\n"
                 L"           --s22-encounter-smoke open|lethal|guard|covered|entry|exit|sortie | --actek-escort-smoke | --follow-unit-smoke |\n"
+                L"           --walk-to-centre-smoke <centre name> |\n"
                 L"           --mission-guide-route-smoke |\n"
                 L"           --mission-continuation-smoke |\n"
                  L"           --mission-result-smoke |\n"
@@ -4581,9 +4593,11 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                PortalActiveWorldState_LastFailure());
     loopFailed = !portalTransitionCompleted;
   }
-  if (!loopFailed && (options.followUnitSmoke || options.actekEscortSmoke || !options.s22Encounter.empty())) {
-    const std::string key=options.followUnitSmoke ? "follow_unit" : options.actekEscortSmoke ? "actek_escort" : "s22_encounter";
-    const std::wstring artifact=options.followUnitSmoke ? L"follow-unit" : options.actekEscortSmoke ? L"actek-escort" : L"s22-encounter";
+  if (!loopFailed && (options.followUnitSmoke || options.actekEscortSmoke || !options.s22Encounter.empty() || !options.walkToCentre.empty())) {
+    const std::wstring artifact=options.followUnitSmoke ? L"follow-unit" : options.actekEscortSmoke ? L"actek-escort" :
+        options.walkToCentre.empty() ? L"s22-encounter" : L"walk-to-centre";
+    auto key=WideToUtf8(artifact);
+    std::replace(key.begin(),key.end(),'-','_');
     std::string result;
     try {
       if (options.startupLoadSlot>=0) {
@@ -4601,15 +4615,16 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
         if (!slot || slot->completedSaves!=saves+1) throw std::runtime_error(
             slot && !slot->lastError.empty() ? slot->lastError : "encounter slot did not finish saving");
       };
-      if (options.actekEscortSmoke || options.followUnitSmoke) {
-        if (!options.s22Encounter.empty() || (options.actekEscortSmoke && options.followUnitSmoke)) throw std::runtime_error("select one encounter on its retail level");
-        std::ofstream report(JoinPath(options.diagnosticsDirectory,(artifact+L".log").c_str()).c_str());
-        if (!report) throw std::runtime_error("could not open the escort report");
-        if (options.followUnitSmoke) RunFollowUnitSmoke(*g_super.m_context,runCompleteFrame,report);
-        else RunActekEscortSmoke(*g_super.m_context,runCompleteFrame,options.startupLoadSlot>=0,checkpoint,report);
-        report.close();
-        if (!report) throw std::runtime_error("could not write the escort report");
-        result=options.followUnitSmoke ? "success" : "success project=ProjectG0";
+      std::ofstream report(JoinPath(options.diagnosticsDirectory,(artifact+L".log").c_str()).c_str());
+      if (!report) throw std::runtime_error("could not open the encounter report");
+      if (!options.walkToCentre.empty()) {
+        result=RunRecruitmentWalkSmoke(*g_super.m_context,WideToUtf8(options.walkToCentre),runCompleteFrame,report);
+      } else if (options.actekEscortSmoke) {
+        RunActekEscortSmoke(*g_super.m_context,runCompleteFrame,options.startupLoadSlot>=0,checkpoint,report);
+        result="success project=ProjectG0";
+      } else if (options.followUnitSmoke) {
+        RunFollowUnitSmoke(*g_super.m_context,runCompleteFrame,report);
+        result="success";
       } else {
         const auto scenario=options.s22Encounter==L"open" ? S22Encounter::Open :
             options.s22Encounter==L"lethal" ? S22Encounter::Lethal :
@@ -4617,12 +4632,10 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
             options.s22Encounter==L"covered" ? S22Encounter::Covered :
             options.s22Encounter==L"entry" ? S22Encounter::Entry :
             options.s22Encounter==L"sortie" ? S22Encounter::Sortie : S22Encounter::Exit;
-        std::ofstream report(JoinPath(options.diagnosticsDirectory,L"s22-encounter.log").c_str());
-        if (!report) throw std::runtime_error("could not open the S22 report");
         result=RunS22EncounterSmoke(*g_super.m_context,scenario,runCompleteFrame,options.startupLoadSlot>=0,checkpoint,report);
-        report.close();
-        if (!report) throw std::runtime_error("could not write the S22 report");
       }
+      report.close();
+      if (!report) throw std::runtime_error("could not write the encounter report");
     } catch (const std::exception& error) {
       log.Line(key+"_failure="+error.what());
       loopFailed=true;
