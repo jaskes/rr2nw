@@ -84,6 +84,52 @@ void SelectLegCorridor(const WorldDefinition& level,Point3 from,Point3 to,Ground
   };
   grid.selectedTiles=GroundTileCorridor(area,tileAt(from),tileAt(to),padding,grid.maximumTiles);
 }
+std::vector<Point3> FindApproach(const GroundNavMesh& mesh,const PhysicsWorld& world,BodyHandle unit,
+    SpawnRequest request,SurfaceId surface,Point3 destination,double radius,const std::optional<Point3>& blockedToward,
+    const std::vector<GroundObstacle>& obstacles) {
+  const bool walking=request.body.motion==MotionKind::Character;
+  const auto use=walking ? GroundEndpointUse::Placement : GroundEndpointUse::SurfaceTransit;
+  const auto start=walking ? ResolveWalkingDeparture(mesh,world,unit,1.) : ResolveGroundEndpoint(mesh,world,request,1.,use);
+  if (start.reason!=GroundReason::None) {
+    const auto p=request.pose.position;
+    std::ostringstream message;
+    message.precision(15);
+    message<<"approach departure at "<<p.x<<','<<p.y<<','<<p.z<<" on surface "<<surface
+        <<" in height band ["<<request.supportMinimumY<<','<<request.supportMaximumY<<"]: "<<GroundReasonName(start.reason);
+    if (blockedToward) {
+      message<<" while routing around "<<blockedToward->x<<','<<blockedToward->y<<','<<blockedToward->z
+          <<" with "<<obstacles.size()<<" traffic footprints";
+      for (const auto& obstacle:obstacles) {
+        message<<" footprint";
+        for (const auto point:obstacle.base) message<<' '<<point.x<<','<<point.y<<','<<point.z;
+      }
+    }
+    throw GroundNavigationError(start.reason,message.str().c_str());
+  }
+  const double bearing=std::atan2(request.pose.position.z-destination.z,request.pose.position.x-destination.x);
+  request.terrainOnly=false; request.requiredSurface=0;
+  request.supportMinimumY=destination.y-5; request.supportMaximumY=destination.y+2;
+  GroundReason lastReason=GroundReason::NoSupport;
+  bool partial=false,missingCoverage=false;
+  for (int sector:{0,1,-1,2,-2,3,-3,4}) {
+    const double angle=bearing+sector*.7853981633974483;
+    request.pose.position={destination.x+radius*std::cos(angle),destination.y,destination.z+radius*std::sin(angle)};
+    auto endpoint=request;
+    if (!world.SelectGroundLayer(endpoint,false)) continue;
+    const auto goal=ResolveGroundEndpoint(mesh,world,endpoint,1.,use);
+    if (goal.reason!=GroundReason::None) { lastReason=goal.reason; continue; }
+    auto search=BeginGroundPath(mesh,start,goal);
+    const GroundPathResult* path;
+    do { path=&AdvanceGroundPath(search,256); } while (path->status==GroundPathStatus::Pending);
+    if (path->status==GroundPathStatus::Full) return path->corners;
+    partial|=path->status==GroundPathStatus::Partial;
+    missingCoverage|=path->reason==GroundReason::UnknownCoverage;
+    lastReason=path->reason;
+  }
+  if (missingCoverage) lastReason=GroundReason::UnknownCoverage;
+  throw GroundNavigationError(lastReason,(std::string(partial ? "partial approach: " : "approach destination: ")+
+      GroundReasonName(lastReason)).c_str());
+}
 GroundBakeSettings GroundGrid(double cellSize,double cellHeight=.05) {
   GroundBakeSettings grid;
   grid.cellSize=cellSize; grid.cellHeight=cellHeight;
@@ -451,10 +497,6 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
   auto settings=walking ? GroundGrid(.125) : GroundGrid(.25,.1);
   const std::vector<VehiclePathPoint> span{{state.pose.position},{destination}};
   const double margin=radius+(walking ? 12. : 32.);
-  const auto tiles=RouteTiles(*level_,span,2,settings.tileSize,margin);
-  if (std::uint64_t(tiles.width)*tiles.height>settings.maximumTiles)
-    SelectLegCorridor(*level_,state.pose.position,destination,tiles,unsigned(std::ceil(margin/settings.tileSize)),settings);
-  std::optional<GroundNavMesh> detour;
   if (blockedToward) {
     const auto start=state.pose.position;
     const double dx=blockedToward->x-start.x,dz=blockedToward->z-start.z;
@@ -471,49 +513,32 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
         if (o.unit && world.ReadObstacle(world.Find(o.unit),obstacle)) settings.obstacles.push_back(obstacle);
       }
     }
+  }
+  const auto search=[&](GroundTileRect tiles,double padding) {
+    if (std::uint64_t(tiles.width)*tiles.height>settings.maximumTiles)
+      SelectLegCorridor(*level_,state.pose.position,destination,tiles,unsigned(std::ceil(padding/settings.tileSize)),settings);
+    std::optional<GroundNavMesh> detour;
     if (!settings.obstacles.empty())
       detour=BakeGroundNavigation(level_,request.body,tiles,settings,{},&archive_,&world);
+    const auto& mesh=detour ? *detour : RouteMesh(request.body,tiles,settings);
+    return FindApproach(mesh,world,unit,request,surface,destination,radius,blockedToward,settings.obstacles);
+  };
+  const auto area=RouteTiles(*level_,span,2,settings.tileSize,margin);
+  try {
+    return search(area,margin);
+  } catch (const GroundNavigationError& e) {
+    // An open edge of a long, narrow strip can hide a way around a ridge.
+    // Widen only a sparse walking search, retaining at least four cells
+    // across the diameter and the original tile, voxel-column and memory caps.
+    if (!walking || std::uint64_t(area.width)*area.height<=settings.maximumTiles ||
+        (e.Reason()!=GroundReason::UnknownCoverage && e.Reason()!=GroundReason::TileCapacity) ||
+        request.body.dimensions.x<4*settings.cellSize) throw;
   }
-  const auto& mesh=detour ? *detour : RouteMesh(request.body,tiles,settings);
-  const auto use=walking ? GroundEndpointUse::Placement : GroundEndpointUse::SurfaceTransit;
-  const auto start=walking ? ResolveWalkingDeparture(mesh,world,unit,1.) : ResolveGroundEndpoint(mesh,world,request,1.,use);
-  if (start.reason!=GroundReason::None) {
-    const auto p=state.pose.position;
-    std::ostringstream message;
-    message.precision(15);
-    message<<"approach departure at "<<p.x<<','<<p.y<<','<<p.z<<" on surface "<<surface
-        <<" in height band ["<<request.supportMinimumY<<','<<request.supportMaximumY<<"]: "<<GroundReasonName(start.reason);
-    if (blockedToward) {
-      message<<" while routing around "<<blockedToward->x<<','<<blockedToward->y<<','<<blockedToward->z
-          <<" with "<<settings.obstacles.size()<<" traffic footprints";
-      for (const auto& obstacle:settings.obstacles) {
-        message<<" footprint";
-        for (const auto point:obstacle.base) message<<' '<<point.x<<','<<point.y<<','<<point.z;
-      }
-    }
-    throw GroundNavigationError(start.reason,message.str().c_str());
-  }
-  const double bearing=std::atan2(state.pose.position.z-destination.z,state.pose.position.x-destination.x);
-  request.terrainOnly=false; request.requiredSurface=0;
-  request.supportMinimumY=destination.y-5; request.supportMaximumY=destination.y+2;
-  GroundReason lastReason=GroundReason::NoSupport;
-  bool partial=false;
-  for (int sector:{0,1,-1,2,-2,3,-3,4}) {
-    const double angle=bearing+sector*.7853981633974483;
-    request.pose.position={destination.x+radius*std::cos(angle),destination.y,destination.z+radius*std::sin(angle)};
-    auto endpoint=request;
-    if (!world.SelectGroundLayer(endpoint,false)) continue;
-    const auto goal=ResolveGroundEndpoint(mesh,world,endpoint,1.,use);
-    if (goal.reason!=GroundReason::None) { lastReason=goal.reason; continue; }
-    auto search=BeginGroundPath(mesh,start,goal);
-    const GroundPathResult* path;
-    do { path=&AdvanceGroundPath(search,256); } while (path->status==GroundPathStatus::Pending);
-    if (path->status==GroundPathStatus::Full) return path->corners;
-    partial|=path->status==GroundPathStatus::Partial;
-    lastReason=path->reason;
-  }
-  throw GroundNavigationError(lastReason,(std::string(partial ? "partial approach: " : "approach destination: ")+
-      GroundReasonName(lastReason)).c_str());
+  settings.selectedTiles.clear();
+  settings.cellSize*=2;
+  settings.tileSize*=2;
+  const double wideMargin=(std::max)(margin,2*settings.tileSize);
+  return search(RouteTiles(*level_,span,2,settings.tileSize,wideMargin),wideMargin);
 }
 
 void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
