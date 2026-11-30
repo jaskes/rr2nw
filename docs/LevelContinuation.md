@@ -39,9 +39,9 @@ the snapshot before any world mutation.
 
 <a id="physical-campaign-sessions-version-2"></a>
 
-## Physical campaign sessions (versions 2 and 3)
+## Physical campaign sessions (versions 2–5)
 
-With `--new-movement`, the same slot UI writes `LCN1` version 3 when the Level owns the Hardware service. The reader also accepts physical version 2 and legacy version 1. The header
+With `--new-movement`, a campaign with the Hardware service and a player writes `LCN1` version 5. The reader retains the layouts of versions 1–4. The header
 adds the byte count for `MOV1` after the two existing counts. After the world
 and controls come the movement bytes, the Arena scheduler data and the final
 container fingerprint. The originating and receiving processes use the same
@@ -56,9 +56,26 @@ the Level is altered.
 | Route controllers | Patrol markers, waypoint cursor, retry and yield state, obstacle observations, water steering and hover passage search |
 | Arena scheduler | Dispatch order of simultaneous live events and delayed removals. Removal targets use the class, symbolic name and instance ordinal |
 | Input routing (v3) | Active subscriber slots in delivery order, their normal or exclusive modes, the exclusive owner, and pending subscription and mode changes. Owner names resolve against the newly constructed Level. |
+| Unit routines (v4) | Scheduled AI commands retain the recipient's class, name, instance ordinal, dispatch time, label and command data. |
+| Player collisions (v5) | Each pending contact retains its dispatch time and the recipient's class, name and instance ordinal. The reader binds both the sender and collision payload to the restored player. An empty list clears contacts accumulated during level startup. |
 | Tank groups (TGRP v2) | Current AI state, locked targets and pending search, move and arrival events. A move timer includes its previous time argument. |
 | Commanders (CMDR v2) | Script-addressable member slots, ordered routes, route geometry, current route, node and patrol direction. Records with default slot order and no route orders can use v1. |
 
+The 04D escort exposed a queue mismatch on fresh load. The saved world had
+27 events in equal-time groups. The diagnostic startup of the receiving
+client left 104 additional player-to-portal contacts in those groups. The
+other 27 event keys and times matched exactly. Contact delivery still uses
+the original Arena scheduler. The slot replaces its outgoing collision queue
+before the saved ordering is applied. The native physics archive also verifies
+the executable fingerprint, so both processes must run the same binary.
+
+Win32 build `54b365d1` wrote a slot on each of the nine installed retail
+maps. Nine fresh client processes each loaded the matching map, reproduced
+its saved world fingerprint, and left the slot file byte-for-byte intact.
+On 04D the early diagnostic slot contained 327 pending portal contacts. The
+mid-mission G0 and S22 slots each had an empty collision queue. A separate
+04D disk replay from tick 3750 matched the uninterrupted run through tick
+3850 with 118 routes and 139 physical bodies.
 
 The game rebuilds the Arena, reconnects its pending events, validates the
 physical world and controllers together, then resumes the fixed 40 Hz clock.
