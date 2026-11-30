@@ -90,6 +90,45 @@ present at the end. The source geometry can be inspected with
 `rr2nw_scene_geometry_admission <level> --source-columns`. For marker 5
 pass `1503.2 -2405.6 0 200` on stdin (X, Z, minimum Y, maximum Y).
 
+## A physical walk from the medieval portal
+
+The Win32 campaign driver starts the pedestrian at the original portal,
+requests a ground approach, and feeds strafe and forward input to the game.
+The centre's ordinary collision event must open a briefing, commit its
+assignment and release the player. The driver reads the project selected by
+the retail script. It also records the start, tick count and screen after
+the visit. To repeat a visit from a fresh start, pass
+`--start-level Level.02N --skip-level-briefing --walk-to-centre-smoke Magician.Recruit.0`
+or substitute `Kingdom.Recruit.0`, with retail data, pack 1.12.0 and a
+separate diagnostics directory for each run.
+
+Both centres are over 430 m from the portal in a straight line. Their full
+bounding rectangles exceeded the 256-tile pedestrian budget at the original
+0.125 m cell size. A distant approach now uses the same tile-strip selection
+as a scripted point order. If an open edge leaves the path incomplete, a
+walker can search a wider area with 0.25 m cells, provided its diameter
+still spans at least four cells. Each search retains the same tile count
+limit, columns per tile and memory limits. Both endpoints must fit the
+physical body and a full path must connect them. The controller may stop
+early on blocked motion. Its travel timeout accounts for path length and
+walking speed.
+
+Build `eb37f953` made both visits in separate Win32 processes from
+(2865.98, 131.107, −3158.18). The magicians' centre offered `Project2G03`
+after 3230 walking ticks. The kingdom offered `Project2G04` after 2334.
+Each visit registered one admission, one briefing and one exit. The
+laboratory comparison explains why the second resolution matters here.
+The kingdom's 200-tile fine strip ended at an uncovered boundary. The
+grid with 32 m tiles covered the wider valley in 12 × 17 tiles and connected to the
+destination. The same physical character then walked through it.
+
+Two uninterrupted Win32 missions exercised the same movement and briefing
+code. On 03N the player defeated all four S22 targets in the Roller and
+returned for the Artifact in 1813 walking ticks. On 04D the G0 escort
+finished after 12000 escort ticks with full pusher health and player health
+0.101568. Physics plus controls measured 9.93/53.09 ms at p95/p99 in S22
+and 9.77/14.12 ms in G0. Both exceeded the 6.25/12.5 ms targets.
+
 ## Braking a track at an edge
 
 A multi-axle tracked vehicle can keep moving after one road wheel loses the
