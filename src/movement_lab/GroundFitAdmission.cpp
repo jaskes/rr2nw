@@ -171,6 +171,24 @@ void RoadUnderCrossbeam(MotionKind kind) {
   Require(world.SelectGroundLayer(request,false) && request.supportMaximumY>2.6,"road beam fixture missed the competing layer");
   IdleAndReplay(world,request,6,false,"road under crossbeam");
 }
+void ParkOverCrest(MotionKind kind,bool rear) {
+  auto scene=Scene(-3);
+  const double yaw=rear ? .47 : 0.;
+  const double sign=rear ? -1. : 1.;
+  const auto strip=[&](double from,double low,double to,double high) {
+    if (rear) { std::swap(from,to); std::swap(low,high); }
+    Quad(*scene,Local(-5,low,sign*from,yaw),Local(-5,high,sign*to,yaw),
+        Local(5,high,sign*to,yaw),Local(5,low,sign*from,yaw));
+  };
+  strip(-12,0,2,0); strip(2,0,6,.32); strip(6,.32,12,.32);
+  auto request=Chassis(kind,yaw);
+  std::vector<Point3> deck;
+  for (double x:{-.8,.8}) for (double y:{-.68,.3}) for (double z:{-2.,7.}) deck.push_back({x,y,sign*z});
+  request.body.shape=ShapeKind::VehicleHull;
+  request.body.vehicleHull=PrepareVehicleHull({deck});
+  PhysicsWorld world(scene);
+  IdleAndReplay(world,request,4,true,rear ? "rear overhang on crest" : "front overhang on crest");
+}
 void Refusals(MotionKind kind) {
   {
     auto scene=Scene();
@@ -364,6 +382,7 @@ void CheckChassisGroundFit() {
     UnsupportedMiddle(kind);
     TerrainBelowBridge(kind);
     RoadUnderCrossbeam(kind);
+    ParkOverCrest(kind,kind==MotionKind::Wheeled);
     UnsupportedMiddlePairZeroSlope(kind);
     Refusals(kind);
     DriveRise(kind);

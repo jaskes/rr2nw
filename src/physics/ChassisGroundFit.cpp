@@ -405,6 +405,63 @@ SpawnStatus Clear(const JPH::PhysicsSystem& physics,const JPH::Shape& shape,cons
   return SpawnStatus::Created;
 }
 
+// A long overhang can touch a crest between the authored corners of its
+// underside. Only an upward face in the chassis' selected static road layer
+// can supply the extra reaction. All unit and wall contacts remain obstacles.
+void AddGroundWitnesses(const Fit& fit,const Evaluation& state,std::vector<Point3>& sites,std::size_t limit) {
+  const auto origin=R(state.pose.position);
+  const auto rotation=Q(state.pose.rotation);
+  JPH::CollideShapeSettings settings;
+  settings.mCollectFacesMode=JPH::ECollectFacesMode::CollectFaces;
+  JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+  fit.physics.GetNarrowPhaseQuery().CollideShape(&fit.hull,JPH::Vec3::sOne(),RigidTransform(rotation,origin),
+      settings,origin,hits,{},StaticOnly{},fit.filter);
+  const double minimumY=std::cos(fit.request.maximumSlopeRadians);
+  JPH::ContactPoints edge;
+  float deepest=.0005f;
+  for (const auto& hit:hits.mHits) {
+    const auto normal=hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+    if (hit.mPenetrationDepth<=.0005f || -normal.GetY()<minimumY) continue;
+    const auto road=origin+hit.mContactPointOn2;
+    if (road.GetY()<fit.request.supportMinimumY || road.GetY()>fit.request.supportMaximumY) continue;
+    JPH::BodyLockRead lock(fit.physics.GetBodyLockInterface(),hit.mBodyID2);
+    if (!lock.Succeeded()) continue;
+    const auto roadNormal=lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,road);
+    if (roadNormal.GetY()<minimumY) continue;
+    // An underside touching an ordinary single road plane is a collision
+    // unless the profile declares a rigid sole. Look for breakover support
+    // only where the tyres and the rigid contact are on different planes.
+    if (std::none_of(state.wheels.begin(),state.wheels.begin()+fit.count,[&](const WheelContact& wheel){
+      return wheel.load>0 && std::abs(JPH::Vec3(wheel.point-road).Dot(roadNormal))>.001f;
+    })) continue;
+    JPH::ContactPoints one,two;
+    const auto& physics=fit.physics.GetPhysicsSettings();
+    JPH::ManifoldBetweenTwoFaces(hit.mContactPointOn1,hit.mContactPointOn2,hit.mPenetrationAxis,
+        physics.mSpeculativeContactDistance+physics.mManifoldTolerance,hit.mShape1Face,hit.mShape2Face,
+        one,two JPH_IF_DEBUG_RENDERER(, origin));
+    for (JPH::ContactPoints::size_type i=0;i<one.size();++i) {
+      const auto p=rotation.Conjugated()*one[i];
+      const float depth=(one[i]-two[i]).Dot(normal);
+      if (depth<=.0005f || p.GetY()>=0 || std::any_of(sites.begin(),sites.end(),[&](Point3 v){
+            return std::hypot(p.GetX()-v.x,p.GetY()-v.y,p.GetZ()-v.z)<.001;
+          })) continue;
+      if (depth>deepest+.0005f) edge.clear();
+      if (depth>=deepest-.0005f && edge.size()<edge.capacity()) edge.push_back(p);
+      deepest=std::max(deepest,depth);
+    }
+  }
+  if (edge.empty()) return;
+  const auto add=[&](JPH::Vec3Arg p){sites.push_back({p.GetX(),p.GetY(),p.GetZ()});};
+  const auto furthest=[&](JPH::Vec3Arg p) {
+    return *std::max_element(edge.begin(),edge.end(),[&](JPH::Vec3Arg a,JPH::Vec3Arg b){
+      return (a-p).LengthSq()<(b-p).LengthSq();
+    });
+  };
+  const auto a=furthest(edge.front()),b=furthest(a);
+  add(a);
+  if (sites.size()<limit && (b-a).LengthSq()>1.e-6f) add(b);
+}
+
 ChassisGroundResult ValidatePose(const Fit& fit,const Evaluation& state,const Bounds& bounds,JPH::BodyID ignoredUnit,const JPH::ObjectLayerFilter& occupancy) {
   ChassisGroundResult result;
   const auto& request=fit.request;
@@ -473,7 +530,7 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
   }
   double wheelSeed[3];
   std::copy(seed,seed+3,wheelSeed);
-  const auto solve=[&]() {
+  const auto solve=[&](Evaluation* attempted=nullptr) {
     Evaluation state;
     double fitted[3];
     const double preload=request.body.chassis.restCompression;
@@ -484,9 +541,11 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
       if (fit.soleCount || !Balance(fit,seed,.5*preload,state,fitted)) return ChassisGroundResult{};
     }
     if (fit.soleCount==0) std::copy(fitted,fitted+3,wheelSeed);
+    if (attempted) *attempted=state;
     return ValidatePose(fit,state,bounds,ignoredUnit,occupancy);
   };
-  result=solve();
+  Evaluation initial;
+  result=solve(&initial);
   if (result.status==SpawnStatus::Created || !request.body.vehicleHull) return result;
   // A rigid implement can take load at one corner or along an edge. Try
   // those active contacts only if the springs alone do not give a clear
@@ -499,6 +558,22 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
       fit.sole[1]=corners[j];
       const auto candidate=solve();
       if (candidate.status==SpawnStatus::Created) return candidate;
+    }
+  }
+  if (result.status!=SpawnStatus::Occupied || request.body.chassis.articulatedPads) return result;
+  std::vector<Point3> sites(corners.begin(),corners.end());
+  const auto limit=sites.size()+4;
+  AddGroundWitnesses(fit,initial,sites,limit);
+  // A chassis has two attitude degrees of freedom in addition to height.
+  // The spring reactions can be balanced with one extra point or an edge.
+  // Requery after tilting as the contact can move along the underside.
+  for (std::size_t i=corners.size();i<sites.size();++i) {
+    for (std::size_t j=0;j<=i;++j) {
+      fit.sole[0]=sites[i]; fit.sole[1]=sites[j]; fit.soleCount=i==j ? 1u : 2u;
+      Evaluation attempted;
+      const auto candidate=solve(&attempted);
+      if (candidate.status==SpawnStatus::Created) return candidate;
+      if (candidate.status==SpawnStatus::Occupied && sites.size()<limit) AddGroundWitnesses(fit,attempted,sites,limit);
     }
   }
   return result;
