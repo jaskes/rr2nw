@@ -128,6 +128,10 @@ returned for the Artifact in 1813 walking ticks. On 04D the G0 escort
 finished after 12000 escort ticks with full pusher health and player health
 0.101568. Physics plus controls measured 9.93/53.09 ms at p95/p99 in S22
 and 9.77/14.12 ms in G0. Both exceeded the 6.25/12.5 ms targets.
+The previous build `611d7d6e` repeated S22 with the same uninterrupted
+inputs. All 103 non-timing report lines and the final PNG matched exactly.
+Across the same 8668 samples the previous p95/p99 were 9.98/53.26 ms.
+Both runs had their longest tick at sample 4381.
 
 ## Braking a track at an edge
 
