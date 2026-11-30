@@ -11,6 +11,52 @@ guide routes remain open. Historical route-completion and combat counters below
 do not supersede these visible failures. Reproduce and close the actual gameplay
 cases before using a new package ledger as release acceptance.
 
+## On-foot look
+
+The walking controls use W/S for forward/back and A/D for strafing. The mouse
+turns the walking direction and adjusts eye pitch. By default, moving the
+mouse forward or pressing the up arrow raises the view. The Controls menu
+keeps separate horizontal and vertical sensitivity and an `Invert mouse Y`
+option. `On-foot mouse look` defaults to On. Turn it Off for keyboard-only
+look. Older settings files start with it On.
+
+Repeat these checks in a foreground game window with retail data.
+
+1. On foot, face a landmark and turn a full circle in both directions. Walk
+   towards it, then strafe while keeping it in view. Looking straight up or
+   down should preserve the direction of travel along the ground.
+2. Compare slow movement and a quick sweep. Check both pitch limits, then
+   reverse the mouse slightly. The view should respond immediately. Toggle
+   `Invert mouse Y` and check that the up arrow still raises the view.
+3. Open the map and the pause menu, move the pointer, then resume. Repeat
+   after Alt+Tab and a window resize. The first frame back should retain the
+   previous aim. Board a vehicle and dismount to check the control handoff.
+4. Save with the view pitched and turned. Load in a new process and compare
+   the view and the direction of the next forward step.
+5. Disable `On-foot mouse look`, restart, and check that the pointer moves
+   freely while the arrow keys still turn the view. Restore defaults, then
+   repeat the focus and resize checks with the mouse enabled.
+
+On Windows 10 LTSC, the Win32 build at `e56634c8` passed all 88 CTests and
+the native Controls menu check. In an ordinary 03N session with movement
+enabled and placement pack 1.12.0, relative mouse input turned the view
+towards the Ferris wheel. Reversing the input returned the exact original
+frame. The up arrow raised the view with either mouse inversion setting.
+With walking mouse look disabled in Controls, a fresh process left the view
+fixed on mouse motion and responded to the arrow keys.
+
+A second run saved slot 1 while looking up towards the wheel. The client
+area captured before saving matched the frame after loading in a fresh
+process, after one second idle, after minimizing and restoring, and after
+four window resizes ending at the original size. The menu and map released
+mouse capture and walking reclaimed it on return.
+
+In a separate client loaded from the S22 mid-battle save made by that build,
+F1 exited the mission-issued Roller, boarded it again, and exited a second
+time. The cab panel followed vehicle ownership and mouse look resumed on
+foot. At the fenced 03N starting point the Developer menu's instant boarding
+request was rejected. The handoff check used the mission vehicle.
+
 ## Select and start one Level
 
 `rr2nw.exe` accepts either the `game.cfg` slot (`0` through `8`) or the exact

@@ -513,6 +513,44 @@ void ChassisSlopeAndPivot() {
   }
   std::cout << "PASS chassis-slope hold climb tracked-pivot-both-directions\n";
 }
+
+void StraightHeadingOnGrade() {
+  auto scene=Scene();
+  scene->scene.placements.resize(1);
+  for (auto& p:scene->scene.models[0].mesh.vertices) p.y=.25*p.x;
+  for (double speed:{-3.,3.}) {
+    PhysicsWorld world(scene);
+    auto request=Chassis(121,MotionKind::Tracked,0,0);
+    request.body.profile=121;
+    request.body.dimensions={.65,1,.55};
+    auto& legs=request.body.chassis;
+    legs.axles={{{1.25,-1.48,-.26},.09,.1},{{1.25,-1.48,.26},.09,.5}};
+    legs.suspensionMinimum=.03; legs.suspensionMaximum=.83; legs.restCompression=.4;
+    legs.stanceLeanRadians=std::atan2(.26,2.); legs.holdStraightHeading=true;
+    const auto placed=world.Spawn(request);
+    Require(placed.status==SpawnStatus::Created,"straight-heading slope spawn failed");
+    for (unsigned tick=0;tick<40;++tick) world.Tick();
+    const auto start=Read(world,placed.body);
+    Require(world.Drive(placed.body,speed,0),"straight drive refused");
+    for (unsigned tick=0;tick<40;++tick) world.Tick();
+    const auto saved=world.CaptureArchive(archiveBuild);
+    for (unsigned tick=0;tick<120;++tick) world.Tick();
+    const auto end=Read(world,placed.body);
+    const auto forward=RotateVector(start.pose.rotation,{0,0,1});
+    const double dx=end.pose.position.x-start.pose.position.x,dz=end.pose.position.z-start.pose.position.z;
+    Require(std::copysign(1.,speed)*(dx*forward.x+dz*forward.z)>7. && std::abs(dx*forward.z-dz*forward.x)<1.,
+        "straight drive veered on a cross slope");
+    PhysicsWorld replay(scene);
+    Require(replay.RestoreArchive(saved,archiveBuild,[&](std::uint32_t,std::uint64_t){return request.body;}),
+        "straight-heading archive refused");
+    for (unsigned tick=0;tick<120;++tick) replay.Tick();
+    Require(world.CaptureArchive(archiveBuild)==replay.CaptureArchive(archiveBuild),"heading diverged after load");
+    Require(world.Drive(placed.body,0,1),"pivot after a straight drive refused");
+    for (unsigned tick=0;tick<60;++tick) world.Tick();
+    const auto turned=RotateVector(Read(world,placed.body).pose.rotation,{0,0,1});
+    Require(forward.x*turned.x+forward.z*turned.z<.85,"straight drive suppressed a new turn order");
+  }
+}
 void ChassisNeighboursAndRestore() {
   for (const auto kind : {MotionKind::Wheeled,MotionKind::Tracked}) {
     PhysicsWorld world(Scene());
@@ -580,6 +618,6 @@ int main(int argc,char** argv) {
     if (argc==3) { ArchiveTest(argv[1],argv[2]); return 0; }
     Require(argc==1,"expected --write-archive or --read-archive followed by a path");
     FlatPanelCollision();
-    ArchiveTest(); CheckPlacementPoses(); CheckCharacterVelocities(); CheckCharacterSupportReadback(); CheckCylinderOccupancyDepth(); CheckChassisGroundFit(); CheckPerAxleChassis(); SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); CharacterSlopeLanding(); Characters(); CharacterSteps(); CharacterUnitSupport(); ChassisMotionTest(); ChassisPlacement(); BipedStanceStop(); ChassisSlopeAndPivot(); ChassisNeighboursAndRestore(); CheckChassisUnitContacts(); return 0; }
+    ArchiveTest(); CheckPlacementPoses(); CheckCharacterVelocities(); CheckCharacterSupportReadback(); CheckCylinderOccupancyDepth(); CheckChassisGroundFit(); CheckPerAxleChassis(); SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); CharacterSlopeLanding(); Characters(); CharacterSteps(); CharacterUnitSupport(); ChassisMotionTest(); ChassisPlacement(); BipedStanceStop(); ChassisSlopeAndPivot(); StraightHeadingOnGrade(); ChassisNeighboursAndRestore(); CheckChassisUnitContacts(); return 0; }
   catch (const std::exception& error) { std::cerr << "physics-owner FAIL " << error.what() << '\n'; return 1; }
 }

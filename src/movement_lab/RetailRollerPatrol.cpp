@@ -1,4 +1,5 @@
 #include "RetailVehicleAdmission.h"
+#include "GroundCharacterFollower.h"
 #include "GroundVehicleFollower.h"
 #include "GroundNavigation.h"
 #include <algorithm>
@@ -30,24 +31,26 @@ double DrumRoadGap(const PhysicsWorld& world,const Pose& pose,Point3 com) {
 }
 }
 
-void CheckRetailStationDeparture(const std::shared_ptr<const WorldDefinition>& definition,const SpawnRequest& player) {
+void CheckRetailStationDeparture(const std::shared_ptr<const WorldDefinition>& definition,const SpawnRequest& player,
+    const BodyDefinition& roller) {
   PhysicsWorld world(definition);
   auto spawn=player;
-  const Point3 departure{1997.47,84.0579,-2496.19}; // Recorded after leaving the Roller.
+  const Point3 departure{1997.46620250654,84.057917035081,-2496.18587741625};
   spawn.pose.position=departure;
   spawn.requiredSurface=0;
   spawn.terrainOnly=false;
   spawn.supportMinimumY=82.4; spawn.supportMaximumY=83.55;
   spawn.maximumSlopeRadians=spawn.body.character.slopeRadians;
   Require(world.SelectGroundLayer(spawn,false),"station exit surface missing");
-  const auto actor=world.Spawn(spawn);
+  auto actor=world.Spawn(spawn);
   Require(actor.status==SpawnStatus::Created,"station exit capsule could not stand on the roadside");
   for (unsigned i=0;i<4;++i) world.Tick();
   GroundBakeSettings settings;
   settings.tileSize=16;
   const unsigned x=unsigned((departure.x-definition->bounds.minimum.x)/settings.tileSize);
   const unsigned z=unsigned((departure.z-definition->bounds.minimum.z)/settings.tileSize);
-  const auto mesh=BakeGroundNavigation(definition,spawn.body,{x-1,z-1,3,3},settings);
+  const GroundTileRect tiles{x-1,z-1,3,3};
+  const auto mesh=BakeGroundNavigation(definition,spawn.body,tiles,settings,{},nullptr,&world);
   CharacterSupport foot;
   BodyState state;
   Require(world.Read(actor.body,state) && world.ReadCharacterSupport(actor.body,foot) && foot.grounded,
@@ -57,6 +60,77 @@ void CheckRetailStationDeparture(const std::shared_ptr<const WorldDefinition>& d
       <<" surface="<<foot.surface<<" contact="<<foot.point.x<<','<<foot.point.y<<','<<foot.point.z
       <<" start="<<GroundReasonName(start.reason)<<'\n';
   Require(start.reason==GroundReason::None,"grounded station passenger has no walking departure");
+  const auto roadSurface=foot.surface;
+
+  // The failed replan happened after the passenger had walked alongside the
+  // Roller. Recreate dismount first so the two bodies start on the same tick.
+  Require(world.Remove(actor.body),"station baseline passenger removal failed");
+  SpawnRequest vehicle;
+  vehicle.body=roller;
+  vehicle.mode=SpawnMode::Airborne;
+  vehicle.pose={{1999.07210526499,83.7624290076632+.05,-2499.40204819553},
+      {-.00739812524989247,-.083853006362915,.130932122468948,-.987811088562012}};
+  const auto placement=world.CheckPlacement(vehicle);
+  Require(placement.status==SpawnStatus::Created,"station Roller placement status="+
+      std::to_string(int(placement.status))+" blocking_unit="+std::to_string(placement.blockingUnit));
+  const auto parked=world.Spawn(vehicle);
+  Require(parked.status==SpawnStatus::Created && world.Drive(parked.body,0,0),"station parking setup failed");
+  spawn.pose.position={1995.58579538318,84.501191225628,-2498.78809877681};
+  spawn.requiredSurface=0;
+  Require(world.SelectGroundLayer(spawn,false),"missing dismount support");
+  actor=world.Spawn(spawn);
+  Require(actor.status==SpawnStatus::Created,"could not place the passenger at dismount");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  for (unsigned tick=0;tick<160;++tick) {
+    Require(world.Read(actor.body,state),"station passenger disappeared on approach");
+    const double dx=departure.x-state.pose.position.x,dz=departure.z-state.pose.position.z;
+    const double remaining=std::hypot(dx,dz);
+    if (remaining<.12) break;
+    const double gain=std::min(6.,2./remaining);
+    Require(world.MoveCharacter(actor.body,{dx*gain,0,dz*gain}),"station approach input refused");
+    world.Tick();
+  }
+  Require(world.MoveCharacter(actor.body,{0,0,0}),"station passenger could not stop");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  GroundObstacle obstacle;
+  Require(world.ReadObstacle(parked.body,obstacle),"lost parked Roller footprint");
+  Require(world.Read(actor.body,state) && world.ReadCharacterSupport(actor.body,foot),"lost station passenger");
+  std::cout<<"station passenger xyz="<<state.pose.position.x<<','<<state.pose.position.y<<','<<state.pose.position.z
+      <<" grounded="<<foot.grounded<<" support="<<foot.surface<<"\n";
+  Require(foot.grounded,"station traffic passenger has no ground contact");
+  const auto p=state.pose.position;
+  Require(std::hypot(p.x-departure.x,p.z-departure.z)<.15 && foot.surface==roadSurface,
+      "passenger did not reach the recorded roadside position and support");
+  const auto a=obstacle.base[0];
+  for (const auto end:{obstacle.base[1],obstacle.base[3]}) {
+    const double dx=end.x-a.x,dz=end.z-a.z,along=(p.x-a.x)*dx+(p.z-a.z)*dz;
+    Require(along>=0 && along<=dx*dx+dz*dz,"station setup did not reproduce the pedestrian inside the parked outline");
+  }
+  settings.obstacles.push_back(obstacle);
+  const auto detour=BakeGroundNavigation(definition,spawn.body,tiles,settings,{},nullptr,&world);
+  const auto before=world.Capture();
+  const auto exit=ResolveWalkingDeparture(detour,world,actor.body,1.);
+  Require(world.SamePhysicalState(before),"planning dismount changed the live physics state");
+  Require(exit.reason==GroundReason::None,"station pedestrian could not connect to a route around the parked Roller");
+  const auto distance=[&] { return std::hypot(exit.point.x-state.pose.position.x,exit.point.z-state.pose.position.z); };
+  const double initial=distance();
+  Require(initial>spawn.body.dimensions.x,"station obstacle did not exclude the starting capsule");
+  double floor=0;
+  Require(world.SampleWalkingFloor(exit.point.x,exit.point.z,exit.point.y-1,exit.point.y+1,
+      spawn.body.character.slopeRadians,floor),"no walkable floor under the departure polygon");
+  GroundCharacterFollower follower(world,detour,actor.body);
+  const bool planned=follower.Begin(1,{exit.point.x,exit.point.z,floor-.15,floor+.15});
+  Require(planned,"station pedestrian could not start the walking order: "+std::string(GroundReasonName(follower.Reason())));
+  unsigned ticks=0;
+  for (;ticks<160 && follower.Status()!=FollowStatus::Arrived;++ticks) {
+    follower.Update();
+    world.Tick();
+  }
+  Require(world.Read(actor.body,state) && world.ReadCharacterSupport(actor.body,foot) && foot.grounded &&
+      follower.Status()==FollowStatus::Arrived,"station walking order failed to reach the exit, status="+
+      std::to_string(int(follower.Status()))+" reason="+GroundReasonName(follower.Reason()));
+  std::cout<<"station traffic departure distance_m="<<initial<<" elapsed_ticks="<<ticks
+      <<" remaining_m="<<distance()<<" surface="<<foot.surface<<'\n';
 }
 
 // The road beside the S22 station drops one metre across its bevel. Start on

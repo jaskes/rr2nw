@@ -840,6 +840,8 @@ bool VehicleRuntimeState_ApplyControlAt(
     case STRAFE_DOWN:
     case LOOK_UP:
     case LOOK_DOWN:
+    case WALK_LOOK_YAW:
+    case WALK_LOOK_PITCH:
     case TURN_LEFT:
     case TURN_RIGHT:
     case FIRE_PRIMARY:

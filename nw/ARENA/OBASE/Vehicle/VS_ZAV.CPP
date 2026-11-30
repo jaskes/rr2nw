@@ -1306,6 +1306,22 @@ double CVesselWheels::DriverVertical() const
     return MinMax(m_fStrafeVert+m_fJump,-1.,1.);
 }
 
+void CVesselWheels::LookOnFoot(double yaw, double pitchDown)
+{
+    // The eye looks along -row 2. Heading belongs to the walking base;
+    // pitch belongs to the eye and must never tilt the walking velocity.
+    m_base.RotateOyL(yaw);
+    if (pitchDown != 0. && m_attr->_fMaxRaise > 0.) {
+        const double limit=m_attr->_fMaxRaise;
+        const double previous=MinMax(m_fRaise+m_fMouseRaise,-limit,limit);
+        const double pitch=MinMax(previous+pitchDown,-limit,limit);
+        m_fRaise=0.;
+        m_fMouseRaise=pitch;
+        m_mouse.y=m_rawmouse.y=pitch/limit;
+    }
+    (m_dir=m_base).RotateOyL(m_fTower).RotateOxL(MinMax(m_fRaise+m_fMouseRaise,-m_attr->_fMaxRaise,m_attr->_fMaxRaise));
+}
+
 CFVector3 CVesselWheels::WalkingIntent() const
 {
     const bool swimming = m_physicalSwimming;
@@ -2139,6 +2155,8 @@ bool CVesselWheels::LoadGame(TCvoid *pSavedGame)
 		ASSERT(0);
 		return FALSE;
 	}
+	// Stop clears transient inputs and seeds the walking pitch target.
+	m_fMouseRaise = s.mouseRaise;
 	Stop();
 
 	m_dir                  =   s.direction;
@@ -2166,7 +2184,6 @@ bool CVesselWheels::LoadGame(TCvoid *pSavedGame)
 	m_fWalkPendulumCoeff   =   s.walkPendulumCoefficient;
 	m_fWalkPendSpeedCoeff  =   s.walkPendulumSpeedCoefficient;
 	m_fMouseTurnSpeed      =   s.mouseTurnSpeed;
-	m_fMouseRaise          =   s.mouseRaise;
 	m_fMouseRaiseSpeed     =   s.mouseRaiseSpeed;
 	m_fJumpT               =   s.jumpTime;
 	m_fJumpAccum           =   s.jumpAccumulation;

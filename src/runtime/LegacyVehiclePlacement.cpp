@@ -435,6 +435,7 @@ static LegacyMovementProfile BipedMount(SimulationContext& context,const LegacyU
   auto& c=body.chassis;
   c.suspensionMinimum=.03;
   SetParkedChassis(c,source,true);
+  c.holdStraightHeading=true;
   const double neutral=c.suspensionMaximum-c.restCompression;
   std::vector<std::vector<Point3>> hulls;
   for (int i=0;i<parts;++i) {

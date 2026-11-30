@@ -2497,6 +2497,19 @@ int main(int argc,char** argv) {
         Require(world.Read(placement.body,end),"ground body lost while driving");
         const double progress=Dot(Sub(end.pose.position,settled),source.forward);
         const bool travelled=direction*progress>4;
+        if (!travelled) {
+          double clearance=0;
+          UnitId obstacle=0;
+          SurfaceId surface=0;
+          world.ChassisHullClearance(placement.body,direction*8,profile.body.chassis.slopeRadians,
+              clearance,&obstacle,&surface);
+          std::cout<<"short departure position "; PrintPoint(end.pose.position);
+          std::cout<<" settled "; PrintPoint(settled);
+          std::cout<<" forward "; PrintPoint(source.forward);
+          std::cout<<" end_forward "; PrintPoint(RotateVector(end.pose.rotation,{0,0,1}));
+          std::cout<<" speed "; PrintPoint(end.linearVelocity);
+          std::cout<<" clearance_m="<<clearance<<" obstacle="<<obstacle<<" surface="<<surface<<std::endl;
+        }
         Require(world.Remove(placement.body),"ground teardown failed");
         if (bearing && drift<.12 && travelled) ++placed;
         std::cout<<"footing "<<source.key.name<<" bearing="<<bearing<<" max_rest_drift_m="<<drift<<" drive_m="<<progress<<std::endl;
@@ -2514,7 +2527,10 @@ int main(int argc,char** argv) {
       PhysicsWorld world(definition);
       const auto request=LegacyPlayerSpawn(*player,1,world);
       if (mode=="--station-departure") {
-        CheckRetailStationDeparture(definition,request);
+        const auto taxi=std::find_if(sources.begin(),sources.end(),[](const auto& source){return source.model=="sk.taxi.vhl_roll";});
+        Require(taxi!=sources.end(),"missing retail Roller at the station");
+        const auto roller=PrepareLegacyRollerPlacement(*g_super.m_context,*taxi,2);
+        CheckRetailStationDeparture(definition,request,roller.body);
         return 0;
       }
       const auto marker=player->wheelSphere->center;

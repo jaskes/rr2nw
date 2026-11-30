@@ -166,6 +166,8 @@ bool VehicleControlJournal_IsRecordableAction(int action) {
     case FIRE_PRIMARY:
     case FIRE_SECONDARY:
     case JUMP:
+    case WALK_LOOK_YAW:
+    case WALK_LOOK_PITCH:
     case STOP_VEHICLE:
     case CHANGE_VEHICLE:
       return true;

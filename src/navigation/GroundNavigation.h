@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -107,6 +108,8 @@ class GroundNavMesh {
   explicit GroundNavMesh(std::shared_ptr<Impl> impl);
   std::shared_ptr<Impl> impl_;
   friend class GroundBake;
+  friend GroundEndpoint ResolveWalkingDeparture(const GroundNavMesh&,const physics::PhysicsWorld&,
+      physics::BodyHandle,double);
   friend GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh&,const physics::PhysicsWorld&,
       const physics::SpawnRequest&,double,GroundEndpointUse);
   friend GroundPathSearch BeginGroundPath(const GroundNavMesh&,const GroundEndpoint&,
@@ -159,6 +162,10 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const physics::WorldDefinitio
     const std::function<void(const GroundBakeReport&)>& progress={},GroundTileArchive* archive=nullptr,
     const physics::PhysicsWorld* liveWorld=nullptr);
 void SetCharacterDepartureBand(physics::SpawnRequest& request,const physics::CharacterSupport& support);
+// Fit the same capsule at successive supported poses and sweep between them.
+// The returned point is its centre at the far end of the straight leg.
+std::optional<Point3> FitWalkingLeg(const physics::PhysicsWorld& world,physics::BodyHandle walker,
+    physics::SpawnRequest request,Point3 from,Point3 to);
 GroundEndpoint ResolveWalkingDeparture(const GroundNavMesh& mesh,const physics::PhysicsWorld& world,
     physics::BodyHandle walker,double maximumHorizontalSnap=.125);
 GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& mesh,const physics::PhysicsWorld& world,

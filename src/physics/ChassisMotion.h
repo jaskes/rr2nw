@@ -16,7 +16,7 @@ class ChassisMotion {
   ~ChassisMotion();
   ChassisMotion(const ChassisMotion&)=delete;
   ChassisMotion& operator=(const ChassisMotion&)=delete;
-  void PrepareStep(bool groundDrive,float seconds);
+  void PrepareStep(bool groundDrive,float seconds,std::optional<double>& straightHeading);
   void RestoreWheelSteering();
   void ReadWheels(std::vector<WheelState>& output,bool beforeFirstTick,
       const std::vector<JPH::BodyID>& surfaces={}) const;
@@ -36,7 +36,8 @@ class ChassisMotion {
   void UpdateFootBalance();
   void BrakeStanceTilt();
   void DrivePads(float target,float yawRate,float seconds);
-  void ApplyTrackInput(double target,float velocity,float sign,bool pivot,float seconds,float throttle,float brake);
+  double TrackSteering(double target,std::optional<double>& straightHeading) const;
+  void ApplyTrackInput(double target,double turn,float velocity,float sign,bool pivot,float seconds,float throttle,float brake);
   struct SupportFilter final : JPH::ObjectLayerFilter {
     bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer==0; }
   } support;

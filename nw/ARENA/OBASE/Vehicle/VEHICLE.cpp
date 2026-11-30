@@ -271,8 +271,10 @@ int Vehicle::receiveEvent(KR_Event &event){
             break;
 		case STRAFE_DOWN:		if (!m_dead) m_vessel->StrafeVert(-down);
             break;
-		case LOOK_UP:			m_vessel->Raise(-down);  break;
-		case LOOK_DOWN:			m_vessel->Raise(down);  break;
+		case LOOK_UP:           m_vessel->Raise(OnFoot() ? down : -down); break;
+        case LOOK_DOWN:         m_vessel->Raise(OnFoot() ? -down : down); break;
+        case WALK_LOOK_YAW:     LookOnFoot(down*M_PI, 0.); break;
+        case WALK_LOOK_PITCH:   LookOnFoot(0., down*M_PI); break;
 		case TURN_LEFT:			m_vessel->Incline(-down); break;
 		case TURN_RIGHT:		m_vessel->Incline(down); break;
 		case ROLL_LEFT:			m_vessel->Rotate(-down); break;
