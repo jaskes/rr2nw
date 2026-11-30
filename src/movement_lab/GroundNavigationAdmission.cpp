@@ -1137,6 +1137,39 @@ void WheelLaneKerb() {
         "wheel lane did not distinguish a low lip from a raised kerb");
   }
 }
+void DriveAcrossPavingCorner(bool joined) {
+  auto scene=Scene("oblique-paving-corner");
+  scene->bounds={{-28,-5,-28},{28,18,28}};
+  Floor(*scene,-25,25,-25,25);
+  auto& mesh=scene->scene.models.front().mesh;
+  Quad(mesh,{.1,.16,.1},{0,0,0},{0,0,8},{.1,.16,7.9});
+  Quad(mesh,{0,0,0},{.1,.16,.1},{11.9,.16,.1},{12,0,0});
+  Floor(*scene,.1,11.9,.1,7.9,joined ? .16 : .23);
+  PhysicsWorld world(scene);
+  const auto body=Chassis(MotionKind::Wheeled);
+  constexpr double angle=-.48,offset=.98;
+  const auto dx=4*std::sin(angle),dz=4*std::cos(angle);
+  auto request=Request(body,{offset-dx,0,-dz});
+  request.pose.rotation={0,std::sin(angle/2),0,std::cos(angle/2)};
+  const auto vehicle=world.Spawn(request);
+  Require(vehicle.status==SpawnStatus::Created,"could not start beside the paving corner");
+  for (unsigned i=0;i<28;++i) world.Tick();
+  double gap=0;
+  SurfaceId obstacle=0;
+  Require(world.ChassisHullClearance(vehicle.body,7.,body.chassis.slopeRadians,gap,nullptr,&obstacle) &&
+      (joined ? gap==7. && !obstacle : gap<4. && obstacle),
+      "oblique tyre sweep did not distinguish a joined crest from a detached top");
+  if (!joined) return;
+  BodyState state;
+  Require(world.Read(vehicle.body,state),"lost car at the paving corner");
+  const VehiclePathPoint goal{{offset+dx,state.pose.position.y,dz},.6,.45};
+  GroundVehicleFollower driver(world,vehicle.body,{goal},3.);
+  auto status=VehicleFollowStatus::Driving;
+  for (unsigned i=0;i<800 && (status=driver.Update())==VehicleFollowStatus::Driving;++i) world.Tick();
+  Require(status==VehicleFollowStatus::Arrived && world.Read(vehicle.body,state) &&
+      std::hypot(state.pose.position.x-goal.center.x,state.pose.position.z-goal.center.z)<=goal.radius,
+      "driver braked while a tyre grazed the corner of a low slab");
+}
 void DriveOverPavingBevel(double height,bool traversable) {
   auto scene=Scene("bevel-at-road-entry");
   Floor(*scene);
@@ -2233,6 +2266,8 @@ int main(int argc,char** argv) {
     WheelLaneKerb();
     DriveOverPavingBevel(.15,true);
     DriveOverPavingBevel(.85,false);
+    DriveAcrossPavingCorner(true);
+    DriveAcrossPavingCorner(false);
     RampOntoBridge();
     OncomingWheeledTraffic();
     WheeledApproachPastWall();
