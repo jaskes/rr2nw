@@ -838,6 +838,7 @@ public:
     }
     bool ResolveJump(CFVector3 &deltaVelocity);
     CFVector3 WalkingIntent() const;
+    void LookOnFoot(double yaw, double pitchDown);
     void PublishWalkingState(const CFVector3 &center, const CFVector3 &velocity,
                              bool supported, const CFVector3 &normal, bool swimming) {
         if (supported) m_fLastFallV = m_bTouchGround ? 0. : Max(0.,-m_speed.y);

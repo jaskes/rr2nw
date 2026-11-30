@@ -507,11 +507,17 @@ void KR_Hardware::ActivateMouseCapture(int activate){
     
     switch(activate){
     case 1:
-        if(!m_mouseCaptured){
-            m_mouseCaptured = TRUE;
-            ::SetCursorPos(m_windowRect.left+m_centerWindowX, m_windowRect.top+m_centerWindowY);
-            ::ClipCursor(&m_windowRect);
+        if(!m_mouseCaptured && _gr_hWnd){
+            RECT client;
+            if (!::GetClientRect(_gr_hWnd, &client) || ::IsRectEmpty(&client)) break;
+            POINT origin = {0, 0};
+            if (!::ClientToScreen(_gr_hWnd, &origin)) break;
+            ::OffsetRect(&client, origin.x, origin.y);
             ::SetCapture(_gr_hWnd);
+            if (::GetCapture() != _gr_hWnd) break;
+            m_mouseCaptured = TRUE;
+            ::ClipCursor(&client);
+            ::SetCursorPos(client.left+(client.right-client.left)/2, client.top+(client.bottom-client.top)/2);
 	    HideMouseCursor();
             m_ms.normX = 1;
             m_ms.normY = 1;
@@ -520,9 +526,9 @@ void KR_Hardware::ActivateMouseCapture(int activate){
     case 0:
         if(m_mouseCaptured){
             m_mouseCaptured = FALSE;
-	    ::ReleaseCapture();
+            if (::GetCapture() == _gr_hWnd) ::ReleaseCapture();
             ::ClipCursor(NULL);
-	    if(_dL.currDevice && !_dL.currDevice->fullScreen) ShowMouseCursor();
+            ShowMouseCursor();
 	    }
         break;
     }

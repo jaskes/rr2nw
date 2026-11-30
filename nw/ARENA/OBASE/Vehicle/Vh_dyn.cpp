@@ -331,6 +331,17 @@ bool Vehicle::AdvancePhysicalInput(double now)
     return true;
 }
 
+bool Vehicle::OnFoot() const
+{
+    return m_vessel == &g_walk && m_vehicleAttrID == m_vehicleAttrDefaultID;
+}
+
+void Vehicle::LookOnFoot(double yaw, double pitchDown)
+{
+    if (OnFoot() && !m_dead && !m_isTakingTaxiNow)
+        g_walk.LookOnFoot(yaw, pitchDown);
+}
+
 bool Vehicle::ReadWalkingIntent(double now, CFVector3 &velocity, CFVector3 &jumpImpulse)
 {
     if (m_vehicleAttrID!=m_vehicleAttrDefaultID || !AdvancePhysicalInput(now)) return false;

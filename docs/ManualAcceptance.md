@@ -11,6 +11,28 @@ guide routes remain open. Historical route-completion and combat counters below
 do not supersede these visible failures. Reproduce and close the actual gameplay
 cases before using a new package ledger as release acceptance.
 
+## On-foot look
+
+The walking controls use W/S for forward/back and A/D for strafing. The mouse
+turns the walking direction and adjusts eye pitch. By default, moving the
+mouse forward or pressing the up arrow raises the view. The Controls menu
+keeps separate horizontal and vertical sensitivity and an `Invert mouse Y`
+option. The arrow keys also work with the mouse at rest.
+
+The following checks are pending on the walking-input branch.
+
+1. On foot, face a landmark and turn a full circle in both directions. Walk
+   towards it, then strafe while keeping it in view. Looking straight up or
+   down should preserve the direction of travel along the ground.
+2. Compare slow movement and a quick sweep. Check both pitch limits, then
+   reverse the mouse slightly. The view should respond immediately. Toggle
+   `Invert mouse Y` and check that the up arrow still raises the view.
+3. Open the map and the pause menu, move the pointer, then resume. Repeat
+   after Alt+Tab and a window resize. The first frame back should retain the
+   previous aim. Board a vehicle and dismount to check the control handoff.
+4. Save with the view pitched and turned. Load in a new process and compare
+   the view and the direction of the next forward step.
+
 ## Select and start one Level
 
 `rr2nw.exe` accepts either the `game.cfg` slot (`0` through `8`) or the exact

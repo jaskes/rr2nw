@@ -139,6 +139,9 @@ enum CtrlActions {
 
 #define ACTIONS_NUM ((int)LAST_ACTION)
 
+// Relative look impulses in half-turns. Kept outside the retail key-binding table.
+enum WalkingLookAction { WALK_LOOK_YAW = 0x10000, WALK_LOOK_PITCH };
+
 enum {
 	NOT_USED,
 	NORMAL,
