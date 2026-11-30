@@ -54,6 +54,7 @@
 #include "obase/vehicle/VehicleRuntimeState.h"
 #include "obase/vehicle/VehicleVesselSaveState.h"
 #include "obase/vehicle/VehicleVesselTelemetry.h"
+#include "obase/vehicle/vs_zav.h"
 #include "obase/sound/SoundObjectState.h"
 #include "obase/sound/WAVResourceState.h"
 #include "sound.h"
@@ -5660,8 +5661,34 @@ bool ExerciseShellMessageOcclusion(const std::wstring& settingsPath) {
   return true;
 }
 
+static bool WalkingLookSurvivesStopAndLoad() {
+  SWheelsAttrs profile;
+  static CVesselWheels walker;
+  walker.Attach(&profile, true);
+  walker.Init();
+  walker.LookOnFoot(0.5, -0.4);
+  const CFVector3 aim = -walker.GetDir().Row(2);
+  if (!(aim.x > 0. && aim.y > 0.)) return false;
+  walker.Throttle(1.);
+  const CFVector3 forward = walker.WalkingIntent();
+  if (!(forward.x > 0. && forward.z < 0. && std::abs(forward.y) < 1.e-6))
+    return false;
+  const auto saved = *static_cast<const SVehicleWheelsSaveState*>(walker.SaveGame());
+  walker.Stop();
+  walker.AccumulatePhysicalInput(.025);
+  if (Abs(aim + walker.GetDir().Row(2)) > 1.e-6) return false;
+  walker.LookOnFoot(-0.8, 0.9);
+  if (!walker.LoadGame(&saved)) return false;
+  for (int frame = 0; frame < 40; ++frame)
+    walker.AccumulatePhysicalInput(.025);
+  return Abs(aim + walker.GetDir().Row(2)) < 1.e-6;
+}
+
 int main(int argc, char** argv) {
   SModRuntimeCleanup modRuntimeCleanup;
+  if (!WalkingLookSurvivesStopAndLoad()) {
+    return Fail("walking look direction, level travel or pitch after stop/load");
+  }
   if (!PeopleRouteMotion_Probe()) {
     return Fail("People multi-segment route-motion kernel failed");
   }

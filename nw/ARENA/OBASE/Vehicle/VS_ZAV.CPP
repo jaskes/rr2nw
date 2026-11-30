@@ -2155,6 +2155,8 @@ bool CVesselWheels::LoadGame(TCvoid *pSavedGame)
 		ASSERT(0);
 		return FALSE;
 	}
+	// Stop clears transient inputs and seeds the walking pitch target.
+	m_fMouseRaise = s.mouseRaise;
 	Stop();
 
 	m_dir                  =   s.direction;
@@ -2182,7 +2184,6 @@ bool CVesselWheels::LoadGame(TCvoid *pSavedGame)
 	m_fWalkPendulumCoeff   =   s.walkPendulumCoefficient;
 	m_fWalkPendSpeedCoeff  =   s.walkPendulumSpeedCoefficient;
 	m_fMouseTurnSpeed      =   s.mouseTurnSpeed;
-	m_fMouseRaise          =   s.mouseRaise;
 	m_fMouseRaiseSpeed     =   s.mouseRaiseSpeed;
 	m_fJumpT               =   s.jumpTime;
 	m_fJumpAccum           =   s.jumpAccumulation;

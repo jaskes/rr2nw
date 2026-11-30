@@ -814,7 +814,7 @@ bool Vehicle::setVehicleAttr()
         else
         if(  strcmp(nextAttr->m_dynamic,"TankGenn0")==0  )
         {
-             g_walk.Attach(&g_walkAttr0);
+             g_walk.Attach(&g_walkAttr0, m_vehicleAttrID == m_vehicleAttrDefaultID);
              nextVessel = &g_walk;
         }
         else
