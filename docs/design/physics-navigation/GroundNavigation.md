@@ -5,6 +5,47 @@ and vehicles. The 03N guides and two original 06N ground patrols have completed
 their scripted routes. Campaign slots retain active routes. A 04D to 01D Portal
 transition has run in the game. See [level continuation](../../LevelContinuation.md).
 
+## Giving a player room to pass
+
+A player can hold a drive or strafe control while another chassis blocks the
+motion. Measured velocity can then be zero for both bodies. A waiting allied
+walker or pedestrian reads the mounted player's commanded translation and
+sweeps the driver's hull along one second of that command. The first blocking
+unit can give way. A stopped player issues no such request.
+
+The yielding unit projects both footprints across the direction of travel.
+It checks support and clearance along a path to the shoulder, including the
+player's actual width during a sideways step. The walker keeps its heading
+and uses the ordinary vehicle follower. On reaching the shoulder it resumes
+its original order. The player keeps control throughout the manoeuvre.
+
+In the 04D G0 escort, the allied walker gave way and the pusher passed the
+previously blocked fifteenth marker. Win32 build `62c0d53c` reached the
+mission's success screen at escort tick 12000. A later snapshot from the
+earlier, unsuccessful build explains the timing. Once the pusher had joined
+the queue, the middle walker's greatest hull clearance in 360 sampled
+directions was 0.749 m. Before the pusher arrived, the same walker could
+step 3.92 m in 104 ticks with continuous support and zero unit contacts.
+
+To check this state through the Win32 save system, run the 04D client with
+`--new-movement --actek-escort-smoke --save-slot 1` and a dedicated save
+directory. The client saves when a physical ally is giving way. Start a fresh
+client on 04D with the same package and directory, replacing `--save-slot 1`
+with `--load-slot 1`. Both clients must use the same executable. Compare the
+unit and driver in the `G0 saving yield` and `G0 restored yield` rows of
+`actek-escort.log`. Both runs must show `Mission Complete`, leave the pusher
+alive, and record a clean shutdown. The fresh client must also report one
+completed load and matching expected and restored world fingerprints.
+
+On Win32 build `54b365d1`, walker 134 yielded to the player's walker 132 at
+physics tick 3722. The save command completed a frame. A fresh process loaded
+tick 3723 with the same two participants and active order. Both runs
+reached the success screen with the pusher at full health. The uninterrupted
+run took 12400 escort ticks and the loaded run took 10600 more ticks. The
+saved and restored world fingerprints both read `16832812398213266463`.
+The physics-and-controls p95/p99 times were 9.84/14.90 ms and 9.92/15.56 ms,
+above the 6.25/12.5 ms targets.
+
 ## Braking a track at an edge
 
 A multi-axle tracked vehicle can keep moving after one road wheel loses the
@@ -51,6 +92,24 @@ Subtracting the offset distance from the steering radius keeps the whole
 steering disc inside the mission disc. The original marker checks the
 vehicle's position, height and support before advancing the script.
 The game's suspension and steering take the vehicle through both checks.
+
+At each later through marker the driver first tests the authored approach
+heading against level geometry. If the suspension and hull fit, it keeps the
+original marker. Otherwise it searches for a supported approach inside the
+same arrival region. A passing unit can affect braking and detours, but its
+current pose cannot permanently move a steering point on a repeating patrol.
+
+At tick 10000 on the populated 04D map, both builds had observed the same
+118 route owners. From `e3746017` to `62c0d53c`, the number blocked at that
+tick fell from 13 to 9. Two cars that previously stopped on `Route.car9`
+and `Route.car10` were driving after 25 and 23 marker changes respectively
+(previously 11 and 22). One `Route.car22` driver was moving and another
+was yielding. No additional owner became blocked. One active `Route.car18`
+driver had passed two fewer markers at the sample.
+
+Fresh processes restored the 04D patrol from disk at ticks 280 and 3750.
+The next 100 scheduled ticks reproduced the continuous run in each case.
+The later comparison included 118 routes and 139 bodies.
 
 While rolling past a mesh seam, the ray from a wheel's previous contact
 can hit the steep face while part of the tyre still bears on the road.
