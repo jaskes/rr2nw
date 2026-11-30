@@ -17,7 +17,8 @@ The walking controls use W/S for forward/back and A/D for strafing. The mouse
 turns the walking direction and adjusts eye pitch. By default, moving the
 mouse forward or pressing the up arrow raises the view. The Controls menu
 keeps separate horizontal and vertical sensitivity and an `Invert mouse Y`
-option. The arrow keys also work with the mouse at rest.
+option. `On-foot mouse look` defaults to On. Turn it Off for keyboard-only
+look. Older settings files start with it On.
 
 The following checks are pending on the walking-input branch.
 
@@ -32,6 +33,9 @@ The following checks are pending on the walking-input branch.
    previous aim. Board a vehicle and dismount to check the control handoff.
 4. Save with the view pitched and turned. Load in a new process and compare
    the view and the direction of the next forward step.
+5. Disable `On-foot mouse look`, restart, and check that the pointer moves
+   freely while the arrow keys still turn the view. Restore defaults, then
+   repeat the focus and resize checks with the mouse enabled.
 
 ## Select and start one Level
 

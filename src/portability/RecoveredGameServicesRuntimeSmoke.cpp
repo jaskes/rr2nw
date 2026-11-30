@@ -5930,12 +5930,20 @@ int main(int argc, char** argv) {
       RecoveredGameServices_InGameShellKeyForTesting(VK_RETURN) &&
       shell->mouseInvertY &&
       RecoveredGameServices_InGameShellKeyForTesting(VK_DOWN) &&
+      shell->onFootMouseLook &&
+      RecoveredGameServices_InGameShellKeyForTesting(VK_LEFT) &&
+      !shell->onFootMouseLook &&
+      RecoveredGameServices_InGameShellKeyForTesting(VK_DOWN) &&
       RecoveredGameServices_InGameShellKeyForTesting(VK_RETURN) &&
+      shell->onFootMouseLook &&
       RecoveredGameServices_InputBindings()
               ->key[RECOVERED_BIND_MOVE_FORWARD] == 'W' &&
       std::fabs(shell->mouseSensitivityX - 0.5) <= 1.0e-12 &&
       std::fabs(shell->mouseSensitivityY - 0.5) <= 1.0e-12 &&
       !shell->mouseInvertY &&
+      RecoveredGameServices_InGameShellKeyForTesting(VK_UP) &&
+      RecoveredGameServices_InGameShellKeyForTesting(VK_RETURN) &&
+      !shell->onFootMouseLook &&
       RecoveredGameServices_InGameShellKeyForTesting(VK_ESCAPE) &&
       shell->page == RECOVERED_SHELL_PAGE_ROOT;
   for (int step = 0; shellReady && step < 6; ++step)
@@ -5955,8 +5963,8 @@ int main(int argc, char** argv) {
       shell->page == RECOVERED_SHELL_PAGE_ROOT &&
       RecoveredGameServices_InGameShellKeyForTesting(VK_ESCAPE) &&
       !shell->open && shell->closes == 1u &&
-      shell->bindingChanges == 2u && shell->mouseSettingChanges == 3u &&
-      shell->audioSettingChanges == 3u && shell->settingsWrites == 8u &&
+      shell->bindingChanges == 2u && shell->mouseSettingChanges == 5u &&
+      shell->audioSettingChanges == 3u && shell->settingsWrites == 10u &&
       GetFileAttributesW(shellSettingsPath.c_str()) !=
           INVALID_FILE_ATTRIBUTES;
   if (!shellReady) {
@@ -5997,12 +6005,13 @@ int main(int argc, char** argv) {
   shell = RecoveredGameServices_InGameShellState();
   if (shell == nullptr || shell->settingsLoads != 1u ||
       shell->settingsMigrations != 0u || shell->settingsWrites != 0u ||
+      shell->onFootMouseLook ||
       std::fabs(shell->effectsVolume - 0.9) > 1.0e-12 ||
       std::fabs(shell->vehicleVolume - 0.9) > 1.0e-12 ||
       std::fabs(shell->cinematicVolume - 0.9) > 1.0e-12) {
     ZAV_DeInitLevel();
     ZAV_Deinit();
-    return Fail("schema-6 audio volumes did not round-trip exactly");
+    return Fail("audio volumes or walking mouse look did not round-trip");
   }
   const std::wstring legacyConfigPath =
       saveSlotDirectory + L"\\legacy-config.cfg";

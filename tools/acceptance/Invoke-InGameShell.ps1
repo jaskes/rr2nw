@@ -162,8 +162,7 @@ foreach ($configurationName in $Configuration) {
         Press-Key $window 0x0D
         Start-Sleep -Seconds 2
 
-        # Rebind forward to Z, exercise both retail mouse axes and invert-Y,
-        # then restore the complete gameplay/map catalog to defaults.
+        # Rebind forward, adjust the mouse, disable walking look and restore defaults.
         Press-Key $window 0x1B
         Press-Down $window 4
         Press-Key $window 0x0D
@@ -173,6 +172,8 @@ foreach ($configurationName in $Configuration) {
         Press-Key $window 0x27
         Press-Key $window 0x28
         Press-Key $window 0x25
+        Press-Key $window 0x28
+        Press-Key $window 0x0D
         Press-Key $window 0x28
         Press-Key $window 0x0D
         Press-Key $window 0x28
@@ -327,13 +328,13 @@ foreach ($configurationName in $Configuration) {
         in_game_shell_save_overwrite_confirmations = "1"
         in_game_shell_load_requests = "1"
         in_game_shell_binding_changes = "2"
-        in_game_shell_mouse_setting_changes = "3"
+        in_game_shell_mouse_setting_changes = "4"
         in_game_shell_audio_setting_changes = "3"
         in_game_shell_video_applies = "3"
         in_game_shell_video_confirms = "2"
         in_game_shell_video_rollbacks = "1"
         in_game_shell_video_timeout_rollbacks = "1"
-        in_game_shell_settings_writes = "10"
+        in_game_shell_settings_writes = "11"
         in_game_shell_settings_migrations = "0"
         in_game_shell_window = "0/1"
         in_game_shell_mouse = "0.500000/0.500000/0"
@@ -461,6 +462,7 @@ foreach ($configurationName in $Configuration) {
             $settingsText -notmatch '(?m)^mouse_sensitivity_x=0\.500\r?$' -or
             $settingsText -notmatch '(?m)^mouse_sensitivity_y=0\.500\r?$' -or
             $settingsText -notmatch '(?m)^mouse_invert_y=0\r?$' -or
+            $settingsText -notmatch '(?m)^on_foot_mouse_look=1\r?$' -or
             $settingsText -notmatch '(?m)^effects_volume=0\.900\r?$' -or
             $settingsText -notmatch '(?m)^vehicle_volume=0\.900\r?$' -or
             $settingsText -notmatch '(?m)^cinematic_volume=0\.900\r?$' -or

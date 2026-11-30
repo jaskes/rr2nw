@@ -311,8 +311,8 @@ public:
     void GetExclusiveMode(KR_ObjectID objID){ m_exclusiveMode = TRUE;  m_exclusiveReciver = objID;}
     void ReleaseExclusiveMode(){ m_exclusiveMode = FALSE; }
 	
-    void HideMouseCursor() { ::SetCursor(NULL); ::ShowCursor(FALSE);}
-    void ShowMouseCursor() { ::SetCursor(m_cursor); ::ShowCursor(TRUE);}
+    void HideMouseCursor();
+    void ShowMouseCursor();
 	
     void ClearCache() {
         for(int i = 0; m_key[i].code != 0; ++i) m_key[i].links = 0;
@@ -350,7 +350,7 @@ public:
 	static bool SaveStaticData(PIN_SaveFile & sf);
 	static bool LoadStaticData(PIN_SaveFile & sf);
 
-    LRESULT CALLBACK WndProc (HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    LRESULT CALLBACK WndProc (HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam, bool captureOnActivate = true);
 protected:
 	enum {
 		NOT_USED,
@@ -369,7 +369,8 @@ protected:
 	void TranslateCtrl2Action(KR_Event &event, int msgType, int code, int repeat, int n, const int *ev, const double *de,
 		int um, double mx, double my, int uj, double jx, double jy);
 	
-    HCURSOR m_cursor;
+    HCURSOR m_cursor = nullptr;
+    bool m_cursorHidden = false;
 
 	struct DemoTag{
 		struct DemoInfoTag{

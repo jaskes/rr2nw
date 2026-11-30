@@ -666,6 +666,7 @@ struct SRecoveredInGameShellState {
   double mouseSensitivityX = 0.5;
   double mouseSensitivityY = 0.5;
   bool mouseInvertY = false;
+  bool onFootMouseLook = true;
   double effectsVolume = 1.0;
   double vehicleVolume = 1.0;
   double cinematicVolume = 1.0;
