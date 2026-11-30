@@ -1809,8 +1809,10 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,dou
     JPH::RVec3 origin;
     JPH::Vec3 up;
     JPH::Vec3 direction;
+    JPH::Vec3 tyreAxis=JPH::Vec3::sZero();
     double walkable;
     double rollOverHeight=-std::numeric_limits<double>::infinity();
+    const JPH::WheelSettings* tyre=nullptr;
     const JPH::Wheel* loadedTyre=nullptr;
     float fraction=1;
     JPH::BodyID hitBody;
@@ -1819,6 +1821,35 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,dou
         JPH::RVec3Arg base,JPH::Vec3Arg localUp,JPH::Vec3Arg delta,double y,double wheelHeight)
         :surfaces(ids),system(native),drums(vehicle.definition.motion==MotionKind::Drum ? vehicle.definition.vehicleHull.get() : nullptr),
         wheelTop(wheelHeight),supports(vehicle.drumSupports),origin(base),up(localUp),direction(delta),walkable(y) {}
+    bool ReachesBevelTop(const JPH::ShapeCastResult& hit,double hitHeight) const {
+      if (!tyre) return false;
+      const double stroke=tyre->mSuspensionMaxLength-tyre->mSuspensionMinLength;
+      if (hitHeight>rollOverHeight+stroke) return false;
+      const auto* road=system.GetBodyLockInterfaceNoLock().TryGetBody(hit.mBodyID2);
+      const auto contact=origin+hit.mContactPointOn2;
+      const auto face=road->GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,contact);
+      if (face.GetY()<=1.e-6f || face.GetY()>=walkable) return false;
+      // A tyre entering a bevel obliquely rolls both uphill and along it.
+      // Look for a load-bearing top within one projected tyre footprint.
+      const auto uphill=JPH::Vec3(-face.GetX(),0,-face.GetZ()).Normalized();
+      const auto heading=JPH::Vec3(direction.GetX(),0,direction.GetZ()).NormalizedOr(uphill);
+      const auto across=(uphill+heading).NormalizedOr(uphill);
+      const double side=std::min(1.,std::abs(double(across.Dot(tyreAxis))));
+      const double along=std::sqrt(1-side*side);
+      const double span=std::min(tyre->mWidth/std::max(side,1.e-6),2*tyre->mRadius/std::max(along,1.e-6));
+      const double grade=std::sqrt(1-walkable*walkable)/walkable;
+      const double ceiling=rollOverHeight+std::min(stroke,span*grade)+hit.mFraction*direction.GetY()+kSkin;
+      const double projectedRise=-span*face.Dot(across)/face.GetY();
+      const double top=std::min(double(road->GetWorldSpaceBounds().mMax.GetY())+kSkin,
+          std::max(ceiling,contact.GetY()+projectedRise+kSkin));
+      const JPH::RRayCast ray({contact.GetX()+span*across.GetX(),top,contact.GetZ()+span*across.GetZ()},
+          JPH::Vec3(0,-float(std::max(kSkin,top-contact.GetY()+kSkin)),0));
+      JPH::RayCastResult surface;
+      if (!road->GetTransformedShape().CastRay(ray,surface)) return false;
+      const auto landing=ray.GetPointOnRay(surface.mFraction);
+      return landing.GetY()>=contact.GetY()-kSkin && landing.GetY()<=ceiling &&
+          road->GetWorldSpaceSurfaceNormal(surface.mSubShapeID2,landing).GetY()>=walkable;
+    }
     void AddHit(const JPH::ShapeCastResult& hit) override {
       if (hit.mFraction>=fraction) return;
       const auto n=-hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
@@ -1826,7 +1857,7 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,dou
       if (const auto surface=RegisteredSurface(surfaces,hit.mBodyID2)) {
         if (n.GetY()>=walkable) return;
         const double hitHeight=origin.GetY()+hit.mContactPointOn2.GetY()-hit.mFraction*direction.GetY();
-        if (hitHeight<=rollOverHeight) return;
+        if (hitHeight<=rollOverHeight || ReachesBevelTop(hit,hitHeight)) return;
         // A loaded tyre can roll off its bank onto a level seam at tread
         // height. Keep the hull, vertical faces and edges above the tread.
         if (loadedTyre && hit.mBodyID2==loadedTyre->GetContactBodyID() &&
@@ -1879,6 +1910,8 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,dou
       // A tyre can roll over a small edge while the line from its centre
       // to the corner still makes a drivable contact angle.
       hits.rollOverHeight=pose.GetTranslation().GetY()-geometry->mRadius*walkable;
+      hits.tyre=geometry;
+      hits.tyreAxis=pose.GetAxisY();
       hits.loadedTyre=!from && wheel->HasContact() && wheel->GetSuspensionLambda()>0 ? wheel : nullptr;
       system.GetNarrowPhaseQuery().CastShape(travel,settings,transform.GetTranslation(),hits,{}, {},
           JPH::IgnoreSingleBodyFilter(record->body));

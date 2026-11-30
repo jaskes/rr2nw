@@ -534,6 +534,15 @@ acceleration. The controller limits approach speed for 1.5 m/s² and leaves the
 remaining distance available to brake. Suspension contacts determine whether
 the chassis actually keeps its footing.
 
+A wheeled driver's braking sweep can meet the steep bevel at the edge of a
+road slab. For a tyre hit, it checks the upper surface of the same solid
+within one tyre footprint in the direction between travel and uphill. The
+rise must fit both the suspension stroke and the grade across that footprint,
+in addition to the tyre's rolling allowance. The landing face must carry the
+tyre at the profile's grade limit. Hull hits and vertical faces keep their
+existing clearance checks. The physical driver test crosses a 15 cm bevel and
+stops for an 85 cm ramp of the same grade, under another deck in the same mesh.
+
 ### Manoeuvring around a blocked corner
 
 The asymmetric-wall regression drives two corridors from the same saved pose.

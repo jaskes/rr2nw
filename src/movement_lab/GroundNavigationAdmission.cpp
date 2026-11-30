@@ -1137,6 +1137,40 @@ void WheelLaneKerb() {
         "wheel lane did not distinguish a low lip from a raised kerb");
   }
 }
+void DriveOverPavingBevel(double height,bool traversable) {
+  auto scene=Scene("bevel-at-road-entry");
+  Floor(*scene);
+  const double lip=-9.,top=lip+height/1.6;
+  auto& mesh=scene->scene.models.front().mesh;
+  Quad(mesh,{0,0,lip},{0,height,top},{32,height,top},{32,0,lip});
+  Floor(*scene,0,32,top,0,height);
+  // Another storey shares the collision mesh with the lower road.
+  Floor(*scene,0,32,-16,0,5.);
+  PhysicsWorld world(scene);
+  const auto body=Chassis(MotionKind::Wheeled);
+  const auto car=world.Spawn(Request(body,{16,0,-13}));
+  Require(car.status==SpawnStatus::Created,"bevel fixture did not spawn on the approach");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState at;
+  Require(world.Read(car.body,at),"lost vehicle at the paving bevel");
+  double gap=0;
+  SurfaceId obstacle=0;
+  Require(world.ChassisHullClearance(car.body,7.,body.chassis.slopeRadians,gap,nullptr,&obstacle) &&
+      (traversable ? gap==7. && !obstacle : gap<4. && obstacle),
+      "tyre sweep did not distinguish a bevel top from the face of a steep ramp");
+  const VehiclePathPoint goal{{16,at.pose.position.y+height,-3},.4,.35};
+  GroundVehicleFollower driver(world,car.body,{goal},3.);
+  auto status=VehicleFollowStatus::Driving;
+  for (unsigned i=0;i<600 && (status=driver.Update())==VehicleFollowStatus::Driving;++i) world.Tick();
+  Require(world.Read(car.body,at),"lost vehicle while crossing the paving bevel");
+  if (traversable) {
+    Require(status==VehicleFollowStatus::Arrived && std::abs(at.pose.position.z-goal.center.z)<=goal.radius,
+        "driver stopped at the bevel of a reachable road slab");
+  } else {
+    Require(status==VehicleFollowStatus::Stalled && at.pose.position.z<lip,
+        "driver accepted a ramp too tall and steep for the tyres");
+  }
+}
 void RampOntoBridge() {
   auto scene=Scene("ramp-to-bridge-deck");
   scene->bounds={{0,-5,-60},{32,16,0}};
@@ -2197,6 +2231,8 @@ int main(int argc,char** argv) {
     ReversedMarkerOnGrade();
     WheeledNoseMarker();
     WheelLaneKerb();
+    DriveOverPavingBevel(.15,true);
+    DriveOverPavingBevel(.85,false);
     RampOntoBridge();
     OncomingWheeledTraffic();
     WheeledApproachPastWall();
