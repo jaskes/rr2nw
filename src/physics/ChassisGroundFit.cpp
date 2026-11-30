@@ -63,20 +63,23 @@ struct WheelContact {
 // At a convex paving edge the cylinder can touch the bevel and the top at
 // the same suspension travel. The closest cast still owns the force and
 // length. Check whether the same tyre also touches a drivable face there.
-bool TouchesRoadTop(const JPH::Body& road,const JPH::CylinderShape& tyre,JPH::QuatArg rotation,
-    JPH::RVec3Arg center,JPH::RVec3Arg contact,const SpawnRequest& request,double minimumUp) {
+bool TouchesBevelAndTop(const JPH::Body& road,const JPH::CylinderShape& tyre,JPH::QuatArg rotation,
+    JPH::RVec3Arg center,JPH::RVec3Arg contact,const SpawnRequest& request,double minimumUp,double firstUp) {
   JPH::CollideShapeSettings settings;
   settings.mMaxSeparationDistance=float(PhysicsWorld::ContactSkin);
   settings.mActiveEdgeMode=JPH::EActiveEdgeMode::CollideWithAll;
   JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
   road.GetTransformedShape().CollideShape(&tyre,JPH::Vec3::sReplicate(1),
       RigidTransform(rotation,center),settings,contact,hits);
-  return std::any_of(hits.mHits.begin(),hits.mHits.end(),[&](const auto& hit) {
+  const bool firstIsTop=firstUp>=minimumUp;
+  for (const auto& hit:hits.mHits) {
     const auto at=contact+hit.mContactPointOn2;
-    return std::abs(hit.mContactPointOn2.GetY())<=PhysicsWorld::ContactSkin && at.GetY()<=center.GetY() &&
-        at.GetY()>=request.supportMinimumY && at.GetY()<=request.supportMaximumY &&
-        road.GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,at).GetY()>=minimumUp;
-  });
+    if (std::abs(hit.mContactPointOn2.GetY())>PhysicsWorld::ContactSkin || at.GetY()>center.GetY() ||
+        at.GetY()<request.supportMinimumY || at.GetY()>request.supportMaximumY) continue;
+    const double up=road.GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,at).GetY();
+    if (up>0 && (up>=minimumUp)!=firstIsTop) return true;
+  }
+  return false;
 }
 struct Evaluation {
   Pose pose;
@@ -222,8 +225,9 @@ struct Fit {
       if (!lock.Succeeded()) return false;
       const auto& road=lock.GetBody();
       const auto center=start+found.mFraction*JPH::RVec3(cast.mDirection);
-      if (road.GetWorldSpaceSurfaceNormal(found.mSubShapeID2,contact.point).GetY()<=0 ||
-          !TouchesRoadTop(road,probe,wheelRotation,center,contact.point,request,minimumUp)) return false;
+      const double faceUp=road.GetWorldSpaceSurfaceNormal(found.mSubShapeID2,contact.point).GetY();
+      if (faceUp<=0 || contact.point.GetY()>center.GetY() ||
+          !TouchesBevelAndTop(road,probe,wheelRotation,center,contact.point,request,minimumUp,faceUp)) return false;
     }
     contact.body=found.mBodyID2;
     contact.length=float(distance)*found.mFraction;

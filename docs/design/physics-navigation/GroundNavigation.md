@@ -546,8 +546,9 @@ stops for an 85 cm ramp of the same grade, under another deck in the same mesh.
 When a stationary tyre touches the crest of a bevel, the downward cylinder
 cast can hit the bevel first even though the tread also touches the top face.
 Ground placement checks the cylinder at that travel against the same solid.
-An upward face within the 1 mm contact skin must meet the slope limit at the
-height of the original contact. The first hit still supplies the normal and
+The tread must touch both an upward bevel and a face inside the slope limit
+at the original contact height, within the 1 mm contact skin. An open quay
+edge has no such bevel. The first hit still supplies the normal and
 spring length for load balance. The four-wheel regression drives onto the
 edge at an angle, parks, then spawns again at the observed heading and
 position. Moving just the top surface two metres up must reject the pose.
