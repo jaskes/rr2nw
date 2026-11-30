@@ -50,10 +50,11 @@ function(rr2nw_add_movement_dependencies)
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ApplyJoltPatch.cmake"
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../third_party/patches/jolt-tracked-radius.patch"
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../third_party/patches/jolt-mesh-decoded-bounds.patch"
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../third_party/patches/jolt-cast-separating-plane.patch"
+    "${rr2nw_jolt_SOURCE_DIR}/Jolt/Geometry/EPAPenetrationDepth.h"
     "${rr2nw_jolt_SOURCE_DIR}/Jolt/Physics/Collision/Shape/MeshShape.cpp"
     "${rr2nw_jolt_SOURCE_DIR}/Jolt/Physics/Vehicle/TrackedVehicleController.cpp")
   # Validate/apply on every configure, including an already populated cache.
-  # Both corrections are implementation-only changes to pinned translation units.
   execute_process(COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${rr2nw_jolt_SOURCE_DIR}"
     -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ApplyJoltPatch.cmake"
     RESULT_VARIABLE patch_result)
