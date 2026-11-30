@@ -129,6 +129,23 @@ finished after 12000 escort ticks with full pusher health and player health
 0.101568. Physics plus controls measured 9.93/53.09 ms at p95/p99 in S22
 and 9.77/14.12 ms in G0. Both exceeded the 6.25/12.5 ms targets.
 
+### The magicians' issued helicopter
+
+The original `Brief/br2g03.sc` issues `Taxi.Attr.vhl_hel` for «Битва на воде».
+Build `5831f439` revisited the centre from the same start. To reproduce
+the departure, add `--fly-issued-rotor Taxi.Attr.vhl_hel` to the magicians'
+walk command. The driver records the parked vehicle IDs before the briefing,
+walks until the newly issued aircraft can be boarded, and sends the ordinary
+vehicle-change control. The occupied vehicle must retain the parked body's
+ID and generation and match its linked vehicle attribute.
+
+The post-briefing walk took 176 ticks. The rotorcraft (physical unit 208)
+had ground support at takeoff. After 64 ticks of climb input and 120 ticks
+with climb released, it hovered 23.54 m above its starting position with
+0.0016 m/s vertical speed. The physics owner reported it airborne throughout
+those last 120 ticks. The Win32 frame shows the original cockpit above the
+valley. Landing and the five ship objectives are outside this departure check.
+
 ## Braking a track at an edge
 
 A multi-axle tracked vehicle can keep moving after one road wheel loses the
