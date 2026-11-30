@@ -598,7 +598,12 @@ bool GroundVehicleFollower::AtDestination() {
 double GroundVehicleFollower::PivotDepartureSpeed(const BodyState& state,double ahead) {
   const auto now=world_.TickNumber();
   const auto p=state.pose.position;
-  if (!cursor_.shunting && (cursor_.chooseGear || now-cursor_.shuntTick>=20)) {
+  const auto forward=RotateVector(state.pose.rotation,{0,0,1});
+  const auto station=cursor_.shuntPosition;
+  double remaining=cursor_.shunting ? (cursor_.reverse ? -1 : 1)*
+      ((station.x-p.x)*forward.x+(station.y-p.y)*forward.y+(station.z-p.z)*forward.z) : 0.;
+  if (remaining<.1) {
+    if (!cursor_.chooseGear && now-cursor_.shuntTick<20) return 0;
     cursor_.chooseGear=false;
     cursor_.shuntTick=now;
     const double reach=std::min(100.,2*turnClearance_);
@@ -618,17 +623,10 @@ double GroundVehicleFollower::PivotDepartureSpeed(const BodyState& state,double 
         break;
       }
     }
-    cursor_.shunting=nearest<=reach;
+    if (nearest>reach) return 0;
+    cursor_.shunting=true;
+    remaining=nearest;
     cursor_.bestShuntError=nearest;
-  }
-  if (!cursor_.shunting) return 0;
-  const auto forward=RotateVector(state.pose.rotation,{0,0,1});
-  const double sign=cursor_.reverse ? -1. : 1.;
-  const double remaining=sign*((cursor_.shuntPosition.x-p.x)*forward.x+(cursor_.shuntPosition.z-p.z)*forward.z);
-  if (remaining<.1) {
-    // Traffic or the road attitude changed on the way. Recheck from the real pose.
-    cursor_.shunting=false;
-    return 0;
   }
   if (remaining+.05<cursor_.bestShuntError) {
     cursor_.bestShuntError=remaining;
@@ -636,7 +634,7 @@ double GroundVehicleFollower::PivotDepartureSpeed(const BodyState& state,double 
   }
   const double limit=std::min({2.,cruise_,cursor_.reverse ? chassis_.reverseSpeed : chassis_.speed,
       std::sqrt(2*approachDeceleration*remaining)});
-  return sign*limit;
+  return cursor_.reverse ? -limit : limit;
 }
 VehicleFollowStatus GroundVehicleFollower::Hold(double steering) {
   cursor_.progressTick=world_.TickNumber();
