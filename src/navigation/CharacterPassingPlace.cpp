@@ -70,21 +70,7 @@ std::optional<GroundPassingPlace> FindCharacterPassingPlace(const PhysicsWorld& 
   // A crossing is admitted only on the pedestrian's deck. Check the fitted
   // capsule along both walking legs, including the gap between samples.
   const auto walk=[&](Point3 from,Point3 to)->std::optional<Point3> {
-    const double span=std::hypot(to.x-from.x,to.z-from.z);
-    const unsigned steps=unsigned(std::ceil(span/std::clamp(radius,.25,1.)));
-    Point3 last=from;
-    for (unsigned i=1;i<=steps;++i) {
-      const double t=double(i)/steps;
-      request.pose.position={from.x+t*(to.x-from.x),last.y,from.z+t*(to.z-from.z)};
-      const double ground=last.y-body.dimensions.y-radius;
-      const double rise=span/steps*std::tan(body.character.slopeRadians)+radius*(1/std::cos(body.character.slopeRadians)-1)+.02;
-      request.supportMinimumY=ground-rise-body.character.stepDown;
-      request.supportMaximumY=ground+rise+body.character.stepUp;
-      const auto fit=world.CheckPlacement(request);
-      if (fit.status!=SpawnStatus::Created || !world.ClearCharacterSweep(pedestrian,last,fit.pose.position)) return {};
-      last=fit.pose.position;
-    }
-    return last;
+    return FitWalkingLeg(world,pedestrian,request,from,to);
   };
   return FindPlace(start,vehicle,direction,turning,[&](Point3) { return std::make_pair(-radius,radius); },walk,
       [](Point3) { return true; });

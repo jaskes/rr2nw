@@ -449,7 +449,7 @@ void KR_Hardware::addNotify(){
 void KR_Hardware::removeNotify(){
     ActivateJoystickCapture(FALSE);
     ActivateMouseCapture(FALSE);
-    ::ClipCursor(NULL);
+    ShowMouseCursor();
 }
 //-------------------------------------------------------------
 void KR_Hardware::ChangeRes(){
@@ -462,10 +462,6 @@ void KR_Hardware::ChangeRes(){
 	m_winH	        = m_windowRect.bottom-m_windowRect.top;
 	m_centerWindowX = m_winLen/2;
 	m_centerWindowY = m_winH/2;
-
-    if(_gr_hWnd != NULL &&
-       ((_dL.currDevice != NULL && _dL.currDevice->fullScreen) ||
-        m_ctrlUse.mouse)) HideMouseCursor();
 }
 //-------------------------------------------------------------
 int KR_Hardware::SearchCode(const char *name) const{
@@ -502,16 +498,37 @@ const char *KR_Hardware::SearchActioName(int act) const{
     return(NULL);
 }
 //-------------------------------------------------------------
+void KR_Hardware::HideMouseCursor(){
+    if(m_cursorHidden) return;
+    m_cursor = ::SetCursor(NULL);
+    ::ShowCursor(FALSE);
+    m_cursorHidden = true;
+}
+
+void KR_Hardware::ShowMouseCursor(){
+    if(!m_cursorHidden) return;
+    ::SetCursor(m_cursor ? m_cursor : ::LoadCursor(NULL, IDC_ARROW));
+    ::ShowCursor(TRUE);
+    m_cursorHidden = false;
+}
+
 void KR_Hardware::ActivateMouseCapture(int activate){
-	if(!m_ctrlPresence.mouse) return;
+    if(activate && (!m_ctrlPresence.mouse || !_gr_hWnd ||
+       ::GetForegroundWindow() != _gr_hWnd || ::GetFocus() != _gr_hWnd)) return;
     
     switch(activate){
     case 1:
-        if(!m_mouseCaptured){
-            m_mouseCaptured = TRUE;
-            ::SetCursorPos(m_windowRect.left+m_centerWindowX, m_windowRect.top+m_centerWindowY);
-            ::ClipCursor(&m_windowRect);
+        if(!m_mouseCaptured && _gr_hWnd){
+            RECT client;
+            if (!::GetClientRect(_gr_hWnd, &client) || ::IsRectEmpty(&client)) break;
+            POINT origin = {0, 0};
+            if (!::ClientToScreen(_gr_hWnd, &origin)) break;
+            ::OffsetRect(&client, origin.x, origin.y);
             ::SetCapture(_gr_hWnd);
+            if (::GetCapture() != _gr_hWnd) break;
+            m_mouseCaptured = TRUE;
+            ::ClipCursor(&client);
+            ::SetCursorPos(client.left+(client.right-client.left)/2, client.top+(client.bottom-client.top)/2);
 	    HideMouseCursor();
             m_ms.normX = 1;
             m_ms.normY = 1;
@@ -520,9 +537,9 @@ void KR_Hardware::ActivateMouseCapture(int activate){
     case 0:
         if(m_mouseCaptured){
             m_mouseCaptured = FALSE;
-	    ::ReleaseCapture();
+            if (::GetCapture() == _gr_hWnd) ::ReleaseCapture();
             ::ClipCursor(NULL);
-	    if(_dL.currDevice && !_dL.currDevice->fullScreen) ShowMouseCursor();
+            ShowMouseCursor();
 	    }
         break;
     }
@@ -789,8 +806,6 @@ int KR_Hardware::receiveEvent(KR_Event &event){
 
 	switch( event.label ){
 		case KR_WAKE_UP:			
-            m_cursor = ::SetCursor(NULL);
-            ::SetCursor(m_cursor);
             if(m_ctrlPresence.mouse) m_ctrlUse.mouse = g_levelAttr.get_int("msUse");
             else                     m_ctrlUse.mouse = FALSE;
             m_ms.invX  = g_levelAttr.get_int("msInvX");
@@ -1090,7 +1105,7 @@ void KR_Hardware::MessageLoop(){
     }
 }
 //-----------------------------------------------------------
-LRESULT CALLBACK KR_Hardware::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam){
+LRESULT CALLBACK KR_Hardware::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam, bool captureOnActivate){
 	KR_Event event;
 	int buttonDown, repeat;
 	int button;
@@ -1117,7 +1132,7 @@ LRESULT CALLBACK KR_Hardware::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM
         }
         case WM_ACTIVATEAPP:
             if (wParam) {
-                ActivateMouseCapture(m_ctrlUse.mouse);
+                ActivateMouseCapture(captureOnActivate && m_ctrlUse.mouse);
                 ActivateJoystickCapture(m_ctrlUse.joystick);
                 _gr_bRestoreSurf = 1;
             }

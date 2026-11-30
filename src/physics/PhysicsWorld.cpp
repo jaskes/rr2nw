@@ -218,6 +218,13 @@ struct CharacterContactPolicy final : JPH::CharacterContactListener {
   void OnCharacterContactPersisted(const JPH::CharacterVirtual*,const JPH::CharacterContact&,
       JPH::CharacterContactSettings& settings) override { settings.mCanPushCharacter=false; }
 };
+// The preview occupies no body and must never wake or push queried bodies.
+struct WalkingPreviewContacts final : JPH::CharacterContactListener {
+  void OnContactAdded(const JPH::CharacterVirtual*,const JPH::CharacterContact&,
+      JPH::CharacterContactSettings& settings) override { settings.mCanReceiveImpulses=false; }
+  void OnContactPersisted(const JPH::CharacterVirtual*,const JPH::CharacterContact&,
+      JPH::CharacterContactSettings& settings) override { settings.mCanReceiveImpulses=false; }
+};
 struct OnlySurface final : JPH::BodyFilter {
   OnlySurface(JPH::BodyID value,const std::vector<JPH::BodyID>& all,SurfaceId terrain) : id(value),statics(all),firstTerrain(terrain) {}
   bool ShouldCollide(const JPH::BodyID& other) const override {
@@ -751,78 +758,81 @@ struct PhysicsWorld::Impl {
     }
     return states;
   }
+  bool StepCharacter(JPH::CharacterVirtual& character,const UnitRecord& unit,Point3 input,
+      const JPH::ObjectLayerFilter& queryLayers,const JPH::BodyFilter& self) {
+    const auto& profile=unit.definition.character;
+    auto velocity=character.GetLinearVelocity();
+    auto desired=V(input); desired.SetY(0);
+    const auto& swim=unit.definition.swim;
+    const float speed=float(unit.swimming ? swim.speed : profile.speed);
+    if (desired.LengthSq()>speed*speed) desired=desired.Normalized()*speed;
+    JPH::CharacterVirtual::ExtendedUpdateSettings update;
+    if (unit.swimming) {
+      desired.SetY(float(input.y));
+      auto change=desired-velocity;
+      const float maximum=float(swim.acceleration)*kSubstep;
+      if (change.LengthSq()>maximum*maximum) change=change.Normalized()*maximum;
+      character.SetLinearVelocity(velocity+change);
+      update.mWalkStairsStepUp=update.mStickToFloorStepDown=JPH::Vec3::sZero();
+    } else {
+      character.UpdateGroundVelocity();
+      const bool supported=character.GetGroundState()==JPH::CharacterVirtual::EGroundState::OnGround &&
+          Surface(character.GetGroundBodyID())!=0;
+      const auto ground=supported ? character.GetGroundVelocity() : JPH::Vec3::sZero();
+      auto horizontal=JPH::Vec3(velocity.GetX(),0,velocity.GetZ());
+      auto change=desired+JPH::Vec3(ground.GetX(),0,ground.GetZ())-horizontal;
+      const auto maximumChange=float(profile.acceleration)*kSubstep;
+      if (change.LengthSq()>maximumChange*maximumChange) change=change.Normalized()*maximumChange;
+      horizontal+=change;
+      // A supported character is already balanced by its contact. Driving
+      // downward into a resting floor makes the virtual solver stop at a
+      // zero-distance constraint before an approaching wall's time of impact.
+      const float vertical=supported && velocity.GetY()-ground.GetY()<0.1f ? ground.GetY() : velocity.GetY()-9.81f*kSubstep;
+      character.SetLinearVelocity(horizontal+JPH::Vec3(0,vertical,0));
+      update.mWalkStairsStepUp=JPH::Vec3(0,float(profile.stepUp),0);
+      update.mStickToFloorStepDown=JPH::Vec3(0,-float(profile.stepDown),0);
+    }
+    // Detect a unit before ExtendedUpdate can use it as a stair. Contact
+    // filters still include it: disabling collision would hide overlap.
+    const JPH::RShapeCast cast(character.GetShape(),JPH::Vec3::sReplicate(1),
+        RigidTransform(character.GetRotation(),character.GetPosition()),
+        character.GetLinearVelocity()*kSubstep);
+    JPH::ShapeCastSettings castSettings;
+    castSettings.mExtraConvexRadius=0.05f;
+    JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> hit;
+    physics.GetNarrowPhaseQuery().CastShape(cast,castSettings,character.GetPosition(),hit,{},UnitsOnly{},self);
+    if (hit.HadHit()) update.mWalkStairsStepUp=JPH::Vec3::sZero();
+    const auto before=character.GetPosition();
+    character.ExtendedUpdate(kSubstep,unit.swimming ? JPH::Vec3::sZero() : physics.GetGravity(),update,{},queryLayers,self,{},allocator);
+    if (character.GetMaxHitsExceeded()) return false;
+    // Retain achieved horizontal movement for the next acceleration step.
+    // A wall must not store an invisible full-speed drive into itself. Cap
+    // stair/depenetration displacement by the requested horizontal speed;
+    // the vertical channel remains the controller's gravity/impulse state.
+    auto resolved=character.GetLinearVelocity();
+    // ExtendedUpdate clips displacement at a ceiling but keeps the requested
+    // velocity. Remove the component into real overhead contacts so gravity
+    // can start the descent as soon as the character hits its head.
+    for (const auto& contact:character.GetActiveContacts()) {
+      if (!contact.mHadCollision || contact.mWasDiscarded || contact.mContactNormal.GetY()>=0) continue;
+      const float inward=(resolved-contact.mLinearVelocity).Dot(contact.mContactNormal);
+      if (inward<0) resolved-=inward*contact.mContactNormal;
+    }
+    auto horizontal=JPH::Vec3(character.GetPosition()-before)/kSubstep;
+    horizontal.SetY(0);
+    const float maximumSquared=JPH::Vec3(resolved.GetX(),0,resolved.GetZ()).LengthSq();
+    if (horizontal.LengthSq()>maximumSquared)
+      horizontal=maximumSquared>0 ? horizontal.Normalized()*std::sqrt(maximumSquared) : JPH::Vec3::sZero();
+    character.SetLinearVelocity(horizontal+JPH::Vec3(0,resolved.GetY(),0));
+    return true;
+  }
   void StepCharacters() {
     for (auto& entry : characters) {
-      auto& character=*entry.second.character;
       const auto& unit=units.at(entry.first);
-      const auto& profile=unit.definition.character;
-      auto velocity=character.GetLinearVelocity();
-      auto desired=V(entry.second.desired); desired.SetY(0);
-      const auto& swim=unit.definition.swim;
-      const float speed=float(unit.swimming ? swim.speed : profile.speed);
-      if (desired.LengthSq()>speed*speed) desired=desired.Normalized()*speed;
-      JPH::CharacterVirtual::ExtendedUpdateSettings update;
-      if (unit.swimming) {
-        desired.SetY(float(entry.second.desired.y));
-        auto change=desired-velocity;
-        const float maximum=float(swim.acceleration)*kSubstep;
-        if (change.LengthSq()>maximum*maximum) change=change.Normalized()*maximum;
-        character.SetLinearVelocity(velocity+change);
-        update.mWalkStairsStepUp=update.mStickToFloorStepDown=JPH::Vec3::sZero();
-      } else {
-        character.UpdateGroundVelocity();
-        const bool supported=character.GetGroundState()==JPH::CharacterVirtual::EGroundState::OnGround &&
-            Surface(character.GetGroundBodyID())!=0;
-        const auto ground=supported ? character.GetGroundVelocity() : JPH::Vec3::sZero();
-        auto horizontal=JPH::Vec3(velocity.GetX(),0,velocity.GetZ());
-        auto change=desired+JPH::Vec3(ground.GetX(),0,ground.GetZ())-horizontal;
-        const auto maximumChange=float(profile.acceleration)*kSubstep;
-        if (change.LengthSq()>maximumChange*maximumChange) change=change.Normalized()*maximumChange;
-        horizontal+=change;
-        // A supported character is already balanced by its contact. Driving
-        // downward into a resting floor makes the virtual solver stop at a
-        // zero-distance constraint before an approaching wall's time of impact.
-        const float vertical=supported && velocity.GetY()-ground.GetY()<0.1f ? ground.GetY() : velocity.GetY()-9.81f*kSubstep;
-        character.SetLinearVelocity(horizontal+JPH::Vec3(0,vertical,0));
-        update.mWalkStairsStepUp=JPH::Vec3(0,float(profile.stepUp),0);
-        update.mStickToFloorStepDown=JPH::Vec3(0,-float(profile.stepDown),0);
-      }
-      // Detect a unit before ExtendedUpdate can use it as a stair. Contact
-      // filters still include it: disabling collision would hide overlap.
-      const JPH::RShapeCast cast(character.GetShape(),JPH::Vec3::sReplicate(1),
-          RigidTransform(character.GetRotation(),character.GetPosition()),
-          character.GetLinearVelocity()*kSubstep);
-      JPH::ShapeCastSettings castSettings;
-      castSettings.mExtraConvexRadius=0.05f;
-      JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> hit;
-      JPH::IgnoreSingleBodyFilter self(character.GetInnerBodyID());
-      physics.GetNarrowPhaseQuery().CastShape(cast,castSettings,character.GetPosition(),hit,{},UnitsOnly{},self);
-      if (hit.HadHit()) update.mWalkStairsStepUp=JPH::Vec3::sZero();
-      const auto before=character.GetPosition();
-      character.ExtendedUpdate(kSubstep,unit.swimming ? JPH::Vec3::sZero() : physics.GetGravity(),update,{},CharacterQuery{},{},{},allocator);
-      if (character.GetMaxHitsExceeded()) {
+      if (!StepCharacter(*entry.second.character,unit,entry.second.desired,CharacterQuery{},JPH::IgnoreSingleBodyFilter(unit.body))) {
         failed=true;
         throw std::runtime_error("character contact capacity exceeded; session stopped");
       }
-      // Retain achieved horizontal movement for the next acceleration step.
-      // A wall must not store an invisible full-speed drive into itself. Cap
-      // stair/depenetration displacement by the requested horizontal speed;
-      // the vertical channel remains the controller's gravity/impulse state.
-      auto resolved=character.GetLinearVelocity();
-      // ExtendedUpdate clips displacement at a ceiling but keeps the requested
-      // velocity. Remove the component into real overhead contacts so gravity
-      // can start the descent as soon as the character hits its head.
-      for (const auto& contact:character.GetActiveContacts()) {
-        if (!contact.mHadCollision || contact.mWasDiscarded || contact.mContactNormal.GetY()>=0) continue;
-        const float inward=(resolved-contact.mLinearVelocity).Dot(contact.mContactNormal);
-        if (inward<0) resolved-=inward*contact.mContactNormal;
-      }
-      auto horizontal=JPH::Vec3(character.GetPosition()-before)/kSubstep;
-      horizontal.SetY(0);
-      const float maximumSquared=JPH::Vec3(resolved.GetX(),0,resolved.GetZ()).LengthSq();
-      if (horizontal.LengthSq()>maximumSquared)
-        horizontal=maximumSquared>0 ? horizontal.Normalized()*std::sqrt(maximumSquared) : JPH::Vec3::sZero();
-      character.SetLinearVelocity(horizontal+JPH::Vec3(0,resolved.GetY(),0));
     }
   }
   bool Swimming(const BodyDefinition& unit,const Pose& pose,bool previous) const {
@@ -1540,6 +1550,52 @@ bool PhysicsWorld::ClearCharacterSweep(BodyHandle handle,Point3 from,Point3 to) 
   if (!record || record->definition.motion!=MotionKind::Character || !Finite(from) || !Finite(to)) return false;
   return impl_->ClearUprightSweep(impl_->characters.at(handle.unit).character->GetShape(),R(from),R(to),
       JPH::IgnoreSingleBodyFilter(record->body));
+}
+bool PhysicsWorld::PreviewWalkingApproach(BodyHandle walker,Point3 target,unsigned& remainingSteps) const {
+  const auto* unit=impl_->Resolve(walker);
+  if (!unit || impl_->failed || unit->definition.motion!=MotionKind::Character || unit->swimming ||
+      !Finite(target) || !remainingSteps) return false;
+  const auto& live=*impl_->characters.at(walker.unit).character;
+  auto settings=live.GetCharacterVirtualSettings();
+  settings.mInnerBodyShape=nullptr;
+  settings.mMass=0; // No standing weight on the support.
+  WalkingPreviewContacts contacts;
+  JPH::CharacterVirtual preview(&settings,live.GetPosition(),live.GetRotation(),&impl_->physics);
+  preview.SetListener(&contacts);
+  preview.SetLinearVelocity(live.GetLinearVelocity());
+  // Other characters are represented by their current solid proxies. The
+  // walker being queried already has a proxy in the scene.
+  JPH::ObjectLayerFilter layers;
+  JPH::IgnoreSingleBodyFilter self(unit->body);
+  preview.RefreshContacts({},layers,self,{},impl_->allocator);
+  const auto& body=unit->definition;
+  const auto water=impl_->definition->scene.waterHeight;
+  const double radius=body.dimensions.x;
+  const double tolerance=std::min(.05,radius*.125);
+  const double heightTolerance=.025+tolerance*std::tan(body.character.slopeRadians);
+  const double speed=std::min(body.character.speed,std::sqrt(2*body.character.acceleration*radius));
+  const double cosine=std::cos(body.character.slopeRadians);
+  double best=std::numeric_limits<double>::infinity();
+  unsigned stagnant=0;
+  for (;;) {
+    const auto p=P(preview.GetPosition());
+    if (preview.GetGroundState()!=JPH::CharacterVirtual::EGroundState::OnGround ||
+        !impl_->Surface(preview.GetGroundBodyID())) return false;
+    const double bottom=p.y-body.dimensions.y-radius;
+    const double low=p.y-body.dimensions.y-(radius+kSkin)/cosine-.025;
+    if (water && low<=*water) {
+      double floor;
+      if (!SampleWalkingFloor(p.x,p.z,low,bottom+.025,body.character.slopeRadians,floor) || floor<=*water) return false;
+    }
+    const double dx=target.x-p.x,dz=target.z-p.z,distance=std::hypot(dx,dz);
+    if (distance<=tolerance) return std::abs(target.y-p.y)<=heightTolerance;
+    if (distance<best-.001) { best=distance; stagnant=0; }
+    else if (++stagnant>=20) return false;
+    if (!remainingSteps) return false;
+    --remainingSteps;
+    const double gain=std::min(4.,speed/distance);
+    if (!impl_->StepCharacter(preview,*unit,{dx*gain,0,dz*gain},layers,self)) return false;
+  }
 }
 bool PhysicsWorld::CanReachCabin(BodyHandle passenger,BodyHandle vehicle,Point3 passengerCenterAtSeat,double activationDistance) const {
   const auto* person=impl_->Resolve(passenger);

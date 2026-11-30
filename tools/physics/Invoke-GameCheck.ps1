@@ -1,10 +1,12 @@
 param(
     [Parameter(Mandatory)] [string] $Game,
     [Parameter(Mandatory)] [string[]] $GameArguments,
-    [string] $StandardInput
+    [string] $StandardInput,
+    [ref] $ExitCode
 )
 
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
 $executable = (Resolve-Path -LiteralPath $Game).ProviderPath
 $created = $false
 # Holding the named handle also covers the gap between checking and launching.
@@ -13,7 +15,8 @@ try {
     if (-not $created) { throw 'Another RR2NW gameplay check is running.' }
     $session = (Get-Process -Id $PID).SessionId
     $name = [IO.Path]::GetFileNameWithoutExtension($executable)
-    $clients = Get-Process -Name $name -ErrorAction SilentlyContinue |
+    $clientNames = @($name, 'rr2nw', 'rr2nw_retail_unit_movement_admission') | Select-Object -Unique
+    $clients = Get-Process -Name $clientNames -ErrorAction SilentlyContinue |
         Where-Object { $_.SessionId -eq $session }
     if ($clients) { throw "Game already running (PID $($clients.Id -join ', '))." }
 
@@ -23,7 +26,11 @@ try {
     } else {
         & $executable @GameArguments | Write-Output
     }
-    if ($LASTEXITCODE -ne 0) { throw "Game exited with code $LASTEXITCODE." }
+    if ($PSBoundParameters.ContainsKey('ExitCode')) {
+        $ExitCode.Value = $LASTEXITCODE
+    } elseif ($LASTEXITCODE -ne 0) {
+        throw "Game exited with code $LASTEXITCODE."
+    }
 } finally {
     $gate.Dispose()
 }

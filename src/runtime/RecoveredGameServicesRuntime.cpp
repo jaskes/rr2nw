@@ -1231,6 +1231,14 @@ struct SRecoveredPendingWindowsInput {
 };
 constexpr std::size_t kMaximumPendingWindowsInput = 4096u;
 std::vector<SRecoveredPendingWindowsInput> g_pendingWindowsInput;
+struct WalkingMouseState {
+  HWND window = nullptr;
+  POINT center = {};
+  bool registered = false;
+  bool relative = false;
+  double right = 0., down = 0.;
+};
+WalkingMouseState g_walkingMouse;
 
 bool ExplicitWorldCommandPending();
 
@@ -1474,7 +1482,8 @@ bool LoadInGameShellSettings(const std::wstring& path,
                              int* exclusiveBits, int* exclusiveFrequency,
                              double* mouseSensitivityX,
                              double* mouseSensitivityY,
-                             bool* mouseInvertY, double* effectsVolume,
+                             bool* mouseInvertY, bool* onFootMouseLook,
+                             double* effectsVolume,
                              double* vehicleVolume,
                              double* cinematicVolume,
                              bool* migrated) {
@@ -1482,7 +1491,7 @@ bool LoadInGameShellSettings(const std::wstring& path,
       exclusiveWidth == nullptr || exclusiveHeight == nullptr ||
       exclusiveBits == nullptr || exclusiveFrequency == nullptr ||
       mouseSensitivityX == nullptr || mouseSensitivityY == nullptr ||
-      mouseInvertY == nullptr || effectsVolume == nullptr ||
+      mouseInvertY == nullptr || onFootMouseLook == nullptr || effectsVolume == nullptr ||
       vehicleVolume == nullptr || cinematicVolume == nullptr ||
       migrated == nullptr)
     return false;
@@ -1499,6 +1508,8 @@ bool LoadInGameShellSettings(const std::wstring& path,
   double sensitivityX = kDefaultMouseSensitivity;
   double sensitivityY = kDefaultMouseSensitivity;
   unsigned int invertY = 0;
+  // Older settings omit this independent on-foot preference.
+  unsigned int walkingLook = 1;
   double effects = kDefaultEffectsVolume;
   double vehicle = kDefaultVehicleVolume;
   double cinematic = kDefaultCinematicVolume;
@@ -1572,6 +1583,11 @@ bool LoadInGameShellSettings(const std::wstring& path,
       haveInvertY = true;
       continue;
     }
+    if (line.rfind("on_foot_mouse_look=", 0) == 0) {
+      if (!ParseUnsignedSetting(line, "on_foot_mouse_look", &walkingLook) || walkingLook > 1u)
+        return false;
+      continue;
+    }
     if (ParseDoubleSetting(line, "effects_volume", &doubleValue)) {
       effects = doubleValue;
       haveEffects = true;
@@ -1641,6 +1657,7 @@ bool LoadInGameShellSettings(const std::wstring& path,
   *mouseSensitivityX = sensitivityX;
   *mouseSensitivityY = sensitivityY;
   *mouseInvertY = invertY != 0u;
+  *onFootMouseLook = walkingLook != 0u;
   *effectsVolume = effects;
   *vehicleVolume = vehicle;
   *cinematicVolume = cinematic;
@@ -1674,6 +1691,7 @@ bool WriteInGameShellSettings() {
          << g_inGameShellState.mouseSensitivityY << "\r\n"
          << "mouse_invert_y="
          << (g_inGameShellState.mouseInvertY ? 1 : 0) << "\r\n"
+         << "on_foot_mouse_look=" << (g_inGameShellState.onFootMouseLook ? 1 : 0) << "\r\n"
          << "effects_volume=" << g_inGameShellState.effectsVolume
          << "\r\n"
          << "vehicle_volume=" << g_inGameShellState.vehicleVolume
@@ -3011,6 +3029,25 @@ double CurrentInputEventTime() {
   return SUA_AuthoritativeInputTime();
 }
 
+bool WalkingLookActionId(int action) {
+  return action == WALK_LOOK_YAW || action == WALK_LOOK_PITCH;
+}
+
+void ReleaseWalkingMouse() {
+  if (g_walkingMouse.registered) {
+    const RAWINPUTDEVICE mouse = {1, 2, RIDEV_REMOVE, nullptr};
+    RegisterRawInputDevices(&mouse, 1, sizeof(mouse));
+  }
+  // A map toggle may be executing inside this FIFO. Invalidate the old
+  // capture's impulses in place and preserve subsequent key and focus events.
+  if (g_walkingMouse.window) {
+    for (auto& pending : g_pendingWindowsInput)
+      if (WalkingLookActionId(pending.action.action)) pending.action.value = 0.;
+  }
+  g_walkingMouse = {};
+  g_hardware.ActivateMouseCapture(FALSE);
+}
+
 bool DispatchWindowsInputAction(
     const SRecoveredWindowsInputAction& input, double eventTime) {
   if (input.action == DMAP_TOGGLE) {
@@ -3020,6 +3057,7 @@ bool DispatchWindowsInputAction(
         g_debugMap.getContext() == nullptr)
       return false;
     const bool opening = !g_debugMap.IsActive();
+    if (opening) ReleaseWalkingMouse();
     if (opening && g_vehicleControlReady &&
         !g_vehicleControlInput.NeutralizeForOverlay(eventTime))
       return false;
@@ -3125,6 +3163,12 @@ bool FlushPendingWindowsInput(double eventTime) {
       }
       continue;
     }
+    const int action = pending.action.action;
+    if (WalkingLookActionId(action) &&
+        (pending.action.value == 0. || !g_inGameShellState.onFootMouseLook || !g_vehicleControlReady || !g_vehicle ||
+         !g_vehicle->OnFoot() || g_inGameShellState.open || g_debugMap.IsActive() ||
+         Vehicle::m_dead || Vehicle::m_isTakingTaxiNow))
+      continue;
     if (!DispatchWindowsInputAction(pending.action, eventTime)) {
       succeeded = false;
       break;
@@ -3134,6 +3178,78 @@ bool FlushPendingWindowsInput(double eventTime) {
   // caller owns fallback activation, while this FIFO owns batch lifetime.
   g_pendingWindowsInput.clear();
   return succeeded;
+}
+
+// Only foreground mouse packets reach this registration. Absolute pointing
+// devices use the centred cursor fallback in SampleWalkingMouse.
+void ReadWalkingMousePacket(LPARAM handle) {
+  RAWINPUT packet = {};
+  UINT size = sizeof(packet);
+  if (GetRawInputData(reinterpret_cast<HRAWINPUT>(handle), RID_INPUT, &packet, &size,
+                      sizeof(RAWINPUTHEADER)) != sizeof(packet) || packet.header.dwType != RIM_TYPEMOUSE)
+    return;
+  const auto& mouse = packet.data.mouse;
+  g_walkingMouse.relative = (mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0;
+  if (g_walkingMouse.relative) {
+    g_walkingMouse.right += mouse.lLastX;
+    g_walkingMouse.down += mouse.lLastY;
+  }
+}
+
+bool SampleWalkingMouse() {
+  HWND window = _gr_hWnd;
+  if (!g_vehicleControlReady || !g_vehicle || !g_vehicle->OnFoot()) {
+    if (g_walkingMouse.window) ReleaseWalkingMouse();
+    return true;
+  }
+  if (!window || !g_inGameShellState.onFootMouseLook ||
+      Vehicle::m_dead || Vehicle::m_isTakingTaxiNow ||
+      g_windowsInputAdapter.OverlayActive() || g_inGameShellState.open ||
+      g_levelBriefingPresentationActive || g_debugMap.IsActive() ||
+      !g_windowsInputAdapter.ApplicationActive() || GetForegroundWindow() != window ||
+      GetFocus() != window || IsIconic(window)) {
+    ReleaseWalkingMouse();
+    return true;
+  }
+  RECT client;
+  if (!GetClientRect(window, &client) || IsRectEmpty(&client)) return true;
+  POINT center = {client.right / 2, client.bottom / 2};
+  if (!ClientToScreen(window, &center)) return true;
+  if (GetCapture() && GetCapture() != window) {
+    ReleaseWalkingMouse();
+    return true;
+  }
+  if (g_walkingMouse.window != window || GetCapture() != window ||
+      center.x != g_walkingMouse.center.x || center.y != g_walkingMouse.center.y) {
+    ReleaseWalkingMouse();
+    g_hardware.ActivateMouseCapture(TRUE);
+    if (GetCapture() == window && SetCursorPos(center.x, center.y)) {
+      g_walkingMouse.window = window;
+      g_walkingMouse.center = center;
+      const RAWINPUTDEVICE mouse = {1, 2, 0, window};
+      g_walkingMouse.registered = RegisterRawInputDevices(&mouse, 1, sizeof(mouse)) != FALSE;
+      g_walkingMouse.relative = g_walkingMouse.registered;
+    } else g_hardware.ActivateMouseCapture(FALSE);
+    return true;
+  }
+  double dx = std::exchange(g_walkingMouse.right, 0.);
+  double dy = std::exchange(g_walkingMouse.down, 0.);
+  POINT cursor;
+  if (GetCursorPos(&cursor) && (cursor.x != center.x || cursor.y != center.y)) {
+    if (SetCursorPos(center.x, center.y) && !g_walkingMouse.relative) {
+      dx += double(cursor.x) - center.x;
+      dy += double(cursor.y) - center.y;
+    }
+  }
+  if (dx == 0. && dy == 0.) return true;
+  // Default gain is 0.1 degree per count on both axes.
+  const double yaw = dx * g_inGameShellState.mouseSensitivityX / 900.;
+  const double pitch = dy * g_inGameShellState.mouseSensitivityY / 900. *
+      (g_inGameShellState.mouseInvertY ? -1. : 1.);
+  SRecoveredWindowsInputBatch batch = {};
+  if (yaw != 0.) batch.actions[batch.count++] = {WALK_LOOK_YAW, std::remainder(yaw, 2.)};
+  if (pitch != 0.) batch.actions[batch.count++] = {WALK_LOOK_PITCH, (std::max)(-1., (std::min)(1., pitch))};
+  return DispatchWindowsInputBatch(batch);
 }
 
 std::size_t ShellPageItemCount() {
@@ -3150,7 +3266,7 @@ std::size_t ShellPageItemCount() {
     case RECOVERED_SHELL_PAGE_LOAD:
       return LevelSaveSlot_Count() + 1u;
     case RECOVERED_SHELL_PAGE_CONTROLS:
-      return RECOVERED_BIND_COUNT + 5u;
+      return RECOVERED_BIND_COUNT + 6u;
     case RECOVERED_SHELL_PAGE_VIDEO:
       return 4u;
     case RECOVERED_SHELL_PAGE_AUDIO:
@@ -3209,6 +3325,7 @@ bool OpenInGameShell() {
     return false;
   }
   g_inGameShellState.open = true;
+  ReleaseWalkingMouse();
   g_inGameShellState.frontEndActive = false;
   ShellSelectPage(RECOVERED_SHELL_PAGE_ROOT);
   ++g_inGameShellState.opens;
@@ -3306,6 +3423,12 @@ bool ToggleShellMouseInvertY() {
   ++g_inGameShellState.mouseSettingChanges;
   ApplyShellMouseSettingsToRuntime();
   return PersistShellSettings("Mouse invert-Y saved");
+}
+
+bool ToggleShellOnFootMouseLook() {
+  g_inGameShellState.onFootMouseLook = !g_inGameShellState.onFootMouseLook;
+  ++g_inGameShellState.mouseSettingChanges;
+  return PersistShellSettings("On-foot mouse look saved");
 }
 
 bool CaptureShellBinding(std::uint32_t key) {
@@ -3726,6 +3849,8 @@ bool ActivateShellSelection() {
       } else if (selected == RECOVERED_BIND_COUNT + 2u) {
         return ToggleShellMouseInvertY();
       } else if (selected == RECOVERED_BIND_COUNT + 3u) {
+        return ToggleShellOnFootMouseLook();
+      } else if (selected == RECOVERED_BIND_COUNT + 4u) {
         const SRecoveredInputBindings defaults =
             RecoveredWindowsInput_DefaultBindings();
         if (g_windowsInputAdapter.SetBindings(defaults)) {
@@ -3735,6 +3860,7 @@ bool ActivateShellSelection() {
           g_inGameShellState.mouseSensitivityY =
               kDefaultMouseSensitivity;
           g_inGameShellState.mouseInvertY = false;
+          g_inGameShellState.onFootMouseLook = true;
           ApplyShellMouseSettingsToRuntime();
           ++g_inGameShellState.bindingChanges;
           PersistShellSettings("Default controls restored");
@@ -3972,6 +4098,8 @@ bool HandleInGameShellKey(std::uint32_t key) {
           &g_inGameShellState.mouseSensitivityY, direction);
     if (g_inGameShellState.selected == RECOVERED_BIND_COUNT + 2u)
       return ToggleShellMouseInvertY();
+    if (g_inGameShellState.selected == RECOVERED_BIND_COUNT + 3u)
+      return ToggleShellOnFootMouseLook();
   }
   if (g_inGameShellState.page == RECOVERED_SHELL_PAGE_AUDIO &&
       (key == VK_LEFT || key == VK_RIGHT)) {
@@ -4264,6 +4392,8 @@ void DrawInGameShell() {
       }
       lines.push_back(std::string("Invert mouse Y : ") +
                       (g_inGameShellState.mouseInvertY ? "Yes" : "No"));
+      lines.push_back(std::string("On-foot mouse look : ") +
+                      (g_inGameShellState.onFootMouseLook ? "On" : "Off"));
       lines.push_back("Restore defaults");
       lines.push_back("Back");
       break;
@@ -4636,6 +4766,14 @@ void ShowNativeScriptedLevelTransitionFailure() {
 
 LRESULT ForwardWindowMessageToHardware(HWND window, UINT message,
                                        WPARAM wParam, LPARAM lParam) {
+  if (message == WM_KILLFOCUS || message == WM_CAPTURECHANGED ||
+      (message == WM_ACTIVATEAPP && !wParam))
+    ReleaseWalkingMouse();
+  if (message == WM_INPUT) {
+    if (g_walkingMouse.window == window && GET_RAWINPUT_CODE_WPARAM(wParam) == RIM_INPUT)
+      ReadWalkingMousePacket(lParam);
+    return DefWindowProcA(window, message, wParam, lParam);
+  }
   if (message == WM_ACTIVATEAPP)
     SoundState_SetApplicationActive(wParam != FALSE);
   const bool keyMessage = message == WM_KEYDOWN || message == WM_KEYUP ||
@@ -4684,6 +4822,9 @@ LRESULT ForwardWindowMessageToHardware(HWND window, UINT message,
   if (!g_hardwareReady || g_hardware.getContext() == nullptr) {
     return DefWindowProcA(window, message, wParam, lParam);
   }
+  // Preserve aim-before-fire ordering, including a click between two frames.
+  if (g_walkingMouse.window && (keyMessage || mouseButtonMessage) && !SampleWalkingMouse())
+    Report(RECOVERED_GAME_SERVICES_VEHICLE_CONTROL_FAILURE);
   SRecoveredWindowsInputBatch inputBatch = {};
   g_windowsInputAdapter.SetMapOverlayActive(g_debugMap.IsActive() != 0);
   if (!g_windowsInputAdapter.ProcessWindowMessage(
@@ -4695,10 +4836,18 @@ LRESULT ForwardWindowMessageToHardware(HWND window, UINT message,
   }
   // The adapter is the sole production owner of keyboard and mouse-button
   // state. Do not let these messages enter CtrlSet::Translate as a second,
-  // polling-based state machine. Mouse motion, joystick, paint and capture
-  // transitions remain delegated to the compatibility Hardware object.
+  // polling-based state machine. Hardware owns joystick, paint and window
+  // activation. On-foot look consumes relative displacement separately.
   if (inputBatch.consumed)
     return 0;
+  if (message == WM_ACTIVATEAPP && wParam) {
+    // The walking controller takes capture after focus returns. Menus keep
+    // their pointer where the user left it.
+    const bool legacyCapture = !(g_vehicleControlReady && g_vehicle && g_vehicle->OnFoot()) &&
+        !g_windowsInputAdapter.OverlayActive() && !g_debugMap.IsActive() &&
+        !g_inGameShellState.open && !g_levelBriefingPresentationActive;
+    return g_hardware.WndProc(window, message, wParam, lParam, legacyCapture);
+  }
   return g_hardware.WndProc(window, message, wParam, lParam);
 }
 
@@ -4966,6 +5115,7 @@ void RemoveAttachedObject(SimulationContext* context, KR_Object* object) {
 
 void StopVehicleControl(bool restoreObserver,
                         const CFVector3* observerPosition) {
+  ReleaseWalkingMouse();
   SimulationContext* context = g_super.m_context;
   if (context != nullptr) {
     KR_ObjectID vehicleID = context->searchObject("Vehicle.Default");
@@ -5561,6 +5711,7 @@ void HandleLevelBriefingPresentationBoundary(int entering) {
     g_levelBriefingPresentationTelemetry.active = true;
     g_levelBriefingPresentationTelemetry.presentationBegins = 1u;
     g_levelBriefingPresentationActive = true;
+    ReleaseWalkingMouse();
     g_levelBriefingPresentationBoundaryFailed = false;
     g_levelBriefingSkipRequested = false;
     g_levelBriefingSkipKey = 0;
@@ -7105,6 +7256,7 @@ bool RecoveredGameServices_ConfigureInGameShell(
                                  &g_inGameShellState.mouseSensitivityX,
                                  &g_inGameShellState.mouseSensitivityY,
                                  &g_inGameShellState.mouseInvertY,
+                                 &g_inGameShellState.onFootMouseLook,
                                  &g_inGameShellState.effectsVolume,
                                  &g_inGameShellState.vehicleVolume,
                                  &g_inGameShellState.cinematicVolume,
@@ -9259,6 +9411,10 @@ static int RunFrameInternal(const double* explicitSimulationTime,
   typedef std::chrono::steady_clock FrameClock;
   const FrameClock::time_point frameStart = FrameClock::now();
   if (!PumpMessages()) return FALSE;
+  if (!explicitSimulationTime && !SampleWalkingMouse()) {
+    g_lastFrameFailure = "walking mouse motion exceeded the input queue";
+    return FALSE;
+  }
   const FrameClock::time_point inputEnd = FrameClock::now();
   const bool frontEndPreview = g_inGameShellState.open &&
       g_inGameShellState.frontEndActive;

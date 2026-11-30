@@ -794,13 +794,19 @@ protected:
     void AccumulateControls(double seconds, bool move);
     void AccumulateJump(double seconds, bool canCharge);
     bool m_physicalSwimming = false;
+    bool m_preserveLookPitch = false;
     double m_driverTurn = 0;
 	CFVector3	HeadOffset() { return m_head-CFVector3(0,m_fBumpRadius,0)+m_jumpOffset*m_fJumpOffsetFactor+m_walkPendulumWay; }
 public:
 	void	Init();
 	CVesselWheels() { Attach(&m_attrs0); }
 	~CVesselWheels() { delete m_pObj; delete m_pBase; }
-	void	Attach(SWheelsAttrs *attrs) { m_attr = attrs; m_fBumpRadius = attrs->fRadius; m_head.y = attrs->fHead; }
+	void Attach(SWheelsAttrs *attrs, bool preserveLookPitch = false) {
+        m_attr = attrs;
+        m_fBumpRadius = attrs->fRadius;
+        m_head.y = attrs->fHead;
+        m_preserveLookPitch = preserveLookPitch;
+    }
 	void	Draw();
 	void	Restart() { Init(); }
 	void	Init(bool,double) { Restart(); }
@@ -838,6 +844,7 @@ public:
     }
     bool ResolveJump(CFVector3 &deltaVelocity);
     CFVector3 WalkingIntent() const;
+    void LookOnFoot(double yaw, double pitchDown);
     void PublishWalkingState(const CFVector3 &center, const CFVector3 &velocity,
                              bool supported, const CFVector3 &normal, bool swimming) {
         if (supported) m_fLastFallV = m_bTouchGround ? 0. : Max(0.,-m_speed.y);
@@ -894,7 +901,9 @@ public:
 	void	Stop() {
 		m_moment = m_speed = m_lastAccel = CFVector3(0,0,0); m_fFuelAccel = m_fThrottle = 0;
 		m_eBraking = BRAKING_OFF;
-        m_rawmouse = m_mouse = CFVector2(0,0);
+        const double pitch = m_preserveLookPitch && m_attr->_fMaxRaise > 0.
+            ? MinMax(m_fMouseRaise / m_attr->_fMaxRaise, -1., 1.) : 0.;
+        m_rawmouse = m_mouse = CFVector2(0, pitch);
 	}
     TCvoid *SaveGame(); // { ASSERT(0); return NULL; }
     bool LoadGame(TCvoid *pSavedGame); // { (void)pSavedGame; ASSERT(0); return FALSE; }

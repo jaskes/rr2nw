@@ -309,6 +309,9 @@ class PhysicsWorld {
   // gravity and accepted position. Unsupported motion kinds reject the command.
   bool MoveCharacter(BodyHandle handle, Point3 desiredVelocity);
   bool ClearCharacterSweep(BodyHandle handle,Point3 from,Point3 to) const;
+  // Simulate a short grounded approach against the current scene without moving
+  // live bodies. The caller shares a substep budget across departure candidates.
+  bool PreviewWalkingApproach(BodyHandle walker,Point3 fittedCenter,unsigned& remainingSteps) const;
   // All character collision shapes are upright and rotationally symmetric.
   bool SetCharacterHeading(BodyHandle handle,double yaw);
   // Signed local forward speed; steering [-1,1], positive yaw turns +Z to +X.

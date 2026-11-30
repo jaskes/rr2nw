@@ -309,6 +309,8 @@ public:
     bool         SwitchToWalking(double time);
     KR_ObjectID  DropVehicle(double time,bool wreck);
     AttributeVehicle &CurrentAttribute() const { return *m_attr; }
+    bool         OnFoot() const;
+    void         LookOnFoot(double yaw, double pitchDown);
     bool         ReadWalkingIntent(double now, CFVector3 &velocity, CFVector3 &jumpImpulse);
     bool         ReadWheelSphere(CFVector3 &center, double &radius) const;
     void         PublishWalkingState(const CFVector3 &center, const CFVector3 &velocity,
