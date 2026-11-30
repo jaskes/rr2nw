@@ -148,7 +148,22 @@ had ground support at takeoff. After 64 ticks of climb input and 120 ticks
 with climb released, it hovered 23.54 m above its starting position with
 0.0016 m/s vertical speed. The physics owner reported it airborne throughout
 those last 120 ticks. The Win32 frame shows the original cockpit above the
-valley. Landing and the five ship objectives are outside this departure check.
+valley.
+
+To fly the round trip, use `--land-issued-rotor Taxi.Attr.vhl_hel` in place of
+`--fly-issued-rotor`. After the hover the driver holds descent, waits for
+20 consecutive supported ticks, releases descent and sends F1. It checks that
+the pilot has footing and the original airframe stays parked for another
+second. The campaign and parking tests share this landing sequence.
+
+In Win32 build `a15c4500` the magicians issued unit 208. It touched down at
+1.44 m/s on the 14.04° hillside, 0.25 m from its original position. The pilot
+exited on foot as unit 218 and retained support from surface 7143. The parked
+aircraft moved less than 0.001 m after touchdown. The client captured the
+on-foot view and closed cleanly. The shared sequence also passed on the
+02D rotorcraft at stand 11 after an airborne turn and on the 04D helicopter
+at stand 0 after forward flight and braking. The five ship objectives still
+need a combat playthrough.
 
 ## Braking a track at an edge
 
