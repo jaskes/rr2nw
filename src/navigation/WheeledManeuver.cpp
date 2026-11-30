@@ -201,7 +201,7 @@ class WheelArc {
 }
 
 std::optional<VehiclePathPoint> FitWheeledMarkerRegion(const PhysicsWorld& world,BodyHandle vehicle,
-    const BodyDefinition& body,const Pose& start,const VehiclePathPoint& goal,Point3 next) {
+    const BodyDefinition& body,const Pose& start,const VehiclePathPoint& goal,Point3 next,bool keepClearApproach) {
   if (!goal.marker || body.motion!=MotionKind::Wheeled) return {};
   const auto from=start.position,here=goal.CenterAt(start.rotation);
   if (std::hypot(here.x-from.x,here.z-from.z)<=goal.radius) {
@@ -214,6 +214,9 @@ std::optional<VehiclePathPoint> FitWheeledMarkerRegion(const PhysicsWorld& world
   constexpr double pi=3.141592653589793;
   const double middle=incoming+.5*std::remainder(outgoing-incoming,2*pi);
   WheelArc arc(world,vehicle,body,goal.terrainOnly);
+  // On a new leg retain an already supported inbound pose. A later retry
+  // can still fit the entire turn if the vehicle cannot leave the marker.
+  if (keepClearApproach && arc.AtMarker(goal,incoming,0,true)) return {};
   const auto supportedHeadings=[&](const VehiclePathPoint& point) {
     unsigned count=0;
     for (const double yaw:{incoming,middle,outgoing}) {

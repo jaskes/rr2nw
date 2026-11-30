@@ -1123,7 +1123,7 @@ void LegacyPeopleMovement::FitNextThroughMarker(Route& r,BodyHandle handle) {
   BodyDefinition body;
   if (!world.Read(handle,state) || !world.ReadDefinition(handle,body)) throw std::runtime_error("lost wheeled route owner");
   const auto original=r.path[r.target];
-  const auto region=FitWheeledMarkerRegion(world,handle,body,state.pose,original,r.source.nodes[after]);
+  const auto region=FitWheeledMarkerRegion(world,handle,body,state.pose,original,r.source.nodes[after],true);
   if (!region) return;
   r.path[r.target]=*region;
   r.KeepAuthoredMarker(r.target,original);
