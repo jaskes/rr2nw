@@ -23,6 +23,7 @@ struct UnitRecord {
   std::array<double,2> drumAngleStep{};
   std::array<JPH::Vec3,2> drumNormals{JPH::Vec3::sZero(),JPH::Vec3::sZero()}; // Substep scratch.
   std::optional<std::array<double,2>> rotorStation; // World X/Z of a hands-off hover.
+  std::optional<double> straightHeading; // World azimuth held by differential steering.
 };
 struct SavedCharacter { UnitId unit; Point3 desired,measuredVelocity; std::string state; };
 struct SavedChassis { UnitId unit; double speed,steering,sideSpeed; };

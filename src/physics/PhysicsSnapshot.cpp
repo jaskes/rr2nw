@@ -25,7 +25,8 @@ std::vector<std::uint8_t> WorldSnapshot::Data::Encode(std::uint64_t buildIdentit
   Writer out;
   const bool hasStation=std::any_of(units.begin(),units.end(),[](const UnitRecord& u){ return u.rotorStation.has_value(); });
   const bool hasWingPilot=std::any_of(units.begin(),units.end(),[](const UnitRecord& u){ return u.flight.wing.has_value(); });
-  const std::uint32_t version=hasWingPilot ? 3 : hasStation ? 2 : 1;
+  const bool hasHeading=std::any_of(units.begin(),units.end(),[](const UnitRecord& u){return u.straightHeading.has_value();});
+  const std::uint32_t version=hasHeading ? 4 : hasWingPilot ? 3 : hasStation ? 2 : 1;
   out(magic,version,std::uint64_t(backendVersion),buildIdentity,PhysicsGeometryFingerprint(*definition),
       limits.bodies,limits.pairs,limits.contacts,tick);
   out.Count(sequences.size()); out.Raw(sequences.data(),sequences.size());
@@ -40,6 +41,10 @@ std::vector<std::uint8_t> WorldSnapshot::Data::Encode(std::uint64_t buildIdentit
     if (version>=2 && r.definition.flight.liftingRotor) {
       out(bool(r.rotorStation));
       if (r.rotorStation) out((*r.rotorStation)[0],(*r.rotorStation)[1]);
+    }
+    if (version>=4 && r.definition.chassis.holdStraightHeading) {
+      out(bool(r.straightHeading));
+      if (r.straightHeading) out(*r.straightHeading);
     }
   }
   out.Count(characters.size());
@@ -64,7 +69,7 @@ bool WorldSnapshot::Data::Decode(const std::vector<std::uint8_t>& bytes,std::uin
     auto in=Reader::Open(bytes);
     Expect(in.Scalar<std::uint32_t>()==magic);
     const auto version=in.Scalar<std::uint32_t>();
-    Expect(version>=1 && version<=3);
+    Expect(version>=1 && version<=4);
     Expect(in.Scalar<std::uint64_t>()==backendVersion && in.Scalar<std::uint64_t>()==buildIdentity &&
         in.Scalar<std::uint64_t>()==PhysicsGeometryFingerprint(*definition));
     Expect(in.Scalar<std::uint32_t>()==limits.bodies && in.Scalar<std::uint32_t>()==limits.pairs &&
@@ -101,6 +106,10 @@ bool WorldSnapshot::Data::Decode(const std::vector<std::uint8_t>& bytes,std::uin
         auto& station=r.rotorStation.emplace();
         in(station[0],station[1]);
         Expect(std::abs(station[0])<=1e7 && std::abs(station[1])<=1e7);
+      }
+      if (version>=4 && r.definition.chassis.holdStraightHeading && in.Scalar<bool>()) {
+        r.straightHeading=in.Scalar<double>();
+        Expect(std::abs(*r.straightHeading)<=3.14159265358979323846);
       }
       Expect(r.poseResetTick<=tick && r.boatBuoyancy>=0);
       for (const auto& s:r.drumSupports) Expect(s.lowestId<=s.highestId && s.highestId<=staticCount);

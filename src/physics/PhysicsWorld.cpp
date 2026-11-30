@@ -1444,6 +1444,7 @@ SpawnStatus PhysicsWorld::PlaceAtExit(BodyHandle handle,Point3 center,double sup
   unit.swimming=impl_->Swimming(unit.definition,p,false);
   unit.swim={}; unit.boat={}; unit.flight={{},p.rotation,IsFlight(kind)};
   unit.rotorStation.reset();
+  unit.straightHeading.reset();
   unit.drumSpeed=unit.drumSteer=0;
   unit.drumSupports={}; unit.drumAngleStep={};
   return SpawnStatus::Created;
@@ -2334,7 +2335,10 @@ void PhysicsWorld::Tick() {
               unit.second.boatBuoyancy,kSubstep);
       }
     }
-    for (auto& unit : impl_->chassis) unit.second->PrepareStep(!impl_->units.at(unit.first).swimming,kSubstep);
+    for (auto& [id,motion]:impl_->chassis) {
+      auto& unit=impl_->units.at(id);
+      motion->PrepareStep(!unit.swimming,kSubstep,unit.straightHeading);
+    }
     impl_->StepCharacters();
     const auto error=impl_->StepNative(drumReach);
     if (error!=JPH::EPhysicsUpdateError::None) {
@@ -2484,6 +2488,7 @@ bool PhysicsWorld::SamePhysicalState(const WorldSnapshot& snapshot) const {
     if (a.motion==MotionKind::Drum && (!SameDrum(a.drum,b.drum) || found->second.drumSupports!=expected.drumSupports ||
         found->second.drumRotation!=expected.drumRotation || found->second.drumAngleStep!=expected.drumAngleStep ||
         found->second.drumSpeed!=expected.drumSpeed || found->second.drumSteer!=expected.drumSteer)) return false;
+    if (found->second.straightHeading!=expected.straightHeading) return false;
     if (IsFlight(a.motion)) {
       if (!SameFlight(a.flight,b.flight) || found->second.rotorStation!=expected.rotorStation) return false;
       const auto& fa=found->second.flight; const auto& fb=expected.flight;
