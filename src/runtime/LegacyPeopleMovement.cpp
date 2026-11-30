@@ -76,6 +76,14 @@ GroundTileRect RouteTiles(const WorldDefinition& level,const std::vector<Vehicle
   x1=(std::min)(columns-1,x1); z1=(std::min)(rows-1,z1);
   return {unsigned(x0),unsigned(z0),unsigned(x1-x0+1),unsigned(z1-z0+1)};
 }
+// Both ends have already passed the level bounds check in RouteTiles.
+void SelectLegCorridor(const WorldDefinition& level,Point3 from,Point3 to,GroundTileRect area,
+    unsigned padding,GroundBakeSettings& grid) {
+  const auto tileAt=[&](Point3 p) -> GroundTileIndex {
+    return {unsigned((p.x-level.bounds.minimum.x)/grid.tileSize),unsigned((p.z-level.bounds.minimum.z)/grid.tileSize)};
+  };
+  grid.selectedTiles=GroundTileCorridor(area,tileAt(from),tileAt(to),padding,grid.maximumTiles);
+}
 GroundBakeSettings GroundGrid(double cellSize,double cellHeight=.05) {
   GroundBakeSettings grid;
   grid.cellSize=cellSize; grid.cellHeight=cellHeight;
@@ -442,7 +450,10 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
   request.requiredSurface=request.terrainOnly ? 0 : surface;
   auto settings=walking ? GroundGrid(.125) : GroundGrid(.25,.1);
   const std::vector<VehiclePathPoint> span{{state.pose.position},{destination}};
-  auto tiles=RouteTiles(*level_,span,2,settings.tileSize,radius+(walking ? 12. : 32.));
+  const double margin=radius+(walking ? 12. : 32.);
+  const auto tiles=RouteTiles(*level_,span,2,settings.tileSize,margin);
+  if (std::uint64_t(tiles.width)*tiles.height>settings.maximumTiles)
+    SelectLegCorridor(*level_,state.pose.position,destination,tiles,unsigned(std::ceil(margin/settings.tileSize)),settings);
   std::optional<GroundNavMesh> detour;
   if (blockedToward) {
     const auto start=state.pose.position;
@@ -1014,10 +1025,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     if (r.pointOrder && sliced && std::uint64_t(area.width)*area.height>bake.maximumTiles) {
       const unsigned padding=1u<<(std::min)(3u,r.detourAttempts);
       area=RouteTiles(*level_,r.path,count,bake.tileSize,(padding+1)*bake.tileSize);
-      const auto tileAt=[&](Point3 p) -> GroundTileIndex {
-        return {unsigned((p.x-level_->bounds.minimum.x)/bake.tileSize),unsigned((p.z-level_->bounds.minimum.z)/bake.tileSize)};
-      };
-      bake.selectedTiles=GroundTileCorridor(area,tileAt(r.path.front().center),tileAt(r.path[1].center),padding,bake.maximumTiles);
+      SelectLegCorridor(*level_,r.path.front().center,r.path[1].center,area,padding,bake);
     }
     if (sliced && (!ready || !ready->Covers(body,area,bake,&world))) {
       r.groundBake.emplace(level_,body,area,bake,&archive_,&world);
