@@ -106,6 +106,41 @@ and 161 routes in a separate process. A checkpoint containing the previous
 wagon hull was rejected on upgrade. Physical slots validate the shape
 fingerprint before restore. [Physical campaign sessions](../../LevelContinuation.md#physical-campaign-sessions-versions-2-and-3)
 
+## Grounded starts for the medieval mounts
+
+The dinosaur and chicken mount assets specify 0.30 m of suspension travel and a
+0.80 m step. Their toes and heels supply four physical contacts. The mount rig
+uses the larger step as the combined leg travel and places the level stance at
+mid-travel. Each foot can compress or extend by 0.40 m. The new attachment and
+shell clearance are derived from that rest length. Parked, mounted and scripted
+actors share the rig when their foot geometry matches.
+
+On a continuous 25% grade the chicken still refused one start with the larger
+travel. Its wheel load and moment residual stopped decreasing just above the
+solver tolerance. The second initial pose lifted the body by one preload length
+and left almost no spring load. If both estimates fail, the spring-only solver
+also tries half the preload. Every accepted pose must still balance the loads,
+contain the projected mass centre within the supports, respect travel, and
+clear the hull and tyres against the level and its occupants.
+
+Run `--mount-footing` on `Level.02D` or `Level.02N` to check the 15 authored
+starts and a reference ramp. For each of the two original rigs the ramp test
+spawns at 16 headings on a 25% grade, waits 100 ticks and commands 3 m/s for
+120 ticks. The mount must advance over 5 m along the original heading and
+finish upright with a loaded foot. In the 24 m fleet drive on 02D (seed 7439),
+the chicken under AI control stopped 0.82 m from the target. With a constant
+forward command it deviated laterally by 33.88 m. Straight-line steering on
+a cross slope remains open.
+
+For the fleet comparison, run `--fleet-mobility=<seed>` with 2711 and 7439 on
+all nine levels, and with 1987, 3907, 6047 and 6301 on both medieval levels.
+Comparing the same course, model, attribute and input on 5f45d04d and 6ede0777
+gave 2,022 passes across 2,518 powered drives, up from 1,920. All previous
+passes repeated. The two medieval levels accounted for 92 of the new passes.
+Of the 496 remaining failures, 258 declined the start, 82 timed out, 74 left
+the lane, 72 stalled under controller input and 10 missed the stopping point.
+The survey listed another 24 unpowered cases separately.
+
 ## Braking on sprung feet
 
 The medium biped on 01D (seed 6047) originally moved 0.56 m horizontally
