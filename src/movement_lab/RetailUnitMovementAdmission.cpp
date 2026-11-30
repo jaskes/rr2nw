@@ -1423,6 +1423,7 @@ int main(int argc,char** argv) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --fleet-mobility=<seed> drives the level's mobile ground and water profiles on shared surveyed courses\n"
               << "  --fleet-reference[=radius_m] drives the level's ground profiles on an empty deck, ramp and two turns\n"
+              << "  --crest-stance=attribute checks grounded placement at a chassis's measured parking position\n"
               << "  --rotor-reference compares parked and flown landings with original aircraft on generated slopes\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path]\n"
               << "  --runtime-point-order=<actor> [--mod-dir path] [--record file] reads world X Y Z radius from stdin\n"
@@ -1930,6 +1931,11 @@ int main(int argc,char** argv) {
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
     const std::string fleetPrefix="--fleet-mobility=";
+    const std::string stancePrefix="--crest-stance=";
+    if (mode.rfind(stancePrefix,0)==0) {
+      CheckRetailCrestStance(*g_super.m_context,mode.substr(stancePrefix.size()));
+      return 0;
+    }
     const std::string radiusPrefix="--fleet-reference=";
     if (mode=="--fleet-reference" || mode.rfind(radiusPrefix,0)==0 || mode.rfind(fleetPrefix,0)==0) {
       const bool survey=mode.rfind(fleetPrefix,0)==0;

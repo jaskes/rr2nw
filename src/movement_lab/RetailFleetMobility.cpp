@@ -278,6 +278,79 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
 }
 }
 
+void CheckRetailCrestStance(SimulationContext& context,const std::string& attribute) {
+  const auto people=BuildLegacyPeopleArchetypes(context);
+  const auto taxis=BuildLegacyTaxiArchetypes(context);
+  const auto models=BuildLegacyBodyTemplates(context,people,taxis,BuildLegacyTankArchetypes(context));
+  const auto entry=models.find(attribute);
+  if (entry==models.end() || !IsChassis(entry->second.movement.body.motion))
+    throw std::runtime_error("expected a chassis attribute from this level: "+attribute);
+  PhysicsWorld world(ReferenceFloor(32));
+  const auto requestAt=[&](double x,double z,double yaw=0.) {
+    SpawnRequest request;
+    request.body=entry->second.movement.body;
+    request.maximumSlopeRadians=request.body.chassis.slopeRadians;
+    double floor=0;
+    if (!world.SampleDriveSurface(x,z,-10,10,floor)) throw std::runtime_error("missing reference road");
+    request.pose={{x,floor,z},{0,std::sin(yaw*.5),0,std::cos(yaw*.5)}};
+    request.supportMaximumY=floor+.3;
+    if (!world.SelectGroundLayer(request,false)) throw std::runtime_error("missing reference layer");
+    return request;
+  };
+  for (int z=29;z<=65;++z) {
+    const auto fit=world.CheckPlacement(requestAt(0,z));
+    std::cout<<"crest-station z="<<z<<" status="<<int(fit.status)<<'\n';
+  }
+  const auto start=world.Spawn(requestAt(0,22));
+  if (start.status!=SpawnStatus::Created) throw std::runtime_error("approach start refused");
+  BodyState state;
+  const auto read=[&](BodyHandle h) {
+    if (!world.Read(h,state)) throw std::runtime_error("lost crest vehicle");
+    return state.pose.position;
+  };
+  for (unsigned tick=0;tick<1600;++tick) {
+    const double remaining=41-read(start.body).z;
+    if (remaining<=.35) break;
+    if (!world.Drive(start.body,std::min(remaining,2.),0)) throw std::runtime_error("crest drive refused");
+    world.Tick();
+  }
+  if (!world.Drive(start.body,0,0)) throw std::runtime_error("crest brake refused");
+  for (unsigned i=0;i<120;++i) world.Tick();
+  const auto stopped=read(start.body);
+  if (std::hypot(stopped.x,stopped.z-41)>.5 || std::hypot(state.linearVelocity.x,state.linearVelocity.y,state.linearVelocity.z)>.02)
+    throw std::runtime_error("vehicle did not park at the reference crest");
+  const auto forward=RotateVector(state.pose.rotation,{0,0,1});
+  if (!world.Remove(start.body)) throw std::runtime_error("could not clear parked chassis");
+  const auto request=requestAt(stopped.x,stopped.z,std::atan2(forward.x,forward.z));
+  const auto fit=world.CheckPlacement(request);
+  const auto created=world.Spawn(request);
+  std::cout<<"crest-respawn attribute="<<attribute<<" x="<<stopped.x<<" z="<<stopped.z
+      <<" fit_status="<<int(fit.status)<<" spawn_status="<<int(created.status)<<'\n';
+  if (fit.status!=SpawnStatus::Created || created.status!=fit.status) throw std::runtime_error("parked position rejected");
+  const auto initial=read(created.body);
+  const auto initialUp=RotateVector(state.pose.rotation,{0,1,0});
+  double drift=0,spin=0,tilt=0;
+  std::vector<WheelState> wheels;
+  unsigned minimumLoad=static_cast<unsigned>(request.body.chassis.axles.size()*2);
+  for (unsigned i=0;i<=120;++i) {
+    const auto p=read(created.body);
+    drift=std::max(drift,std::hypot(p.x-initial.x,p.y-initial.y,p.z-initial.z));
+    const auto up=RotateVector(state.pose.rotation,{0,1,0});
+    tilt=std::max(tilt,std::hypot(up.x-initialUp.x,up.y-initialUp.y,up.z-initialUp.z));
+    if (!world.ReadWheels(created.body,wheels) || wheels.empty()) throw std::runtime_error("missing wheel contacts");
+    unsigned loaded=0;
+    for (const auto& w:wheels) {
+      loaded+=unsigned(w.bearing);
+      spin=std::max(spin,std::abs(w.angularVelocity));
+    }
+    minimumLoad=std::min(minimumLoad,loaded);
+    if (i<120) world.Tick();
+  }
+  std::cout<<"crest-idle ticks=120 drift_m="<<drift<<" max_up_delta="<<tilt<<" max_wheel_rad_s="<<spin
+      <<" minimum_loaded="<<minimumLoad<<" wheels="<<wheels.size()<<'\n';
+  if (drift>.02 || tilt>.01745 || spin>.05 || !minimumLoad) throw std::runtime_error("respawn is not at rest on the road");
+}
+
 void CheckRetailFleetMobility(SimulationContext& context,const std::shared_ptr<const WorldDefinition>& level,
     std::optional<std::uint32_t> seed,unsigned radius) {
   PhysicsWorld world(seed ? level : ReferenceFloor(radius));
