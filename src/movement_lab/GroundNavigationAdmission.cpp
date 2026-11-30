@@ -942,6 +942,8 @@ void TrackedTurnBesideNeighbour(bool facingOut,bool confined,double yaw=0) {
   const auto height=state.pose.position.y;
   const VehiclePathPoint point{onShelf({5,height,confined ? -8. : -5.}),.35,.3,vehicle.surface};
   GroundVehicleFollower driver(world,vehicle.body,{point},3);
+  WorldSnapshot departure;
+  std::vector<std::uint8_t> savedDriver;
   bool shifted=false;
   auto status=VehicleFollowStatus::Driving;
   for (unsigned i=0;i<800 && (status=driver.Update())==VehicleFollowStatus::Driving;++i) {
@@ -951,9 +953,28 @@ void TrackedTurnBesideNeighbour(bool facingOut,bool confined,double yaw=0) {
         "tracked turn lost support or pushed its neighbour");
     const auto p=state.pose.position;
     if (driver.Shunting() && (p.x-12)*std::sin(yaw)+(p.z+8)*std::cos(yaw)>.4) shifted=true;
+    if (yaw!=0 && shifted && savedDriver.empty()) {
+      departure=world.Capture();
+      archive::Writer out;
+      driver.WriteState(out);
+      savedDriver=out.Seal();
+    }
   }
   if (confined) Require(status==VehicleFollowStatus::Stalled && !shifted,"driver left a shelf without turning room");
   else Require(shifted && status==VehicleFollowStatus::Arrived,"driver did not leave the occupied turning circle");
+  if (yaw!=0) {
+    PhysicsWorld replay(scene);
+    Require(!savedDriver.empty() && replay.Restore(departure),"missing mid-departure checkpoint");
+    auto in=archive::Reader::Open(savedDriver);
+    auto loaded=GroundVehicleFollower::ReadState(in,replay,replay,vehicle.body.unit);
+    Require(loaded->Shunting() && in.pos==in.end,"lost the turn order on load");
+    while (replay.TickNumber()<world.TickNumber()) {
+      Require(loaded->Update()==VehicleFollowStatus::Driving,"replayed turn ended early");
+      replay.Tick();
+    }
+    Require(loaded->Update()==status && replay.SamePhysicalState(world.Capture()),
+        "restoring a tracked departure changed the physical arrival");
+  }
 }
 void WalkerCrossesNarrowPassage() {
   auto scene=Scene("walker-crosses-passage");
