@@ -469,6 +469,16 @@ centre at 43.66 m. Sampling the arriving footprint allowed the ordinary route
 event to advance with a measured model-origin error of 0.98 m.
 During a pivot, a sustained reduction in heading error counts as progress.
 
+The driver normally keeps 0.35 m plus one tick of travel in reserve.
+Within one wheelbase of a destination it can use a 0.05 m reserve plus the
+same tick of travel. The hull sweep and loaded-support probes bound the
+available distance. For an order addressed to the body centre, the commanded
+travel segment must still intersect the horizontal arrival disc after
+subtracting the smaller reserve. A model-origin marker uses the remaining
+radial distance because turning the chassis can also carry its offset origin
+into the disc. A blocking unit or an active shunting manoeuvre keeps the usual
+reserve. The arrival radius, height tolerance and stopping speed still apply.
+
 Near a wheeled vehicle's destination the steering arc passes through its model
 origin and the marker. The turn centre lies on the line of the fixed wheel axle.
 In the horizontal vehicle frame, let `a` be the vector from the axle midpoint
