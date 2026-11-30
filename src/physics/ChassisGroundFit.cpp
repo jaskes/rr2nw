@@ -469,10 +469,13 @@ SpawnStatus Clear(const JPH::PhysicsSystem& physics,const JPH::Shape& shape,cons
   return SpawnStatus::Created;
 }
 
+using ContactTriangle=std::array<Point3,3>;
+
 // A long overhang can touch a crest between the authored corners of its
 // underside. Only an upward face in the chassis' selected static road layer
 // can supply the extra reaction. All unit and wall contacts remain obstacles.
-float AddGroundWitnesses(const Fit& fit,const Evaluation& state,std::vector<Point3>& sites,std::size_t limit) {
+float AddGroundWitnesses(const Fit& fit,const Evaluation& state,std::vector<Point3>& sites,std::size_t limit,
+    std::optional<ContactTriangle>* patch=nullptr) {
   const auto origin=R(state.pose.position);
   const auto rotation=Q(state.pose.rotation);
   JPH::CollideShapeSettings settings;
@@ -485,6 +488,7 @@ float AddGroundWitnesses(const Fit& fit,const Evaluation& state,std::vector<Poin
   float deepest=.0005f;
   JPH::Vec3 witness=JPH::Vec3::sZero();
   float witnessDepth=.0005f;
+  float patchDepth=.0005f;
   for (const auto& hit:hits.mHits) {
     const auto normal=hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
     if (hit.mPenetrationDepth<=.0005f || -normal.GetY()<minimumY) continue;
@@ -509,6 +513,24 @@ float AddGroundWitnesses(const Fit& fit,const Evaluation& state,std::vector<Poin
     JPH::ManifoldBetweenTwoFaces(hit.mContactPointOn1,hit.mContactPointOn2,hit.mPenetrationAxis,
         physics.mSpeculativeContactDistance+physics.mManifoldTolerance,hit.mShape1Face,hit.mShape2Face,
         one,two JPH_IF_DEBUG_RENDERER(, origin));
+    if (patch && one.size()>=3 && hit.mPenetrationDepth>patchDepth) {
+      const auto a=one.front();
+      const auto length=[&](JPH::Vec3Arg p){return (p-a).LengthSq();};
+      const auto b=*std::max_element(one.begin(),one.end(),[&](auto p,auto q){return length(p)<length(q);});
+      const auto area=[&](JPH::Vec3Arg p){return (b-a).Cross(p-a).LengthSq();};
+      const auto c=*std::max_element(one.begin(),one.end(),[&](auto p,auto q){return area(p)<area(q);});
+      if (area(c)>1e-8f) {
+        const auto center=(a+b+c)/3;
+        // Sample inside this single clipped face. A ray on its outer edge
+        // can alternate between the ledge and the lower road during a tilt.
+        const auto inside=[&](JPH::Vec3Arg p){return P(JPH::RVec3(rotation.Conjugated()*(p+.05f*(center-p))));};
+        const ContactTriangle measured{inside(a),inside(b),inside(c)};
+        if (std::all_of(measured.begin(),measured.end(),[](Point3 p){return p.y<0;})) {
+          *patch=measured;
+          patchDepth=hit.mPenetrationDepth;
+        }
+      }
+    }
     for (JPH::ContactPoints::size_type i=0;i<one.size();++i) {
       const auto p=rotation.Conjugated()*one[i];
       const float depth=(one[i]-two[i]).Dot(normal);
@@ -674,7 +696,8 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
       request.body.chassis.articulatedPads) return result;
   std::vector<Point3> sites(corners.begin(),corners.end());
   const auto limit=sites.size()+9;
-  AddGroundWitnesses(fit,*initial,sites,limit);
+  std::optional<ContactTriangle> patch;
+  AddGroundWitnesses(fit,*initial,sites,limit,&patch);
   const auto tryBearing=[&](std::size_t i,std::size_t j,std::optional<Evaluation>& blocked) {
     fit.hardContacts[0]={sites[i]};
     fit.hardContacts[1]={sites[j]};
@@ -709,6 +732,26 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
     // A tilted trial can put the contact on the opposite side of the blade.
     first=end;
     sites=std::move(nextSites);
+  }
+  // A broad chassis can rest on a patch of road. One point or an edge leaves
+  // an attitude free and may put another corner below the road. Test the
+  // triangles formed by the (at most nine) measured contacts of that patch.
+  const auto seat=[&](const ContactTriangle& points) {
+    for (unsigned i=0;i<points.size();++i) fit.hardContacts[i]={points[i]};
+    fit.hardCount=3;
+    return solve();
+  };
+  if (patch) {
+    const auto placement=seat(*patch);
+    if (placement.status==SpawnStatus::Created) return placement;
+  }
+  for (std::size_t i=corners.size();i<sites.size();++i) {
+    for (std::size_t j=i+1;j<sites.size();++j) {
+      for (std::size_t k=j+1;k<sites.size();++k) {
+        const auto placement=seat({sites[i],sites[j],sites[k]});
+        if (placement.status==SpawnStatus::Created) return placement;
+      }
+    }
   }
   return result;
 }

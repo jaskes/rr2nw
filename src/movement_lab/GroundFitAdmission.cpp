@@ -141,6 +141,32 @@ void WheelStopOnFlatRoad() {
   for (unsigned i:{4u,5u}) Require(std::abs(wheels[i].suspensionLength-request.body.chassis.suspensionMinimum)<.001,
       "loaded front axle must rest at the compression stop");
 }
+void ParkOnContactPatch(double offset) {
+  auto scene=Scene();
+  // The same mesh has a lower wheel lane and a raised triangular bearing
+  // surface under the chassis. Its asymmetric outline needs three reactions.
+  auto& mesh=scene->scene.models.front().mesh;
+  const auto first=static_cast<std::uint32_t>(mesh.vertices.size());
+  mesh.vertices.insert(mesh.vertices.end(),{Local(offset-.5,.35,-1.),Local(offset-.3,.35,1.2),Local(offset+.52,.35,-.55)});
+  mesh.triangles.push_back({first,first+1,first+2});
+  auto request=Chassis(MotionKind::Wheeled);
+  for (auto& axle:request.body.chassis.axles) axle.attachment.x=.9;
+  std::vector<Point3> plate;
+  for (double x:{-.7,.7}) for (double y:{-.65,.3}) for (double z:{-2.,2.}) plate.push_back({x,y,z});
+  request.body.shape=ShapeKind::VehicleHull;
+  request.body.vehicleHull=PrepareVehicleHull({plate});
+  PhysicsWorld world(scene);
+  auto released=request;
+  released.mode=SpawnMode::Airborne;
+  released.pose.position.y=1.25;
+  const auto dropped=world.Spawn(released);
+  Require(dropped.status==SpawnStatus::Created,"could not release chassis above triangular ledge");
+  for (unsigned i=0;i<200;++i) world.Tick();
+  const auto rest=Read(world).pose;
+  Require(std::abs(rest.position.y-1.)<.001 && world.Remove(dropped.body),"chassis did not settle on its underside");
+  IdleAndReplay(world,request,4,false,"four wheels sharing load with a triangular ledge");
+  Require(std::abs(Read(world).pose.position.y-rest.position.y)<.001,"ground placement differs from native settled height");
+}
 void TerrainBelowBridge(MotionKind kind) {
   auto scene=Scene();
   scene->scene.models.clear(); scene->scene.placements.clear();
@@ -453,6 +479,7 @@ void CheckChassisGroundFit() {
   LowFrictionCrossSlopeDiagnostic();
   ParkAtSuspensionStop();
   WheelStopOnFlatRoad();
+  for (double offset:{-.15,0.,.15}) ParkOnContactPatch(offset);
   UprightBipedCrossSlope();
   std::cout << "ground-fit independent wheel-support pure-query stability exact-replay drive-rise PASS\n";
 }
