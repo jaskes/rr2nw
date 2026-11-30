@@ -918,21 +918,29 @@ void WalkerLeavesOccupiedTurningCircle() {
   }
   Require(status==VehicleFollowStatus::Arrived,"walker waited forever for a stationary neighbour behind its shoulder");
 }
-void TrackedTurnBesideNeighbour(bool facingOut,bool confined) {
+void TrackedTurnBesideNeighbour(bool facingOut,bool confined,double yaw=0) {
   auto scene=Scene("tracked turn on a shelf");
+  scene->bounds={{-32,-10,-40},{64,50,32}};
   Floor(*scene,0,32,-9.7,confined ? -6.3 : 0.);
+  const Quaternion orientation{0,std::sin(yaw/2),0,std::cos(yaw/2)};
+  const auto onShelf=[&](Point3 p) {
+    const auto offset=RotateVector(orientation,{p.x-12,p.y,p.z+8});
+    return Point3{12+offset.x,offset.y,-8+offset.z};
+  };
+  for (auto& vertex:scene->scene.models[0].mesh.vertices) vertex=onShelf(vertex);
   PhysicsWorld world(scene);
   auto request=Request(Chassis(MotionKind::Tracked),{12,0,-8});
-  if (facingOut) request.pose.rotation={0,1,0,0};
+  const double heading=yaw+(facingOut ? kPi : 0.);
+  request.pose.rotation={0,std::sin(heading/2),0,std::cos(heading/2)};
   const auto vehicle=world.Spawn(request);
-  const auto neighbour=world.Spawn(Request(Soldier(),{13.55,0,-8}));
+  const auto neighbour=world.Spawn(Request(Soldier(),onShelf({13.55,0,-8})));
   BodyState state,other;
   Require(vehicle.status==SpawnStatus::Created && neighbour.status==SpawnStatus::Created &&
       world.Read(vehicle.body,state) && world.Read(neighbour.body,other) && !world.CanPivotInTraffic(vehicle.body),
       "tracked turn fixture needs a neighbour inside the turning circle");
   const auto initial=other.pose.position;
   const auto height=state.pose.position.y;
-  const VehiclePathPoint point{{5,height,confined ? -8. : -5.},.35,.3,vehicle.surface};
+  const VehiclePathPoint point{onShelf({5,height,confined ? -8. : -5.}),.35,.3,vehicle.surface};
   GroundVehicleFollower driver(world,vehicle.body,{point},3);
   bool shifted=false;
   auto status=VehicleFollowStatus::Driving;
@@ -941,7 +949,8 @@ void TrackedTurnBesideNeighbour(bool facingOut,bool confined) {
     Require(world.Read(vehicle.body,state) && state.pose.position.y>height-.3 &&
         world.Read(neighbour.body,other) && std::hypot(other.pose.position.x-initial.x,other.pose.position.z-initial.z)<.02,
         "tracked turn lost support or pushed its neighbour");
-    if (driver.Shunting() && state.pose.position.z>-7.6) shifted=true;
+    const auto p=state.pose.position;
+    if (driver.Shunting() && (p.x-12)*std::sin(yaw)+(p.z+8)*std::cos(yaw)>.4) shifted=true;
   }
   if (confined) Require(status==VehicleFollowStatus::Stalled && !shifted,"driver left a shelf without turning room");
   else Require(shifted && status==VehicleFollowStatus::Arrived,"driver did not leave the occupied turning circle");
@@ -2160,6 +2169,7 @@ int main(int argc,char** argv) {
     TrackedTurnBesideNeighbour(false,false);
     TrackedTurnBesideNeighbour(true,false);
     TrackedTurnBesideNeighbour(false,true);
+    TrackedTurnBesideNeighbour(true,false,kPi/5);
     WalkerCrossesNarrowPassage();
     WalkerTurnNearWall();
     WalkerTurnPastPost();

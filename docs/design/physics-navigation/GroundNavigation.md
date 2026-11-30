@@ -758,6 +758,25 @@ the chassis and its active contact normals, scaled by drum radius. It reads
 the existing solver callbacks on each fixed tick. A sweep below a drum axle
 checks the actual road face before classifying a triangle edge as a wall.
 
+### Turning a tracked vehicle beside another unit
+
+A differential drive needs enough room for its corners to swing past a
+neighbour. The physics owner checks a cylinder enclosing the entire turn.
+If traffic blocks the pivot, the driver probes both gears along the current
+heading for up to one turning diameter. It checks the swept hull against
+obstacles and the loaded track lanes against the road. At half-metre
+intervals it tests the same turning cylinder and sweeps the native collision
+shape to the proposed position. It picks the nearest reachable position,
+preferring travel toward the waypoint when distances match.
+
+The driver holds the gear while it moves there. The ordinary brakes, support
+checks and traffic interlock remain active every tick. The driver begins the
+pivot when the cylinder is clear at its actual pose and aims into the
+waypoint's arrival angle before driving on. The station and gear are part of
+the saved follower state. Only supported arrival at the original waypoint
+advances the patrol. A shelf too short for either departure leaves the
+vehicle on its supports and eventually reports a stall to the route planner.
+
 ### Articulated walkers and oncoming traffic
 
 A short step inside a walker's turning footprint can use forward and lateral
