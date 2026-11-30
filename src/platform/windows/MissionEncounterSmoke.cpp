@@ -161,12 +161,13 @@ void RunFollowUnitSmoke(SimulationContext& context,const std::function<bool()>& 
 #endif
 }
 
-void RunActekEscortSmoke(SimulationContext& context,const std::function<bool()>& runFrame,std::ostream& report) {
+void RunActekEscortSmoke(SimulationContext& context,const std::function<bool()>& runFrame,bool loaded,
+    const std::function<void()>& save,std::ostream& report) {
 #ifdef RR2NW_GAME_MOVEMENT
   Require(context.movement!=nullptr,"G0 escort requires the physical movement owner");
   const auto advance=[&]{AdvanceEncounterFrame(context,runFrame);};
-  PlayActekBoarding(context,advance,report);
-  PlayActekEscort(context,advance,report);
+  if (!loaded) PlayActekBoarding(context,advance,report);
+  PlayActekEscort(context,advance,report,loaded,save);
 #else
   throw std::runtime_error("G0 escort requires a build with movement enabled");
 #endif

@@ -152,7 +152,8 @@ void PlayActekBoarding(SimulationContext& context,const std::function<void()>& t
   log<<"actek-departure PASS entry_ticks="<<entry<<" approach_ticks="<<ride.approachTicks<<" vehicle_unit="<<ride.body.unit<<std::endl;
 }
 
-void PlayActekEscort(SimulationContext& context,const std::function<void()>& runFrame,std::ostream& log) {
+void PlayActekEscort(SimulationContext& context,const std::function<void()>& runFrame,std::ostream& log,
+    bool loaded,const std::function<void()>& save) {
   auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
   MovementTickTiming timing;
   const auto advance=[&]{timing.Measure(movement,runFrame);};
@@ -165,6 +166,12 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
   struct Target { std::string name; KR_ObjectID id; double radius; bool armoured; };
   std::vector<Target> enemies;
   constexpr std::size_t riverApproach=28;
+  const auto yieldingTo=[&](UnitId driver) {
+    for (const auto& order:movement.ObserveRoutes())
+      if (order.yielding && order.blocker==driver) return order.unit;
+    return UnitId{};
+  };
+  bool saved=false;
   unsigned lastReportNode=0;
   for (unsigned tick=0;tick<24000;++tick) {
     const auto driver=Inspect(context,player);
@@ -174,6 +181,19 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
     BodyHandle protectedBody; BodyState protectedPose;
     Check(movement.ReadBody(escort,protectedBody,protectedPose),"G0 escort was destroyed");
     const auto p=driver.position;
+    if (!tick && loaded) {
+      const auto yielding=yieldingTo(own.unit);
+      Check(yielding!=0,"G0 slot did not restore a unit giving way to the player");
+      const auto* pusher=dynamic_cast<const People*>(static_cast<KR_Object*>(context.queryInterface(escort,IUnknownIID)));
+      Check(pusher && pusher->m_previousRouteNode>=0,"G0 slot lost the escort route");
+      // The external test driver rejoins the road from the saved player's position.
+      next=std::clamp(std::size_t(pusher->m_previousRouteNode),next,riverApproach);
+      const auto range=[&](Point3 q){return std::hypot(q.x-p.x,q.z-p.z);};
+      next=std::min_element(path.nodes.begin()+next,path.nodes.begin()+riverApproach+1,
+          [&](Point3 a,Point3 b){return range(a)<range(b);})-path.nodes.begin();
+      log<<"G0 restored yield tick="<<world.TickNumber()<<" yielding_unit="<<yielding<<" driver="<<own.unit
+          <<" road_node="<<next<<std::endl;
+    }
     // Query the live Arena grid. Mission actors can enter the level after boarding.
     if (tick%20==0) {
       enemies.clear();
@@ -249,6 +269,13 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
     ApplyInput(context,STRAFE_RIGHT,hold ? 0. : (travel*right)/travelScale);
     ApplyInput(context,FIRE_PRIMARY,fire ? 1. : 0.);
     advance();
+    if (save && !saved) {
+      if (const auto yielding=yieldingTo(own.unit)) {
+        log<<"G0 saving yield tick="<<world.TickNumber()<<" yielding_unit="<<yielding<<" driver="<<own.unit<<std::endl;
+        save();
+        saved=true;
+      }
+    }
     if (tick%200==0) {
       const auto* pusher=dynamic_cast<const People*>(static_cast<KR_Object*>(context.queryInterface(escort,IUnknownIID)));
       Check(pusher!=nullptr,"G0 escort lost its mission actor");
@@ -293,6 +320,7 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
       RecruitCenterObjectiveStateSummary mission{};
       Check(RecruitCenterSubjectState_ObjectiveState(&context,&mission) && !mission.failedMissions,"G0 mission failed");
       if (mission.successMissions==1) {
+        Check(!save || saved,"G0 finished without the requested driver yield checkpoint");
         const auto e=protectedPose.pose.position;
         Check(mission.missions==1 && std::hypot(e.x-1390,e.z+3180)<=100 && bullets.dynamicImpacts>0,
             "G0 victory lacks a physical arrival or player projectile impact");

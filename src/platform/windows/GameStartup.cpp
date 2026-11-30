@@ -4377,8 +4377,8 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
   // boundary below; the mission path is committed later in the mission block.
   const bool saveAfterMission =
       options.startupSaveSlot >= 0 && options.missionSmoke;
-  const bool saveDuringSortie=options.startupSaveSlot>=0 && options.s22Encounter==L"sortie";
-  if (!loopFailed && options.startupSaveSlot >= 0 && !saveAfterMission && !saveDuringSortie &&
+  const bool saveDuringEncounter=options.startupSaveSlot>=0 && (options.s22Encounter==L"sortie" || options.actekEscortSmoke);
+  if (!loopFailed && options.startupSaveSlot >= 0 && !saveAfterMission && !saveDuringEncounter &&
       !RecoveredGameServices_RequestSaveSlot(
           static_cast<std::uint32_t>(options.startupSaveSlot), false)) {
     loopFailed = true;
@@ -4440,7 +4440,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
   // deliberately postponed so a fresh process has to reconstruct the real
   // mission-created Route and owner graph.
   if (!loopFailed && options.runtimeSmoke &&
-      ((!saveAfterMission && !saveDuringSortie && options.startupSaveSlot >= 0) ||
+      ((!saveAfterMission && !saveDuringEncounter && options.startupSaveSlot >= 0) ||
        options.startupLoadSlot >= 0))
     loopFailed = !runCompleteFrame();
   if (!loopFailed && options.runtimeSmoke &&
@@ -4586,12 +4586,17 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
     const std::wstring artifact=options.followUnitSmoke ? L"follow-unit" : options.actekEscortSmoke ? L"actek-escort" : L"s22-encounter";
     std::string result;
     try {
+      std::function<void()> checkpoint;
+      if (saveDuringEncounter) checkpoint=[&] {
+        if (!RecoveredGameServices_RequestSaveSlot(static_cast<std::uint32_t>(options.startupSaveSlot),false) || !runCompleteFrame())
+          throw std::runtime_error("could not save the active encounter");
+      };
       if (options.actekEscortSmoke || options.followUnitSmoke) {
         if (!options.s22Encounter.empty() || (options.actekEscortSmoke && options.followUnitSmoke)) throw std::runtime_error("select one encounter on its retail level");
         std::ofstream report(JoinPath(options.diagnosticsDirectory,(artifact+L".log").c_str()).c_str());
         if (!report) throw std::runtime_error("could not open the escort report");
         if (options.followUnitSmoke) RunFollowUnitSmoke(*g_super.m_context,runCompleteFrame,report);
-        else RunActekEscortSmoke(*g_super.m_context,runCompleteFrame,report);
+        else RunActekEscortSmoke(*g_super.m_context,runCompleteFrame,options.startupLoadSlot>=0,checkpoint,report);
         report.close();
         if (!report) throw std::runtime_error("could not write the escort report");
         result=options.followUnitSmoke ? "success" : "success project=ProjectG0";
@@ -4604,11 +4609,6 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
             options.s22Encounter==L"sortie" ? S22Encounter::Sortie : S22Encounter::Exit;
         std::ofstream report(JoinPath(options.diagnosticsDirectory,L"s22-encounter.log").c_str());
         if (!report) throw std::runtime_error("could not open the S22 report");
-        std::function<void()> checkpoint;
-        if (saveDuringSortie) checkpoint=[&] {
-          if (!RecoveredGameServices_RequestSaveSlot(static_cast<std::uint32_t>(options.startupSaveSlot),false) || !runCompleteFrame())
-            throw std::runtime_error("could not save the active S22 sortie");
-        };
         result=RunS22EncounterSmoke(*g_super.m_context,scenario,runCompleteFrame,options.startupLoadSlot>=0,checkpoint,report);
         report.close();
         if (!report) throw std::runtime_error("could not write the S22 report");
