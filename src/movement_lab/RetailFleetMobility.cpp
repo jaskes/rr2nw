@@ -167,6 +167,20 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
   std::optional<GroundVehicleFollower> ground;
   WaterFollower ship;
   if (follower && !boat) {
+    if (request.mode==SpawnMode::Grounded) {
+      // A long chassis can straddle a crest at one end of the course. Its
+      // settled height above the start's centre sample need not fit the finish.
+      auto finish=request;
+      finish.pose.position=course.end;
+      const double heading=course.yaw+course.turn*quarterTurn;
+      finish.pose.rotation={0,std::sin(heading*.5),0,std::cos(heading*.5)};
+      finish.supportMaximumY=course.end.y+.3;
+      if (world.SelectGroundLayer(finish,false)) {
+        const auto fit=world.CheckPlacement(finish);
+        if (fit.status==SpawnStatus::Created) goal.center.y=fit.pose.position.y;
+        else std::cout<<" finish_fit_status="<<int(fit.status);
+      } else std::cout<<" finish_layer_missing=1";
+    }
     std::vector<VehiclePathPoint> path;
     // Bound the chord's deviation from the ideal arc to a quarter metre.
     const int segments=std::max(8,int(std::ceil(quarterTurn*std::sqrt(course.radius/(8*.25)))));
