@@ -10,7 +10,8 @@ import subprocess
 from build_03n_placement_pack import write_pack
 
 
-def build(lab: Path, level: Path, route: Path, seed: int, kind: str, pack: Path, output: Path) -> None:
+def build(lab: Path, level: Path, route: Path, seed: int, kind: str, pack: Path, output: Path,
+          reverse: bool = False) -> None:
     level = level.resolve(strict=True)
     original = (level / route).resolve(strict=True)
     original.relative_to((level / "Route").resolve(strict=True))
@@ -40,6 +41,8 @@ def build(lab: Path, level: Path, route: Path, seed: int, kind: str, pack: Path,
         raise ValueError(f"expected one {kind} course for seed {seed}, found {len(matches)}")
     fields = dict(word.split(b"=", 1) for word in matches[0].split()[1:])
     points = [fields[key] for key in (b"start", b"end")]
+    if reverse:
+        points.reverse()
     for point in points:
         xyz = tuple(map(float, point.split(b",")))
         if len(xyz) != 3 or not all(map(math.isfinite, xyz)):
@@ -80,4 +83,5 @@ if __name__ == "__main__":
     parser.add_argument("kind", choices=("level-ground", "incline", "structure", "open-water"))
     parser.add_argument("pack", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--reverse", action="store_true", help="start at the surveyed endpoint and patrol back")
     build(**vars(parser.parse_args()))

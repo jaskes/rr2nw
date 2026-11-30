@@ -1181,7 +1181,8 @@ void CheckNamedPatrol(SimulationContext& context,const std::string& name,const s
     const KR_ObjectID id(actor.liveOwner,actor.liveSlot);
     auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
     for (unsigned tick=0;tick<4800 && !movement.Owns(id);++tick)
-      Require(RecoveredGameServices_RunScheduledPresentation(kTick),"campaign failed before scheduled patrol activation");
+      if (!RecoveredGameServices_RunScheduledPresentation(kTick))
+        throw std::runtime_error(RecoveredGameServices_LastFrameFailure());
     Require(movement.Owns(id),"scheduled patrol did not become active within two minutes");
   }
   const auto route=ReadLegacyPeopleRoute(context,actor.key);

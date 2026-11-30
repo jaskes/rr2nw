@@ -424,6 +424,12 @@ and its original script starts at marker 50. In the two-marker test mod,
 set the starting marker of `HiwayRace.01` to 0. Both cars use tracked
 drives despite the original script's `People.NO_LAND` flag.
 
+Pass `--reverse` to the pack builder and provide a new output directory
+to start at the other end of the same course. On 01D this starts the
+road cars at the foot of the incline. Use `--preview uphill.png --max-ticks 186`
+on the patrol to inspect the far marker. A bounded observation of
+the outbound leg reports an incomplete loop even when that marker was reached.
+
 For a parked stance check, create the test mod as above with the route,
 seed and `incline` course from the table. Pass the order through standard
 input. Coordinates are rounded to the nearest 1/16 m for the script.
