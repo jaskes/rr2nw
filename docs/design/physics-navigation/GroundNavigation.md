@@ -417,11 +417,15 @@ course `incline`, patrol `ma.route.tank8` and a separate output directory.
 
 For the fast highway car, use `Level.01D`, `Route/Pwr_Def/hway_01i.rt`,
 seed 20261130, course `incline` and patrol `hway_01i`. Append
-`--max-ticks 2800` after the preview path to reproduce the return failure.
-The preview captures the last pose and the process reports a failed patrol
-if the car has not completed the loop. The regular car uses `hway_01`
-and its original script starts at marker 50. In the two-marker test mod,
-set the starting marker of `HiwayRace.01` to 0. Both cars use tracked
+`--max-ticks 3600` after the preview path. A complete loop records arrival
+at node 1, then node 0, and ends with `patrol PASS legs=2`. The preview
+captures the last observed pose, including on timeout. For the regular car
+use `Route/Pwr_Def/hway_01.rt` and patrol `hway_01`. Its script starts at
+marker 50. Copy the installed `Level.01D/SCINC/set_people.sci` into the
+two-marker test mod as `scripts/grade-01d-start.sci`. In that copy change
+the last argument of the `CreateCarDef` call for `HiwayRace.01` from 50 to 0.
+Add the copy to the mod manifest's `files` with the installed relative path
+as its `target` and the mod-relative path as its `source`. Both cars use tracked
 drives despite the original script's `People.NO_LAND` flag.
 
 Pass `--reverse` to the pack builder and provide a new output directory
