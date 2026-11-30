@@ -147,6 +147,11 @@ LegacyPeopleMovement::LegacyPeopleMovement(std::shared_ptr<const WorldDefinition
 KR_ObjectID LegacyPeopleMovement::Route::Owner() const { return actor ? actor->getObjectID() : tank->getObjectID(); }
 int LegacyPeopleMovement::Route::Previous() const { return Patrol() ? actor->m_previousRouteNode : (finished ? 1 : 0); }
 int LegacyPeopleMovement::Route::Next() const { return Patrol() ? actor->m_curNode : 1; }
+void LegacyPeopleMovement::Route::SetNextPatrolNode(std::size_t node) {
+  actor->m_curNode=int(node);
+  const auto p=source.nodes[node];
+  actor->m_stateNextNode[0]=actor->m_nextNode=CFVector3(p.x,p.y,p.z);
+}
 void LegacyPeopleMovement::Route::KeepAuthoredMarker(std::size_t approach,const VehiclePathPoint& original) {
   const auto node=nodes.at(approach);
   nodes[approach].reset();
@@ -865,16 +870,23 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       // The first support below an ON_OBJ marker retains bridges above terrain.
       double land=0,floor=0;
       SurfaceId support=0;
-      if (!SampleTerrainHeight(level_->terrain,x,z,land))
+      if (!SampleTerrainHeight(level_->terrain,x,z,land)) {
+        if (body.motion==MotionKind::Character && r.path.size()>1) break;
         throw GroundNavigationError(GroundReason::NoSupport,"route node has no support");
+      }
       // A walking marker can sit below an awning. Only a surface within the
       // character's step height above the marker is a possible footfall.
       const double step=body.motion==MotionKind::Character ? body.character.stepUp : 2.;
       if (binding.terrainOnly) floor=land;
       else if (body.motion==MotionKind::Character) {
         if (!world.SampleWalkingFloor(x,z,land-.1,(std::max)(land+.1,marker.y+step),
-            body.character.slopeRadians,floor,&support))
+            body.character.slopeRadians,floor,&support)) {
+          // Keep the supported part of a walking order. Recheck the next
+          // marker from the last reached one, including after a slot load.
+          if (r.trace) echo("Movement route %s has no walking support at node %u",r.source.name.c_str(),unsigned(to));
+          if (r.path.size()>1) break;
           throw GroundNavigationError(GroundReason::NoSupport,"walking marker has no walkable floor");
+        }
       }
       else if (!world.SampleDriveSurface(x,z,land-.1,(std::max)(land+.1,marker.y+step),floor,&support))
         throw GroundNavigationError(GroundReason::NoSupport,"route node has no support");
@@ -1494,14 +1506,23 @@ void LegacyPeopleMovement::Update() {
         r.blocker={};
         r.bumper={};
       }
-      if (r.Patrol() && !r.finished && r.target<r.nodes.size()) {
+      if (r.Patrol() && r.motion==MotionKind::Character && r.finished) {
+        const auto last=std::size_t(r.Previous());
+        auto next=last+1;
+        if (next==r.source.nodes.size()) next=r.source.repeatFrom.value_or(next);
+        if (next<r.source.nodes.size() && next!=last) {
+          r.source.previous=int(last);
+          r.source.next=int(next);
+          r.SetNextPatrolNode(next);
+          r.path.clear(); r.nodes.clear(); r.repeat.reset(); r.target=1;
+          r.finished=false; r.prepared=false;
+        }
+      } else if (r.Patrol() && !r.finished && r.target<r.nodes.size()) {
         auto next=r.target;
         while (!r.nodes[next]) {
           if (++next==r.nodes.size()) next=r.repeat.value();
         }
-        r.actor->m_curNode=int(*r.nodes[next]);
-        const auto p=r.source.nodes[r.Next()];
-        r.actor->m_stateNextNode[0]=r.actor->m_nextNode=CFVector3(p.x,p.y,p.z);
+        r.SetNextPatrolNode(*r.nodes[next]);
         if (r.motion==MotionKind::Wheeled && r.nodes[before]) FitNextThroughMarker(r,handle);
       }
     }

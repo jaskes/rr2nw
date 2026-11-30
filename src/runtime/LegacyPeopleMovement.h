@@ -73,6 +73,7 @@ private:
     KR_ObjectID Owner() const;
     int Previous() const;
     int Next() const;
+    void SetNextPatrolNode(std::size_t node);
     void KeepAuthoredMarker(std::size_t approach,const navigation::VehiclePathPoint& original);
     LegacyPeopleRoute source;
     std::vector<navigation::VehiclePathPoint> path;
