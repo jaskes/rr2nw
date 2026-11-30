@@ -918,6 +918,34 @@ void WalkerLeavesOccupiedTurningCircle() {
   }
   Require(status==VehicleFollowStatus::Arrived,"walker waited forever for a stationary neighbour behind its shoulder");
 }
+void TrackedTurnBesideNeighbour(bool facingOut,bool confined) {
+  auto scene=Scene("tracked turn on a shelf");
+  Floor(*scene,0,32,-9.7,confined ? -6.3 : 0.);
+  PhysicsWorld world(scene);
+  auto request=Request(Chassis(MotionKind::Tracked),{12,0,-8});
+  if (facingOut) request.pose.rotation={0,1,0,0};
+  const auto vehicle=world.Spawn(request);
+  const auto neighbour=world.Spawn(Request(Soldier(),{13.55,0,-8}));
+  BodyState state,other;
+  Require(vehicle.status==SpawnStatus::Created && neighbour.status==SpawnStatus::Created &&
+      world.Read(vehicle.body,state) && world.Read(neighbour.body,other) && !world.CanPivotInTraffic(vehicle.body),
+      "tracked turn fixture needs a neighbour inside the turning circle");
+  const auto initial=other.pose.position;
+  const auto height=state.pose.position.y;
+  const VehiclePathPoint point{{5,height,confined ? -8. : -5.},.35,.3,vehicle.surface};
+  GroundVehicleFollower driver(world,vehicle.body,{point},3);
+  bool shifted=false;
+  auto status=VehicleFollowStatus::Driving;
+  for (unsigned i=0;i<800 && (status=driver.Update())==VehicleFollowStatus::Driving;++i) {
+    world.Tick();
+    Require(world.Read(vehicle.body,state) && state.pose.position.y>height-.3 &&
+        world.Read(neighbour.body,other) && std::hypot(other.pose.position.x-initial.x,other.pose.position.z-initial.z)<.02,
+        "tracked turn lost support or pushed its neighbour");
+    if (driver.Shunting() && state.pose.position.z>-7.6) shifted=true;
+  }
+  if (confined) Require(status==VehicleFollowStatus::Stalled && !shifted,"driver left a shelf without turning room");
+  else Require(shifted && status==VehicleFollowStatus::Arrived,"driver did not leave the occupied turning circle");
+}
 void WalkerCrossesNarrowPassage() {
   auto scene=Scene("walker-crosses-passage");
   Floor(*scene);
@@ -2129,6 +2157,9 @@ int main(int argc,char** argv) {
     }
     WalkerSideStepAtEdge(false); WalkerSideStepAtEdge(true);
     WalkerLeavesOccupiedTurningCircle();
+    TrackedTurnBesideNeighbour(false,false);
+    TrackedTurnBesideNeighbour(true,false);
+    TrackedTurnBesideNeighbour(false,true);
     WalkerCrossesNarrowPassage();
     WalkerTurnNearWall();
     WalkerTurnPastPost();

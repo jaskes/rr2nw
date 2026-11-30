@@ -595,6 +595,49 @@ bool GroundVehicleFollower::AtDestination() {
   const auto y=point.ArrivalHeight(world_.Definition()->terrain,goal);
   return y && std::hypot(p.x-goal.x,p.z-goal.z)<=point.radius && std::abs(p.y-*y)<=point.verticalTolerance && Supported(point,state);
 }
+double GroundVehicleFollower::PivotDepartureSpeed(const BodyState& state,double ahead) {
+  const auto now=world_.TickNumber();
+  const auto p=state.pose.position;
+  if (!cursor_.shunting && (cursor_.chooseGear || now-cursor_.shuntTick>=20)) {
+    cursor_.chooseGear=false;
+    cursor_.shuntTick=now;
+    const double reach=std::min(100.,2*turnClearance_);
+    double nearest=reach+1;
+    const double preferred=ahead<0 ? -1. : 1.;
+    for (const double sign:{preferred,-preferred}) {
+      if (sign<0 && chassis_.reverseSpeed<=0) continue;
+      double clear=0;
+      if (!world_.ChassisHullClearance(vehicle_,sign*reach,slopeRadians_,clear)) continue;
+      const double room=SupportedStepDistance(state,{0,0,sign},clear);
+      for (double d=.5;d+.35<=room && d<nearest;d+=.5) {
+        if (!world_.CanDriveToPivot(vehicle_,sign*d)) continue;
+        const auto offset=RotateVector(state.pose.rotation,{0,0,sign*d});
+        cursor_.shuntPosition={p.x+offset.x,p.y+offset.y,p.z+offset.z};
+        cursor_.reverse=sign<0;
+        nearest=d;
+        break;
+      }
+    }
+    cursor_.shunting=nearest<=reach;
+    cursor_.bestShuntError=nearest;
+  }
+  if (!cursor_.shunting) return 0;
+  const auto forward=RotateVector(state.pose.rotation,{0,0,1});
+  const double sign=cursor_.reverse ? -1. : 1.;
+  const double remaining=sign*((cursor_.shuntPosition.x-p.x)*forward.x+(cursor_.shuntPosition.z-p.z)*forward.z);
+  if (remaining<.1) {
+    // Traffic or the road attitude changed on the way. Recheck from the real pose.
+    cursor_.shunting=false;
+    return 0;
+  }
+  if (remaining+.05<cursor_.bestShuntError) {
+    cursor_.bestShuntError=remaining;
+    cursor_.progressTick=now;
+  }
+  const double limit=std::min({2.,cruise_,cursor_.reverse ? chassis_.reverseSpeed : chassis_.speed,
+      std::sqrt(2*approachDeceleration*remaining)});
+  return sign*limit;
+}
 VehicleFollowStatus GroundVehicleFollower::Hold(double steering) {
   cursor_.progressTick=world_.TickNumber();
   if (cursor_.shunting) cursor_.shuntTick=cursor_.progressTick;
@@ -720,6 +763,15 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
       return Drive(state,gain*ahead,weaponAim->steering,speed,gain*side);
     }
     const double angle=std::atan2(side,ahead);
+    bool pivot=std::abs(angle)>.45;
+    if (motion_==MotionKind::Tracked && !chassis_.articulatedPads && (pivot || cursor_.shunting)) {
+      if (!world_.CanPivotInTraffic(vehicle_)) return Drive(state,PivotDepartureSpeed(state,ahead),0,speed);
+      if (cursor_.shunting) {
+        // Aim from the turning space before re-entering the occupied lane.
+        pivot=std::abs(angle)>std::clamp(std::atan2(point.radius,distance),.04,.45);
+        cursor_.shunting=pivot;
+      }
+    }
     if (chassis_.articulatedPads && (point.marker || point.use==VehiclePathUse::Transit)) {
       // For a step within the turning footprint keep the current heading.
       // If a neighbour prevents a stationary pivot, walk clear before turning.
@@ -737,7 +789,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     }
     const double steer=std::clamp(2*angle/turnRate_,-1.,1.);
     const double limit=std::sqrt(2*std::min(approachDeceleration,brakeAcceleration_)*(distance-.5*point.radius));
-    double target=std::abs(angle)>.45 ? 0. : std::min(cruise_,limit)*std::cos(angle);
+    double target=pivot ? 0. : std::min(cruise_,limit)*std::cos(angle);
     if (!target && std::abs(angle)+.04<cursor_.bestPivotError) {
       cursor_.bestPivotError=std::abs(angle);
       cursor_.progressTick=now;
@@ -802,11 +854,11 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     cursor_.shuntSteer=side>=0 ? -1. : 1.;
     cursor_.shuntPosition=p; cursor_.shuntTick=now;
     cursor_.alternateShunt=false;
-    cursor_.bestShuntAngle=std::acos(std::clamp(alignment,-1.,1.));
+    cursor_.bestShuntError=std::acos(std::clamp(alignment,-1.,1.));
   }
   if (cursor_.shunting) {
     const double angle=std::acos(std::clamp(alignment,-1.,1.));
-    if (angle+.05<cursor_.bestShuntAngle) { cursor_.bestShuntAngle=angle; cursor_.progressTick=now; }
+    if (angle+.05<cursor_.bestShuntError) { cursor_.bestShuntError=angle; cursor_.progressTick=now; }
     if (now-cursor_.shuntTick>=40) {
       if (std::hypot(p.x-cursor_.shuntPosition.x,p.z-cursor_.shuntPosition.z)<.15) {
         // At a bumper stop the opposite gear and steering lock produce

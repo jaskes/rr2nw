@@ -27,7 +27,8 @@ class ChassisMotion {
   double speed=0,steering=0,sideSpeed=0;
   const JPH::VehicleConstraint& Constraint() const { return *vehicle; }
   const JPH::Shape* Hull() const { return hull_; }
-  bool PivotClear() const;
+  bool PivotClear(float longitudinalOffset=0) const;
+  bool TrafficLaneClear(JPH::Vec3Arg displacement) const;
  private:
   JPH::RefConst<JPH::Shape> hull_;
   bool padTraction_=false;

@@ -1757,6 +1757,14 @@ bool PhysicsWorld::CanPivotInTraffic(BodyHandle handle) const {
   const auto found=impl_->chassis.find(handle.unit);
   return found!=impl_->chassis.end() && found->second->PivotClear();
 }
+bool PhysicsWorld::CanDriveToPivot(BodyHandle handle,double travel) const {
+  const auto* record=impl_->Resolve(handle);
+  if (!record || !std::isfinite(travel) || !travel || std::abs(travel)>100.) return false;
+  const auto found=impl_->chassis.find(handle.unit);
+  if (found==impl_->chassis.end() || !found->second->PivotClear(float(travel))) return false;
+  const auto rotation=impl_->physics.GetBodyInterface().GetRotation(record->body);
+  return found->second->TrafficLaneClear(rotation*JPH::Vec3(0,0,float(travel)));
+}
 bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,double travel,double slope,double& distance,
     UnitId* blockingUnit,SurfaceId* blockingSurface) const {
   return ChassisHullClearance(handle,Point3{0,0,travel},slope,distance,blockingUnit,blockingSurface);

@@ -51,7 +51,7 @@ class GroundVehicleFollower {
     std::optional<std::uint64_t> updated;
     double bestDistance=0,shuntSteer=0;
     double bestPivotError=3.141592653589793;
-    double bestShuntAngle=0;
+    double bestShuntError=0; // Heading error for a wheeled arc, distance left for a track departure.
     physics::Point3 shuntPosition{};
     std::uint64_t shuntTick=0;
     bool alternateShunt=false;
@@ -110,5 +110,6 @@ class GroundVehicleFollower {
   double SupportedStepDistance(const physics::BodyState& state,physics::Point3 tangent,double distance);
   VehicleFollowStatus Drive(const physics::BodyState& state,double target,double steering,double speed,double sideTarget=0);
   bool Supported(const VehiclePathPoint& point,const physics::BodyState& state);
+  double PivotDepartureSpeed(const physics::BodyState& state,double ahead);
 };
 }

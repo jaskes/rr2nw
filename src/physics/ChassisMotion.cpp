@@ -311,7 +311,11 @@ bool ChassisMotion::TravelClear() const {
   const float deceleration=(std::max)(0.5f,(std::min)(float(p.brakeAcceleration),7.0f)-std::abs(float(p.gravity)*forward.GetY()));
   // Both neighbours may be approaching. Reserve two stopping distances.
   const float distance=velocity*velocity/deceleration+0.4f;
-  const auto direction=forward*distance;
+  return TrafficLaneClear(forward*distance);
+}
+
+bool ChassisMotion::TrafficLaneClear(JPH::Vec3Arg direction) const {
+  const auto* body=vehicle->GetVehicleBody();
   // Cast the same compound that the solver uses against other units. The
   // native broad phase rejects neighbours outside its swept bounding box.
   const JPH::RShapeCast cast(body->GetShape(),JPH::Vec3::sOne(),body->GetCenterOfMassTransform(),direction);
@@ -331,7 +335,7 @@ bool ChassisMotion::TravelClear() const {
   return !hits.HadHit();
 }
 
-bool ChassisMotion::PivotClear() const {
+bool ChassisMotion::PivotClear(float longitudinalOffset) const {
   const auto* body=vehicle->GetVehicleBody();
   const auto bounds=ChassisEnvelope(profile);
   const auto radius=JPH::Vec3::sMax(bounds.mMin.Abs(),bounds.mMax.Abs());
@@ -339,7 +343,7 @@ bool ChassisMotion::PivotClear() const {
   // before pivoting. Static obstacles remain physical contacts, not supports.
   JPH::CylinderShape envelope(bounds.GetExtent().GetY(),std::hypot(radius.GetX(),radius.GetZ())+0.05f,0.001f);
   auto transform=body->GetWorldTransform();
-  transform.SetTranslation(transform*JPH::Vec3(0,bounds.GetCenter().GetY(),0));
+  transform.SetTranslation(transform*JPH::Vec3(0,bounds.GetCenter().GetY(),longitudinalOffset));
   JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> hits;
   JPH::IgnoreSingleBodyFilter self(body->GetID());
   physics.GetNarrowPhaseQuery().CollideShape(&envelope,JPH::Vec3::sReplicate(1),transform,{},body->GetPosition(),hits,{},UnitsOnly{},self);

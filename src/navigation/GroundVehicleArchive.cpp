@@ -15,7 +15,7 @@ void GroundVehicleFollower::WriteState(archive::Writer& out) const {
   out.Count(c.next); WriteIndex(out,c.previous);
   out(c.progressTick,bool(c.updated)); if (c.updated) out(*c.updated);
   out(std::isfinite(c.bestDistance)); if (std::isfinite(c.bestDistance)) out(c.bestDistance);
-  out(c.shuntSteer,c.bestPivotError,c.bestShuntAngle,c.shuntPosition,c.shuntTick,c.alternateShunt,c.checkDeparture,
+  out(c.shuntSteer,c.bestPivotError,c.bestShuntError,c.shuntPosition,c.shuntTick,c.alternateShunt,c.checkDeparture,
       c.reverse,c.chooseGear,c.shunting,c.repeating,c.obstacle.unit,c.obstacle.surface,c.obstacle.behind,std::uint8_t(c.status));
 }
 
@@ -36,7 +36,7 @@ std::unique_ptr<GroundVehicleFollower> GroundVehicleFollower::ReadState(archive:
   c.next=in.Count(n); c.previous=ReadIndex(in,n);
   in(c.progressTick); if (in.Scalar<bool>()) c.updated=in.Scalar<std::uint64_t>();
   c.bestDistance=in.Scalar<bool>() ? in.Scalar<double>() : std::numeric_limits<double>::infinity();
-  in(c.shuntSteer,c.bestPivotError,c.bestShuntAngle,c.shuntPosition,c.shuntTick,c.alternateShunt,c.checkDeparture,
+  in(c.shuntSteer,c.bestPivotError,c.bestShuntError,c.shuntPosition,c.shuntTick,c.alternateShunt,c.checkDeparture,
       c.reverse,c.chooseGear,c.shunting,c.repeating,c.obstacle.unit,c.obstacle.surface,c.obstacle.behind);
   const auto status=in.Scalar<std::uint8_t>();
   Expect(status<=std::uint8_t(VehicleFollowStatus::Stalled) &&
