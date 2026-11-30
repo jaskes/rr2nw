@@ -166,10 +166,18 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
   struct Target { std::string name; KR_ObjectID id; double radius; bool armoured; };
   std::vector<Target> enemies;
   constexpr std::size_t riverApproach=28;
-  const auto yieldingTo=[&](UnitId driver) {
-    for (const auto& order:movement.ObserveRoutes())
-      if (order.yielding && order.blocker==driver) return order.unit;
-    return UnitId{};
+  const auto meetTraffic=[&](UnitId driver,Point3 at) {
+    std::optional<LegacyRouteObservation> nearby;
+    for (const auto& order:movement.ObserveRoutes()) {
+      if (!order.blocked || order.blocker!=driver || order.finished) continue;
+      if (order.yielding) return std::optional<LegacyRouteObservation>{order};
+      if (nearby || std::hypot(order.center.x-at.x,order.center.z-at.z)>20.) continue;
+      auto* actor=static_cast<IUnit*>(context.queryInterface(order.owner,IUnitIID));
+      BodyDefinition body;
+      if (actor && g_vehicle->isFriend(actor->getCommander()) && world.ReadDefinition(world.Find(order.unit),body) &&
+          (body.motion==MotionKind::Character || body.chassis.articulatedPads)) nearby=order;
+    }
+    return nearby;
   };
   bool saved=false;
   unsigned lastReportNode=0;
@@ -181,9 +189,9 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
     BodyHandle protectedBody; BodyState protectedPose;
     Check(movement.ReadBody(escort,protectedBody,protectedPose),"G0 escort was destroyed");
     const auto p=driver.position;
+    const auto meeting=(!tick && loaded) || (save && !saved) ? meetTraffic(own.unit,pose.pose.position) : std::nullopt;
     if (!tick && loaded) {
-      const auto yielding=yieldingTo(own.unit);
-      Check(yielding!=0,"G0 slot did not restore a unit giving way to the player");
+      Check(meeting && meeting->yielding,"G0 slot did not restore a unit giving way to the player");
       const auto* pusher=dynamic_cast<const People*>(static_cast<KR_Object*>(context.queryInterface(escort,IUnknownIID)));
       Check(pusher && pusher->m_previousRouteNode>=0,"G0 slot lost the escort route");
       // The external test driver rejoins the road from the saved player's position.
@@ -191,8 +199,14 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
       const auto range=[&](Point3 q){return std::hypot(q.x-p.x,q.z-p.z);};
       next=std::min_element(path.nodes.begin()+next,path.nodes.begin()+riverApproach+1,
           [&](Point3 a,Point3 b){return range(a)<range(b);})-path.nodes.begin();
-      log<<"G0 restored yield tick="<<world.TickNumber()<<" yielding_unit="<<yielding<<" driver="<<own.unit
+      log<<"G0 restored yield tick="<<world.TickNumber()<<" yielding_unit="<<meeting->unit<<" driver="<<own.unit
           <<" road_node="<<next<<std::endl;
+    }
+    if (save && !saved && meeting && meeting->yielding) {
+      log<<"G0 saving yield tick="<<world.TickNumber()<<" yielding_unit="<<meeting->unit<<" driver="<<own.unit<<std::endl;
+      save();
+      saved=true;
+      continue;
     }
     // Query the live Arena grid. Mission actors can enter the level after boarding.
     if (tick%20==0) {
@@ -256,7 +270,6 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
     const bool parked=covering && Abs(travel)<1.;
     ApplyInput(context,TURN_RIGHT,parked && !selected ? 0. : std::clamp(3*yaw,-1.,1.));
     ApplyInput(context,LOOK_DOWN,selected ? std::clamp(3*pitch,-1.,1.) : 0.);
-    const double travelScale=(std::max)(5.,Abs(travel));
     // Stay within supporting distance on the road. At the river the walker
     // can leave the lane and cover the bridge from the hill.
     const auto convoy=protectedPose.pose.position;
@@ -265,17 +278,16 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
     // Once the cannon is in an open firing lane, engage from range before
     // driving the walker into the opposing vehicle.
     const bool hold=parked || waitForEscort || (selected && closest<(armoured ? 145. : 35.));
-    ApplyInput(context,MOVE_FORWARD,hold ? 0. : (travel*forward)/travelScale);
-    ApplyInput(context,STRAFE_RIGHT,hold ? 0. : (travel*right)/travelScale);
+    CFVector3 drive=hold ? CFVector3(0,0,0) : travel;
+    // In the slot-writing check the player actually requests the occupied
+    // lane when a nearby ally is already waiting for this chassis.
+    if (save && !saved && meeting)
+      drive={meeting->center.x-pose.pose.position.x,0,meeting->center.z-pose.pose.position.z};
+    const double travelScale=(std::max)(5.,Abs(drive));
+    ApplyInput(context,MOVE_FORWARD,(drive*forward)/travelScale);
+    ApplyInput(context,STRAFE_RIGHT,(drive*right)/travelScale);
     ApplyInput(context,FIRE_PRIMARY,fire ? 1. : 0.);
     advance();
-    if (save && !saved) {
-      if (const auto yielding=yieldingTo(own.unit)) {
-        log<<"G0 saving yield tick="<<world.TickNumber()<<" yielding_unit="<<yielding<<" driver="<<own.unit<<std::endl;
-        save();
-        saved=true;
-      }
-    }
     if (tick%200==0) {
       const auto* pusher=dynamic_cast<const People*>(static_cast<KR_Object*>(context.queryInterface(escort,IUnknownIID)));
       Check(pusher!=nullptr,"G0 escort lost its mission actor");
