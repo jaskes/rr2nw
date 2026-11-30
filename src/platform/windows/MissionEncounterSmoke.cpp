@@ -150,7 +150,7 @@ std::string ObserveLethalFire(SimulationContext& context,const KR_ObjectID& play
 
 }
 
-std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string& centre,const std::string& rotor,
+std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string& centre,const std::string& rotor,bool land,
     const std::function<bool()>& runFrame,std::ostream& report) {
 #ifdef RR2NW_GAME_MOVEMENT
   const auto player=context.searchObject("Vehicle.Default");
@@ -173,8 +173,8 @@ std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string
   auto result="success centre="+centre+" project="+mission.projectName+" walk_ticks="+std::to_string(ticks);
   report<<result<<std::endl;
   if (!rotor.empty()) {
-    FlyIssuedRotor(context,previousTaxis,rotor,advance,report);
-    result+=" airborne="+rotor;
+    FlyIssuedRotor(context,previousTaxis,rotor,land,advance,report);
+    result+=(land ? " landed_and_exited=" : " airborne=")+rotor;
   }
   return result;
 #else

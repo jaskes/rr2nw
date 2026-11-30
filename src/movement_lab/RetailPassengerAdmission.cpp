@@ -2,6 +2,7 @@
 #include "LegacyPhysicsSession.h"
 #include "LegacyUnitProfiles.h"
 #include "RetailVehicleAdmission.h"
+#include "RetailMissionPlaythrough.h"
 #include "PhysicsWorld.h"
 #include "RecoveredGameServicesRuntime.h"
 #include "obase/people/People.h"
@@ -175,63 +176,8 @@ void CheckRotorFlight(const Cockpit& cockpit,bool returnToPad,const std::functio
     }
     std::cout<<std::endl;
   }
-  cockpit.Key(STRAFE_DOWN,1);
-  bool grounded=false;
-  std::optional<double> impactSpeed;
-  unsigned firstContactTick=0;
-  unsigned bearingTicks=0;
-  for (unsigned i=0;i<420 && bearingTicks<20;++i) {
-    const double down=-cockpit.Read().linearVelocity.y;
-    Frames(1);
-    const auto ground=world.ReadRotorGround(cockpit.aircraft);
-    Check(ground.has_value(),"lost rotor landing support");
-    if (!impactSpeed && *ground!=FlightGround::Airborne) { impactSpeed=down; firstContactTick=i; }
-    grounded=*ground==FlightGround::Supported;
-    bearingTicks=grounded ? bearingTicks+1 : 0;
-    if (impactSpeed && (bearingTicks==1 || (i-firstContactTick)%20==0)) {
-      const auto current=cockpit.Read();
-      std::cout<<"rotor approach tick="<<i<<" ground="<<int(*ground)<<" height="<<current.pose.position.y
-               <<" up="<<RotateVector(current.pose.rotation,{0,1,0}).y<<" speed_xz="<<std::hypot(current.linearVelocity.x,current.linearVelocity.z)
-               <<" drift="<<std::hypot(current.pose.position.x-yaw.pose.position.x,current.pose.position.z-yaw.pose.position.z)<<'\n';
-    }
-  }
-  const auto landed=cockpit.Read();
-  cockpit.Key(STRAFE_DOWN,0);
-  const auto driftOnDescent=std::hypot(yaw.pose.position.x-landed.pose.position.x,yaw.pose.position.z-landed.pose.position.z);
-  const auto upright=RotateVector(landed.pose.rotation,{0,1,0}).y;
-  Check(world.ReadVehicleGrounded(cockpit.aircraft,grounded),"rotor landing support unavailable");
-  std::cout<<"rotor landing drop_m="<<yaw.pose.position.y-landed.pose.position.y<<" touchdown_mps="<<impactSpeed.value_or(0.)
-           <<" grounded="<<grounded<<" vertical_mps="<<landed.linearVelocity.y<<" lateral_m="<<driftOnDescent
-           <<" upright="<<upright<<std::endl;
-  const auto center=landed.pose.position;
-  double floor=0,normalY=0;
-  SurfaceId surface=0;
-  if (world.SampleDriveSurface(center.x,center.z,world.WorldBounds().minimum.y,center.y+PhysicsWorld::ContactSkin,
-      floor,&surface,0,false,0,&normalY))
-    std::cout<<"rotor under center surface="<<surface<<" floor_y="<<floor
-             <<" slope_deg="<<std::acos(std::clamp(normalY,0.,1.))*180/std::acos(-1.)<<std::endl;
-  Check(bearingTicks==20 && grounded && impactSpeed && *impactSpeed>0 && *impactSpeed<2.5 && yaw.pose.position.y-landed.pose.position.y>2 &&
-      std::abs(landed.linearVelocity.y)<.5 && driftOnDescent<2 && upright>.85,"rotor failed stable vertical touchdown");
-  if (returnToPad)
-    Check(Distance(landed.pose.position,start.pose.position)<2,"vertical flight did not return to original pad");
-  cockpit.Key(CHANGE_VEHICLE,1); cockpit.Key(CHANGE_VEHICLE,0); Frames(8);
-  BodyHandle foot;
-  BodyState walker,parked;
-  CharacterSupport support;
-  Check(cockpit.movement.ReadBody(cockpit.player,foot,walker),"lost the pilot during dismount");
-  Check(foot.unit!=cockpit.aircraft.unit,"pilot stayed in the rotorcraft after the exit command");
-  Check(world.ReadCharacterSupport(foot,support) && support.grounded,"dismounted pilot did not find footing");
-  Check(world.Read(cockpit.aircraft,parked),"dismount removed the rotorcraft");
-  const double travel=Distance(parked.pose.position,landed.pose.position);
-  std::cout<<"rotor after dismount travel_m="<<travel<<std::endl;
-  Check(travel<.3,"parked rotorcraft moved during dismount");
-  Frames(40);
-  Check(world.Read(cockpit.aircraft,parked) && world.ReadRotorGround(cockpit.aircraft)==FlightGround::Supported,
-      "parked rotorcraft lost support after exit");
-  const double restSpeed=std::hypot(parked.linearVelocity.x,parked.linearVelocity.y,parked.linearVelocity.z);
-  const double restTravel=Distance(parked.pose.position,landed.pose.position);
-  std::cout<<"rotor parked one second travel_m="<<restTravel<<" speed_mps="<<restSpeed<<std::endl;
-  Check(restTravel<.3 && restSpeed<.1,"parked rotorcraft kept sliding after exit");
+  rr2nw::LandPlayerRotor(cockpit.context,cockpit.aircraft,returnToPad ? &start.pose.position : nullptr,
+      []{Frames(1);},std::cout);
 }
 void CheckPlaneFlight(const Cockpit& cockpit) {
   const auto& world=cockpit.movement.PhysicsSession().World();

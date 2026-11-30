@@ -8,6 +8,7 @@ class SimulationContext;
 class KR_ObjectID;
 class CFVector3;
 namespace rr2nw {
+namespace physics { struct BodyHandle; struct Point3; }
 void IssueUnitRoutine(SimulationContext& context,const KR_ObjectID& recipient,const char* label,const std::string& payload,double when=0);
 void IssuePointRoutine(SimulationContext& context,const KR_ObjectID& recipient,const char* label,int sequence,
     const CFVector3& goal,double radius,double when=0);
@@ -15,7 +16,9 @@ void PlayUnitFollowing(SimulationContext& context,const KR_ObjectID& leader,cons
     const std::function<void()>& advance,const std::function<void()>& checkpoint,std::ostream& report);
 // The caller advances one ordinary game tick and owns the presentation loop.
 unsigned WalkToRecruitment(SimulationContext& context,const char* name,const std::function<void()>& advance);
-void FlyIssuedRotor(SimulationContext& context,const std::vector<KR_ObjectID>& previousTaxis,const std::string& taxiAttribute,
+void LandPlayerRotor(SimulationContext& context,const physics::BodyHandle& aircraft,const physics::Point3* pad,
+    const std::function<void()>& advance,std::ostream& report);
+void FlyIssuedRotor(SimulationContext& context,const std::vector<KR_ObjectID>& previousTaxis,const std::string& taxiAttribute,bool land,
     const std::function<void()>& advance,std::ostream& report);
 void PlayActekBoarding(SimulationContext& context,const std::function<void()>& tick,std::ostream& log);
 void PlayActekEscort(SimulationContext& context,const std::function<void()>& advance,std::ostream& log,

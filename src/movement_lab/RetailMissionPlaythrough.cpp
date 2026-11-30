@@ -142,7 +142,87 @@ BoardedTaxi BoardIssuedTaxi(SimulationContext& context,const std::vector<KR_Obje
   return {toTaxi,occupied};
 }
 }
-void FlyIssuedRotor(SimulationContext& context,const std::vector<KR_ObjectID>& before,const std::string& taxi,
+void LandPlayerRotor(SimulationContext& context,const BodyHandle& aircraft,const Point3* pad,
+    const std::function<void()>& advance,std::ostream& report) {
+  auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+  const auto& world=movement.PhysicsSession().World();
+  const auto player=context.searchObject("Vehicle.Default");
+  const auto readAircraft=[&] {
+    BodyHandle handle;
+    BodyState state;
+    Check(movement.ReadBody(player,handle,state) && handle.unit==aircraft.unit &&
+        handle.generation==aircraft.generation,"pilot lost the rotorcraft on landing");
+    return state;
+  };
+  const auto distance=[](Point3 a,Point3 b) {return std::hypot(a.x-b.x,a.y-b.y,a.z-b.z);};
+  const auto approach=readAircraft().pose.position;
+  ApplyInput(context,STRAFE_DOWN,1);
+  bool grounded=false;
+  std::optional<double> impactSpeed;
+  unsigned firstContactTick=0;
+  unsigned bearingTicks=0;
+  for (unsigned i=0;i<420 && bearingTicks<20;++i) {
+    const double down=-readAircraft().linearVelocity.y;
+    advance();
+    const auto ground=world.ReadRotorGround(aircraft);
+    Check(ground.has_value(),"lost rotor landing support");
+    if (!impactSpeed && *ground!=FlightGround::Airborne) { impactSpeed=down; firstContactTick=i; }
+    grounded=*ground==FlightGround::Supported;
+    bearingTicks=grounded ? bearingTicks+1 : 0;
+    if (impactSpeed && (bearingTicks==1 || (i-firstContactTick)%20==0)) {
+      const auto current=readAircraft();
+      report<<"rotor approach tick="<<i<<" ground="<<int(*ground)<<" height="<<current.pose.position.y
+               <<" up="<<RotateVector(current.pose.rotation,{0,1,0}).y<<" speed_xz="<<std::hypot(current.linearVelocity.x,current.linearVelocity.z)
+               <<" drift="<<std::hypot(current.pose.position.x-approach.x,current.pose.position.z-approach.z)<<'\n';
+    }
+  }
+  const auto landed=readAircraft();
+  ApplyInput(context,STRAFE_DOWN,0);
+  const auto driftOnDescent=std::hypot(approach.x-landed.pose.position.x,approach.z-landed.pose.position.z);
+  const auto upright=RotateVector(landed.pose.rotation,{0,1,0}).y;
+  Check(world.ReadVehicleGrounded(aircraft,grounded),"rotor landing support unavailable");
+  report<<"rotor landing drop_m="<<approach.y-landed.pose.position.y<<" touchdown_mps="<<impactSpeed.value_or(0.)
+           <<" grounded="<<grounded<<" vertical_mps="<<landed.linearVelocity.y<<" lateral_m="<<driftOnDescent
+           <<" upright="<<upright<<std::endl;
+  const auto center=landed.pose.position;
+  double floor=0,normalY=0;
+  SurfaceId surface=0;
+  if (world.SampleDriveSurface(center.x,center.z,world.WorldBounds().minimum.y,center.y+PhysicsWorld::ContactSkin,
+      floor,&surface,0,false,0,&normalY))
+    report<<"rotor under center surface="<<surface<<" floor_y="<<floor
+             <<" slope_deg="<<std::acos(std::clamp(normalY,0.,1.))*180/std::acos(-1.)<<std::endl;
+  Check(bearingTicks==20 && grounded && impactSpeed && *impactSpeed>0 && *impactSpeed<2.5 && approach.y-landed.pose.position.y>2 &&
+      std::abs(landed.linearVelocity.y)<.5 && driftOnDescent<2 && upright>.85,"rotor failed stable vertical touchdown");
+  if (pad) {
+    const auto error=distance(landed.pose.position,*pad);
+    report<<"rotor landing pad_error_m="<<error<<std::endl;
+    Check(error<2,"vertical flight did not return to original pad");
+  }
+  ApplyInput(context,CHANGE_VEHICLE,1); ApplyInput(context,CHANGE_VEHICLE,0);
+  for (unsigned i=0;i<8;++i) advance();
+  BodyHandle foot;
+  BodyState walker,parked;
+  CharacterSupport support;
+  Check(movement.ReadBody(player,foot,walker),"lost the pilot during dismount");
+  Check(foot.unit!=aircraft.unit,"pilot stayed in the rotorcraft after the exit command");
+  Check(world.ReadCharacterSupport(foot,support) && support.grounded,"dismounted pilot did not find footing");
+  Check(world.Read(aircraft,parked),"dismount removed the rotorcraft");
+  const double travel=distance(parked.pose.position,landed.pose.position);
+  report<<"rotor after dismount travel_m="<<travel<<std::endl;
+  Check(travel<.3,"parked rotorcraft moved during dismount");
+  for (unsigned i=0;i<40;++i) advance();
+  Check(world.Read(aircraft,parked) && world.ReadRotorGround(aircraft)==FlightGround::Supported,
+      "parked rotorcraft lost support after exit");
+  const double restSpeed=std::hypot(parked.linearVelocity.x,parked.linearVelocity.y,parked.linearVelocity.z);
+  const double restTravel=distance(parked.pose.position,landed.pose.position);
+  report<<"rotor parked one second travel_m="<<restTravel<<" speed_mps="<<restSpeed<<std::endl;
+  Check(restTravel<.3 && restSpeed<.1,"parked rotorcraft kept sliding after exit");
+  BodyHandle current;
+  Check(movement.ReadBody(player,current,walker) && current.unit==foot.unit && current.generation==foot.generation &&
+      world.ReadCharacterSupport(foot,support) && support.grounded,"pilot lost footing after dismount");
+  report<<"pilot on foot unit="<<foot.unit<<" support="<<support.surface<<" parked_unit="<<aircraft.unit<<std::endl;
+}
+void FlyIssuedRotor(SimulationContext& context,const std::vector<KR_ObjectID>& before,const std::string& taxi,bool land,
     const std::function<void()>& advance,std::ostream& report) {
   const auto ride=BoardIssuedTaxi(context,before,taxi.c_str(),nullptr,advance);
   auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
@@ -175,6 +255,7 @@ void FlyIssuedRotor(SimulationContext& context,const std::vector<KR_ObjectID>& b
       <<" vertical_mps="<<airborne.linearVelocity.y<<" climb_ticks="<<climb<<std::endl;
   Check(rise>=12 && rise<26 && drift<2 && std::abs(airborne.linearVelocity.y)<.25,
       "issued rotorcraft did not settle into a controlled hover");
+  if (land) LandPlayerRotor(context,ride.body,&parked.pose.position,advance,report);
 }
 unsigned WalkToRecruitment(SimulationContext& context,const char* name,const std::function<void()>& advance) {
   const auto player=context.searchObject("Vehicle.Default");
