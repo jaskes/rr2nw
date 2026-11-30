@@ -35,6 +35,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -1173,7 +1174,8 @@ LegacyUnitProfile PatrolActor(SimulationContext& context,const std::vector<Legac
   throw std::runtime_error(std::string("no ")+(air ? "air" : "ground")+" patrol on route "+name);
 }
 void CheckNamedPatrol(SimulationContext& context,const std::string& name,const std::filesystem::path& directory,
-    const std::filesystem::path& previewFile,bool movementOnly,bool air,const std::string& owner,const LegacyBodyTemplates& profiles) {
+    const std::filesystem::path& previewFile,bool movementOnly,bool air,const std::string& owner,
+    unsigned tickLimit,const LegacyBodyTemplates& profiles) {
   const auto actor=PatrolActor(context,BuildLegacyUnitProfiles(context),profiles,name,air,owner);
   if (actor.notCreated) {
     const KR_ObjectID id(actor.liveOwner,actor.liveSlot);
@@ -1184,7 +1186,7 @@ void CheckNamedPatrol(SimulationContext& context,const std::string& name,const s
   }
   const auto route=ReadLegacyPeopleRoute(context,actor.key);
   std::cout<<"observing "<<actor.key.name<<" occurrence="<<actor.key.occurrence<<" attribute="<<actor.attribute<<" route="<<name<<std::endl;
-  PatrolCourse course{nullptr,name.c_str(),actor.key.name.c_str(),actor.motionSource.c_str(),route.nodes.size(),160000,air,actor.key.occurrence};
+  PatrolCourse course{nullptr,name.c_str(),actor.key.name.c_str(),actor.motionSource.c_str(),route.nodes.size(),tickLimit,air,actor.key.occurrence};
   course.closeLoop=route.repeatFrom==0u;
   CheckPatrol(context,course,directory,previewFile,movementOnly,profiles);
 }
@@ -1367,6 +1369,9 @@ int main(int argc,char** argv) {
   const std::string airPatrolPrefix="--runtime-air-patrol=";
   const bool namedAir=patrolMode.rfind(airPatrolPrefix,0)==0 && patrolMode.size()>airPatrolPrefix.size();
   const bool namedPatrol=namedAir || (patrolMode.rfind(groundPatrolPrefix,0)==0 && patrolMode.size()>groundPatrolPrefix.size());
+  const bool boundedPatrol=namedPatrol && argc>=5 && std::string_view(argv[argc-2])=="--max-ticks";
+  const std::string_view patrolLimit=boundedPatrol ? argv[argc-1] : "160000";
+  if (boundedPatrol) argc-=2;
   const bool nativePatrol=course!=patrolCourses.end() || namedPatrol;
   const bool infantryFooting=mode=="--infantry-footing";
   const bool shipCourse=mode=="--ship-course";
@@ -1421,7 +1426,7 @@ int main(int argc,char** argv) {
               << "  --runtime-route-audit[=ticks] [--mod-dir path]\n"
               << "  --runtime-point-order=<actor> [--mod-dir path] [--record file] reads world X Y Z radius from stdin\n"
               << "  --runtime-walk-to-centre=<name> walks from the level start and verifies admission at the named centre\n"
-              << "  --runtime-{ground,air}-patrol=<route name> [--mod-dir path] [--patrol-owner name] follows an actor through every marker\n"
+              << "  --runtime-{ground,air}-patrol=<route name> [--mod-dir path] [--patrol-owner name | --preview file.png] [--max-ticks N] follows an actor through every marker\n"
               << "  --[runtime-]ground-route-fit=<route name> inspects marker fit on the empty or occupied map\n"
               << "  --ground-columns reads X Z minimumY maximumY rows and prints surface heights and normals\n"
               << "  --runtime-actek-escort [--mod-dir path] includes the mission's combat and scheduler\n"
@@ -1449,12 +1454,18 @@ int main(int argc,char** argv) {
     }
   } lifetime;
   try {
+    const auto duration=[](std::string_view value) {
+      unsigned ticks=0;
+      const auto end=value.data()+value.size();
+      const auto parsed=std::from_chars(value.data(),end,ticks);
+      Require(parsed.ec==std::errc{} && parsed.ptr==end && ticks>0 && ticks<std::numeric_limits<unsigned>::max(),
+          "expected a positive duration in fixed ticks");
+      return ticks;
+    };
+    const unsigned patrolTicks=namedPatrol ? duration(patrolLimit) : 0;
     unsigned auditTicks=2400;
     if (routeAudit && mode.size()>auditPrefix.size()) {
-      const auto end=mode.data()+mode.size();
-      const auto parsed=std::from_chars(mode.data()+auditPrefix.size()+1,end,auditTicks);
-      Require(parsed.ec==std::errc{} && parsed.ptr==end && auditTicks>0 && auditTicks<std::numeric_limits<unsigned>::max(),
-          "expected a positive audit duration in fixed ticks");
+      auditTicks=duration(std::string_view(mode).substr(auditPrefix.size()+1));
     }
     // Legacy level initialization changes the process working directory.
     // Resolve caller paths first so diagnostics never land in retail assets.
@@ -1613,7 +1624,7 @@ int main(int argc,char** argv) {
       // geometry before running the scheduler or animating any shared skin.
       const auto profiles=BuildLegacyBodyTemplates(context,BuildLegacyPeopleArchetypes(context),BuildLegacyTaxiArchetypes(context));
       if (namedPatrol) CheckNamedPatrol(*g_super.m_context,patrolMode.substr(namedAir ? airPatrolPrefix.size() : groundPatrolPrefix.size()),
-          directory,previewFile,movementOnly,namedAir,patrolOwner ? argv[previewArg+1] : "",profiles);
+          directory,previewFile,movementOnly,namedAir,patrolOwner ? argv[previewArg+1] : "",patrolTicks,profiles);
       else CheckPatrol(context,*course,directory,previewFile,movementOnly,profiles);
       return 0;
     }

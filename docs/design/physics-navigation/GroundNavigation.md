@@ -415,6 +415,15 @@ python tools/physics/build_fleet_route_pack.py $lab $level 'Route/CIVIL/jeep0.rt
 To repeat the wagon test, use `Level.02D`, `Route/tank8.rt`, seed 1987,
 course `incline`, patrol `ma.route.tank8` and a separate output directory.
 
+For the fast highway car, use `Level.01D`, `Route/Pwr_Def/hway_01i.rt`,
+seed 20261130, course `incline` and patrol `hway_01i`. Append
+`--max-ticks 2800` after the preview path to reproduce the return failure.
+The preview captures the last pose and the process reports a failed patrol
+if the car has not completed the loop. The regular car uses `hway_01`
+and its original script starts at marker 50. In the two-marker test mod,
+set the starting marker of `HiwayRace.01` to 0. Both cars use tracked
+drives despite the original script's `People.NO_LAND` flag.
+
 For a parked stance check, create the test mod as above with the route,
 seed and `incline` course from the table. Pass the order through standard
 input. Coordinates are rounded to the nearest 1/16 m for the script.
