@@ -114,6 +114,52 @@ void UnsupportedMiddle(MotionKind kind) {
   auto request=Chassis(kind,0,true); request.supportMaximumY=.1;
   IdleAndReplay(world,request,5,true,"ground-fit unsupported-middle kind="+std::to_string(static_cast<int>(kind)));
 }
+void ParkOnTyreEdge() {
+  auto scene=Scene();
+  auto& road=scene->scene.models.front().mesh;
+  road.vertices={{-30,0,-30},{-30,0,30},{30,0,30},{30,0,-30},
+      {-12,0,0},{-12,.16,.1},{12,.16,.1},{12,0,0},
+      {-12,.16,.1},{-12,.16,20},{12,.16,20},{12,.16,.1}};
+  road.triangles={{0,1,2},{0,2,3},{4,5,6},{4,6,7},{8,9,10},{8,10,11}};
+  PhysicsWorld world(scene);
+  constexpr double heading=.13,stop=-1.64;
+  auto request=Chassis(MotionKind::Wheeled,heading);
+  request.body.dimensions={.8,.3,1.8};
+  for (auto& axle:request.body.chassis.axles) { axle.radius=.5; axle.width=.36; }
+  request.pose.position={-2*std::sin(heading),1.,stop-2*std::cos(heading)};
+  request.supportMaximumY=.3;
+  request.maximumSlopeRadians=request.body.chassis.slopeRadians;
+  const auto car=world.Spawn(request);
+  Require(car.status==SpawnStatus::Created,"could not start the angled approach to the paving");
+  for (unsigned tick=0;tick<320;++tick) {
+    const double error=(stop-Read(world).pose.position.z)/std::cos(heading);
+    world.Drive(car.body,tick<230 ? std::clamp(1.9*error,-1.2,2.5) : 0.,0.);
+    world.Tick();
+  }
+  const auto rest=Read(world).pose;
+  const auto forward=RotateVector(rest.rotation,{0,0,1});
+  request.pose={rest.position,Yaw(std::atan2(forward.x,forward.z))};
+  std::vector<WheelState> wheels;
+  Require(world.ReadWheels(car.body,wheels) && wheels.size()==4 &&
+      std::all_of(wheels.begin(),wheels.end(),[](const auto& w){return w.bearing;}),
+      "the parked control lost a wheel at the edge");
+  Require(world.Remove(car.body),"could not clear the parked car");
+  const auto placed=world.Spawn(request);
+  Require(placed.status==SpawnStatus::Created,"stationary tyre on the edge of a road slab was rejected");
+  const auto initial=Read(world).pose.position;
+  for (unsigned i=0;i<120;++i) world.Tick();
+  const auto final=Read(world).pose.position;
+  Require(std::hypot(final.x-initial.x,final.z-initial.z)<.003 && std::abs(final.y-initial.y)<.001 &&
+      world.ReadWheels(placed.body,wheels) &&
+      std::all_of(wheels.begin(),wheels.end(),[](const auto& w){return w.bearing;}),
+      "recreated tyre contact did not hold the chassis on the edge");
+  auto separate=std::make_shared<WorldDefinition>(*scene);
+  auto& vertices=separate->scene.models.front().mesh.vertices;
+  for (std::size_t i=8;i<vertices.size();++i) vertices[i].y+=2.;
+  PhysicsWorld gap(separate);
+  Require(gap.CheckPlacement(request).status==SpawnStatus::NoSupport,
+      "an upper road on the same mesh supplied contact to an isolated steep bevel");
+}
 void WheelStopOnFlatRoad() {
   PhysicsWorld world(Scene());
   auto request=Chassis(MotionKind::Wheeled,0,true);
@@ -479,6 +525,7 @@ void CheckChassisGroundFit() {
   LowFrictionCrossSlopeDiagnostic();
   ParkAtSuspensionStop();
   WheelStopOnFlatRoad();
+  ParkOnTyreEdge();
   for (double offset:{-.15,0.,.15}) ParkOnContactPatch(offset);
   UprightBipedCrossSlope();
   std::cout << "ground-fit independent wheel-support pure-query stability exact-replay drive-rise PASS\n";
