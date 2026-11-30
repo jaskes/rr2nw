@@ -758,24 +758,25 @@ the chassis and its active contact normals, scaled by drum radius. It reads
 the existing solver callbacks on each fixed tick. A sweep below a drum axle
 checks the actual road face before classifying a triangle edge as a wall.
 
-### Turning a tracked vehicle beside another unit
+### Recovering a stalled tracked turn
 
-A differential drive needs enough room for its corners to swing past a
-neighbour. The physics owner checks a cylinder enclosing the entire turn.
-If traffic blocks the pivot, the driver probes both gears along the current
-heading for up to one turning diameter. It checks the swept hull against
-obstacles and the loaded track lanes against the road. At half-metre
-intervals it tests the same turning cylinder and sweeps the native collision
-shape to the proposed position. It picks the nearest reachable position,
-preferring travel toward the waypoint when distances match.
+A differential drive watches both distance to its waypoint and heading error
+during a pivot. After the normal progress timeout, a nearly stationary
+vehicle that still needs to turn can try one physical departure per waypoint.
+It probes both gears along its current heading for up to one turning diameter.
+If another unit occupies its turning circle, it looks for the nearest position
+where the circle will clear. If the circle is already clear, it tries moving
+at least half a wheelbase to shift the ground contacts before turning again.
 
-The driver holds the gear while it moves there. The ordinary brakes, support
-checks and traffic interlock remain active every tick. The driver begins the
-pivot when the cylinder is clear at its actual pose and aims into the
-waypoint's arrival angle before driving on. The station and gear are part of
-the saved follower state. Only supported arrival at the original waypoint
-advances the patrol. A shelf too short for either departure leaves the
-vehicle on its supports and eventually reports a stall to the route planner.
+The search sweeps the hull against obstacles, checks the loaded track lanes
+against the road and tests the native collision shape against other units.
+Sites are half a metre apart. The nearest reachable site wins, with ties
+resolved toward the waypoint. The driver holds the selected gear under the
+ordinary brakes and traffic interlock. At the site it checks the turning
+circle at its actual pose and aims toward the waypoint before driving on.
+The saved follower state includes the site, gear and progress. On a shelf
+too short for either departure the route planner receives the original
+stall. Only supported arrival at an authored waypoint advances the patrol.
 
 ### Articulated walkers and oncoming traffic
 
