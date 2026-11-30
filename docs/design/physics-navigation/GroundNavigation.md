@@ -1,4 +1,4 @@
-# Ground navigation вЂ” IN PROGRESS
+# Ground navigation — IN PROGRESS
 
 The experimental campaign runtime follows ground routes with physical characters
 and vehicles. The 03N guides and two original 06N ground patrols have completed
@@ -260,7 +260,7 @@ the native foot contact and its slope-dependent height band. Small characters
 use 16 m tiles at 0.125 m resolution. The 128 columns along each side keep
 dense building geometry inside the per-tile polygon limit. Cache lookup
 checks the horizontal and vertical cell sizes and the tile width before
-interpreting tile coordinates. [04D pedestrian patrol](LegacyIntegration.md#РїРµС€РёР№-РїР°С‚СЂСѓР»СЊ-РїРѕРґ-РЅР°РІРµСЃРѕРј-РЅР°-04d)
+interpreting tile coordinates. [04D pedestrian patrol](LegacyIntegration.md#пеший-патруль-под-навесом-на-04d)
 
 The ground follower checkpoints its original departure, path, active waypoint,
 braking and reversing state, and detected obstruction. On load it resolves the
@@ -323,7 +323,7 @@ The wheeled follower samples elevations ahead of the leading axle over
 the braking distance. For a raised road it follows the ramp and deck at
 axle height. At a convex crest, horizontal speed squared times
 the downward second derivative of elevation gives the required downward
-acceleration. The controller limits approach speed for 1.5 m/sВІ and leaves the
+acceleration. The controller limits approach speed for 1.5 m/s² and leaves the
 remaining distance available to brake. Suspension contacts determine whether
 the chassis actually keeps its footing.
 
