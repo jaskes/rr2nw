@@ -445,7 +445,7 @@ void VehicleCrossing(MotionKind kind,bool bridge,bool amphibious=false,bool auth
   if (authored && !bridge) Require(state.pose.position.x<5.25,"car left the departure road before requesting a detour");
 }
 
-void ParkBesideWall(MotionKind kind) {
+void ParkBesideWall(MotionKind kind,bool authored) {
   auto scene=Scene("parking-beside-wall");
   Floor(*scene);
   Box(*scene,{20,0,-16},{21,4,0});
@@ -456,7 +456,7 @@ void ParkBesideWall(MotionKind kind) {
   BodyState state;
   Require(unit.status==SpawnStatus::Created && world.Read(unit.body,state),"parking setup failed");
   VehiclePathPoint goal{{18.43,state.pose.position.y,-8},.08,.2};
-  goal.marker=VehicleRouteMarker{goal.center,{0,0,0}};
+  if (authored) goal.marker=VehicleRouteMarker{goal.center,{0,0,0}};
   GroundVehicleFollower pilot(world,unit.body,{goal},3.);
   auto result=VehicleFollowStatus::Driving;
   for (unsigned i=0;i<700 && result==VehicleFollowStatus::Driving;++i) {
@@ -2124,7 +2124,8 @@ int main(int argc,char** argv) {
       VehicleCrossing(kind,false); VehicleCrossing(kind,true);
       VehicleCrossing(kind,false,true);
       VehicleCrossing(kind,false,false,true); VehicleCrossing(kind,true,false,true);
-      ParkBesideWall(kind);
+      ParkBesideWall(kind,true);
+      ParkBesideWall(kind,false);
     }
     WalkerSideStepAtEdge(false); WalkerSideStepAtEdge(true);
     WalkerLeavesOccupiedTurningCircle();
