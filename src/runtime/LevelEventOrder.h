@@ -4,13 +4,13 @@
 #include <vector>
 
 class SimulationContext;
-struct SLevelStorageTimer {
+struct SLevelEventRecipient {
   double time=0;
   std::string table, name;
   std::uint32_t ordinal=0;
 };
 struct SLevelRoutineEvent {
-  SLevelStorageTimer recipient;
+  SLevelEventRecipient recipient;
   std::uint32_t label=0;
   std::vector<std::uint8_t> data;
 };
@@ -41,8 +41,10 @@ bool LevelInputRoutes_Restore(SimulationContext& context,const SLevelInputRoutes
 struct SLevelEventOrder {
   std::uint64_t identity = 14695981039346656037ull;
   std::vector<std::uint32_t> ranks;
-  std::vector<SLevelStorageTimer> removals;
+  std::vector<SLevelEventRecipient> removals;
   std::vector<SLevelRoutineEvent> routines;
+  bool hasPlayerContacts=false;
+  std::vector<SLevelEventRecipient> playerContacts;
   SLevelInputRoutes input;
 };
 

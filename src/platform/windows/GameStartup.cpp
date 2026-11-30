@@ -4586,10 +4586,20 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
     const std::wstring artifact=options.followUnitSmoke ? L"follow-unit" : options.actekEscortSmoke ? L"actek-escort" : L"s22-encounter";
     std::string result;
     try {
+      if (options.startupLoadSlot>=0) {
+        const auto* slot=RecoveredGameServices_SaveMenuState();
+        if (!slot || !slot->completedLoads) throw std::runtime_error(
+            slot && !slot->lastError.empty() ? slot->lastError : "encounter slot did not finish loading");
+      }
       std::function<void()> checkpoint;
       if (saveDuringEncounter) checkpoint=[&] {
+        const auto* before=RecoveredGameServices_SaveMenuState();
+        const unsigned saves=before ? before->completedSaves : 0;
         if (!RecoveredGameServices_RequestSaveSlot(static_cast<std::uint32_t>(options.startupSaveSlot),false) || !runCompleteFrame())
           throw std::runtime_error("could not save the active encounter");
+        const auto* slot=RecoveredGameServices_SaveMenuState();
+        if (!slot || slot->completedSaves!=saves+1) throw std::runtime_error(
+            slot && !slot->lastError.empty() ? slot->lastError : "encounter slot did not finish saving");
       };
       if (options.actekEscortSmoke || options.followUnitSmoke) {
         if (!options.s22Encounter.empty() || (options.actekEscortSmoke && options.followUnitSmoke)) throw std::runtime_error("select one encounter on its retail level");

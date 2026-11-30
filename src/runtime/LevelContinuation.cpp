@@ -22,6 +22,7 @@ const std::uint32_t kVersion = 1u;
 const std::uint32_t kMovementVersion = 2u;
 const std::uint32_t kInputRoutesVersion = 3u;
 const std::uint32_t kRoutineVersion = 4u;
+const std::uint32_t kPlayerContactVersion = 5u;
 const std::size_t kMaximumPartBytes = 64u * 1024u * 1024u;
 const std::uint64_t kHashOffset = 14695981039346656037ull;
 const std::uint64_t kHashPrime = 1099511628211ull;
@@ -55,6 +56,11 @@ struct Writer {
   void Name(const std::string& name) {
     U32(static_cast<std::uint32_t>(name.size()));
     bytes->insert(bytes->end(),name.begin(),name.end());
+  }
+  void Recipient(const SLevelEventRecipient& target) {
+    std::uint64_t bits;
+    std::memcpy(&bits,&target.time,sizeof(bits));
+    U64(bits); Name(target.table); Name(target.name); U32(target.ordinal);
   }
 };
 
@@ -95,15 +101,22 @@ struct Reader {
     offset+=n;
     return name.find('\0')==std::string::npos;
   }
+  bool Recipient(SLevelEventRecipient& target) {
+    std::uint64_t bits;
+    if (!U64(&bits) || !Name(target.table) || !Name(target.name) || !U32(&target.ordinal)) return false;
+    std::memcpy(&target.time,&bits,sizeof(bits));
+    return std::isfinite(target.time) && target.time>=.1;
+  }
 };
 
-bool ValidRoutine(const SLevelRoutineEvent& item) {
-  const auto& target=item.recipient;
+bool ValidRecipient(const SLevelEventRecipient& target) {
   const auto nameValid=[](const std::string& name) {
     return !name.empty() && name.size()<MAX_SYMBOLIC_LENGHT && name.find('\0')==std::string::npos;
   };
-  return IsUnitRoutineEvent(item.label) && std::isfinite(target.time) &&
-      target.time>=.1 && nameValid(target.name) && nameValid(target.table) &&
+  return std::isfinite(target.time) && target.time>=.1 && nameValid(target.name) && nameValid(target.table);
+}
+bool ValidRoutine(const SLevelRoutineEvent& item) {
+  return IsUnitRoutineEvent(item.label) && ValidRecipient(item.recipient) &&
       !item.data.empty() && item.data.size()<=s_EventData::BUFF_SIZE;
 }
 
@@ -248,7 +261,16 @@ bool LevelContinuation_Encode(
   std::uint64_t scheduleSize=16+4ull*order.ranks.size();
   const auto& input=order.input;
   const bool hasRoutines=!order.routines.empty();
-  if (hasRoutines) {
+  if (!order.hasPlayerContacts && !order.playerContacts.empty()) return false;
+  if (order.hasPlayerContacts) {
+    if (order.playerContacts.size()>SLevelInputRoutes::maximumEvents) return false;
+    scheduleSize+=4;
+    for (const auto& contact:order.playerContacts) {
+      if (!ValidRecipient(contact)) return false;
+      scheduleSize+=20+contact.name.size()+contact.table.size();
+    }
+  }
+  if (hasRoutines || order.hasPlayerContacts) {
     if (!hasMovement || !input.present || order.routines.size()>SLevelInputRoutes::maximumEvents) return false;
     scheduleSize+=4;
     for (const auto& item:order.routines) {
@@ -263,9 +285,7 @@ bool LevelContinuation_Encode(
     for (const auto& e:input.pending) scheduleSize+=24+e.sender.size()+e.listener.size();
   }
   for (const auto& timer:order.removals) {
-    if (!std::isfinite(timer.time) || timer.time<.1 || timer.name.empty() || timer.table.empty() ||
-        timer.name.size()>=MAX_SYMBOLIC_LENGHT || timer.table.size()>=MAX_SYMBOLIC_LENGHT ||
-        timer.name.find('\0')!=std::string::npos || timer.table.find('\0')!=std::string::npos) return false;
+    if (!ValidRecipient(timer)) return false;
     scheduleSize+=20+timer.name.size()+timer.table.size();
   }
   if (scheduleSize>kMaximumPartBytes ||
@@ -275,7 +295,8 @@ bool LevelContinuation_Encode(
   bytes->clear();
   Writer writer = {bytes};
   writer.U32(kMagic);
-  writer.U32(hasRoutines ? kRoutineVersion : input.present ? kInputRoutesVersion : hasMovement ? kMovementVersion : kVersion);
+  writer.U32(order.hasPlayerContacts ? kPlayerContactVersion : hasRoutines ? kRoutineVersion :
+             input.present ? kInputRoutesVersion : hasMovement ? kMovementVersion : kVersion);
   writer.U32(static_cast<std::uint32_t>(continuation.activeWorld.size()));
   writer.U32(static_cast<std::uint32_t>(journalBytes.size()));
   if (hasMovement) writer.U32(static_cast<std::uint32_t>(continuation.movement.size()));
@@ -287,11 +308,7 @@ bool LevelContinuation_Encode(
     writer.U32(static_cast<std::uint32_t>(order.ranks.size()));
     for (auto rank : order.ranks) writer.U32(rank);
     writer.U32(static_cast<std::uint32_t>(order.removals.size()));
-    for (const auto& timer:order.removals) {
-      std::uint64_t bits;
-      std::memcpy(&bits,&timer.time,sizeof(bits));
-      writer.U64(bits); writer.Name(timer.table); writer.Name(timer.name); writer.U32(timer.ordinal);
-    }
+    for (const auto& timer:order.removals) writer.Recipient(timer);
     if (input.present) {
       writer.Name(input.exclusiveOwner);
       writer.U32(static_cast<std::uint32_t>(input.listeners.size()));
@@ -307,15 +324,16 @@ bool LevelContinuation_Encode(
       }
     }
   }
-  if (hasRoutines) {
+  if (hasRoutines || order.hasPlayerContacts) {
     writer.U32(static_cast<std::uint32_t>(order.routines.size()));
     for (const auto& item:order.routines) {
-      const auto& target=item.recipient;
-      std::uint64_t bits;
-      std::memcpy(&bits,&target.time,sizeof(bits));
-      writer.U64(bits); writer.Name(target.table); writer.Name(target.name); writer.U32(target.ordinal);
+      writer.Recipient(item.recipient);
       writer.U32(item.label); writer.U32(static_cast<std::uint32_t>(item.data.size())); writer.Bytes(item.data);
     }
+  }
+  if (order.hasPlayerContacts) {
+    writer.U32(static_cast<std::uint32_t>(order.playerContacts.size()));
+    for (const auto& contact:order.playerContacts) writer.Recipient(contact);
   }
   std::uint64_t fingerprint = kHashOffset;
   HashBytes(&fingerprint, bytes->data(), bytes->size());
@@ -336,7 +354,7 @@ bool LevelContinuation_Decode(
   SLevelContinuation candidate;
   std::vector<std::uint8_t> journalBytes;
   if (!reader.U32(&magic) || !reader.U32(&version) || magic != kMagic ||
-      (version < kVersion || version > kRoutineVersion) || !reader.U32(&activeWorldSize) ||
+      (version < kVersion || version > kPlayerContactVersion) || !reader.U32(&activeWorldSize) ||
       !reader.U32(&journalSize) || activeWorldSize == 0u ||
       journalSize == 0u || activeWorldSize > kMaximumPartBytes ||
       journalSize > kMaximumPartBytes ||
@@ -354,12 +372,7 @@ bool LevelContinuation_Decode(
     for (auto& rank : candidate.eventOrder.ranks) if (!reader.U32(&rank)) return false;
     if (!reader.U32(&count) || count>(bytes.size()-reader.offset)/22) return false;
     for (unsigned i=0;i<count;++i) {
-      auto& timer=candidate.eventOrder.removals.emplace_back();
-      std::uint64_t bits;
-      if (!reader.U64(&bits) || !reader.Name(timer.table) || !reader.Name(timer.name) || !reader.U32(&timer.ordinal))
-        return false;
-      std::memcpy(&timer.time,&bits,sizeof(bits));
-      if (!std::isfinite(timer.time) || timer.time<.1) return false;
+      if (!reader.Recipient(candidate.eventOrder.removals.emplace_back())) return false;
     }
     if (version>=kInputRoutesVersion) {
       auto& input=candidate.eventOrder.input;
@@ -381,18 +394,21 @@ bool LevelContinuation_Decode(
       if (!LevelInputRoutes_Valid(input)) return false;
     }
     if (version>=kRoutineVersion) {
-      if (!reader.U32(&count) || !count || count>SLevelInputRoutes::maximumEvents || count>(bytes.size()-reader.offset)/31)
+      if (!reader.U32(&count) || (version==kRoutineVersion && !count) || count>SLevelInputRoutes::maximumEvents || count>(bytes.size()-reader.offset)/31)
         return false;
       for (unsigned i=0;i<count;++i) {
         auto& item=candidate.eventOrder.routines.emplace_back();
-        auto& target=item.recipient;
-        std::uint64_t bits;
         std::uint32_t n;
-        if (!reader.U64(&bits) || !reader.Name(target.table) || !reader.Name(target.name) || !reader.U32(&target.ordinal) ||
+        if (!reader.Recipient(item.recipient) ||
             !reader.U32(&item.label) || !reader.U32(&n) || n>s_EventData::BUFF_SIZE || !reader.Bytes(n,&item.data)) return false;
-        std::memcpy(&target.time,&bits,sizeof(bits));
         if (!ValidRoutine(item)) return false;
       }
+    }
+    if (version>=kPlayerContactVersion) {
+      if (!reader.U32(&count) || count>SLevelInputRoutes::maximumEvents || count>(bytes.size()-reader.offset)/22) return false;
+      candidate.eventOrder.hasPlayerContacts=true;
+      candidate.eventOrder.playerContacts.resize(count);
+      for (auto& contact:candidate.eventOrder.playerContacts) if (!reader.Recipient(contact)) return false;
     }
   }
   const std::size_t fingerprintOffset = reader.offset;

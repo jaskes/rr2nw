@@ -40,11 +40,11 @@ struct NamedInstances {
   }
 };
 
-SLevelStorageTimer DescribeRecipient(SimulationContext& context,KR_ObjectID target,double time) {
+SLevelEventRecipient DescribeRecipient(SimulationContext& context,KR_ObjectID target,double time) {
   const auto* obj=static_cast<KR_Object*>(context.queryInterface(target,IUnknownIID));
   const char* name=context.searchObject(target);
   if (!obj || !obj->m_tableName || !name) throw std::runtime_error("scheduled action has no named recipient");
-  SLevelStorageTimer timer{time,obj->m_tableName,name,0};
+  SLevelEventRecipient timer{time,obj->m_tableName,name,0};
   NamedInstances roster(context,timer.table,timer.name);
   const auto found=std::find(roster.ids.begin(),roster.ids.end(),target);
   if (found==roster.ids.end()) throw std::runtime_error("scheduled recipient is outside its Arena roster");
@@ -52,7 +52,7 @@ SLevelStorageTimer DescribeRecipient(SimulationContext& context,KR_ObjectID targ
   return timer;
 }
 
-bool RestoreRemovals(SimulationContext& context,const std::vector<SLevelStorageTimer>& saved) {
+bool RestoreRemovals(SimulationContext& context,const std::vector<SLevelEventRecipient>& saved) {
   const auto storage=g_arena.getObjectID();
   if (!context.isExist(storage)) return false;
   std::vector<KR_ObjectID> targets;
@@ -85,6 +85,20 @@ bool RestoreRoutines(SimulationContext& context,const std::vector<SLevelRoutineE
   }
   for (const auto& e:pending) context.removeEventsTo(e.label,e.destination);
   for (auto it=commands.rbegin();it!=commands.rend();++it) context.addEvent(*it);
+  return true;
+}
+
+std::vector<KR_Event> PlayerContacts(SimulationContext& context,KR_ObjectID player) {
+  std::vector<KR_Event> pending(context.copyEvents(t_EV_ONCOLLISION,player,nullptr,0));
+  context.copyEvents(t_EV_ONCOLLISION,player,pending.data(),int(pending.size()));
+  return pending;
+}
+
+bool ReplacePlayerContacts(SimulationContext& context,KR_ObjectID player,const std::vector<KR_Event>& contacts) {
+  const auto available=context.eventFreeCount()+context.copyEvents(t_EV_ONCOLLISION,player,nullptr,0);
+  if (contacts.size()>static_cast<std::size_t>(available)) return false;
+  context.removeEvent(t_EV_ONCOLLISION,player);
+  for (auto it=contacts.rbegin();it!=contacts.rend();++it) context.addEvent(*it);
   return true;
 }
 
@@ -189,6 +203,18 @@ QueueOrder Inspect(SimulationContext& context) {
 SLevelEventOrder LevelEventOrder_Capture(SimulationContext& context) {
   auto order=Inspect(context).saved;
   order.input=LevelInputRoutes_Capture(context);
+  if (order.input.present && context.isExist("Vehicle.Default")) {
+    order.hasPlayerContacts=true;
+    const auto player=context.searchObject("Vehicle.Default");
+    for (auto& event:PlayerContacts(context,player)) {
+      if (!context.isExist(event.destination)) continue;
+      KR_ObjectID collider;
+      if (event.data.size()!=sizeof(collider)) throw std::runtime_error("invalid player collision payload");
+      event.data.open(EDO_READ).getObjectID(collider).close();
+      if (collider!=player) throw std::runtime_error("unexpected player collision source");
+      order.playerContacts.push_back(DescribeRecipient(context,event.destination,event.timeStamp));
+    }
+  }
   return order;
 }
 
@@ -196,6 +222,18 @@ bool LevelEventOrder_Restore(SimulationContext& context,const SLevelEventOrder& 
   if (!LevelInputRoutes_Restore(context,saved.input)) return false;
   if (!RestoreRemovals(context,saved.removals)) return false;
   if (!RestoreRoutines(context,saved.routines)) return false;
+  if (saved.hasPlayerContacts) {
+    if (!context.isExist("Vehicle.Default")) return false;
+    const auto player=context.searchObject("Vehicle.Default");
+    std::vector<KR_Event> contacts;
+    for (const auto& target:saved.playerContacts) {
+      NamedInstances roster(context,target.table,target.name);
+      if (target.ordinal>=roster.ids.size()) return false;
+      auto& event=contacts.emplace_back(t_EV_ONCOLLISION,target.time,player,roster.ids[target.ordinal]);
+      event.data.open(EDO_WRITE).putObjectID(player).close();
+    }
+    if (!ReplacePlayerContacts(context,player,contacts)) return false;
+  }
   const auto order=Inspect(context);
   if (saved.identity!=order.saved.identity || saved.ranks.size()!=order.slots.size()) return false;
   if (saved.ranks==order.saved.ranks) return true;

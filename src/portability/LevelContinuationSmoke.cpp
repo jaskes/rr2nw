@@ -118,6 +118,20 @@ int main() {
       !LevelContinuation_Decode(movementBytes,&loaded) || !loaded.eventOrder.input.present ||
       !LevelContinuation_Encode(loaded,&canonical) || canonical!=movementBytes)
     return Fail("input owners, pending events or sparse listener slots changed in transit");
+  physical.eventOrder.hasPlayerContacts=true;
+  if (!LevelContinuation_Encode(physical,&movementBytes) || movementBytes[4]!=5 ||
+      !LevelContinuation_Decode(movementBytes,&loaded) || !loaded.eventOrder.hasPlayerContacts ||
+      !loaded.eventOrder.playerContacts.empty())
+    return Fail("an empty player collision queue lost its version boundary");
+  physical.eventOrder.playerContacts.push_back({1.5,"Portal","PortalObj",0});
+  physical.eventOrder.playerContacts.push_back({1.5,"People","Patrol",2});
+  if (!LevelContinuation_Encode(physical,&movementBytes) || !LevelContinuation_Decode(movementBytes,&loaded) ||
+      !LevelContinuation_Encode(loaded,&canonical) || canonical!=movementBytes ||
+      loaded.eventOrder.playerContacts.size()!=2 || loaded.eventOrder.playerContacts[1].ordinal!=2)
+    return Fail("simultaneous player contacts lost their symbolic recipients");
+  physical.eventOrder.playerContacts.back().time=-1.;
+  if (LevelContinuation_Encode(physical,&canonical)) return Fail("accepted an invalid collision time");
+  physical.eventOrder.playerContacts.clear();
   input.listeners.back().slot=0;
   if (LevelContinuation_Encode(physical,&canonical))
     return Fail("duplicated input listener slot was accepted");
