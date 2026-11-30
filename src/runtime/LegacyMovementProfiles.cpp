@@ -205,6 +205,32 @@ std::optional<SpawnRequest> GroundSpawnAtLegacyMarker(const PhysicsWorld& world,
   if (taxi)
     floor+=source.modelRight.y*profile.modelCOM.x+source.modelUp.y*profile.soleY+source.modelBack.y*profile.modelCOM.z;
   auto request=GroundSpawnForLegacyModel(source,profile,floor-(taxi ? 3 : 5),floor+2);
+  if (source.key.family==LegacyUnitFamily::People && IsChassis(profile.body.motion) && source.motionSource!="People.ON_LAND") {
+    // A patrol marker locates the subject; m_centerHeight moves only its skin.
+    // Follow the layer beneath that marker when the mass centre lies uphill
+    // beyond the skin probe. Raising the ray alone could select a bridge above it.
+    const auto& marker=source.subjectOrigin;
+    const auto& center=request.pose.position;
+    const double dx=center.x-marker.x,dz=center.z-marker.z;
+    constexpr double tolerance=.001;
+    const double slope=profile.body.chassis.slopeRadians;
+    const double minUp=std::cos(slope);
+    const double rise=std::hypot(dx,dz)*std::tan(slope)+tolerance;
+    double atMarker=0,atCenter=0;
+    SurfaceId layer=0;
+    Point3 normal;
+    if (marker.y+rise>request.supportMaximumY &&
+        world.SampleDriveSurface(marker.x,marker.z,world.WorldBounds().minimum.y,marker.y+tolerance,
+            atMarker,&layer,0,false,minUp,nullptr,&normal)) {
+      const bool terrain=world.IsTerrainSurface(layer);
+      // Separate deck meshes can meet on one plane. Check its continuation
+      // before looking for a change in grade on the original support.
+      const double projected=atMarker-(normal.x*dx+normal.z*dz)/normal.y;
+      if (world.SampleDriveSurface(center.x,center.z,projected-tolerance,projected+tolerance,atCenter,nullptr,0,false,minUp) ||
+          world.SampleDriveSurface(center.x,center.z,atMarker-rise,atMarker+rise,atCenter,nullptr,terrain ? 0 : layer,terrain,minUp))
+        request.supportMaximumY=atCenter+tolerance;
+    }
+  }
   if (source.motionSource=="People.ON_OBJ" && profile.body.motion==MotionKind::Character) {
     // People::getPosition is the authored foot marker. The skin's centre
     // offset and the vehicle search margin must not select an overhead roof.
