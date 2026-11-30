@@ -67,7 +67,8 @@ void IdleAndReplay(PhysicsWorld& world,const SpawnRequest& request,unsigned expe
         context+" native wheel is outside its suspension travel");
     if (wheel.contact) { shortest=(std::min)(shortest,wheel.suspensionLength); longest=(std::max)(longest,wheel.suspensionLength); }
   }
-  Require(contactCount==expectedContacts,context+" native initial support count differs");
+  Require(contactCount==expectedContacts,context+" native initial support count "+std::to_string(contactCount)+
+      ", expected "+std::to_string(expectedContacts));
   Require(!nonuniform || longest-shortest>.02,context+" uneven ground was flattened to one wheel length");
   const auto start=Read(world);
   const auto saved=world.Capture();
@@ -197,6 +198,31 @@ void ParkOverCrest(MotionKind kind,bool rear) {
   const auto before=world.Capture();
   Require(world.CheckPlacement(request).status==SpawnStatus::Occupied && world.SamePhysicalState(before),
       "a parked overhang treated another unit as road support");
+}
+void ParkAtSuspensionStop() {
+  auto scene=Scene(-4);
+  const auto strip=[&](double z0,double h0,double z1,double h1) {
+    Quad(*scene,Local(-5,h0,z0),Local(-5,h1,z1),Local(5,h1,z1),Local(5,h0,z0));
+  };
+  strip(-22,0,2,0);
+  strip(2,0,14,2.4);
+  strip(14,2.4,24,2.4);
+  auto request=Chassis(MotionKind::Wheeled);
+  request.supportMaximumY=3.;
+  auto& axles=request.body.chassis.axles;
+  axles.clear();
+  for (double z:{-8.,-7.,-6.,6.,7.,8.}) axles.push_back({{1.,-1.2,z},.4,.3});
+  std::vector<Point3> deck;
+  for (double x:{-.8,.8}) for (double y:{-1.58,.3}) for (double z:{-16.,9.}) deck.push_back({x,y,z});
+  request.body.shape=ShapeKind::VehicleHull;
+  request.body.vehicleHull=PrepareVehicleHull({deck});
+  PhysicsWorld world(scene);
+  IdleAndReplay(world,request,8,true,"rear overhang with a fully compressed front axle");
+  std::vector<WheelState> wheels;
+  Require(world.ReadWheels(world.Find(1),wheels),"missing front suspension telemetry");
+  const double minimum=request.body.chassis.suspensionMinimum;
+  Require(std::abs(wheels[10].suspensionLength-minimum)<.001 && std::abs(wheels[11].suspensionLength-minimum)<.001,
+      "front axle did not retain its native compression limit");
 }
 void Refusals(MotionKind kind) {
   {
@@ -398,6 +424,7 @@ void CheckChassisGroundFit() {
     DriveRise(kind);
   }
   LowFrictionCrossSlopeDiagnostic();
+  ParkAtSuspensionStop();
   UprightBipedCrossSlope();
   std::cout << "ground-fit independent wheel-support pure-query stability exact-replay drive-rise PASS\n";
 }

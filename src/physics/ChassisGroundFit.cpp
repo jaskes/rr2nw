@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
+#include <utility>
 #include <vector>
 
 namespace rr2nw::physics {
@@ -64,8 +66,8 @@ struct Evaluation {
   std::array<double,3> residual{};
   double immersion=0;
   bool tractionAvailable=true;
-  std::array<Point3,2> soleArms{};
-  std::array<double,2> soleLoads{};
+  std::array<Point3,3> hardArms{};
+  std::array<double,3> hardLoads{};
   double Error() const {
     return residual[0]*residual[0]+residual[1]*residual[1]+residual[2]*residual[2];
   }
@@ -81,8 +83,9 @@ struct Fit {
   std::array<const ChassisAxle*,kMaximumWheels> axles{};
   unsigned count=0;
   double halfTrack=0,halfBase=0;
-  std::array<Point3,2> sole{};
-  unsigned soleCount=0;
+  struct HardContact { Point3 local{}; int wheel=-1; };
+  std::array<HardContact,3> hardContacts{};
+  unsigned hardCount=0;
 
   Fit(const JPH::PhysicsSystem& world,const SpawnRequest& input,const JPH::Shape& shape,
       const JPH::BodyFilter& required,std::optional<double> height)
@@ -223,16 +226,30 @@ struct Fit {
     }
     if (water && request.body.swim.enabled) result.immersion=HullImmersion(hull,result.pose,*water);
     result.residual[0]-=1-result.immersion;
-    return (!soleCount || BalanceRigidSole(result)) && std::isfinite(result.Error());
+    return (!hardCount || BalanceHardContacts(result)) && std::isfinite(result.Error());
   }
 
-  // Each rigid point in contact adds one zero-gap condition and one
-  // upward reaction. Eliminate those reaction forces from the three
-  // equilibrium equations before solving for height, pitch and roll.
-  bool BalanceRigidSole(Evaluation& state) const {
-    std::array<double,2> gap{},x{},z{};
+  int MostCompressedWheel(const Evaluation& state) const {
+    int bottomed=-1;
+    double shortest=request.body.chassis.suspensionMinimum-.0001;
+    for (unsigned i=0;i<count;++i) {
+      const auto& wheel=state.wheels[i];
+      if (wheel.body.IsInvalid() || wheel.length>=shortest) continue;
+      if (std::any_of(hardContacts.begin(),hardContacts.begin()+hardCount,[&](const auto& c){return c.wheel==int(i);})) continue;
+      bottomed=int(i);
+      shortest=wheel.length;
+    }
+    return bottomed;
+  }
+
+  // A hull contact closes its gap to the road. A suspension stop closes
+  // the gap to minimum travel along the wheel cast. Both add a normal
+  // reaction to the spring loads. Three independent contacts fix the
+  // pose, with their reactions set by vertical force, pitch and roll.
+  bool BalanceHardContacts(Evaluation& state) const {
+    std::array<double,3> gap{},x{},z{};
     std::array<JPH::Vec3,kMaximumWheels> arms;
-    std::array<std::array<JPH::Vec3,kMaximumWheels>,2> counter;
+    std::array<std::array<JPH::Vec3,kMaximumWheels>,3> counter;
     auto center=JPH::Vec3::sZero();
     double wheelLoad=0;
     for (unsigned i=0;i<count;++i) {
@@ -249,24 +266,34 @@ struct Fit {
       polar+=(d.GetX()*d.GetX()+d.GetZ()*d.GetZ())*state.wheels[i].load/wheelLoad;
     }
     if (polar<1e-8) return false;
-    for (unsigned i=0;i<soleCount;++i) {
-      const auto arm=Q(state.pose.rotation)*JPH::Vec3(float(sole[i].x),float(sole[i].y),float(sole[i].z));
-      state.soleArms[i]={arm.GetX(),arm.GetY(),arm.GetZ()};
-      const auto site=R(state.pose.position)+arm;
-      const JPH::RRayCast ray({site.GetX(),request.supportMaximumY,site.GetZ()},
-          JPH::Vec3(0,float(request.supportMinimumY-request.supportMaximumY),0));
-      JPH::RayCastResult hit;
-      if (!physics.GetNarrowPhaseQuery().CastRay(ray,hit,{},StaticOnly{},filter)) return false;
-      const auto point=ray.GetPointOnRay(hit.mFraction);
-      JPH::BodyLockRead lock(physics.GetBodyLockInterface(),hit.mBodyID);
-      if (!lock.Succeeded()) return false;
-      const auto normal=lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,point);
+    for (unsigned i=0;i<hardCount;++i) {
+      const auto& contact=hardContacts[i];
+      JPH::Vec3 arm,normal;
+      if (contact.wheel>=0) {
+        const auto& wheel=state.wheels[contact.wheel];
+        if (wheel.body.IsInvalid()) return false;
+        arm=arms[contact.wheel];
+        normal=wheel.normal;
+        gap[i]=wheel.length-request.body.chassis.suspensionMinimum;
+      } else {
+        arm=Q(state.pose.rotation)*JPH::Vec3(float(contact.local.x),float(contact.local.y),float(contact.local.z));
+        const auto site=R(state.pose.position)+arm;
+        const JPH::RRayCast ray({site.GetX(),request.supportMaximumY,site.GetZ()},
+            JPH::Vec3(0,float(request.supportMinimumY-request.supportMaximumY),0));
+        JPH::RayCastResult hit;
+        if (!physics.GetNarrowPhaseQuery().CastRay(ray,hit,{},StaticOnly{},filter)) return false;
+        const auto point=ray.GetPointOnRay(hit.mFraction);
+        JPH::BodyLockRead lock(physics.GetBodyLockInterface(),hit.mBodyID);
+        if (!lock.Succeeded()) return false;
+        normal=lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,point);
+        gap[i]=site.GetY()-point.GetY();
+      }
+      state.hardArms[i]={arm.GetX(),arm.GetY(),arm.GetZ()};
       if (normal.GetY()<=1e-5f) return false;
       // Unit vertical reaction at a frictionless blade. The tyres counter
       // its horizontal force and yaw moment at their actual force points.
       const JPH::Vec3 horizontal(normal.GetX()/normal.GetY(),0,normal.GetZ()/normal.GetY());
       const double yaw=(arm-center).Cross(horizontal).GetY()/polar;
-      gap[i]=site.GetY()-point.GetY();
       x[i]=arm.GetX()-arm.GetY()*horizontal.GetX();
       z[i]=arm.GetZ()-arm.GetY()*horizontal.GetZ();
       for (unsigned j=0;j<count;++j) {
@@ -280,20 +307,28 @@ struct Fit {
     const auto residual=state.residual;
     const double load=-residual[0];
     const double mx=residual[1]+load*x[0],mz=residual[2]+load*z[0];
-    state.soleLoads[0]=load;
-    if (soleCount==1) state.residual={gap[0],mx,mz};
-    else {
+    state.hardLoads[0]=load;
+    if (hardCount==1) state.residual={gap[0],mx,mz};
+    else if (hardCount==2) {
       const double dx=x[1]-x[0],dz=z[1]-z[0],length=std::hypot(dx,dz);
       if (length<1e-6) return false;
-      state.soleLoads[1]=-(mx*dx+mz*dz)/(length*length);
-      state.soleLoads[0]-=state.soleLoads[1];
+      state.hardLoads[1]=-(mx*dx+mz*dz)/(length*length);
+      state.hardLoads[0]-=state.hardLoads[1];
       state.residual={gap[0],gap[1],(mx*dz-mz*dx)/length};
+    } else {
+      const double a=x[1]-x[0],b=x[2]-x[0],c=z[1]-z[0],d=z[2]-z[0];
+      const double determinant=a*d-b*c;
+      if (std::abs(determinant)<1e-6) return false;
+      state.hardLoads[1]=(b*mz-d*mx)/determinant;
+      state.hardLoads[2]=(c*mx-a*mz)/determinant;
+      state.hardLoads[0]-=state.hardLoads[1]+state.hardLoads[2];
+      state.residual=gap;
     }
     const float minimumNormalY=float(std::cos(request.maximumSlopeRadians));
     for (unsigned j=0;j<count;++j) if (state.wheels[j].load>0) {
       auto reaction=JPH::Vec3::sAxisY();
-      for (unsigned i=0;i<soleCount;++i)
-        reaction+=float(state.soleLoads[i]*request.body.mass*request.body.chassis.gravity/wheelLoad)*counter[i][j];
+      for (unsigned i=0;i<hardCount;++i)
+        reaction+=float(state.hardLoads[i]*request.body.mass*request.body.chassis.gravity/wheelLoad)*counter[i][j];
       if (reaction.Normalized().Dot(state.wheels[j].normal)<minimumNormalY) state.tractionAvailable=false;
     }
     return true;
@@ -305,9 +340,9 @@ bool Stable(const Evaluation& state,unsigned count,double weight) {
   if (!state.tractionAvailable) return false;
   if (state.immersion>=1-1e-6) return true;
   std::vector<Point3> points;
-  for (std::size_t i=0;i<state.soleLoads.size();++i) {
-    if (state.soleLoads[i]<-1e-6) return false;
-    if (state.soleLoads[i]>1e-6) points.push_back(state.soleArms[i]);
+  for (std::size_t i=0;i<state.hardLoads.size();++i) {
+    if (state.hardLoads[i]<-1e-6) return false;
+    if (state.hardLoads[i]>1e-6) points.push_back(state.hardArms[i]);
   }
   for (unsigned i=0; i<count; ++i) if (state.wheels[i].load>weight*1e-6) {
     // The controller deliberately applies forces at each neutral wheel center,
@@ -408,7 +443,7 @@ SpawnStatus Clear(const JPH::PhysicsSystem& physics,const JPH::Shape& shape,cons
 // A long overhang can touch a crest between the authored corners of its
 // underside. Only an upward face in the chassis' selected static road layer
 // can supply the extra reaction. All unit and wall contacts remain obstacles.
-void AddGroundWitnesses(const Fit& fit,const Evaluation& state,std::vector<Point3>& sites,std::size_t limit) {
+float AddGroundWitnesses(const Fit& fit,const Evaluation& state,std::vector<Point3>& sites,std::size_t limit) {
   const auto origin=R(state.pose.position);
   const auto rotation=Q(state.pose.rotation);
   JPH::CollideShapeSettings settings;
@@ -419,6 +454,8 @@ void AddGroundWitnesses(const Fit& fit,const Evaluation& state,std::vector<Point
   const double minimumY=std::cos(fit.request.maximumSlopeRadians);
   JPH::ContactPoints edge;
   float deepest=.0005f;
+  JPH::Vec3 witness=JPH::Vec3::sZero();
+  float witnessDepth=.0005f;
   for (const auto& hit:hits.mHits) {
     const auto normal=hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
     if (hit.mPenetrationDepth<=.0005f || -normal.GetY()<minimumY) continue;
@@ -434,6 +471,10 @@ void AddGroundWitnesses(const Fit& fit,const Evaluation& state,std::vector<Point
     if (std::none_of(state.wheels.begin(),state.wheels.begin()+fit.count,[&](const WheelContact& wheel){
       return wheel.load>0 && std::abs(JPH::Vec3(wheel.point-road).Dot(roadNormal))>.001f;
     })) continue;
+    if (hit.mPenetrationDepth>witnessDepth) {
+      witness=rotation.Conjugated()*hit.mContactPointOn1;
+      witnessDepth=hit.mPenetrationDepth;
+    }
     JPH::ContactPoints one,two;
     const auto& physics=fit.physics.GetPhysicsSettings();
     JPH::ManifoldBetweenTwoFaces(hit.mContactPointOn1,hit.mContactPointOn2,hit.mPenetrationAxis,
@@ -450,16 +491,24 @@ void AddGroundWitnesses(const Fit& fit,const Evaluation& state,std::vector<Point
       deepest=std::max(deepest,depth);
     }
   }
-  if (edge.empty()) return;
-  const auto add=[&](JPH::Vec3Arg p){sites.push_back({p.GetX(),p.GetY(),p.GetZ()});};
+  const auto add=[&](JPH::Vec3Arg p) {
+    if (sites.size()<limit && p.GetY()<0 && std::none_of(sites.begin(),sites.end(),[&](Point3 v) {
+      return std::hypot(p.GetX()-v.x,p.GetY()-v.y,p.GetZ()-v.z)<.001;
+    })) sites.push_back({p.GetX(),p.GetY(),p.GetZ()});
+  };
   const auto furthest=[&](JPH::Vec3Arg p) {
     return *std::max_element(edge.begin(),edge.end(),[&](JPH::Vec3Arg a,JPH::Vec3Arg b){
       return (a-p).LengthSq()<(b-p).LengthSq();
     });
   };
+  // A clipped edge can consist entirely of known endpoints while the closest
+  // point on its interior has moved after tilting the body.
+  if (witnessDepth>.0005f) add(witness);
+  if (edge.empty()) return witnessDepth;
   const auto a=furthest(edge.front()),b=furthest(a);
   add(a);
-  if (sites.size()<limit && (b-a).LengthSq()>1.e-6f) add(b);
+  add(b);
+  return witnessDepth;
 }
 
 ChassisGroundResult ValidatePose(const Fit& fit,const Evaluation& state,const Bounds& bounds,JPH::BodyID ignoredUnit,const JPH::ObjectLayerFilter& occupancy) {
@@ -538,11 +587,11 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
       // Raising the initial pose by the full preload can unload every
       // spring, leaving no usable pitch or roll derivative. Start with
       // partial compression if the springs alone are fitting the chassis.
-      if (fit.soleCount || !Balance(fit,seed,.5*preload,state,fitted)) return ChassisGroundResult{};
+      if (fit.hardCount || !Balance(fit,seed,.5*preload,state,fitted)) return ChassisGroundResult{};
     }
-    if (fit.soleCount==0) std::copy(fitted,fitted+3,wheelSeed);
+    if (fit.hardCount==0) std::copy(fitted,fitted+3,wheelSeed);
     const auto placement=ValidatePose(fit,state,bounds,ignoredUnit,occupancy);
-    if (blocked && placement.status==SpawnStatus::Occupied) *blocked=state;
+    if (blocked && placement.status!=SpawnStatus::Created) *blocked=state;
     return placement;
   };
   std::optional<Evaluation> initial;
@@ -553,29 +602,60 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
   // equilibrium. Every candidate still undergoes the full hull/wheel check.
   const auto& corners=request.body.vehicleHull->rigidSole;
   for (unsigned i=0;i<corners.size();++i) {
-    fit.sole[0]=corners[i];
+    fit.hardContacts[0]={corners[i]};
     for (unsigned j=i;j<corners.size();++j) {
-      fit.soleCount=i==j ? 1u : 2u;
-      fit.sole[1]=corners[j];
+      fit.hardCount=i==j ? 1u : 2u;
+      fit.hardContacts[1]={corners[j]};
       const auto candidate=solve();
       if (candidate.status==SpawnStatus::Created) return candidate;
     }
   }
-  if (!initial || request.body.chassis.articulatedPads) return result;
+  if (!initial || (result.status!=SpawnStatus::Occupied && result.status!=SpawnStatus::NoSupport) ||
+      request.body.chassis.articulatedPads) return result;
   std::vector<Point3> sites(corners.begin(),corners.end());
-  const auto limit=sites.size()+4;
+  const auto limit=sites.size()+9;
   AddGroundWitnesses(fit,*initial,sites,limit);
+  const auto tryBearing=[&](std::size_t i,std::size_t j,std::optional<Evaluation>& blocked) {
+    fit.hardContacts[0]={sites[i]};
+    fit.hardContacts[1]={sites[j]};
+    fit.hardCount=i==j ? 1u : 2u;
+    auto candidate=solve(&blocked);
+    while (candidate.status==SpawnStatus::NoSupport && blocked && fit.hardCount<fit.hardContacts.size()) {
+      const int bottomed=fit.MostCompressedWheel(*blocked);
+      if (bottomed<0) break;
+      fit.hardContacts[fit.hardCount++]={{},bottomed};
+      blocked.reset();
+      candidate=solve(&blocked);
+    }
+    return candidate;
+  };
   // A chassis has two attitude degrees of freedom in addition to height.
   // The spring reactions can be balanced with one extra point or an edge.
   // Requery after tilting as the contact can move along the underside.
-  for (std::size_t i=corners.size();i<sites.size();++i) {
-    for (std::size_t j=0;j<=i;++j) {
-      fit.sole[0]=sites[i]; fit.sole[1]=sites[j]; fit.soleCount=i==j ? 1u : 2u;
-      std::optional<Evaluation> blocked;
-      const auto candidate=solve(&blocked);
-      if (candidate.status==SpawnStatus::Created) return candidate;
-      if (blocked && sites.size()<limit) AddGroundWitnesses(fit,*blocked,sites,limit);
+  std::size_t first=corners.size();
+  while (first<sites.size()) {
+    const auto end=sites.size();
+    float bestDepth=std::numeric_limits<float>::infinity();
+    std::vector<Point3> nextSites;
+    for (std::size_t i=first;i<end;++i) {
+      for (std::size_t offset=0;offset<=i;++offset) {
+        std::optional<Evaluation> blocked;
+        const auto candidate=tryBearing(i,i-offset,blocked);
+        if (candidate.status==SpawnStatus::Created) return candidate;
+        if (candidate.status!=SpawnStatus::Occupied || !blocked || end>=limit) continue;
+        auto trialSites=sites;
+        const float depth=AddGroundWitnesses(fit,*blocked,trialSites,limit);
+        if (trialSites.size()>end && depth<bestDepth) {
+          bestDepth=depth;
+          nextSites=std::move(trialSites);
+        }
+      }
     }
+    if (nextSites.empty()) break;
+    // Start the next refinement at the posture closest to clearing the road.
+    // A tilted trial can put the contact on the opposite side of the blade.
+    first=end;
+    sites=std::move(nextSites);
   }
   return result;
 }
