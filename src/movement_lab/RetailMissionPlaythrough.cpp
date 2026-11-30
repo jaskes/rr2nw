@@ -105,6 +105,7 @@ BoardedTaxi BoardIssuedTaxi(SimulationContext& context,const std::vector<KR_Obje
   double nearest=std::numeric_limits<double>::infinity();
   BodyHandle selected;
   BodyState parked;
+  std::string linkedAttribute;
   for (const auto& unit:BuildLegacyUnitProfiles(context)) {
     if (unit.key.family!=LegacyUnitFamily::Taxi || unit.attribute!=taxiAttribute) continue;
     const KR_ObjectID id(unit.liveOwner,unit.liveSlot);
@@ -114,7 +115,10 @@ BoardedTaxi BoardIssuedTaxi(SimulationContext& context,const std::vector<KR_Obje
     if (!movement.ReadBody(id,handle,state)) continue;
     const auto at=state.pose.position;
     const double distance=std::hypot(at.x-exit.x,at.z-exit.z);
-    if (distance<nearest) { nearest=distance; taxi=id; selected=handle; parked=state; }
+    if (distance<nearest) {
+      nearest=distance; taxi=id; selected=handle; parked=state;
+      linkedAttribute=unit.linkedVehicleAttribute;
+    }
   }
   Check(!taxi.isNUL(),"briefing did not issue "+std::string(taxiAttribute));
   const auto pos=parked.pose.position;
@@ -127,15 +131,50 @@ BoardedTaxi BoardIssuedTaxi(SimulationContext& context,const std::vector<KR_Obje
   BodyHandle occupied;
   BodyState state;
   const auto attribute=VehicleRuntimeState_AttributeName(&context,player);
+  const std::string expected=vehicleAttribute ? vehicleAttribute : linkedAttribute;
   if (!movement.ReadBody(player,occupied,state) || context.isExist(taxi) || selected.unit!=occupied.unit ||
-      selected.generation!=occupied.generation || !attribute || std::string(attribute)!=vehicleAttribute) {
+      selected.generation!=occupied.generation || !attribute || expected.empty() || attribute!=expected) {
     std::ostringstream reason;
-    reason<<"boarding "<<vehicleAttribute<<": issued unit "<<selected.unit
+    reason<<"boarding "<<expected<<": issued unit "<<selected.unit
         <<", occupied unit "<<occupied.unit<<", vehicle "<<(attribute ? attribute : "missing");
     throw std::runtime_error(reason.str());
   }
   return {toTaxi,occupied};
 }
+}
+void FlyIssuedRotor(SimulationContext& context,const std::vector<KR_ObjectID>& before,const std::string& taxi,
+    const std::function<void()>& advance,std::ostream& report) {
+  const auto ride=BoardIssuedTaxi(context,before,taxi.c_str(),nullptr,advance);
+  auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+  const auto& world=movement.PhysicsSession().World();
+  BodyState parked;
+  Check(world.Read(ride.body,parked) && world.ReadRotorGround(ride.body)==FlightGround::Supported,
+      "issued rotorcraft needs ground support before takeoff");
+  report<<"boarded "<<taxi<<" unit="<<ride.body.unit<<" walk_ticks="<<ride.approachTicks
+      <<" ground_y="<<parked.pose.position.y<<std::endl;
+  ApplyInput(context,STRAFE_UP,1);
+  BodyState airborne=parked;
+  unsigned climb=0;
+  while (climb<240 && airborne.pose.position.y<parked.pose.position.y+12) {
+    advance();
+    ++climb;
+    Check(world.Read(ride.body,airborne),"lost the rotorcraft during takeoff");
+  }
+  ApplyInput(context,STRAFE_UP,0);
+  for (unsigned i=0;i<120;++i) {
+    advance();
+    Check(world.ReadRotorGround(ride.body)==FlightGround::Airborne,"rotorcraft lost its hover");
+  }
+  const auto player=context.searchObject("Vehicle.Default");
+  BodyHandle occupied;
+  Check(movement.ReadBody(player,occupied,airborne) && occupied.unit==ride.body.unit &&
+      occupied.generation==ride.body.generation,"player lost the issued rotorcraft");
+  const auto rise=airborne.pose.position.y-parked.pose.position.y;
+  const auto drift=std::hypot(airborne.pose.position.x-parked.pose.position.x,airborne.pose.position.z-parked.pose.position.z);
+  report<<"hover rise_m="<<rise<<" drift_m="<<drift
+      <<" vertical_mps="<<airborne.linearVelocity.y<<" climb_ticks="<<climb<<std::endl;
+  Check(rise>=12 && rise<26 && drift<2 && std::abs(airborne.linearVelocity.y)<.25,
+      "issued rotorcraft did not settle into a controlled hover");
 }
 unsigned WalkToRecruitment(SimulationContext& context,const char* name,const std::function<void()>& advance) {
   const auto player=context.searchObject("Vehicle.Default");

@@ -15,6 +15,8 @@ void PlayUnitFollowing(SimulationContext& context,const KR_ObjectID& leader,cons
     const std::function<void()>& advance,const std::function<void()>& checkpoint,std::ostream& report);
 // The caller advances one ordinary game tick and owns the presentation loop.
 unsigned WalkToRecruitment(SimulationContext& context,const char* name,const std::function<void()>& advance);
+void FlyIssuedRotor(SimulationContext& context,const std::vector<KR_ObjectID>& previousTaxis,const std::string& taxiAttribute,
+    const std::function<void()>& advance,std::ostream& report);
 void PlayActekBoarding(SimulationContext& context,const std::function<void()>& tick,std::ostream& log);
 void PlayActekEscort(SimulationContext& context,const std::function<void()>& advance,std::ostream& log,
     bool loaded=false,const std::function<void()>& save={});

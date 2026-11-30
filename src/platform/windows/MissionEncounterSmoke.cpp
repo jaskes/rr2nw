@@ -150,7 +150,7 @@ std::string ObserveLethalFire(SimulationContext& context,const KR_ObjectID& play
 
 }
 
-std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string& centre,
+std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string& centre,const std::string& rotor,
     const std::function<bool()>& runFrame,std::ostream& report) {
 #ifdef RR2NW_GAME_MOVEMENT
   const auto player=context.searchObject("Vehicle.Default");
@@ -161,14 +161,21 @@ std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string
   Require(VehicleRuntimeState_Inspect(&context,player,&foot) && !foot.dead && foot.touchingGround &&
       foot.attribute==context.searchObject("Vehicle.Attr.default"),"centre walk requires a grounded player on foot");
   report<<"start x="<<foot.position.x<<" y="<<foot.position.y<<" z="<<foot.position.z<<std::endl;
+  std::vector<KR_ObjectID> previousTaxis;
+  if (!rotor.empty())
+    Require(TaxiSubjectState_ObjectIDs(&context,&previousTaxis),"could not record parked aircraft before the briefing");
   const auto visits=RecruitCenterSubjectState_AdmissionCount(),exits=RecruitCenterSubjectState_EjectionCount();
   const auto ticks=WalkToRecruitment(context,centre.c_str(),advance);
   RecruitCenterMissionProbeSummary mission{};
   Require(RecruitCenterSubjectState_AdmissionCount()==visits+1 && RecruitCenterSubjectState_EjectionCount()==exits+1 &&
       RecruitCenterSubjectState_LastMissionSummary(&mission) && centre==mission.centerName && mission.presentedBriefings==1 &&
       !mission.centerPresentationFailures && mission.projectName[0],"centre walk did not present a mission and release the player");
-  const auto result="success centre="+centre+" project="+mission.projectName+" walk_ticks="+std::to_string(ticks);
+  auto result="success centre="+centre+" project="+mission.projectName+" walk_ticks="+std::to_string(ticks);
   report<<result<<std::endl;
+  if (!rotor.empty()) {
+    FlyIssuedRotor(context,previousTaxis,rotor,advance,report);
+    result+=" airborne="+rotor;
+  }
   return result;
 #else
   throw std::runtime_error("centre walk requires a build with movement enabled");
