@@ -41,7 +41,7 @@ void CheckRetailStationDeparture(const std::shared_ptr<const WorldDefinition>& d
   spawn.supportMinimumY=82.4; spawn.supportMaximumY=83.55;
   spawn.maximumSlopeRadians=spawn.body.character.slopeRadians;
   Require(world.SelectGroundLayer(spawn,false),"station exit surface missing");
-  const auto actor=world.Spawn(spawn);
+  auto actor=world.Spawn(spawn);
   Require(actor.status==SpawnStatus::Created,"station exit capsule could not stand on the roadside");
   for (unsigned i=0;i<4;++i) world.Tick();
   GroundBakeSettings settings;
@@ -59,21 +59,47 @@ void CheckRetailStationDeparture(const std::shared_ptr<const WorldDefinition>& d
       <<" surface="<<foot.surface<<" contact="<<foot.point.x<<','<<foot.point.y<<','<<foot.point.z
       <<" start="<<GroundReasonName(start.reason)<<'\n';
   Require(start.reason==GroundReason::None,"grounded station passenger has no walking departure");
+  const auto roadSurface=foot.surface;
 
-  // Use the parked body's attitude at dismount and let its two drums settle
-  // from just clear of contact. The failed replan happened later in the sortie.
+  // The failed replan happened after the passenger had walked alongside the
+  // Roller. Recreate dismount first so the two bodies start on the same tick.
+  Require(world.Remove(actor.body),"station baseline passenger removal failed");
   SpawnRequest vehicle;
   vehicle.body=roller;
   vehicle.mode=SpawnMode::Airborne;
   vehicle.pose={{1999.07210526499,83.7624290076632+.05,-2499.40204819553},
       {-.00739812524989247,-.083853006362915,.130932122468948,-.987811088562012}};
+  const auto placement=world.CheckPlacement(vehicle);
+  Require(placement.status==SpawnStatus::Created,"station Roller placement status="+
+      std::to_string(int(placement.status))+" blocking_unit="+std::to_string(placement.blockingUnit));
   const auto parked=world.Spawn(vehicle);
   Require(parked.status==SpawnStatus::Created && world.Drive(parked.body,0,0),"station parking setup failed");
+  spawn.pose.position={1995.58579538318,84.501191225628,-2498.78809877681};
+  spawn.requiredSurface=0;
+  Require(world.SelectGroundLayer(spawn,false),"missing dismount support");
+  actor=world.Spawn(spawn);
+  Require(actor.status==SpawnStatus::Created,"could not place the passenger at dismount");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  for (unsigned tick=0;tick<160;++tick) {
+    Require(world.Read(actor.body,state),"station passenger disappeared on approach");
+    const double dx=departure.x-state.pose.position.x,dz=departure.z-state.pose.position.z;
+    const double remaining=std::hypot(dx,dz);
+    if (remaining<.12) break;
+    const double gain=std::min(6.,2./remaining);
+    Require(world.MoveCharacter(actor.body,{dx*gain,0,dz*gain}),"station approach input refused");
+    world.Tick();
+  }
+  Require(world.MoveCharacter(actor.body,{0,0,0}),"station passenger could not stop");
   for (unsigned i=0;i<40;++i) world.Tick();
   GroundObstacle obstacle;
-  Require(world.ReadObstacle(parked.body,obstacle) && world.Read(actor.body,state) &&
-      world.ReadCharacterSupport(actor.body,foot) && foot.grounded,"station traffic setup lost a body or support");
+  Require(world.ReadObstacle(parked.body,obstacle),"lost parked Roller footprint");
+  Require(world.Read(actor.body,state) && world.ReadCharacterSupport(actor.body,foot),"lost station passenger");
+  std::cout<<"station passenger xyz="<<state.pose.position.x<<','<<state.pose.position.y<<','<<state.pose.position.z
+      <<" grounded="<<foot.grounded<<" support="<<foot.surface<<"\n";
+  Require(foot.grounded,"station traffic passenger has no ground contact");
   const auto p=state.pose.position;
+  Require(std::hypot(p.x-departure.x,p.z-departure.z)<.15 && foot.surface==roadSurface,
+      "passenger did not reach the recorded roadside position and support");
   const auto a=obstacle.base[0];
   for (const auto end:{obstacle.base[1],obstacle.base[3]}) {
     const double dx=end.x-a.x,dz=end.z-a.z,along=(p.x-a.x)*dx+(p.z-a.z)*dz;

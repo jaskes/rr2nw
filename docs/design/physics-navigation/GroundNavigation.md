@@ -505,13 +505,16 @@ its swept volume and matches the reached floor to the polygon height. A wall
 on one side can leave an exit at the other end. The planner returns a first
 corner and the movement controller walks the body to it using normal input.
 
-Runtime verification is pending for this change. The navigation admission
-includes an open shoulder, a side wall with an open end, and a platform where
-the only outside floor lies behind a wall. The 03N `--station-departure`
-fixture places the retail Roller at its recorded dismount attitude, lets it
-settle, and requires the player to walk onto the mesh with the Roller still
-present. The continuous S22 sortie remains the check for returning to the
-recruitment centre and receiving the reward.
+The navigation admission passes with an open shoulder, a side wall with an
+open end, and a platform where the only outside floor lies behind a wall.
+The 03N `--station-departure` regression still fails. It places the Roller
+and passenger at the recorded dismount, then walks the passenger alongside
+the drums. Combining the later pedestrian position with the earlier vehicle
+pose had produced an initial overlap before route planning could run.
+After settling, the capsule is supported on surface 1490 and lies inside
+the parked outline. The direct links to the mesh are obstructed. The
+regression requires the pedestrian to walk out under normal controls.
+A complete S22 run can dismount at another spot and return for the reward.
 
 Full requires the requested final polygon and no native partial, node-limit or
 buffer-limit detail flags. Partial preserves a reachable prefix; it never means
