@@ -1152,7 +1152,8 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
   throw std::runtime_error(std::string(course.label)+" patrol stopped after node "+std::to_string(last)+
       " horizontal miss_m="+std::to_string(Horizontal(delta)));
 }
-LegacyUnitProfile PatrolActor(SimulationContext& context,const std::vector<LegacyUnitProfile>& actors,const std::string& name,bool air,
+LegacyUnitProfile PatrolActor(SimulationContext& context,const std::vector<LegacyUnitProfile>& actors,
+    const LegacyBodyTemplates& profiles,const std::string& name,bool air,
     const std::string& owner={}) {
   for (const auto& actor:actors) {
     if (actor.key.family!=LegacyUnitFamily::People || actor.dead || (!owner.empty() && actor.key.name!=owner)) continue;
@@ -1160,15 +1161,20 @@ LegacyUnitProfile PatrolActor(SimulationContext& context,const std::vector<Legac
     auto* person=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(id,IUnknownIID)));
     const auto* routeName=person ? context.searchObject(person->m_routeID) : nullptr;
     if (!routeName || name!=routeName) continue;
-    const bool compatible=air ? actor.motionSource=="People.NO_LAND" :
-        actor.motionSource=="People.ON_OBJ" || actor.motionSource=="People.ON_LAND";
+    const auto profile=profiles.find(actor.attribute);
+    if (profile==profiles.end()) continue;
+    // Retail also labels highway cars NO_LAND. Select the physical drive
+    // actually used by the campaign for this attribute.
+    const auto kind=profile->second.movement.body.motion;
+    const bool compatible=air ? IsFlight(kind) :
+        IsChassis(kind) || kind==MotionKind::Character || kind==MotionKind::Drum;
     if (compatible) return actor;
   }
   throw std::runtime_error(std::string("no ")+(air ? "air" : "ground")+" patrol on route "+name);
 }
 void CheckNamedPatrol(SimulationContext& context,const std::string& name,const std::filesystem::path& directory,
     const std::filesystem::path& previewFile,bool movementOnly,bool air,const std::string& owner,const LegacyBodyTemplates& profiles) {
-  const auto actor=PatrolActor(context,BuildLegacyUnitProfiles(context),name,air,owner);
+  const auto actor=PatrolActor(context,BuildLegacyUnitProfiles(context),profiles,name,air,owner);
   if (actor.notCreated) {
     const KR_ObjectID id(actor.liveOwner,actor.liveSlot);
     auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
@@ -1575,8 +1581,8 @@ int main(int argc,char** argv) {
     }
     if (occupiedFit) {
       auto& context=*g_super.m_context;
-      const auto source=PatrolActor(context,BuildLegacyUnitProfiles(context),mode.substr(occupiedFitPrefix.size()),false);
       const auto profiles=BuildLegacyBodyTemplates(context,BuildLegacyPeopleArchetypes(context),BuildLegacyTaxiArchetypes(context));
+      const auto source=PatrolActor(context,BuildLegacyUnitProfiles(context),profiles,mode.substr(occupiedFitPrefix.size()),false);
       auto profile=profiles.at(source.attribute).movement;
       AdvanceRetailTicks(40);
       const auto& movement=dynamic_cast<const LegacyLevelMovement&>(*context.movement);
@@ -1948,10 +1954,10 @@ int main(int argc,char** argv) {
     }
     if (walkerRouteFit || groundRouteFit) {
       auto& context=*g_super.m_context;
-      const auto source=groundRouteFit ? PatrolActor(context,sources,mode.substr(groundFitPrefix.size()),false) :
+      const auto profiles=BuildLegacyBodyTemplates(context,BuildLegacyPeopleArchetypes(context),BuildLegacyTaxiArchetypes(context));
+      const auto source=groundRouteFit ? PatrolActor(context,sources,profiles,mode.substr(groundFitPrefix.size()),false) :
           ExtractLegacyUnitProfile(context,{LegacyUnitFamily::People,mode.substr(fitPrefix.size()),0});
       const PhysicsWorld empty(definition);
-      const auto profiles=BuildLegacyBodyTemplates(context,BuildLegacyPeopleArchetypes(context),BuildLegacyTaxiArchetypes(context));
       InspectGroundRoute(empty,context,source,profiles.at(source.attribute).movement);
       return 0;
     }
