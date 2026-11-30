@@ -500,13 +500,17 @@ VehicleFollowStatus GroundVehicleFollower::Drive(const BodyState& state,double t
     const double dx=goal.x-p.x,dz=goal.z-p.z;
     const double remaining=std::hypot(dx,dz)-point.radius;
     if (remaining>=0 && remaining<chassis_.SteeringWheelbase() && remaining+closeGap<clearance) {
-      // Leave a gap beyond arrival. Only use the smaller margin when the
-      // actual swept direction crosses the destination's horizontal disc.
-      const auto axis=RotateVector(state.pose.rotation,{sideTarget/requested,0,target/requested});
-      const double horizontal=axis.x*axis.x+axis.z*axis.z;
-      if (horizontal>0) {
-        const double travel=std::clamp((dx*axis.x+dz*axis.z)/horizontal,0.,clearance-closeGap);
-        if (std::hypot(dx-travel*axis.x,dz-travel*axis.z)<=point.radius) reserve=closeGap;
+      if (point.marker) {
+        // The model origin can swing into its marker while the chassis turns.
+        reserve=closeGap;
+      } else {
+        // A body-centre order needs a swept translation into its arrival disc.
+        const auto axis=RotateVector(state.pose.rotation,{sideTarget/requested,0,target/requested});
+        const double horizontal=axis.x*axis.x+axis.z*axis.z;
+        if (horizontal>0) {
+          const double travel=std::clamp((dx*axis.x+dz*axis.z)/horizontal,0.,clearance-closeGap);
+          if (std::hypot(dx-travel*axis.x,dz-travel*axis.z)<=point.radius) reserve=closeGap;
+        }
       }
     }
   }
