@@ -1,4 +1,5 @@
 #include "RetailVehicleAdmission.h"
+#include "GroundCharacterFollower.h"
 #include "GroundVehicleFollower.h"
 #include "GroundNavigation.h"
 #include <algorithm>
@@ -107,21 +108,27 @@ void CheckRetailStationDeparture(const std::shared_ptr<const WorldDefinition>& d
   }
   settings.obstacles.push_back(obstacle);
   const auto detour=BakeGroundNavigation(definition,spawn.body,tiles,settings,{},nullptr,&world);
+  const auto before=world.Capture();
   const auto exit=ResolveWalkingDeparture(detour,world,actor.body,1.);
+  Require(world.SamePhysicalState(before),"planning dismount changed the live physics state");
   Require(exit.reason==GroundReason::None,"station pedestrian could not connect to a route around the parked Roller");
   const auto distance=[&] { return std::hypot(exit.point.x-state.pose.position.x,exit.point.z-state.pose.position.z); };
   const double initial=distance();
   Require(initial>spawn.body.dimensions.x,"station obstacle did not exclude the starting capsule");
+  double floor=0;
+  Require(world.SampleWalkingFloor(exit.point.x,exit.point.z,exit.point.y-1,exit.point.y+1,
+      spawn.body.character.slopeRadians,floor),"no walkable floor under the departure polygon");
+  GroundCharacterFollower follower(world,detour,actor.body);
+  const bool planned=follower.Begin(1,{exit.point.x,exit.point.z,floor-.15,floor+.15});
+  Require(planned,"station pedestrian could not start the walking order: "+std::string(GroundReasonName(follower.Reason())));
   unsigned ticks=0;
-  for (;ticks<160 && distance()>.15;++ticks) {
-    const auto from=state.pose.position;
-    const double gain=std::min(2.,2./distance());
-    Require(world.MoveCharacter(actor.body,{(exit.point.x-from.x)*gain,0,(exit.point.z-from.z)*gain}),"station walking input refused");
+  for (;ticks<160 && follower.Status()!=FollowStatus::Arrived;++ticks) {
+    follower.Update();
     world.Tick();
-    Require(world.Read(actor.body,state),"station walking body disappeared");
   }
-  Require(distance()<=.15 && world.ReadCharacterSupport(actor.body,foot) && foot.grounded,
-      "station pedestrian failed to walk to the returned start polygon");
+  Require(world.Read(actor.body,state) && world.ReadCharacterSupport(actor.body,foot) && foot.grounded &&
+      follower.Status()==FollowStatus::Arrived,"station walking order failed to reach the exit, status="+
+      std::to_string(int(follower.Status()))+" reason="+GroundReasonName(follower.Reason()));
   std::cout<<"station traffic departure distance_m="<<initial<<" elapsed_ticks="<<ticks
       <<" remaining_m="<<distance()<<" surface="<<foot.surface<<'\n';
 }

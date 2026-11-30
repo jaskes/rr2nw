@@ -966,24 +966,26 @@ namespace {
 struct WalkingLink {
   BodyHandle walker;
   Point3 from;
-  bool exitsTraffic=false;
+  unsigned* previewSteps=nullptr;
 };
 
 bool ReachesWalkingPolygon(const PhysicsWorld& world,const WalkingLink& link,SpawnRequest candidate,
     Point3 fitted,double polygonY,double tolerance) {
-  if (!link.exitsTraffic && std::hypot(fitted.x-link.from.x,fitted.z-link.from.z)<=kPadding) return true;
+  if (!link.previewSteps && std::hypot(fitted.x-link.from.x,fitted.z-link.from.z)<=kPadding) return true;
   const double halfCylinder=candidate.body.dimensions.y,radius=candidate.body.dimensions.x;
   const double slope=candidate.body.character.slopeRadians;
   candidate.requiredSurface=0; // Flush faces on one deck can have different IDs.
   candidate.terrainOnly=false;
   const auto reached=FitWalkingLeg(world,link.walker,std::move(candidate),link.from,fitted);
-  if (!reached || std::abs(reached->y-fitted.y)>PhysicsWorld::ContactSkin) return false;
-  if (!link.exitsTraffic) return true;
+  if (!reached || std::abs(reached->y-fitted.y)>PhysicsWorld::ContactSkin) {
+    if (!link.previewSteps || !world.PreviewWalkingApproach(link.walker,fitted,*link.previewSteps)) return false;
+  }
+  if (!link.previewSteps) return true;
   // The recovery query spans more than the original contact band. Match
   // this polygon to the floor below the sphere at the end of the walk.
-  const double sphereY=reached->y-halfCylinder;
+  const double sphereY=fitted.y-halfCylinder;
   double floor=0;
-  return world.SampleWalkingFloor(reached->x,reached->z,sphereY-(radius+kPadding)/std::cos(slope)-.025,
+  return world.SampleWalkingFloor(fitted.x,fitted.z,sphereY-(radius+kPadding)/std::cos(slope)-.025,
       sphereY-radius+.025,slope,floor) && std::abs(floor-polygonY)<=tolerance;
 }
 
@@ -1010,7 +1012,7 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
     if ((!IsChassis(request.body.motion) && request.body.motion!=MotionKind::Drum) ||
         !Finite(request.pose.position) || !Finite(request.supportMinimumY) || !Finite(request.supportMaximumY) ||
         request.supportMinimumY>=request.supportMaximumY) return result;
-  } else if (!link || !link->exitsTraffic) {
+  } else if (!link || !link->previewSteps) {
     const auto original=world.CheckPlacement(request);
     result.blockingUnit=original.blockingUnit;
     result.reason=PlacementReason(original.status); if (result.reason!=GroundReason::None) return result;
@@ -1041,7 +1043,7 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
     const double dx=projected[0]-request.pose.position.x,dz=projected[2]-request.pose.position.z;
     const double distance=dx*dx+dz*dz;
     double rankDistance=distance;
-    if (link && link->exitsTraffic) {
+    if (link && link->previewSteps) {
       const double x=projected[0]-link->from.x,z=projected[2]-link->from.z;
       rankDistance=x*x+z*z;
       if (rankDistance>bestDistance) continue;
@@ -1072,7 +1074,7 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
     // COM-halfHeight is NOT the surface height on a tilted support plane.
     // The terrain is a height field. Neighbouring projected points can be
     // metres apart vertically on a hillside, but cannot be separate storeys.
-    if (found && (!link || !link->exitsTraffic) && !request.terrainOnly && std::abs(projected[1]-layerY)>tolerance*2) {
+    if (found && (!link || !link->previewSteps) && !request.terrainOnly && std::abs(projected[1]-layerY)>tolerance*2) {
       result.reason=GroundReason::AmbiguousLayer; result.polygon=0; return result;
     }
     if (!found||rankDistance<bestDistance||(rankDistance==bestDistance&&refs[i]<result.polygon)) {
@@ -1091,12 +1093,15 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
 // would also spend the polygon budget on unrelated streets.
 GroundEndpoint WalkingTrafficExit(const GroundNavMesh::Impl& mesh,const PhysicsWorld& world,SpawnRequest request,
     WalkingLink link,double snap,GroundEndpoint failure) {
-  link.exitsTraffic=true;
+  unsigned previewSteps=1024; // Shared across all faces, obstacles and polygons in this query.
+  link.previewSteps=&previewSteps;
   const auto center=link.from;
   const double halfHeight=request.body.dimensions.y+mesh.radius;
   const double cellDiagonal=std::sqrt(2.)*mesh.settings.cellSize;
   const double clearance=(mesh.report.radiusCells+1)*mesh.settings.cellSize;
-  const double patch=snap+cellDiagonal;
+  // Normal departure can require a tight snap. At a parked hull the shoulder
+  // may lie laterally along the face, one body radius from its projection.
+  const double patch=std::max(snap,mesh.radius)+cellDiagonal;
   const auto& gait=request.body.character;
   const double low=request.supportMinimumY,high=request.supportMaximumY;
   request.requiredSurface=0;
@@ -1140,6 +1145,7 @@ GroundEndpoint WalkingTrafficExit(const GroundNavMesh::Impl& mesh,const PhysicsW
       }
     }
   }
+  if (!previewSteps && best.reason==failure.reason) best.reason=GroundReason::WorkBudget;
   return best;
 }
 } // namespace

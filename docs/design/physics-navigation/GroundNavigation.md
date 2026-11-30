@@ -1,4 +1,4 @@
-# Ground navigation — IN PROGRESS
+# Ground navigation вЂ” IN PROGRESS
 
 The experimental campaign runtime follows ground routes with physical characters
 and vehicles. The 03N guides and two original 06N ground patrols have completed
@@ -260,7 +260,7 @@ the native foot contact and its slope-dependent height band. Small characters
 use 16 m tiles at 0.125 m resolution. The 128 columns along each side keep
 dense building geometry inside the per-tile polygon limit. Cache lookup
 checks the horizontal and vertical cell sizes and the tile width before
-interpreting tile coordinates. [04D pedestrian patrol](LegacyIntegration.md#пеший-патруль-под-навесом-на-04d)
+interpreting tile coordinates. [04D pedestrian patrol](LegacyIntegration.md#РїРµС€РёР№-РїР°С‚СЂСѓР»СЊ-РїРѕРґ-РЅР°РІРµСЃРѕРј-РЅР°-04d)
 
 The ground follower checkpoints its original departure, path, active waypoint,
 braking and reversing state, and detected obstruction. On load it resolves the
@@ -323,7 +323,7 @@ The wheeled follower samples elevations ahead of the leading axle over
 the braking distance. For a raised road it follows the ramp and deck at
 axle height. At a convex crest, horizontal speed squared times
 the downward second derivative of elevation gives the required downward
-acceleration. The controller limits approach speed for 1.5 m/s² and leaves the
+acceleration. The controller limits approach speed for 1.5 m/sВІ and leaves the
 remaining distance available to brake. Suspension contacts determine whether
 the chassis actually keeps its footing.
 
@@ -500,21 +500,27 @@ their feet.
 If the usual departure fails beside such an outline, the planner queries
 small patches outside its four faces, nearest first. The clearance comes
 from the erosion radius and cell size used for that mesh. For each candidate
-it fits the walking body at successive points up to one radius apart, checks
-its swept volume and matches the reached floor to the polygon height. A wall
-on one side can leave an exit at the other end. The planner returns a first
-corner and the movement controller walks the body to it using normal input.
+it first fits the walking body at successive points up to one radius apart
+and sweeps between them. The patch covers at least one pedestrian radius
+along the face, including when the normal start query uses a tighter snap.
 
-The navigation admission passes with an open shoulder, a side wall with an
-open end, and a platform where the only outside floor lies behind a wall.
-The 03N `--station-departure` regression still fails. It places the Roller
-and passenger at the recorded dismount, then walks the passenger alongside
-the drums. Combining the later pedestrian position with the earlier vehicle
-pose had produced an initial overlap before route planning could run.
-After settling, the capsule is supported on surface 1490 and lies inside
-the parked outline. The direct links to the mesh are obstructed. The
-regression requires the pedestrian to walk out under normal controls.
-A complete S22 run can dismount at another spot and return for the reward.
+If a corner obstructs that straight sweep, the planner drives a temporary
+Jolt character toward the fitted endpoint. It uses the live gait, capsule,
+velocity and collision substep. The preview has no proxy body, applies no
+impulses and queries the other units at their current poses. Each substep
+must retain walkable world support above water. The endpoint must match
+the fitted height and the polygon's floor. All candidates share 1024 native
+substeps. A stalled candidate gives way to the next one. The simulation
+continues with normal walking input after planning.
+
+The navigation admission covers an open shoulder, a side wall with an open
+end and an enclosed platform. The retail 03N `--station-departure` regression
+places both bodies at the recorded dismount, walks the passenger to the
+previously failing position and settles the vehicle. It verifies that planning
+preserves the physics snapshot, then issues a walking order. At this station
+the available polygon is 2.07 m away and the pedestrian reaches it on surface
+1490 in 18 ticks. The campaign sortie separately checks the scripted battle,
+return and reward. Its dismount position can vary.
 
 Full requires the requested final polygon and no native partial, node-limit or
 buffer-limit detail flags. Partial preserves a reachable prefix; it never means
