@@ -114,6 +114,9 @@ def render(root, folder, archetypes=None, book=False):
                       f'У [парового толкача]({sheets["sk.Tank.cln_f09"]}) видны две задние опоры, '
                       'пара колёс посередине и одно переднее колесо, смещённое вбок. '
                       f'На листе [транспортёра]({sheets["sk.car.car_tral"]}) видны все двенадцать колёс.', ''])
+    if (folder / 'transporter-sections.png').is_file():
+        lines.extend(['На [боковой проекции транспортёра](transporter-sections.png) синим показан тягач, '
+                      'охрой — прицеп. Цвета соответствуют двум отдельным моделям оригинала.', ''])
     lines.extend(['## Каталог', '',
                   f'В атласе {len(records)} имён моделей с {len({item[2] for item in samples})} уровней. '
                   f'Число наблюдений в игровых сеансах — {sum(not item[0] for item in samples)}. '

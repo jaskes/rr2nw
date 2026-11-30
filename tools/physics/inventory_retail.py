@@ -59,10 +59,8 @@ class Fields:
         return result
 
 
-def model_bounds(path: Path) -> dict:
-    if path.stat().st_size > 64 * 1024 * 1024:
-        raise ValueError("model size limit")
-    data = path.read_bytes()
+def model_vertices(data: bytes) -> tuple[list[tuple[float, float, float]], int]:
+    """Return the stored vertices in decoder order and the number of bases."""
     root = list(chunks(data))
     if len(root) != 1 or root[0][:3] != (b"TFBF", 1, 0):
         raise ValueError("unsupported model container")
@@ -105,6 +103,18 @@ def model_bounds(path: Path) -> dict:
     visit(0, len(data))
     if not points:
         raise ValueError("no model vertices")
+    return points, bases
+
+
+def read_model(path: Path) -> bytes:
+    if path.stat().st_size > 64 * 1024 * 1024:
+        raise ValueError("model size limit")
+    return path.read_bytes()
+
+
+def model_bounds(path: Path) -> dict:
+    data = read_model(path)
+    points, bases = model_vertices(data)
     low = [min(p[axis] for p in points) for axis in range(3)]
     high = [max(p[axis] for p in points) for axis in range(3)]
     return {"sha256": hashlib.sha256(data).hexdigest(), "bases": bases,
