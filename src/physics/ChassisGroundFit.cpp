@@ -530,7 +530,7 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
   }
   double wheelSeed[3];
   std::copy(seed,seed+3,wheelSeed);
-  const auto solve=[&](Evaluation* attempted=nullptr) {
+  const auto solve=[&](std::optional<Evaluation>* blocked=nullptr) {
     Evaluation state;
     double fitted[3];
     const double preload=request.body.chassis.restCompression;
@@ -541,10 +541,11 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
       if (fit.soleCount || !Balance(fit,seed,.5*preload,state,fitted)) return ChassisGroundResult{};
     }
     if (fit.soleCount==0) std::copy(fitted,fitted+3,wheelSeed);
-    if (attempted) *attempted=state;
-    return ValidatePose(fit,state,bounds,ignoredUnit,occupancy);
+    const auto placement=ValidatePose(fit,state,bounds,ignoredUnit,occupancy);
+    if (blocked && placement.status==SpawnStatus::Occupied) *blocked=state;
+    return placement;
   };
-  Evaluation initial;
+  std::optional<Evaluation> initial;
   result=solve(&initial);
   if (result.status==SpawnStatus::Created || !request.body.vehicleHull) return result;
   // A rigid implement can take load at one corner or along an edge. Try
@@ -560,20 +561,20 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
       if (candidate.status==SpawnStatus::Created) return candidate;
     }
   }
-  if (result.status!=SpawnStatus::Occupied || request.body.chassis.articulatedPads) return result;
+  if (!initial || request.body.chassis.articulatedPads) return result;
   std::vector<Point3> sites(corners.begin(),corners.end());
   const auto limit=sites.size()+4;
-  AddGroundWitnesses(fit,initial,sites,limit);
+  AddGroundWitnesses(fit,*initial,sites,limit);
   // A chassis has two attitude degrees of freedom in addition to height.
   // The spring reactions can be balanced with one extra point or an edge.
   // Requery after tilting as the contact can move along the underside.
   for (std::size_t i=corners.size();i<sites.size();++i) {
     for (std::size_t j=0;j<=i;++j) {
       fit.sole[0]=sites[i]; fit.sole[1]=sites[j]; fit.soleCount=i==j ? 1u : 2u;
-      Evaluation attempted;
-      const auto candidate=solve(&attempted);
+      std::optional<Evaluation> blocked;
+      const auto candidate=solve(&blocked);
       if (candidate.status==SpawnStatus::Created) return candidate;
-      if (candidate.status==SpawnStatus::Occupied && sites.size()<limit) AddGroundWitnesses(fit,attempted,sites,limit);
+      if (blocked && sites.size()<limit) AddGroundWitnesses(fit,*blocked,sites,limit);
     }
   }
   return result;

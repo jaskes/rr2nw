@@ -188,6 +188,15 @@ void ParkOverCrest(MotionKind kind,bool rear) {
   request.body.vehicleHull=PrepareVehicleHull({deck});
   PhysicsWorld world(scene);
   IdleAndReplay(world,request,4,true,rear ? "rear overhang on crest" : "front overhang on crest");
+  Require(world.Remove(world.Find(1)),"could not clear the parked chassis");
+  SpawnRequest neighbour;
+  neighbour.body.unit=2; neighbour.body.dimensions={.25,.25,.25};
+  neighbour.mode=SpawnMode::Airborne;
+  neighbour.pose.position=Local(0,.75,sign*5,yaw);
+  Require(world.Spawn(neighbour).status==SpawnStatus::Created,"missing neighbour under the overhang");
+  const auto before=world.Capture();
+  Require(world.CheckPlacement(request).status==SpawnStatus::Occupied && world.SamePhysicalState(before),
+      "a parked overhang treated another unit as road support");
 }
 void Refusals(MotionKind kind) {
   {
@@ -382,7 +391,8 @@ void CheckChassisGroundFit() {
     UnsupportedMiddle(kind);
     TerrainBelowBridge(kind);
     RoadUnderCrossbeam(kind);
-    ParkOverCrest(kind,kind==MotionKind::Wheeled);
+    ParkOverCrest(kind,false);
+    ParkOverCrest(kind,true);
     UnsupportedMiddlePairZeroSlope(kind);
     Refusals(kind);
     DriveRise(kind);
