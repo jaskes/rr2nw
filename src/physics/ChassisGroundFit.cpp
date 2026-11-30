@@ -86,6 +86,13 @@ struct Fit {
   struct HardContact { Point3 local{}; int wheel=-1; };
   std::array<HardContact,3> hardContacts{};
   unsigned hardCount=0;
+  bool extrapolateSprings=false;
+  struct SpringSample {
+    std::array<double,3> parameters;
+    bool enforceAttitude,extrapolated;
+    Evaluation springs;
+  };
+  mutable std::vector<SpringSample> seedSamples;
 
   Fit(const JPH::PhysicsSystem& world,const SpawnRequest& input,const JPH::Shape& shape,
       const JPH::BodyFilter& required,std::optional<double> height)
@@ -195,7 +202,7 @@ struct Fit {
     contact.length=float(distance)*found.mFraction;
     return true;
   }
-  bool Evaluate(const double parameters[3],Evaluation& result,bool enforceAttitude=true) const {
+  bool EvaluateSprings(const double parameters[3],Evaluation& result,bool enforceAttitude) const {
     const auto& p=request.body.chassis;
     const auto rotation=(heading*JPH::Quat::sRotation(JPH::Vec3::sAxisX(),float(parameters[2]))*
         JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),float(parameters[1]))).Normalized();
@@ -216,8 +223,8 @@ struct Fit {
       // Native spring stiffness is divided by cos(suspension, normal). A
       // stationary tire's friction completes that normal reaction to a vertical
       // load. This is a static placement model, not another runtime solver.
-      const double compression=std::clamp(p.suspensionMaximum-contact.length,0.0,
-          p.suspensionMaximum-p.suspensionMinimum);
+      double compression=std::max(0.,p.suspensionMaximum-contact.length);
+      if (!extrapolateSprings) compression=std::min(compression,p.suspensionMaximum-p.suspensionMinimum);
       contact.load=stiffness*compression/((std::max)(0.1,double(up.Dot(contact.normal)))*contact.normal.GetY());
       const auto arm=contact.forcePoint-origin;
       result.residual[0]+=contact.load/weight;
@@ -226,6 +233,25 @@ struct Fit {
     }
     if (water && request.body.swim.enabled) result.immersion=HullImmersion(hull,result.pose,*water);
     result.residual[0]-=1-result.immersion;
+    return true;
+  }
+  bool Evaluate(const double parameters[3],Evaluation& result,bool enforceAttitude=true,bool initialSample=false) const {
+    // Hard-contact trials start Newton at the same one or two poses. At each
+    // of these exact poses the wheel casts are identical for every choice of
+    // contact. Only the force balance changes. Scope the samples to this fit.
+    if (initialSample && hardCount) {
+      const std::array<double,3> at{parameters[0],parameters[1],parameters[2]};
+      const auto found=std::find_if(seedSamples.begin(),seedSamples.end(),[&](const SpringSample& entry){
+        return entry.parameters==at && entry.enforceAttitude==enforceAttitude && entry.extrapolated==extrapolateSprings;
+      });
+      if (found!=seedSamples.end()) result=found->springs;
+      else {
+        if (!EvaluateSprings(parameters,result,enforceAttitude)) return false;
+        // Two seeds, their six one-sided derivatives, and two spring modes.
+        constexpr std::size_t maximumSeedSamples=2*(1+2*3)*2;
+        if (seedSamples.size()<maximumSeedSamples) seedSamples.push_back({at,enforceAttitude,extrapolateSprings,result});
+      }
+    } else if (!EvaluateSprings(parameters,result,enforceAttitude)) return false;
     return (!hardCount || BalanceHardContacts(result)) && std::isfinite(result.Error());
   }
 
@@ -352,9 +378,12 @@ bool Stable(const Evaluation& state,unsigned count,double weight) {
   }
   return SupportsProjectedCenter(std::move(points));
 }
+bool InEquilibrium(const Fit& fit,const Evaluation& state) {
+  return state.Error()<=1.e-8 && Stable(state,fit.count,fit.request.body.mass*fit.request.body.chassis.gravity);
+}
 bool Balance(const Fit& fit,const double seed[3],double lift,Evaluation& state,double accepted[3]) {
   double parameters[3]={seed[0]+lift,seed[1],seed[2]};
-  if (!fit.Evaluate(parameters,state)) return false;
+  if (!fit.Evaluate(parameters,state,true,true)) return false;
   for (unsigned iteration=0; iteration<12 && state.Error()>1e-8; ++iteration) {
     double derivative[3][3],rhs[3],step[3];
     for (unsigned variable=0; variable<3; ++variable) {
@@ -365,12 +394,12 @@ bool Balance(const Fit& fit,const double seed[3],double lift,Evaluation& state,d
       // A derivative may be measured outside the admissible attitude set. It
       // is never an accepted pose: every line-search trial still enforces the
       // slope bound. Contact/layer/surface-normal filters remain unchanged.
-      if (!fit.Evaluate(perturbed,sample,false)) {
+      if (!fit.Evaluate(perturbed,sample,false,iteration==0)) {
         // At a mesh edge one perturbation can encounter a back face. Take
         // the derivative from the valid side of the same equilibrium pose.
         delta=-delta;
         perturbed[variable]=parameters[variable]+delta;
-        if (!fit.Evaluate(perturbed,sample,false)) return false;
+        if (!fit.Evaluate(perturbed,sample,false,iteration==0)) return false;
       }
       for (unsigned row=0; row<3; ++row)
         derivative[row][variable]=(sample.residual[row]-state.residual[row])/delta;
@@ -393,7 +422,7 @@ bool Balance(const Fit& fit,const double seed[3],double lift,Evaluation& state,d
     }
     if (!improved) return false;
   }
-  if (state.Error()>1e-8 || !Stable(state,fit.count,fit.request.body.mass*fit.request.body.chassis.gravity)) return false;
+  if (!InEquilibrium(fit,state)) return false;
   std::copy(parameters,parameters+3,accepted);
   return true;
 }
@@ -577,25 +606,56 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
     Evaluation state;
     return BalanceUpright(fit,seed[0],state) ? ValidatePose(fit,state,bounds,ignoredUnit,occupancy) : result;
   }
-  double wheelSeed[3];
-  std::copy(seed,seed+3,wheelSeed);
+  std::array<double,3> wheelSeed{seed[0],seed[1],seed[2]};
   const auto solve=[&](std::optional<Evaluation>* blocked=nullptr) {
     Evaluation state;
     double fitted[3];
     const double preload=request.body.chassis.restCompression;
-    if (!Balance(fit,wheelSeed,0,state,fitted) && !Balance(fit,seed,preload,state,fitted)) {
+    if (!Balance(fit,wheelSeed.data(),0,state,fitted) && !Balance(fit,seed,preload,state,fitted)) {
       // Raising the initial pose by the full preload can unload every
       // spring, leaving no usable pitch or roll derivative. Start with
       // partial compression if the springs alone are fitting the chassis.
       if (fit.hardCount || !Balance(fit,seed,.5*preload,state,fitted)) return ChassisGroundResult{};
     }
-    if (fit.hardCount==0) std::copy(fitted,fitted+3,wheelSeed);
+    if (fit.hardCount==0) std::copy(fitted,fitted+3,wheelSeed.begin());
     const auto placement=ValidatePose(fit,state,bounds,ignoredUnit,occupancy);
+    if (fit.extrapolateSprings && placement.status==SpawnStatus::Created) {
+      fit.extrapolateSprings=false;
+      const bool supported=fit.Evaluate(fitted,state) && InEquilibrium(fit,state);
+      fit.extrapolateSprings=true;
+      if (!supported) return ChassisGroundResult{};
+    }
     if (blocked && placement.status!=SpawnStatus::Created) *blocked=state;
     return placement;
   };
   std::optional<Evaluation> initial;
   result=solve(&initial);
+  const auto solveStops=[&](ChassisGroundResult candidate,std::optional<Evaluation>& blocked) {
+    while (candidate.status==SpawnStatus::NoSupport && blocked && fit.hardCount<fit.hardContacts.size()) {
+      const int bottomed=fit.MostCompressedWheel(*blocked);
+      if (bottomed<0) break;
+      fit.hardContacts[fit.hardCount++]={{},bottomed};
+      blocked.reset();
+      candidate=solve(&blocked);
+    }
+    return candidate;
+  };
+  if (result.status==SpawnStatus::NoSupport && !request.body.chassis.articulatedPads &&
+      (!initial || fit.MostCompressedWheel(*initial)>=0)) {
+    // A heavily loaded axle can balance the body on its compression stops
+    // without any hull contact. Extrapolate the spring for the trial pose to
+    // identify which stop to activate. ValidatePose checks native wheel travel.
+    const auto originalSeed=wheelSeed;
+    fit.extrapolateSprings=true;
+    std::optional<Evaluation> trial;
+    const auto elastic=solve(&trial);
+    const auto supported=solveStops(elastic,trial);
+    fit.extrapolateSprings=false;
+    fit.hardCount=0;
+    if (supported.status==SpawnStatus::Created) return supported;
+    wheelSeed=originalSeed;
+    if (!initial && supported.status==SpawnStatus::Occupied && trial) initial=trial;
+  }
   if (result.status==SpawnStatus::Created || !request.body.vehicleHull) return result;
   // A rigid implement can take load at one corner or along an edge. Try
   // those active contacts only if the springs alone do not give a clear
@@ -619,15 +679,8 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
     fit.hardContacts[0]={sites[i]};
     fit.hardContacts[1]={sites[j]};
     fit.hardCount=i==j ? 1u : 2u;
-    auto candidate=solve(&blocked);
-    while (candidate.status==SpawnStatus::NoSupport && blocked && fit.hardCount<fit.hardContacts.size()) {
-      const int bottomed=fit.MostCompressedWheel(*blocked);
-      if (bottomed<0) break;
-      fit.hardContacts[fit.hardCount++]={{},bottomed};
-      blocked.reset();
-      candidate=solve(&blocked);
-    }
-    return candidate;
+    const auto candidate=solve(&blocked);
+    return solveStops(candidate,blocked);
   };
   // A chassis has two attitude degrees of freedom in addition to height.
   // The spring reactions can be balanced with one extra point or an edge.

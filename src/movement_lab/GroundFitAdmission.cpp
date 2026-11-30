@@ -114,6 +114,33 @@ void UnsupportedMiddle(MotionKind kind) {
   auto request=Chassis(kind,0,true); request.supportMaximumY=.1;
   IdleAndReplay(world,request,5,true,"ground-fit unsupported-middle kind="+std::to_string(static_cast<int>(kind)));
 }
+void WheelStopOnFlatRoad() {
+  PhysicsWorld world(Scene());
+  auto request=Chassis(MotionKind::Wheeled,0,true);
+  request.body.chassis.axles[0].attachment.z=-3.1;
+  request.body.chassis.axles[1].attachment.z=-2.1;
+  request.body.chassis.axles[2].attachment.z=.5;
+  auto released=request;
+  released.mode=SpawnMode::Airborne;
+  released.pose.position.y=1.25;
+  const auto dropped=world.Spawn(released);
+  Require(dropped.status==SpawnStatus::Created,"six-wheel test cannot start above the road");
+  for (unsigned i=0;i<200;++i) world.Tick();
+  std::vector<WheelState> reference;
+  Require(world.ReadWheels(dropped.body,reference),"missing settled suspension");
+  Require(reference.size()==6 && !reference[0].bearing && !reference[1].bearing &&
+      reference[2].bearing && reference[3].bearing && reference[4].bearing && reference[5].bearing,
+      "settled six-wheel reference did not rest on the front two axles");
+  const double minimum=request.body.chassis.suspensionMinimum;
+  for (unsigned i:{4u,5u}) Require(std::abs(reference[i].suspensionLength-minimum)<.001,
+      "settled front axle did not reach both stops");
+  Require(world.Remove(dropped.body),"could not clear axle fixture");
+  IdleAndReplay(world,request,4,true,"front axle supporting a forward centre of mass");
+  std::vector<WheelState> wheels;
+  Require(world.ReadWheels(world.Find(1),wheels),"six-wheel axle load missing");
+  for (unsigned i:{4u,5u}) Require(std::abs(wheels[i].suspensionLength-request.body.chassis.suspensionMinimum)<.001,
+      "loaded front axle must rest at the compression stop");
+}
 void TerrainBelowBridge(MotionKind kind) {
   auto scene=Scene();
   scene->scene.models.clear(); scene->scene.placements.clear();
@@ -425,6 +452,7 @@ void CheckChassisGroundFit() {
   }
   LowFrictionCrossSlopeDiagnostic();
   ParkAtSuspensionStop();
+  WheelStopOnFlatRoad();
   UprightBipedCrossSlope();
   std::cout << "ground-fit independent wheel-support pure-query stability exact-replay drive-rise PASS\n";
 }
