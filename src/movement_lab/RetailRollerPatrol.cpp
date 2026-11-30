@@ -30,10 +30,11 @@ double DrumRoadGap(const PhysicsWorld& world,const Pose& pose,Point3 com) {
 }
 }
 
-void CheckRetailStationDeparture(const std::shared_ptr<const WorldDefinition>& definition,const SpawnRequest& player) {
+void CheckRetailStationDeparture(const std::shared_ptr<const WorldDefinition>& definition,const SpawnRequest& player,
+    const BodyDefinition& roller) {
   PhysicsWorld world(definition);
   auto spawn=player;
-  const Point3 departure{1997.47,84.0579,-2496.19}; // Recorded after leaving the Roller.
+  const Point3 departure{1997.46620250654,84.057917035081,-2496.18587741625};
   spawn.pose.position=departure;
   spawn.requiredSurface=0;
   spawn.terrainOnly=false;
@@ -47,7 +48,8 @@ void CheckRetailStationDeparture(const std::shared_ptr<const WorldDefinition>& d
   settings.tileSize=16;
   const unsigned x=unsigned((departure.x-definition->bounds.minimum.x)/settings.tileSize);
   const unsigned z=unsigned((departure.z-definition->bounds.minimum.z)/settings.tileSize);
-  const auto mesh=BakeGroundNavigation(definition,spawn.body,{x-1,z-1,3,3},settings);
+  const GroundTileRect tiles{x-1,z-1,3,3};
+  const auto mesh=BakeGroundNavigation(definition,spawn.body,tiles,settings,{},nullptr,&world);
   CharacterSupport foot;
   BodyState state;
   Require(world.Read(actor.body,state) && world.ReadCharacterSupport(actor.body,foot) && foot.grounded,
@@ -57,6 +59,45 @@ void CheckRetailStationDeparture(const std::shared_ptr<const WorldDefinition>& d
       <<" surface="<<foot.surface<<" contact="<<foot.point.x<<','<<foot.point.y<<','<<foot.point.z
       <<" start="<<GroundReasonName(start.reason)<<'\n';
   Require(start.reason==GroundReason::None,"grounded station passenger has no walking departure");
+
+  // Use the parked body's attitude at dismount and let its two drums settle
+  // from just clear of contact. The failed replan happened later in the sortie.
+  SpawnRequest vehicle;
+  vehicle.body=roller;
+  vehicle.mode=SpawnMode::Airborne;
+  vehicle.pose={{1999.07210526499,83.7624290076632+.05,-2499.40204819553},
+      {-.00739812524989247,-.083853006362915,.130932122468948,-.987811088562012}};
+  const auto parked=world.Spawn(vehicle);
+  Require(parked.status==SpawnStatus::Created && world.Drive(parked.body,0,0),"station parking setup failed");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  GroundObstacle obstacle;
+  Require(world.ReadObstacle(parked.body,obstacle) && world.Read(actor.body,state) &&
+      world.ReadCharacterSupport(actor.body,foot) && foot.grounded,"station traffic setup lost a body or support");
+  const auto p=state.pose.position;
+  const auto a=obstacle.base[0];
+  for (const auto end:{obstacle.base[1],obstacle.base[3]}) {
+    const double dx=end.x-a.x,dz=end.z-a.z,along=(p.x-a.x)*dx+(p.z-a.z)*dz;
+    Require(along>=0 && along<=dx*dx+dz*dz,"station setup did not reproduce the pedestrian inside the parked outline");
+  }
+  settings.obstacles.push_back(obstacle);
+  const auto detour=BakeGroundNavigation(definition,spawn.body,tiles,settings,{},nullptr,&world);
+  const auto exit=ResolveWalkingDeparture(detour,world,actor.body,1.);
+  Require(exit.reason==GroundReason::None,"station pedestrian could not connect to a route around the parked Roller");
+  const auto distance=[&] { return std::hypot(exit.point.x-state.pose.position.x,exit.point.z-state.pose.position.z); };
+  const double initial=distance();
+  Require(initial>spawn.body.dimensions.x,"station obstacle did not exclude the starting capsule");
+  unsigned ticks=0;
+  for (;ticks<160 && distance()>.15;++ticks) {
+    const auto from=state.pose.position;
+    const double gain=std::min(2.,2./distance());
+    Require(world.MoveCharacter(actor.body,{(exit.point.x-from.x)*gain,0,(exit.point.z-from.z)*gain}),"station walking input refused");
+    world.Tick();
+    Require(world.Read(actor.body,state),"station walking body disappeared");
+  }
+  Require(distance()<=.15 && world.ReadCharacterSupport(actor.body,foot) && foot.grounded,
+      "station pedestrian failed to walk to the returned start polygon");
+  std::cout<<"station traffic departure distance_m="<<initial<<" elapsed_ticks="<<ticks
+      <<" remaining_m="<<distance()<<" surface="<<foot.surface<<'\n';
 }
 
 // The road beside the S22 station drops one metre across its bevel. Start on

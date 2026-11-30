@@ -2514,7 +2514,10 @@ int main(int argc,char** argv) {
       PhysicsWorld world(definition);
       const auto request=LegacyPlayerSpawn(*player,1,world);
       if (mode=="--station-departure") {
-        CheckRetailStationDeparture(definition,request);
+        const auto taxi=std::find_if(sources.begin(),sources.end(),[](const auto& source){return source.model=="sk.taxi.vhl_roll";});
+        Require(taxi!=sources.end(),"missing retail Roller at the station");
+        const auto roller=PrepareLegacyRollerPlacement(*g_super.m_context,*taxi,2);
+        CheckRetailStationDeparture(definition,request,roller.body);
         return 0;
       }
       const auto marker=player->wheelSphere->center;
