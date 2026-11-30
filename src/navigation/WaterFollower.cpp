@@ -1,6 +1,7 @@
 #include "WaterFollower.h"
 #include "NavigationArchive.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <map>
 #include <queue>
@@ -12,11 +13,12 @@ using namespace physics;
 double Heading(Point3 a,Point3 b) { return std::atan2(b.x-a.x,b.z-a.z); }
 double Range(Point3 a,Point3 b) { return std::hypot(b.x-a.x,b.z-a.z); }
 // Sample intermediate upright headings when a hull must turn beside a bank.
-bool CanTurn(const PhysicsWorld& world,BodyHandle unit,Point3 p,double from,double to,double depth) {
+template<class ClearHeading>
+bool CanTurn(double from,double to,const ClearHeading& clear) {
   const double angle=std::remainder(to-from,6.283185307179586);
   const int samples=int(std::ceil(std::abs(angle)/.15));
   for (int i=1;i<=samples;++i)
-    if (!world.ClearWaterLeg(unit,p,p,from+angle*i/samples,depth)) return false;
+    if (!clear(from+angle*i/samples)) return false;
   return true;
 }
 bool SearchPassage(const PhysicsWorld& world,BodyHandle unit,Point3 start,Point3 goal,double yaw,
@@ -28,6 +30,15 @@ bool SearchPassage(const PhysicsWorld& world,BodyHandle unit,Point3 start,Point3
   std::vector<Node> nodes{{0,0,0,-1,0,yaw,false}};
   using Key=std::tuple<int,int,int>;
   std::map<Key,double> costs{{Key{0,0,0},0}};
+  // The world, depth and grid remain fixed during this search. A cell can
+  // be expanded at several incoming headings and still have the same hull
+  // sweep for an outgoing course. Discard the answers before the next tick.
+  struct CellClearance {
+    std::optional<bool> toGoal;
+    std::array<std::optional<bool>,16> legs;
+    std::map<double,bool> headings;
+  };
+  std::map<std::pair<int,int>,CellClearance> clearances;
   using Entry=std::pair<double,int>;
   std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> open;
   open.emplace(Range(start,goal),0);
@@ -42,7 +53,14 @@ bool SearchPassage(const PhysicsWorld& world,BodyHandle unit,Point3 start,Point3
     if (current.cost>costs.at({current.x,current.z,current.heading})) continue;
     const auto p=position(current);
     const double finalYaw=Heading(p,goal);
-    if (world.ClearWaterLeg(unit,p,goal,finalYaw,depth) && CanTurn(world,unit,p,current.yaw,finalYaw,depth)) {
+    auto& cell=clearances[{current.x,current.z}];
+    const auto clearHeading=[&](double heading) {
+      auto [it,added]=cell.headings.try_emplace(heading);
+      if (added) it->second=world.ClearWaterLeg(unit,p,p,heading,depth);
+      return it->second;
+    };
+    if (!cell.toGoal.has_value()) cell.toGoal=world.ClearWaterLeg(unit,p,goal,finalYaw,depth);
+    if (*cell.toGoal && CanTurn(current.yaw,finalYaw,clearHeading)) {
       for (int i=index;i>0;i=nodes[i].parent) {
         VehiclePathPoint point{position(nodes[i]),.10,.5};
         if (nodes[i].astern) point.use=VehiclePathUse::Retreat;
@@ -63,7 +81,9 @@ bool SearchPassage(const PhysicsWorld& world,BodyHandle unit,Point3 start,Point3
       const auto known=costs.find(key);
       if (known!=costs.end() && n.cost>=known->second) continue;
       const auto q=position(n);
-      if (!world.ClearWaterLeg(unit,p,q,n.yaw,depth) || !CanTurn(world,unit,p,current.yaw,n.yaw,depth)) continue;
+      auto& clearLeg=cell.legs[h+(astern ? 8 : 0)];
+      if (!clearLeg.has_value()) clearLeg=world.ClearWaterLeg(unit,p,q,n.yaw,depth);
+      if (!*clearLeg || !CanTurn(current.yaw,n.yaw,clearHeading)) continue;
       costs[key]=n.cost;
       open.emplace(n.cost+Range(q,goal),int(nodes.size()));
       nodes.push_back(n);
@@ -80,7 +100,7 @@ bool PlanPassage(const PhysicsWorld& world,BodyHandle unit,Point3 start,Point3 g
   for (double candidate=0;candidate<=trim.maximum;candidate+=.5) {
     if (changeDepth(candidate) && world.ClearWaterLeg(unit,start,goal,course,candidate) &&
         (!candidate || world.ClearWaterLeg(unit,start,goal,course,candidate-.2)) &&
-        CanTurn(world,unit,start,yaw,course,candidate)) {
+        CanTurn(yaw,course,[&](double heading){return world.ClearWaterLeg(unit,start,start,heading,candidate);})) {
       depth=candidate;
       return true;
     }
