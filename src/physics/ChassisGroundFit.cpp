@@ -87,6 +87,12 @@ struct Fit {
   std::array<HardContact,3> hardContacts{};
   unsigned hardCount=0;
   bool extrapolateSprings=false;
+  struct SpringSample {
+    std::array<double,3> parameters;
+    bool enforceAttitude,extrapolated;
+    Evaluation springs;
+  };
+  mutable std::vector<SpringSample> seedSamples;
 
   Fit(const JPH::PhysicsSystem& world,const SpawnRequest& input,const JPH::Shape& shape,
       const JPH::BodyFilter& required,std::optional<double> height)
@@ -196,7 +202,7 @@ struct Fit {
     contact.length=float(distance)*found.mFraction;
     return true;
   }
-  bool Evaluate(const double parameters[3],Evaluation& result,bool enforceAttitude=true) const {
+  bool EvaluateSprings(const double parameters[3],Evaluation& result,bool enforceAttitude) const {
     const auto& p=request.body.chassis;
     const auto rotation=(heading*JPH::Quat::sRotation(JPH::Vec3::sAxisX(),float(parameters[2]))*
         JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),float(parameters[1]))).Normalized();
@@ -227,6 +233,25 @@ struct Fit {
     }
     if (water && request.body.swim.enabled) result.immersion=HullImmersion(hull,result.pose,*water);
     result.residual[0]-=1-result.immersion;
+    return true;
+  }
+  bool Evaluate(const double parameters[3],Evaluation& result,bool enforceAttitude=true,bool initialSample=false) const {
+    // Hard-contact trials start Newton at the same one or two poses. At each
+    // of these exact poses the wheel casts are identical for every choice of
+    // contact. Only the force balance changes. Scope the samples to this fit.
+    if (initialSample && hardCount) {
+      const std::array<double,3> at{parameters[0],parameters[1],parameters[2]};
+      const auto found=std::find_if(seedSamples.begin(),seedSamples.end(),[&](const SpringSample& entry){
+        return entry.parameters==at && entry.enforceAttitude==enforceAttitude && entry.extrapolated==extrapolateSprings;
+      });
+      if (found!=seedSamples.end()) result=found->springs;
+      else {
+        if (!EvaluateSprings(parameters,result,enforceAttitude)) return false;
+        // Two seeds, their six one-sided derivatives, and two spring modes.
+        constexpr std::size_t maximumSeedSamples=2*(1+2*3)*2;
+        if (seedSamples.size()<maximumSeedSamples) seedSamples.push_back({at,enforceAttitude,extrapolateSprings,result});
+      }
+    } else if (!EvaluateSprings(parameters,result,enforceAttitude)) return false;
     return (!hardCount || BalanceHardContacts(result)) && std::isfinite(result.Error());
   }
 
@@ -358,7 +383,7 @@ bool InEquilibrium(const Fit& fit,const Evaluation& state) {
 }
 bool Balance(const Fit& fit,const double seed[3],double lift,Evaluation& state,double accepted[3]) {
   double parameters[3]={seed[0]+lift,seed[1],seed[2]};
-  if (!fit.Evaluate(parameters,state)) return false;
+  if (!fit.Evaluate(parameters,state,true,true)) return false;
   for (unsigned iteration=0; iteration<12 && state.Error()>1e-8; ++iteration) {
     double derivative[3][3],rhs[3],step[3];
     for (unsigned variable=0; variable<3; ++variable) {
@@ -369,12 +394,12 @@ bool Balance(const Fit& fit,const double seed[3],double lift,Evaluation& state,d
       // A derivative may be measured outside the admissible attitude set. It
       // is never an accepted pose: every line-search trial still enforces the
       // slope bound. Contact/layer/surface-normal filters remain unchanged.
-      if (!fit.Evaluate(perturbed,sample,false)) {
+      if (!fit.Evaluate(perturbed,sample,false,iteration==0)) {
         // At a mesh edge one perturbation can encounter a back face. Take
         // the derivative from the valid side of the same equilibrium pose.
         delta=-delta;
         perturbed[variable]=parameters[variable]+delta;
-        if (!fit.Evaluate(perturbed,sample,false)) return false;
+        if (!fit.Evaluate(perturbed,sample,false,iteration==0)) return false;
       }
       for (unsigned row=0; row<3; ++row)
         derivative[row][variable]=(sample.residual[row]-state.residual[row])/delta;
