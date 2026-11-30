@@ -110,6 +110,7 @@ class GroundVehicleFollower {
   double SupportedStepDistance(const physics::BodyState& state,physics::Point3 tangent,double distance);
   VehicleFollowStatus Drive(const physics::BodyState& state,double target,double steering,double speed,double sideTarget=0);
   bool Supported(const VehiclePathPoint& point,const physics::BodyState& state);
-  double PivotDepartureSpeed(const physics::BodyState& state,double ahead);
+  bool BeginPivotDeparture(const physics::BodyState& state,physics::Point3 goal);
+  double PivotDepartureSpeed(const physics::BodyState& state);
 };
 }

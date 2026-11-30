@@ -595,42 +595,52 @@ bool GroundVehicleFollower::AtDestination() {
   const auto y=point.ArrivalHeight(world_.Definition()->terrain,goal);
   return y && std::hypot(p.x-goal.x,p.z-goal.z)<=point.radius && std::abs(p.y-*y)<=point.verticalTolerance && Supported(point,state);
 }
-double GroundVehicleFollower::PivotDepartureSpeed(const BodyState& state,double ahead) {
-  const auto now=world_.TickNumber();
+bool GroundVehicleFollower::BeginPivotDeparture(const BodyState& state,Point3 goal) {
+  if (motion_!=MotionKind::Tracked || chassis_.articulatedPads || !cursor_.chooseGear ||
+      std::hypot(state.linearVelocity.x,state.linearVelocity.z)>.3) return false;
   const auto p=state.pose.position;
   const auto forward=RotateVector(state.pose.rotation,{0,0,1});
-  const auto station=cursor_.shuntPosition;
-  double remaining=cursor_.shunting ? (cursor_.reverse ? -1 : 1)*
-      ((station.x-p.x)*forward.x+(station.y-p.y)*forward.y+(station.z-p.z)*forward.z) : 0.;
-  if (remaining<.1) {
-    if (!cursor_.chooseGear && now-cursor_.shuntTick<20) return 0;
-    cursor_.chooseGear=false;
-    cursor_.shuntTick=now;
-    const double reach=std::min(100.,2*turnClearance_);
-    double nearest=reach+1;
-    const double preferred=ahead<0 ? -1. : 1.;
-    for (const double sign:{preferred,-preferred}) {
-      if (sign<0 && chassis_.reverseSpeed<=0) continue;
-      double clear=0;
-      if (!world_.ChassisHullClearance(vehicle_,sign*reach,slopeRadians_,clear)) continue;
-      const double room=SupportedStepDistance(state,{0,0,sign},clear);
-      for (double d=.5;d+.35<=room && d<nearest;d+=.5) {
-        if (!world_.CanDriveToPivot(vehicle_,sign*d)) continue;
-        const auto offset=RotateVector(state.pose.rotation,{0,0,sign*d});
-        cursor_.shuntPosition={p.x+offset.x,p.y+offset.y,p.z+offset.z};
-        cursor_.reverse=sign<0;
-        nearest=d;
-        break;
-      }
+  const double dx=goal.x-p.x,dz=goal.z-p.z;
+  const double ahead=dx*forward.x+dz*forward.z,side=dx*forward.z-dz*forward.x;
+  if (std::abs(std::atan2(side,ahead))<.45-.04) return false;
+
+  const double reach=std::min(100.,2*turnClearance_);
+  // If the turn envelope is clear but the belts made no yaw progress, move
+  // at least half a wheelbase to put a new portion of the track on the road.
+  const double first=world_.CanPivotInTraffic(vehicle_) ? std::max(.5,.5*chassis_.SteeringWheelbase()) : .5;
+  double nearest=reach+1;
+  const double preferred=ahead<0 ? -1. : 1.;
+  for (const double sign:{preferred,-preferred}) {
+    if (sign<0 && chassis_.reverseSpeed<=0) continue;
+    double clear=0;
+    if (!world_.ChassisHullClearance(vehicle_,sign*reach,slopeRadians_,clear)) continue;
+    const double room=SupportedStepDistance(state,{0,0,sign},clear);
+    for (double d=first;d+.35<=room && d<nearest;d+=.5) {
+      if (!world_.CanDriveToPivot(vehicle_,sign*d) || !world_.CanDriveToPivot(vehicle_,sign*(d-.2))) continue;
+      const auto offset=RotateVector(state.pose.rotation,{0,0,sign*d});
+      cursor_.shuntPosition={p.x+offset.x,p.y+offset.y,p.z+offset.z};
+      cursor_.reverse=sign<0;
+      nearest=d;
+      break;
     }
-    if (nearest>reach) return 0;
-    cursor_.shunting=true;
-    remaining=nearest;
-    cursor_.bestShuntError=nearest;
   }
+  if (nearest>reach) return false;
+  cursor_.shunting=true;
+  cursor_.chooseGear=false;
+  cursor_.bestShuntError=nearest;
+  cursor_.bestPivotError=3.141592653589793;
+  cursor_.progressTick=world_.TickNumber();
+  return true;
+}
+double GroundVehicleFollower::PivotDepartureSpeed(const BodyState& state) {
+  const auto p=state.pose.position,station=cursor_.shuntPosition;
+  const auto forward=RotateVector(state.pose.rotation,{0,0,1});
+  const double remaining=(cursor_.reverse ? -1 : 1)*
+      ((station.x-p.x)*forward.x+(station.y-p.y)*forward.y+(station.z-p.z)*forward.z);
+  if (remaining<=.1) { cursor_.bestShuntError=0; return 0; }
   if (remaining+.05<cursor_.bestShuntError) {
     cursor_.bestShuntError=remaining;
-    cursor_.progressTick=now;
+    cursor_.progressTick=world_.TickNumber();
   }
   const double limit=std::min({2.,cruise_,cursor_.reverse ? chassis_.reverseSpeed : chassis_.speed,
       std::sqrt(2*approachDeceleration*remaining)});
@@ -663,7 +673,9 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   // A differential drive may have to turn completely around before it
   // gains any distance. Its authored angular speed bounds that manoeuvre.
   const double progressSeconds=turnRate_ ? std::max(4.,1.+3.141592653589793/turnRate_) : 4.;
-  if ((now-cursor_.progressTick)*PhysicsWorld::TickSeconds>=progressSeconds) return Stop(VehicleFollowStatus::Stalled);
+  if ((now-cursor_.progressTick)*PhysicsWorld::TickSeconds>=progressSeconds &&
+      (distance<=point.radius || point.use==VehiclePathUse::Retreat || point.use==VehiclePathUse::PullForward ||
+       !BeginPivotDeparture(state,goal))) return Stop(VehicleFollowStatus::Stalled);
   const bool last=cursor_.next+1==path_->size();
   const double speed=std::hypot(state.linearVelocity.x,state.linearVelocity.z);
   bool passedTurn=false;
@@ -762,13 +774,11 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     }
     const double angle=std::atan2(side,ahead);
     bool pivot=std::abs(angle)>.45;
-    if (motion_==MotionKind::Tracked && !chassis_.articulatedPads && (pivot || cursor_.shunting)) {
-      if (!world_.CanPivotInTraffic(vehicle_)) return Drive(state,PivotDepartureSpeed(state,ahead),0,speed);
-      if (cursor_.shunting) {
-        // Aim from the turning space before re-entering the occupied lane.
-        pivot=std::abs(angle)>std::clamp(std::atan2(point.radius,distance),.04,.45);
-        cursor_.shunting=pivot;
-      }
+    if (motion_==MotionKind::Tracked && !chassis_.articulatedPads && cursor_.shunting) {
+      if (cursor_.bestShuntError>0) return Drive(state,PivotDepartureSpeed(state),0,speed);
+      if (!world_.CanPivotInTraffic(vehicle_)) return Stop(VehicleFollowStatus::Stalled);
+      pivot=std::abs(angle)>std::clamp(std::atan2(point.radius,distance),.04,.45);
+      cursor_.shunting=pivot;
     }
     if (chassis_.articulatedPads && (point.marker || point.use==VehiclePathUse::Transit)) {
       // For a step within the turning footprint keep the current heading.
