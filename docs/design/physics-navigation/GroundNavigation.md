@@ -46,6 +46,50 @@ saved and restored world fingerprints both read `16832812398213266463`.
 The physics-and-controls p95/p99 times were 9.84/14.90 ms and 9.92/15.56 ms,
 above the 6.25/12.5 ms targets.
 
+## Walking up to a missing patrol marker
+
+A pedestrian projects upcoming patrol markers onto walkable surfaces. If a
+later projection fails, the pedestrian can still walk the supported part of
+the order. After reaching its last marker the controller retries the next
+authored leg from the new position. The script advances only when the
+character reaches a marker on foot with ground support.
+
+On retail 04D the script assigns `Route/man29.rt` to `Route.man28`. The
+27-point route crosses a plateau. At index 5 the authored height is 138.61 m,
+the original terrain height is 114.40 m, and no original static object face
+crosses that column. The collision mesh gives 114.3999 m with an upward normal
+component of 0.5946, a slope of about 53.5 degrees. The pedestrian limit is
+40 degrees. None of the 32 samples on each of the 0.10, 0.25, 0.35 and 1 m
+rings found a walkable floor. The other 26 markers have terrain between
+136.13 and 137.65 m.
+
+On the populated map, `Patrol.Peop.28` previously stayed at marker 0 for
+10000 ticks. In build `611d7d6e` the same order reached markers 1 through
+4, then waited for support at 5. All 117 other actor rows matched the
+previous audit, including progress, stationary time and blocker identity.
+The map, authored order and character slope limit are identical in both runs.
+
+The same change is visible in a Win32 campaign slot made while the player
+escorts the pusher. At physics tick 3723 the previous build's People record
+still placed the pedestrian at (1645.780, 136.274, −2296.390), targeting
+marker 1. The new record places it at (1529.773, 136.274, −2324.869) beside
+marker 4, targeting 5 with the original health of 0.010.
+
+The fresh Win32 process restored the saved world fingerprint
+`8511632912045439146`. Both runs ended with the G0 completion message and
+full escort health. Physics and controls took 9.71/14.88 ms at p95/p99 on
+the uninterrupted run and 9.97/15.54 ms after loading.
+
+To repeat the population comparison, run
+`rr2nw_retail_unit_movement_admission <level> --runtime-route-audit=10000 --mod-dir <pack>`
+on 04D with placement pack 1.12.0. At 1600 ticks the full rows also matched
+on 03N (77 actors) and 06N (96 actors). A separate 04D process saved physics
+at tick 1780, before arrival at marker 4. A fresh process reproduced the
+following 100 ticks through the stop, including all 109 routes and 131 bodies
+present at the end. The source geometry can be inspected with
+`rr2nw_scene_geometry_admission <level> --source-columns`. For marker 5
+pass `1503.2 -2405.6 0 200` on stdin (X, Z, minimum Y, maximum Y).
+
 ## Braking a track at an edge
 
 A multi-axle tracked vehicle can keep moving after one road wheel loses the
