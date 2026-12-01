@@ -2088,9 +2088,30 @@ std::vector<BoatEncounter> PhysicsWorld::BoatEncounters(BodyHandle ship,Point3 c
     const JPH::Vec3 relative(float(courseVelocity.x)-v.GetX(),0,float(courseVelocity.z)-v.GetZ());
     const auto entry=JPH::RayAABox(JPH::Vec3::sZero(),JPH::RayInvDirection(relative),
         bounds.mMin-box.mMax-padding,bounds.mMax-box.mMin+padding);
-    if (entry<=horizon) encounters.push_back({{v.GetX(),v.GetY(),v.GetZ()},std::max(0.f,entry)});
+    if (entry<=horizon) encounters.push_back({{v.GetX(),v.GetY(),v.GetZ()},std::max(0.f,entry),id});
   }
   return encounters;
+}
+bool PhysicsWorld::ClearBoatPassingArea(BodyHandle ship,UnitId oncoming,double reach,double seconds) const {
+  const auto* own=impl_->Resolve(ship);
+  if (!own || own->definition.motion!=MotionKind::Boat || !Finite(reach) || reach<0 ||
+      !Finite(seconds) || seconds<=0) return false;
+  const auto& bodies=impl_->physics.GetBodyLockInterfaceNoLock();
+  const auto* observer=bodies.TryGetBody(own->body);
+  if (!observer) return false;
+  for (const auto& [id,record]:impl_->units) {
+    if (id==ship.unit || id==oncoming || record.definition.motion!=MotionKind::Boat) continue;
+    const auto* other=bodies.TryGetBody(record.body);
+    if (!other) continue;
+    const auto velocity=other->GetLinearVelocity();
+    const auto& profile=record.definition.boat;
+    const double speed=std::max({profile.speed,profile.reverseSpeed,double(std::hypot(velocity.GetX(),velocity.GetZ()))});
+    const float margin=float(reach+speed*seconds);
+    auto area=observer->GetWorldSpaceBounds();
+    area.ExpandBy(JPH::Vec3(margin,0,margin));
+    if (area.Overlaps(other->GetWorldSpaceBounds())) return false;
+  }
+  return true;
 }
 bool PhysicsWorld::ReadBoatTrim(BodyHandle handle,BoatTrim& trim) const {
   const auto* unit=impl_->Resolve(handle);

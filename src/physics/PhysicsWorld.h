@@ -153,6 +153,7 @@ struct BoatTrim {
 struct BoatEncounter {
   Point3 velocity;
   double seconds;
+  UnitId unit;
 };
 enum class WaterObstacles { All, LevelOnly };
 struct BodyContacts {
@@ -362,6 +363,8 @@ class PhysicsWorld {
   bool ReadBoatTrim(BodyHandle handle,BoatTrim& trim) const;
   // Earliest overlap of the moving hull envelopes at their current waterlines.
   std::vector<BoatEncounter> BoatEncounters(BodyHandle ship,Point3 courseVelocity,double horizon,double sideMargin) const;
+  // Can another vessel at this waterline reach the area swept during a pass?
+  bool ClearBoatPassingArea(BodyHandle ship,UnitId oncoming,double reach,double seconds) const;
   // Last completed native contact step. Intended for inspection on a failure.
   bool ReadContacts(BodyHandle handle,BodyContacts& contacts,bool includeSurfaces=true) const;
   // Inspect a proposed pose using the same solid-body test as hover navigation.

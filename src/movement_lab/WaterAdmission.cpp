@@ -333,6 +333,7 @@ struct CrossingCourse {
   Point3 start,berth;
   double heading,speed;
   unsigned departureTick;
+  Point3 halfSize{2,1,4};
 };
 struct CrossingResult {
   unsigned arrived=0,contactTicks=0,stalls=0;
@@ -355,6 +356,7 @@ CrossingResult SailCrossing(const std::vector<CrossingCourse>& courses,unsigned 
       if (tick<course.departureTick) continue;
       if (!patrol.boat.unit) {
         auto request=Boat(i+1,course.start.x,course.start.z);
+        request.body.dimensions=course.halfSize;
         request.pose.rotation={0,std::sin(course.heading/2),0,std::cos(course.heading/2)};
         patrol.boat=lake.Spawn(request).body;
         Require(patrol.boat.unit!=0,"failed to launch an approaching patrol");
@@ -397,12 +399,77 @@ void TurnWithApproachingTraffic() {
   Require(!result.contactTicks,"a turning hull struck an approaching boat");
   Require(result.arrived==4 && !result.stalls,"turning patrols did not clear the crossing");
 }
+CrossingResult ParallelCourses(bool overtaking,double offset,double otherBeam,unsigned delay) {
+  // A faster patrol catches the other from astern, or meets its bow.
+  // Both continue to separate berths after the manoeuvre.
+  const CrossingCourse fast{{60,0,-117},{60,0,-43},0,6.,overtaking ? delay : 0u};
+  const CrossingCourse other{{60+offset,0,overtaking ? -95. : -43.},
+      {60+offset,0,overtaking ? -22. : -117.},overtaking ? 0. : std::acos(-1.),
+      overtaking ? 2. : 4.,overtaking ? 0u : delay,{otherBeam/2,1,otherBeam}};
+  return SailCrossing({fast,other},5500);
+}
+void RestoreOncomingPass() {
+  using namespace rr2nw::navigation;
+  PhysicsWorld lake(Lake());
+  auto opposing=Boat(2,60,-43);
+  opposing.pose.rotation={0,1,0,0};
+  Require(lake.Spawn(Boat(1,60,-117)).status==SpawnStatus::Created &&
+      lake.Spawn(opposing).status==SpawnStatus::Created,"could not launch opposing patrols");
+  const std::array<VehiclePathPoint,2> berths{{{{60,0,-43},.5,.5},{{60,0,-117},.5,.5}}};
+  std::array<WaterFollower,2> pilots;
+  std::array<bool,2> arrived{};
+  const auto advance=[&] {
+    for (unsigned i=0;i<pilots.size();++i) {
+      const auto boat=lake.Find(i+1);
+      if (arrived[i]) {
+        Require(lake.Drive(boat,0,0),"arrived patrol lost its berth");
+        continue;
+      }
+      const auto status=pilots[i].Update(lake,boat,berths[i],i==0 ? 6. : 4.);
+      Require(status==VehicleFollowStatus::Driving || status==VehicleFollowStatus::Arrived,
+          "oncoming patrol abandoned its order");
+      arrived[i]=status==VehicleFollowStatus::Arrived;
+    }
+    lake.Tick();
+    BodyContacts contacts;
+    Require(lake.ReadContacts(lake.Find(1),contacts,false) && contacts.units.empty(),"opposing patrols touched");
+  };
+  while (Read(lake,lake.Find(1)).pose.position.x<61 && Read(lake,lake.Find(2)).pose.position.x>59) {
+    Require(lake.TickNumber()<1200,"neither oncoming patrol moved to starboard");
+    advance();
+  }
+  const auto meeting=lake.Capture();
+  archive::Writer out;
+  for (const auto& pilot:pilots) pilot.WriteState(out);
+  const auto bytes=out.Seal();
+  const auto finish=[&] {
+    while (!arrived[0] || !arrived[1]) {
+      Require(lake.TickNumber()<5500,"oncoming patrol failed to reach its berth");
+      advance();
+    }
+  };
+  finish();
+  const auto expected=lake.Capture();
+  Require(lake.Restore(meeting),"could not restore the head-on encounter");
+  auto in=archive::Reader::Open(bytes);
+  for (unsigned i=0;i<pilots.size();++i) {
+    BoatTrim trim;
+    Require(lake.ReadBoatTrim(lake.Find(i+1),trim),"lost an oncoming ship");
+    pilots[i]=WaterFollower::ReadState(in,trim);
+  }
+  Require(in.pos==in.end,"trailing head-on pilot state");
+  arrived.fill(false);
+  finish();
+  Require(lake.SamePhysicalState(expected),"restored ship changed its pass or arrival tick");
+  std::cout<<"PASS opposing patrols pass to starboard and resume their berths after restore\n";
+}
 int TrafficSurvey() {
   unsigned failures=0;
-  std::cout<<"course,boats,angle_deg,speed_mps,stagger_ticks,arrivals,contact_ticks,stalls\n";
-  const auto report=[&](const char* course,unsigned count,int angle,double speed,unsigned stagger,CrossingResult result) {
+  std::cout<<"course,boats,angle_deg,speed_mps,stagger_ticks,arrivals,contact_ticks,stalls,offset_m,other_beam_m\n";
+  const auto report=[&](const char* course,unsigned count,int angle,double speed,unsigned stagger,CrossingResult result,
+      double offset=0.,double otherBeam=4.) {
     std::cout<<course<<','<<count<<','<<angle<<','<<speed<<','<<stagger<<','<<result.arrived<<','
-        <<result.contactTicks<<','<<result.stalls<<'\n';
+        <<result.contactTicks<<','<<result.stalls<<','<<offset<<','<<otherBeam<<'\n';
     if (result.arrived!=count || result.contactTicks) ++failures;
   };
   for (int angle:{-120,-90,-55,55,90,120}) for (double speed:{3.,5.}) for (unsigned delay:{0u,40u}) {
@@ -417,6 +484,10 @@ int TrafficSurvey() {
     report("harbour",n,0,speed,delay,HarbourCrossing(n,speed,delay,4500));
   for (unsigned n:{3u,4u,5u}) for (double speed:{2.,4.,6.}) for (unsigned delay:{0u,6u,16u,29u})
     report("harbour",n,0,speed,delay,HarbourCrossing(n,speed,delay,7500));
+  for (bool overtaking:{false,true}) for (double offset:{-8.,-3.,0.,3.,8.})
+    for (double beam:{2.,4.,8.}) for (unsigned delay:{0u,25u})
+      report(overtaking ? "overtake" : "head_on",2,overtaking ? 0 : 180,6.,delay,
+          ParallelCourses(overtaking,offset,beam,delay),offset,beam);
   return failures ? 1 : 0;
 }
 void LongRiverBend() {
@@ -661,6 +732,6 @@ int main(int argc,char** argv) {
   try {
     if (argc==2 && std::string_view(argv[1])=="--traffic-survey") return TrafficSurvey();
     Require(argc==1,"usage: rr2nw_water_admission [--traffic-survey]");
-    TerrainSampling(); Placement(); FlaredHull(); OccupiedPassage(); TrafficEnteringWaterCourse(); CrossingBoatOrders(false); CrossingBoatOrders(true); TurnWithApproachingTraffic(); BerthBecomesAvailable(false); BerthBecomesAvailable(true); LongRiverBend(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShallowSubmergedPlacement(); ShoreTransitions(); FollowShoreCrossing(); return 0; }
+    TerrainSampling(); Placement(); FlaredHull(); OccupiedPassage(); TrafficEnteringWaterCourse(); CrossingBoatOrders(false); CrossingBoatOrders(true); TurnWithApproachingTraffic(); RestoreOncomingPass(); BerthBecomesAvailable(false); BerthBecomesAvailable(true); LongRiverBend(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShallowSubmergedPlacement(); ShoreTransitions(); FollowShoreCrossing(); return 0; }
   catch (const std::exception& e) { std::cerr << "water FAIL " << e.what() << '\n'; return 1; }
 }
