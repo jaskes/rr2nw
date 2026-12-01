@@ -148,8 +148,14 @@ struct BoatProfile {
 };
 struct BoatTrim {
   double immersion=0,target=0,maximum=0,beam=0;
-  double reverseSpeed=0;
+  double reverseSpeed=0,acceleration=0,turnRate=0;
 };
+struct BoatEncounter {
+  Point3 velocity;
+  double seconds;
+  UnitId unit;
+};
+enum class WaterObstacles { All, LevelOnly };
 struct BodyContacts {
   std::vector<SurfaceId> surfaces;
   std::vector<UnitId> units;
@@ -353,8 +359,12 @@ class PhysicsWorld {
   // Sweep the actual hull at an upright heading between two chart positions.
   // The waterline, draft and additional immersion determine the height.
   bool ClearWaterLeg(BodyHandle handle,Point3 from,Point3 to,double heading,double immersion=0,
-      std::optional<double> arrivalImmersion={}) const;
+      std::optional<double> arrivalImmersion={},WaterObstacles obstacles=WaterObstacles::All) const;
   bool ReadBoatTrim(BodyHandle handle,BoatTrim& trim) const;
+  // Earliest overlap of the moving hull envelopes at their current waterlines.
+  std::vector<BoatEncounter> BoatEncounters(BodyHandle ship,Point3 courseVelocity,double horizon,double sideMargin) const;
+  // Can another vessel at this waterline reach the area swept during a pass?
+  bool ClearBoatPassingArea(BodyHandle ship,UnitId oncoming,double reach,double seconds) const;
   // Last completed native contact step. Intended for inspection on a failure.
   bool ReadContacts(BodyHandle handle,BodyContacts& contacts,bool includeSurfaces=true) const;
   // Inspect a proposed pose using the same solid-body test as hover navigation.

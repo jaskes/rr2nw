@@ -23,6 +23,7 @@
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Geometry/RayAABox.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
@@ -2071,7 +2072,7 @@ bool PhysicsWorld::ClearHoverTurn(BodyHandle handle,Point3 center,double fromHea
   return ClearHoverMotion(handle,{center,from},{center,to});
 }
 bool PhysicsWorld::ClearWaterLeg(BodyHandle handle,Point3 from,Point3 to,double heading,double immersion,
-    std::optional<double> arrivalImmersion) const {
+    std::optional<double> arrivalImmersion,WaterObstacles obstacles) const {
   const auto* unit=impl_->Resolve(handle);
   const double atEnd=arrivalImmersion.value_or(immersion);
   if (!unit || unit->definition.motion!=MotionKind::Boat || !Finite(from) || !Finite(to) ||
@@ -2081,9 +2082,12 @@ bool PhysicsWorld::ClearWaterLeg(BodyHandle handle,Point3 from,Point3 to,double 
   request.body=unit->definition;
   const Quaternion yaw{0,std::sin(.5*heading),0,std::cos(.5*heading)};
   const JPH::IgnoreSingleBodyFilter self(unit->body);
+  const JPH::ObjectLayerFilter all;
+  const StaticOnly level;
+  const JPH::ObjectLayerFilter& layers=obstacles==WaterObstacles::LevelOnly ? level : all;
   Pose start{from,yaw},end{to,yaw};
   const auto clear=[&](Pose& pose,double depth) {
-    return impl_->Water(request,*hull,pose,{},depth)==SpawnStatus::Created && impl_->Fits(*hull,pose);
+    return impl_->Water(request,*hull,pose,layers,depth)==SpawnStatus::Created && impl_->Fits(*hull,pose);
   };
   if (!clear(start,immersion)) return false;
   if (from.x==to.x && from.z==to.z && immersion==atEnd) return true;
@@ -2096,12 +2100,56 @@ bool PhysicsWorld::ClearWaterLeg(BodyHandle handle,Point3 from,Point3 to,double 
   const auto sweep=[&](JPH::RVec3 origin) {
     const JPH::RShapeCast cast(hull,JPH::Vec3::sOne(),RigidTransform(Q(yaw),origin),direction);
     JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> hit;
-    query.CastShape(cast,settings,origin,hit,{}, {},self);
+    query.CastShape(cast,settings,origin,hit,{},layers,self);
     return !hit.HadHit();
   };
   const auto origin=R(start.position);
   const double keelClearance=request.body.boat.minimumDepth-request.body.boat.draft;
   return sweep(origin) && (keelClearance==0 || sweep(origin-JPH::Vec3(0,float(keelClearance),0)));
+}
+std::vector<BoatEncounter> PhysicsWorld::BoatEncounters(BodyHandle ship,Point3 courseVelocity,double horizon,double sideMargin) const {
+  std::vector<BoatEncounter> encounters;
+  const auto* own=impl_->Resolve(ship);
+  if (!own || own->definition.motion!=MotionKind::Boat || !Finite(courseVelocity) ||
+      !Finite(horizon) || horizon<=0 || !Finite(sideMargin) || sideMargin<0) return encounters;
+  const auto& bodies=impl_->physics.GetBodyLockInterfaceNoLock();
+  const auto* observer=bodies.TryGetBody(own->body);
+  if (!observer) return encounters;
+  const auto& box=observer->GetWorldSpaceBounds();
+  const JPH::Vec3 padding(float(sideMargin),0,float(sideMargin));
+  for (const auto& [id,record]:impl_->units) {
+    if (id==ship.unit || record.definition.motion!=MotionKind::Boat) continue;
+    const auto* other=bodies.TryGetBody(record.body);
+    if (!other) continue;
+    const auto v=other->GetLinearVelocity();
+    const auto& bounds=other->GetWorldSpaceBounds();
+    const JPH::Vec3 relative(float(courseVelocity.x)-v.GetX(),0,float(courseVelocity.z)-v.GetZ());
+    const auto entry=JPH::RayAABox(JPH::Vec3::sZero(),JPH::RayInvDirection(relative),
+        bounds.mMin-box.mMax-padding,bounds.mMax-box.mMin+padding);
+    if (entry<=horizon) encounters.push_back({{v.GetX(),v.GetY(),v.GetZ()},std::max(0.f,entry),id});
+  }
+  return encounters;
+}
+bool PhysicsWorld::ClearBoatPassingArea(BodyHandle ship,UnitId oncoming,double reach,double seconds) const {
+  const auto* own=impl_->Resolve(ship);
+  if (!own || own->definition.motion!=MotionKind::Boat || !Finite(reach) || reach<0 ||
+      !Finite(seconds) || seconds<=0) return false;
+  const auto& bodies=impl_->physics.GetBodyLockInterfaceNoLock();
+  const auto* observer=bodies.TryGetBody(own->body);
+  if (!observer) return false;
+  for (const auto& [id,record]:impl_->units) {
+    if (id==ship.unit || id==oncoming || record.definition.motion!=MotionKind::Boat) continue;
+    const auto* other=bodies.TryGetBody(record.body);
+    if (!other) continue;
+    const auto velocity=other->GetLinearVelocity();
+    const auto& profile=record.definition.boat;
+    const double speed=std::max({profile.speed,profile.reverseSpeed,double(std::hypot(velocity.GetX(),velocity.GetZ()))});
+    const float margin=float(reach+speed*seconds);
+    auto area=observer->GetWorldSpaceBounds();
+    area.ExpandBy(JPH::Vec3(margin,0,margin));
+    if (area.Overlaps(other->GetWorldSpaceBounds())) return false;
+  }
+  return true;
 }
 bool PhysicsWorld::ReadBoatTrim(BodyHandle handle,BoatTrim& trim) const {
   const auto* unit=impl_->Resolve(handle);
@@ -2111,7 +2159,7 @@ bool PhysicsWorld::ReadBoatTrim(BodyHandle handle,BoatTrim& trim) const {
   const auto& p=unit->definition.boat;
   const double normalY=*impl_->definition->scene.waterHeight-bounds.mMin.GetY()-p.draft;
   trim={normalY-bodies.GetPosition(unit->body).GetY(),unit->boat.immersion,
-      p.submersible ? bounds.GetSize().GetY()-p.draft : 0.,bounds.GetSize().GetX(),p.reverseSpeed};
+      p.submersible ? bounds.GetSize().GetY()-p.draft : 0.,bounds.GetSize().GetX(),p.reverseSpeed,p.acceleration,p.turnRate};
   return true;
 }
 bool PhysicsWorld::SetBoatImmersion(BodyHandle handle,double depth) {
