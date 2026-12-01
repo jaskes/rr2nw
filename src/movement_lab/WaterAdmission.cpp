@@ -251,6 +251,36 @@ void TrafficEnteringWaterCourse() {
   }
   throw std::runtime_error("pilot failed to finish after the waterway became occupied");
 }
+void CrossingBoatOrders(bool mirror) {
+  using namespace rr2nw::navigation;
+  PhysicsWorld lake(Lake());
+  const double sign=mirror ? -1. : 1.;
+  const auto first=lake.Spawn(Boat(1,50,-102));
+  auto request=Boat(2,50-28*sign,-74);
+  request.pose.rotation={0,std::sin(sign*.7853981633974483),0,std::cos(sign*.7853981633974483)};
+  const auto second=lake.Spawn(request);
+  Require(first.body.unit && second.body.unit,"could not launch crossing patrols");
+  const BodyHandle boats[]={first.body,second.body};
+  const VehiclePathPoint goals[]={{{50,5.5,-42},.5,.5},{{50+38*sign,5.5,-74},.5,.5}};
+  WaterFollower pilots[2];
+  bool arrived[2]{};
+  for (unsigned tick=0;tick<2400;++tick) {
+    for (unsigned i=0;i<2;++i) {
+      if (arrived[i]) { lake.Drive(boats[i],0,0); continue; }
+      const auto status=pilots[i].Update(lake,boats[i],goals[i],5);
+      Require(status==VehicleFollowStatus::Arrived || status==VehicleFollowStatus::Driving,
+          "a crossing patrol abandoned its reachable destination");
+      arrived[i]=status==VehicleFollowStatus::Arrived;
+    }
+    lake.Tick();
+    BodyContacts contacts;
+    Require(lake.ReadContacts(first.body,contacts,false) &&
+        std::find(contacts.units.begin(),contacts.units.end(),second.body.unit)==contacts.units.end(),
+        "two patrol boats collided at the crossing");
+    if (arrived[0] && arrived[1]) return;
+  }
+  throw std::runtime_error("crossing patrols did not resume both orders");
+}
 void BerthBecomesAvailable() {
   using namespace rr2nw::navigation;
   PhysicsWorld lake(Lake());
@@ -525,6 +555,6 @@ void FollowShoreCrossing() {
 }
 }
 int main() {
-  try { TerrainSampling(); Placement(); FlaredHull(); OccupiedPassage(); TrafficEnteringWaterCourse(); BerthBecomesAvailable(); LongRiverBend(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShallowSubmergedPlacement(); ShoreTransitions(); FollowShoreCrossing(); return 0; }
+  try { TerrainSampling(); Placement(); FlaredHull(); OccupiedPassage(); TrafficEnteringWaterCourse(); CrossingBoatOrders(false); CrossingBoatOrders(true); BerthBecomesAvailable(); LongRiverBend(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShallowSubmergedPlacement(); ShoreTransitions(); FollowShoreCrossing(); return 0; }
   catch (const std::exception& e) { std::cerr << "water FAIL " << e.what() << '\n'; return 1; }
 }

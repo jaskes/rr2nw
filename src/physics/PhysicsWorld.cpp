@@ -23,6 +23,7 @@
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Geometry/RayAABox.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
@@ -2064,6 +2065,29 @@ bool PhysicsWorld::ClearWaterLeg(BodyHandle handle,Point3 from,Point3 to,double 
   const auto origin=R(start.position);
   const double keelClearance=request.body.boat.minimumDepth-request.body.boat.draft;
   return sweep(origin) && (keelClearance==0 || sweep(origin-JPH::Vec3(0,float(keelClearance),0)));
+}
+std::vector<BoatEncounter> PhysicsWorld::BoatEncounters(BodyHandle ship,Point3 courseVelocity,double horizon,double sideMargin) const {
+  std::vector<BoatEncounter> encounters;
+  const auto* own=impl_->Resolve(ship);
+  if (!own || own->definition.motion!=MotionKind::Boat || !Finite(courseVelocity) ||
+      !Finite(horizon) || horizon<=0 || !Finite(sideMargin) || sideMargin<0) return encounters;
+  const auto& bodies=impl_->physics.GetBodyLockInterfaceNoLock();
+  const auto* observer=bodies.TryGetBody(own->body);
+  if (!observer) return encounters;
+  const auto& box=observer->GetWorldSpaceBounds();
+  const JPH::Vec3 padding(float(sideMargin),0,float(sideMargin));
+  for (const auto& [id,record]:impl_->units) {
+    if (id==ship.unit || record.definition.motion!=MotionKind::Boat) continue;
+    const auto* other=bodies.TryGetBody(record.body);
+    if (!other) continue;
+    const auto v=other->GetLinearVelocity();
+    const auto& bounds=other->GetWorldSpaceBounds();
+    const JPH::Vec3 relative(float(courseVelocity.x)-v.GetX(),0,float(courseVelocity.z)-v.GetZ());
+    const auto entry=JPH::RayAABox(JPH::Vec3::sZero(),JPH::RayInvDirection(relative),
+        bounds.mMin-box.mMax-padding,bounds.mMax-box.mMin+padding);
+    if (entry<=horizon) encounters.push_back({{v.GetX(),v.GetY(),v.GetZ()},std::max(0.f,entry)});
+  }
+  return encounters;
 }
 bool PhysicsWorld::ReadBoatTrim(BodyHandle handle,BoatTrim& trim) const {
   const auto* unit=impl_->Resolve(handle);

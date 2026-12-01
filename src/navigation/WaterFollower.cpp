@@ -115,6 +115,25 @@ bool PlanPassage(const PhysicsWorld& world,BodyHandle unit,Point3 start,Point3 g
 }
 // Inspect the lane needed to brake or turn before a newly occupied berth.
 constexpr unsigned trafficInterval=16;
+bool GiveWayAtCrossing(const PhysicsWorld& world,BodyHandle unit,Point3 p,const VehiclePathPoint& leg,
+    const BoatTrim& trim,double cruise) {
+  const double distance=Range(p,leg.center);
+  const double speed=leg.use==VehiclePathUse::Retreat ? trim.reverseSpeed : cruise;
+  if (distance<=leg.radius || speed<=0) return false;
+  const double fx=(leg.center.x-p.x)/distance,fz=(leg.center.z-p.z)/distance;
+  // Allow time to brake, then to turn clear. A crossing ship coming from
+  // starboard keeps its course. Stationary and oncoming hulls use the ordinary
+  // passage search. The intended course also applies while waiting at rest.
+  constexpr double movingSpeed=.3;
+  const double response=speed/trim.acceleration+1.5707963267948966/trim.turnRate+trafficInterval*PhysicsWorld::TickSeconds;
+  const double horizon=std::min(distance/speed,response+trim.beam/movingSpeed);
+  for (const auto& other:world.BoatEncounters(unit,{fx*speed,0,fz*speed},horizon,.1*trim.beam)) {
+    const double v=std::hypot(other.velocity.x,other.velocity.z);
+    if (v>=movingSpeed && other.velocity.x*fz-other.velocity.z*fx<-.4*v &&
+        other.seconds<=response+trim.beam/v) return true;
+  }
+  return false;
+}
 bool LaneStillClear(const PhysicsWorld& world,BodyHandle unit,const BodyState& state,const VehiclePathPoint& leg,
     const BoatTrim& trim,double cruise,double depth) {
   const auto p=state.pose.position;
@@ -182,10 +201,12 @@ VehicleFollowStatus WaterFollower::Update(physics::PhysicsWorld& world,physics::
       !std::isfinite(goal.radius) || goal.radius<=0 || !world.Read(unit,state) || !world.ReadBoatTrim(unit,trim))
     return VehicleFollowStatus::Invalid;
   // Stagger checks by ship on the simulation clock, including after a load.
-  if (goal_ && goal_->x==goal.center.x && goal_->z==goal.center.z &&
-      (world.TickNumber()+unit.unit)%trafficInterval==0 && std::abs(trim.immersion-depth_)<=.10) {
+  if (goal_ && goal_->x==goal.center.x && goal_->z==goal.center.z && std::abs(trim.immersion-depth_)<=.10) {
     const auto& leg=next_<waypoints_.size() ? waypoints_[next_] : goal;
-    if (!LaneStillClear(world,unit,state,leg,trim,speed,depth_)) goal_.reset();
+    if (GiveWayAtCrossing(world,unit,state.pose.position,leg,trim,speed))
+      return world.Drive(unit,0,0) ? VehicleFollowStatus::Driving : VehicleFollowStatus::Invalid;
+    if ((world.TickNumber()+unit.unit)%trafficInterval==0 && !LaneStillClear(world,unit,state,leg,trim,speed,depth_))
+      goal_.reset();
   }
   if (!goal_ || goal_->x!=goal.center.x || goal_->z!=goal.center.z) {
     const auto forward=physics::RotateVector(state.pose.rotation,{0,0,1});
