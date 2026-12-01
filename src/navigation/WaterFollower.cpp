@@ -99,13 +99,22 @@ bool ClearTrafficAhead(const PhysicsWorld& world,BodyHandle unit,const BodyState
   const double distance=Range(p,leg.center);
   if (distance<=leg.radius) return true;
   const bool astern=leg.use==VehiclePathUse::Retreat;
-  const double speed=std::max(std::hypot(state.linearVelocity.x,state.linearVelocity.z),astern ? trim.reverseSpeed : cruise);
+  const auto velocity=state.linearVelocity;
+  const double actualSpeed=std::hypot(velocity.x,velocity.z);
+  const double speed=std::max(actualSpeed,astern ? trim.reverseSpeed : cruise);
   const double stopping=speed*speed/(2*trim.acceleration);
   const double response=trafficInterval*PhysicsWorld::TickSeconds+1.5707963267948966/trim.turnRate;
   const double fraction=std::min(1.,(trim.beam+stopping+speed*response)/distance);
   const Point3 ahead{p.x+fraction*(leg.center.x-p.x),p.y,p.z+fraction*(leg.center.z-p.z)};
   const double yaw=Heading(p,leg.center)+(astern ? 3.141592653589793 : 0.);
-  return world.ClearWaterLeg(unit,p,ahead,yaw,depth);
+  if (!world.ClearWaterLeg(unit,p,ahead,yaw,depth)) return false;
+  // The bow and stern sweep through intermediate headings while the boat
+  // is still drifting. Leave room to brake along its measured velocity.
+  const double driftTime=trafficInterval*PhysicsWorld::TickSeconds+actualSpeed/(2*trim.acceleration);
+  const Point3 drift{p.x+velocity.x*driftTime,p.y,p.z+velocity.z*driftTime};
+  const auto forward=RotateVector(state.pose.rotation,{0,0,1});
+  return CanTurn(std::atan2(forward.x,forward.z),yaw,
+      [&](double h){return world.ClearWaterLeg(unit,p,drift,h,depth);});
 }
 bool PlanPassage(const PhysicsWorld& world,BodyHandle unit,const BodyState& state,const VehiclePathPoint& destination,
     double cruise,double yaw,const BoatTrim& trim,std::vector<VehiclePathPoint>& via,double& depth) {

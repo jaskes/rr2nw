@@ -3,6 +3,7 @@
 #include "GroundVehicleFollower.h"
 #include "PhysicsArchiveIO.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -327,6 +328,45 @@ void BerthBecomesAvailable(bool occupiedAtDeparture) {
   }
   throw std::runtime_error("pilot did not wait for and enter the occupied berth");
 }
+void TurnWithApproachingTraffic() {
+  using namespace rr2nw::navigation;
+  PhysicsWorld lake(Lake());
+  struct Patrol {
+    BodyHandle boat;
+    VehiclePathPoint destination;
+    WaterFollower pilot;
+    bool arrived=false;
+  };
+  std::array<Patrol,4> patrols{};
+  for (unsigned tick=0;tick<4500;++tick) {
+    for (unsigned i=0;i<patrols.size();++i) {
+      auto& patrol=patrols[i];
+      if (tick<12*i) continue;
+      if (!patrol.boat.unit) {
+        const double heading=i*1.5707963267948966;
+        const double dx=std::sin(heading),dz=std::cos(heading);
+        auto request=Boat(i+1,60-30*dx,-85-30*dz);
+        request.pose.rotation={0,std::sin(heading/2),0,std::cos(heading/2)};
+        patrol.boat=lake.Spawn(request).body;
+        Require(patrol.boat.unit!=0,"failed to launch an approaching patrol");
+        patrol.destination={{60+44*dx,5.5,-85+44*dz},.5,.5};
+      }
+      if (patrol.arrived) continue;
+      const auto status=patrol.pilot.Update(lake,patrol.boat,patrol.destination,3);
+      Require(status==VehicleFollowStatus::Driving || status==VehicleFollowStatus::Arrived,
+          "water patrol lost its course while turning in traffic");
+      patrol.arrived=status==VehicleFollowStatus::Arrived;
+    }
+    lake.Tick();
+    for (const auto& patrol:patrols) {
+      BodyContacts contacts;
+      if (patrol.boat.unit) Require(lake.ReadContacts(patrol.boat,contacts,false) && contacts.units.empty(),
+          "a turning hull struck an approaching boat");
+    }
+    if (std::all_of(patrols.begin(),patrols.end(),[](const Patrol& p){return p.arrived;})) return;
+  }
+  throw std::runtime_error("turning patrols did not clear the crossing");
+}
 void LongRiverBend() {
   using namespace rr2nw::navigation;
   auto river=std::make_shared<WorldDefinition>();
@@ -566,6 +606,6 @@ void FollowShoreCrossing() {
 }
 }
 int main() {
-  try { TerrainSampling(); Placement(); FlaredHull(); OccupiedPassage(); TrafficEnteringWaterCourse(); CrossingBoatOrders(false); CrossingBoatOrders(true); BerthBecomesAvailable(false); BerthBecomesAvailable(true); LongRiverBend(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShallowSubmergedPlacement(); ShoreTransitions(); FollowShoreCrossing(); return 0; }
+  try { TerrainSampling(); Placement(); FlaredHull(); OccupiedPassage(); TrafficEnteringWaterCourse(); CrossingBoatOrders(false); CrossingBoatOrders(true); TurnWithApproachingTraffic(); BerthBecomesAvailable(false); BerthBecomesAvailable(true); LongRiverBend(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShallowSubmergedPlacement(); ShoreTransitions(); FollowShoreCrossing(); return 0; }
   catch (const std::exception& e) { std::cerr << "water FAIL " << e.what() << '\n'; return 1; }
 }
