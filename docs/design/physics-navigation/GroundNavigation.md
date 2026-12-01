@@ -535,13 +535,15 @@ remaining distance available to brake. Suspension contacts determine whether
 the chassis actually keeps its footing.
 
 A wheeled driver's braking sweep can meet the steep bevel at the edge of a
-road slab. For a tyre hit, it checks the upper surface of the same solid
-within one tyre footprint in the direction between travel and uphill. The
-rise must fit both the suspension stroke and the grade across that footprint,
-in addition to the tyre's rolling allowance. The landing face must carry the
-tyre at the profile's grade limit. Hull hits and vertical faces keep their
-existing clearance checks. The physical driver test crosses a 15 cm bevel and
-stops for an 85 cm ramp of the same grade, under another deck in the same mesh.
+road slab. At a tyre hit, a local shape query finds drivable faces of the
+same solid. The bevel must meet an edge or corner of the upper face within
+one tread width and one tyre diameter, ahead of the contact. The rise must
+fit both suspension travel and the grade across the footprint. The test
+compares both face planes at the joint so a floor extending under the ramp
+or another storey cannot supply its crest. Hull hits and vertical walls
+retain their clearance checks. The driver crosses a 15 cm bevel and stops
+before an 85 cm ramp under another deck. A second test grazes the corner
+of a 16 cm slab at an angle and checks the same sweep with its top detached.
 
 When a stationary tyre touches the crest of a bevel, the downward cylinder
 cast can hit the bevel first even though the tread also touches the top face.

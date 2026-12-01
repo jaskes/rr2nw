@@ -1829,26 +1829,64 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,dou
       const auto contact=origin+hit.mContactPointOn2;
       const auto face=road->GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,contact);
       if (face.GetY()<=1.e-6f || face.GetY()>=walkable) return false;
-      // A tyre entering a bevel obliquely rolls both uphill and along it.
-      // Look for a load-bearing top within one projected tyre footprint.
-      const auto uphill=JPH::Vec3(-face.GetX(),0,-face.GetZ()).Normalized();
-      const auto heading=JPH::Vec3(direction.GetX(),0,direction.GetZ()).NormalizedOr(uphill);
-      const auto across=(uphill+heading).NormalizedOr(uphill);
-      const double side=std::min(1.,std::abs(double(across.Dot(tyreAxis))));
-      const double along=std::sqrt(1-side*side);
-      const double span=std::min(tyre->mWidth/std::max(side,1.e-6),2*tyre->mRadius/std::max(along,1.e-6));
+      const auto solid=road->GetTransformedShape();
+      const auto lateral=JPH::Vec3(tyreAxis.GetX(),0,tyreAxis.GetZ()).NormalizedOr(JPH::Vec3::sAxisX());
+      const auto along=JPH::Vec3(-lateral.GetZ(),0,lateral.GetX());
+      const auto heading=JPH::Vec3(direction.GetX(),0,direction.GetZ()).NormalizedOr(along);
+      const double width=tyre->mWidth,diameter=2*tyre->mRadius;
       const double grade=std::sqrt(1-walkable*walkable)/walkable;
-      const double ceiling=rollOverHeight+std::min(stroke,span*grade)+hit.mFraction*direction.GetY()+kSkin;
-      const double projectedRise=-span*face.Dot(across)/face.GetY();
-      const double top=std::min(double(road->GetWorldSpaceBounds().mMax.GetY())+kSkin,
-          std::max(ceiling,contact.GetY()+projectedRise+kSkin));
-      const JPH::RRayCast ray({contact.GetX()+span*across.GetX(),top,contact.GetZ()+span*across.GetZ()},
-          JPH::Vec3(0,-float(std::max(kSkin,top-contact.GetY()+kSkin)),0));
-      JPH::RayCastResult surface;
-      if (!road->GetTransformedShape().CastRay(ray,surface)) return false;
-      const auto landing=ray.GetPointOnRay(surface.mFraction);
-      return landing.GetY()>=contact.GetY()-kSkin && landing.GetY()<=ceiling &&
-          road->GetWorldSpaceSurfaceNormal(surface.mSubShapeID2,landing).GetY()>=walkable;
+      using Faces=JPH::AllHitCollisionCollector<JPH::CollideShapeCollector>;
+      const auto collect=[&](JPH::RVec3Arg center,float radius,Faces& faces) {
+        const JPH::SphereShape probe(radius);
+        JPH::CollideShapeSettings settings;
+        settings.mActiveEdgeMode=JPH::EActiveEdgeMode::CollideWithAll;
+        settings.mBackFaceMode=JPH::EBackFaceMode::CollideWithBackFaces;
+        solid.CollideShape(&probe,JPH::Vec3::sOne(),JPH::RMat44::sTranslation(center),settings,center,faces);
+      };
+      // A crest must join the actual bevel to the top, including at a corner
+      // shared by several triangles. An approach apron lies below the bevel.
+      const auto reachableCrest=[&](JPH::Vec3Arg offset,JPH::Vec3Arg topNormal) {
+        const double x=std::abs(offset.Dot(lateral)),z=std::abs(offset.Dot(along));
+        if (offset.GetY()<-kSkin || offset.Dot(heading)<-kSkin || x>width+kSkin || z>diameter+kSkin) return false;
+        const double fraction=std::max(x/width,z/diameter);
+        const double span=fraction>1.e-6 ? std::hypot(x,z)/fraction : std::max(width,diameter);
+        const auto joint=contact+offset;
+        if (joint.GetY()>rollOverHeight+hit.mFraction*direction.GetY()+std::min(stroke,span*grade)+kSkin) return false;
+        Faces touching;
+        collect(joint,float(2*kSkin),touching);
+        for (const auto& other:touching.mHits) {
+          const auto normal=road->GetWorldSpaceSurfaceNormal(other.mSubShapeID2,joint+other.mContactPointOn2);
+          if (normal.Dot(face)<.9999f) continue;
+          JPH::Shape::SupportingFace slope;
+          solid.GetSupportingFace(other.mSubShapeID2,-normal,joint,slope);
+          const auto depth=[&](auto v){return v.Dot(topNormal);};
+          if (std::all_of(slope.begin(),slope.end(),[&](auto v){return depth(v)<=2*kSkin;}) &&
+              std::any_of(slope.begin(),slope.end(),[&](auto v){return depth(v)<-kSkin;})) return true;
+        }
+        return false;
+      };
+      Faces nearby;
+      collect(contact,float(std::hypot(width,diameter,stroke)+kSkin),nearby);
+      for (const auto& surface:nearby.mHits) {
+        const auto normal=road->GetWorldSpaceSurfaceNormal(surface.mSubShapeID2,contact+surface.mContactPointOn2);
+        if (normal.GetY()<walkable) continue;
+        JPH::Shape::SupportingFace top;
+        solid.GetSupportingFace(surface.mSubShapeID2,-normal,contact,top);
+        // The upper face must extend behind the rising plane. Test vertices
+        // and the closest point on an edge running along their intersection.
+        if (std::any_of(top.begin(),top.end(),[&](auto v){return v.Dot(face)>2*kSkin;})) continue;
+        for (unsigned i=0;i<top.size();++i) {
+          const auto a=top[i],b=top[(i+1)%top.size()];
+          if (std::abs(a.Dot(face))>2*kSkin) continue;
+          if (reachableCrest(a,normal)) return true;
+          const auto edge=b-a;
+          if (std::abs(b.Dot(face))<=2*kSkin && edge.LengthSq()>1.e-10f) {
+            const float nearest=std::clamp(-a.Dot(edge)/edge.LengthSq(),0.f,1.f);
+            if (reachableCrest(a+nearest*edge,normal)) return true;
+          }
+        }
+      }
+      return false;
     }
     void AddHit(const JPH::ShapeCastResult& hit) override {
       if (hit.mFraction>=fraction) return;
