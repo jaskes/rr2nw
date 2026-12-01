@@ -1,0 +1,30 @@
+# Compile a patched copy so other builds may share the original FetchContent source.
+function(rr2nw_patch_recast_merge source_dir binary_dir)
+  set(original "${source_dir}/Recast/Source/RecastMesh.cpp")
+  set(patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../third_party/patches/recast-polygon-merge.patch")
+  set(work "${binary_dir}/rr2nw-patch")
+  file(SHA256 "${original}" input_hash)
+  if(NOT input_hash STREQUAL "c1dab1383688cf37398abad47e6897a29e17ae2a00b1d20dc8f95126b1a8725a")
+    message(FATAL_ERROR "Unexpected pinned RecastMesh.cpp: ${input_hash}")
+  endif()
+  find_package(Git REQUIRED QUIET)
+  configure_file("${original}" "${work}/RecastMesh.cpp" COPYONLY)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${patch}")
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env --unset=GIT_DIR --unset=GIT_WORK_TREE
+    --unset=GIT_INDEX_FILE "GIT_CEILING_DIRECTORIES=${binary_dir}" "GIT_CONFIG_COUNT=0"
+    "${GIT_EXECUTABLE}" -c core.autocrlf=false apply --whitespace=error-all "${patch}"
+    WORKING_DIRECTORY "${work}" COMMAND_ERROR_IS_FATAL ANY)
+  file(SHA256 "${work}/RecastMesh.cpp" output_hash)
+  if(NOT output_hash STREQUAL "cbf32b30b0bfa476b7339621871e66afaf83721800926303b268b168c06960e6")
+    message(FATAL_ERROR "Unexpected patched RecastMesh.cpp: ${output_hash}")
+  endif()
+  # configure_file preserves the build source's timestamp on an unchanged run.
+  set(compiled "${binary_dir}/rr2nw/RecastMesh.cpp")
+  configure_file("${work}/RecastMesh.cpp" "${compiled}" COPYONLY)
+  get_target_property(sources Recast SOURCES)
+  if(NOT original IN_LIST sources)
+    message(FATAL_ERROR "Recast no longer compiles ${original}")
+  endif()
+  list(REMOVE_ITEM sources "${original}")
+  set_property(TARGET Recast PROPERTY SOURCES ${sources} "${compiled}")
+endfunction()
