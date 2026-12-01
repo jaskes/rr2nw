@@ -113,6 +113,22 @@ bool PlanPassage(const PhysicsWorld& world,BodyHandle unit,Point3 start,Point3 g
     if (SearchPassage(world,unit,start,goal,yaw,trim,step,via)) return true;
   return SearchPassage(world,unit,start,goal,yaw,trim,local,via);
 }
+// Inspect the lane needed to brake or turn before a newly occupied berth.
+constexpr unsigned trafficInterval=16;
+bool LaneStillClear(const PhysicsWorld& world,BodyHandle unit,const BodyState& state,const VehiclePathPoint& leg,
+    const BoatTrim& trim,double cruise,double depth) {
+  const auto p=state.pose.position;
+  const double distance=Range(p,leg.center);
+  if (distance<=leg.radius) return true;
+  const bool astern=leg.use==VehiclePathUse::Retreat;
+  const double speed=std::max(std::hypot(state.linearVelocity.x,state.linearVelocity.z),astern ? trim.reverseSpeed : cruise);
+  const double stopping=speed*speed/(2*trim.acceleration);
+  const double response=trafficInterval*PhysicsWorld::TickSeconds+1.5707963267948966/trim.turnRate;
+  const double fraction=std::min(1.,(trim.beam+stopping+speed*response)/distance);
+  const Point3 ahead{p.x+fraction*(leg.center.x-p.x),p.y,p.z+fraction*(leg.center.z-p.z)};
+  const double yaw=Heading(p,leg.center)+(astern ? 3.141592653589793 : 0.);
+  return world.ClearWaterLeg(unit,p,ahead,yaw,depth);
+}
 VehicleFollowStatus SailTo(physics::PhysicsWorld& world,physics::BodyHandle handle,
     const VehiclePathPoint& goal,double cruiseSpeed) {
   physics::BodyState state;
@@ -165,6 +181,12 @@ VehicleFollowStatus WaterFollower::Update(physics::PhysicsWorld& world,physics::
   if (!std::isfinite(speed) || speed<=0 || !std::isfinite(goal.center.x) || !std::isfinite(goal.center.z) ||
       !std::isfinite(goal.radius) || goal.radius<=0 || !world.Read(unit,state) || !world.ReadBoatTrim(unit,trim))
     return VehicleFollowStatus::Invalid;
+  // Stagger checks by ship on the simulation clock, including after a load.
+  if (goal_ && goal_->x==goal.center.x && goal_->z==goal.center.z &&
+      (world.TickNumber()+unit.unit)%trafficInterval==0 && std::abs(trim.immersion-depth_)<=.10) {
+    const auto& leg=next_<waypoints_.size() ? waypoints_[next_] : goal;
+    if (!LaneStillClear(world,unit,state,leg,trim,speed,depth_)) goal_.reset();
+  }
   if (!goal_ || goal_->x!=goal.center.x || goal_->z!=goal.center.z) {
     const auto forward=physics::RotateVector(state.pose.rotation,{0,0,1});
     waypoints_.clear(); next_=0;

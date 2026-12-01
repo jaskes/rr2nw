@@ -148,7 +148,7 @@ struct BoatProfile {
 };
 struct BoatTrim {
   double immersion=0,target=0,maximum=0,beam=0;
-  double reverseSpeed=0;
+  double reverseSpeed=0,acceleration=0,turnRate=0;
 };
 struct BodyContacts {
   std::vector<SurfaceId> surfaces;

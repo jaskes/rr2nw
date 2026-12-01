@@ -2073,7 +2073,7 @@ bool PhysicsWorld::ReadBoatTrim(BodyHandle handle,BoatTrim& trim) const {
   const auto& p=unit->definition.boat;
   const double normalY=*impl_->definition->scene.waterHeight-bounds.mMin.GetY()-p.draft;
   trim={normalY-bodies.GetPosition(unit->body).GetY(),unit->boat.immersion,
-      p.submersible ? bounds.GetSize().GetY()-p.draft : 0.,bounds.GetSize().GetX(),p.reverseSpeed};
+      p.submersible ? bounds.GetSize().GetY()-p.draft : 0.,bounds.GetSize().GetX(),p.reverseSpeed,p.acceleration,p.turnRate};
   return true;
 }
 bool PhysicsWorld::SetBoatImmersion(BodyHandle handle,double depth) {

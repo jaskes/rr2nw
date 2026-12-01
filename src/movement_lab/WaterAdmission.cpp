@@ -210,6 +210,82 @@ void OccupiedPassage() {
   }
   throw std::runtime_error("pilot never reached free berth beyond traffic");
 }
+void TrafficEnteringWaterCourse() {
+  using namespace rr2nw::navigation;
+  PhysicsWorld lake(Lake());
+  const auto boat=lake.Spawn(Boat(1,50,-94));
+  Require(boat.status==SpawnStatus::Created,"could not launch the approaching boat");
+  WaterFollower pilot;
+  const VehiclePathPoint berth{{50,5.5,-40},.3,.5};
+  for (unsigned tick=0;tick<60;++tick) {
+    Require(pilot.Update(lake,boat.body,berth,5)==VehicleFollowStatus::Driving,"approach stopped before traffic arrived");
+    lake.Tick();
+  }
+  const auto moored=lake.Spawn(Boat(2,50,-65));
+  Require(moored.status==SpawnStatus::Created,"could not moor across the active water course");
+  const auto fixed=Read(lake,moored.body).pose.position;
+  PhysicsWorld receiver(lake.Definition());
+  BoatTrim trim;
+  Require(receiver.Restore(lake.Capture()) && receiver.ReadBoatTrim(receiver.Find(boat.body.unit),trim),
+      "could not restore the newly occupied channel");
+  archive::Writer out; pilot.WriteState(out);
+  const auto bytes=out.Seal();
+  auto in=archive::Reader::Open(bytes);
+  auto restored=WaterFollower::ReadState(in,trim);
+  Require(in.pos==in.end,"trailing traffic pilot state");
+  for (unsigned tick=0;tick<2800;++tick) {
+    const auto status=pilot.Update(lake,boat.body,berth,5);
+    Require(restored.Update(receiver,receiver.Find(boat.body.unit),berth,5)==status,
+        "restored pilot reacted to new traffic on a different tick");
+    if (status==VehicleFollowStatus::Arrived) {
+      const auto p=Read(lake,boat.body).pose.position;
+      Require(std::hypot(p.x-berth.center.x,p.z-berth.center.z)<=berth.radius,"traffic detour missed the berth");
+      Require(receiver.SamePhysicalState(lake.Capture()),"restored traffic diversion changed the ships");
+      std::cout<<"PASS pilot diverted around traffic entering an open water course\n";
+      return;
+    }
+    Require(status==VehicleFollowStatus::Driving,"new traffic left a navigable channel blocked");
+    lake.Tick(); receiver.Tick();
+    const auto p=Read(lake,moored.body).pose.position;
+    Require(std::hypot(p.x-fixed.x,p.z-fixed.z)<.07,"pilot pushed the boat that entered its course");
+  }
+  throw std::runtime_error("pilot failed to finish after the waterway became occupied");
+}
+void BerthBecomesAvailable() {
+  using namespace rr2nw::navigation;
+  PhysicsWorld lake(Lake());
+  const auto boat=lake.Spawn(Boat(1,50,-104));
+  Require(boat.status==SpawnStatus::Created,"could not launch for the distant berth");
+  const VehiclePathPoint berth{{50,5.5,-40},.3,.5};
+  WaterFollower pilot;
+  Require(pilot.Update(lake,boat.body,berth,5)==VehicleFollowStatus::Driving,"clear berth rejected");
+  lake.Tick();
+  const auto moored=lake.Spawn(Boat(2,50,-40));
+  Require(moored.status==SpawnStatus::Created,"could not occupy the distant berth");
+  const auto start=Read(lake,boat.body).pose.position;
+  for (unsigned tick=0;tick<1000;++tick) {
+    const auto status=pilot.Update(lake,boat.body,berth,5);
+    if (status==VehicleFollowStatus::Stalled) {
+      const auto p=Read(lake,boat.body).pose.position;
+      Require(p.z>start.z+15 && p.z<berth.center.z-8,
+          "pilot waited for distant traffic too soon or after hull contact");
+      Require(lake.Remove(moored.body),"could not clear berth");
+      for (unsigned t=0;t<1200;++t) {
+        const auto resume=pilot.Update(lake,boat.body,berth,5);
+        if (resume==VehicleFollowStatus::Arrived) {
+          std::cout<<"PASS pilot resumed the same order after a late berth cleared\n";
+          return;
+        }
+        Require(resume==VehicleFollowStatus::Driving,"pilot retained the obstructed course");
+        lake.Tick();
+      }
+      break;
+    }
+    Require(status==VehicleFollowStatus::Driving,"occupied berth accepted");
+    lake.Tick();
+  }
+  throw std::runtime_error("pilot did not wait for and enter the occupied berth");
+}
 void LongRiverBend() {
   using namespace rr2nw::navigation;
   auto river=std::make_shared<WorldDefinition>();
@@ -449,6 +525,6 @@ void FollowShoreCrossing() {
 }
 }
 int main() {
-  try { TerrainSampling(); Placement(); FlaredHull(); OccupiedPassage(); LongRiverBend(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShallowSubmergedPlacement(); ShoreTransitions(); FollowShoreCrossing(); return 0; }
+  try { TerrainSampling(); Placement(); FlaredHull(); OccupiedPassage(); TrafficEnteringWaterCourse(); BerthBecomesAvailable(); LongRiverBend(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShallowSubmergedPlacement(); ShoreTransitions(); FollowShoreCrossing(); return 0; }
   catch (const std::exception& e) { std::cerr << "water FAIL " << e.what() << '\n'; return 1; }
 }
