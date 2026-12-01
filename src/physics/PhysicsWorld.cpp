@@ -2034,7 +2034,7 @@ bool PhysicsWorld::ClearHoverTurn(BodyHandle handle,Point3 center,double fromHea
   return ClearHoverMotion(handle,{center,from},{center,to});
 }
 bool PhysicsWorld::ClearWaterLeg(BodyHandle handle,Point3 from,Point3 to,double heading,double immersion,
-    std::optional<double> arrivalImmersion) const {
+    std::optional<double> arrivalImmersion,WaterObstacles obstacles) const {
   const auto* unit=impl_->Resolve(handle);
   const double atEnd=arrivalImmersion.value_or(immersion);
   if (!unit || unit->definition.motion!=MotionKind::Boat || !Finite(from) || !Finite(to) ||
@@ -2044,9 +2044,12 @@ bool PhysicsWorld::ClearWaterLeg(BodyHandle handle,Point3 from,Point3 to,double 
   request.body=unit->definition;
   const Quaternion yaw{0,std::sin(.5*heading),0,std::cos(.5*heading)};
   const JPH::IgnoreSingleBodyFilter self(unit->body);
+  const JPH::ObjectLayerFilter all;
+  const StaticOnly level;
+  const JPH::ObjectLayerFilter& layers=obstacles==WaterObstacles::LevelOnly ? level : all;
   Pose start{from,yaw},end{to,yaw};
   const auto clear=[&](Pose& pose,double depth) {
-    return impl_->Water(request,*hull,pose,{},depth)==SpawnStatus::Created && impl_->Fits(*hull,pose);
+    return impl_->Water(request,*hull,pose,layers,depth)==SpawnStatus::Created && impl_->Fits(*hull,pose);
   };
   if (!clear(start,immersion)) return false;
   if (from.x==to.x && from.z==to.z && immersion==atEnd) return true;
@@ -2059,7 +2062,7 @@ bool PhysicsWorld::ClearWaterLeg(BodyHandle handle,Point3 from,Point3 to,double 
   const auto sweep=[&](JPH::RVec3 origin) {
     const JPH::RShapeCast cast(hull,JPH::Vec3::sOne(),RigidTransform(Q(yaw),origin),direction);
     JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> hit;
-    query.CastShape(cast,settings,origin,hit,{}, {},self);
+    query.CastShape(cast,settings,origin,hit,{},layers,self);
     return !hit.HadHit();
   };
   const auto origin=R(start.position);

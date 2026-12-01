@@ -91,8 +91,25 @@ bool SearchPassage(const PhysicsWorld& world,BodyHandle unit,Point3 start,Point3
   }
   return false;
 }
-bool PlanPassage(const PhysicsWorld& world,BodyHandle unit,Point3 start,Point3 goal,double yaw,
-    const BoatTrim& trim,std::vector<VehiclePathPoint>& via,double& depth) {
+// Inspect the lane needed to brake or turn before a newly occupied berth.
+constexpr unsigned trafficInterval=16;
+bool ClearTrafficAhead(const PhysicsWorld& world,BodyHandle unit,const BodyState& state,const VehiclePathPoint& leg,
+    const BoatTrim& trim,double cruise,double depth) {
+  const auto p=state.pose.position;
+  const double distance=Range(p,leg.center);
+  if (distance<=leg.radius) return true;
+  const bool astern=leg.use==VehiclePathUse::Retreat;
+  const double speed=std::max(std::hypot(state.linearVelocity.x,state.linearVelocity.z),astern ? trim.reverseSpeed : cruise);
+  const double stopping=speed*speed/(2*trim.acceleration);
+  const double response=trafficInterval*PhysicsWorld::TickSeconds+1.5707963267948966/trim.turnRate;
+  const double fraction=std::min(1.,(trim.beam+stopping+speed*response)/distance);
+  const Point3 ahead{p.x+fraction*(leg.center.x-p.x),p.y,p.z+fraction*(leg.center.z-p.z)};
+  const double yaw=Heading(p,leg.center)+(astern ? 3.141592653589793 : 0.);
+  return world.ClearWaterLeg(unit,p,ahead,yaw,depth);
+}
+bool PlanPassage(const PhysicsWorld& world,BodyHandle unit,const BodyState& state,const VehiclePathPoint& destination,
+    double cruise,double yaw,const BoatTrim& trim,std::vector<VehiclePathPoint>& via,double& depth) {
+  const auto start=state.pose.position,goal=destination.center;
   const double course=Heading(start,goal);
   const auto changeDepth=[&](double target) {
     return target==trim.target || world.ClearWaterLeg(unit,start,start,yaw,trim.target,target);
@@ -106,6 +123,17 @@ bool PlanPassage(const PhysicsWorld& world,BodyHandle unit,Point3 start,Point3 g
     }
   }
   depth=trim.target;
+  // A distant vessel can vacate its berth before we get there. Check the
+  // entire channel against the level and all traffic within manoeuvring range.
+  // The same local traffic sweep continues as we sail down the channel.
+  const auto clearApproach=[&](double atDepth) {
+    return ClearTrafficAhead(world,unit,state,destination,trim,cruise,atDepth) &&
+        world.ClearWaterLeg(unit,start,goal,course,atDepth,{},WaterObstacles::LevelOnly);
+  };
+  if (destination.use!=VehiclePathUse::Retreat && Range(start,goal)>destination.radius && clearApproach(depth) &&
+      (!depth || clearApproach(std::max(0.,depth-.2))) &&
+      CanTurn(yaw,course,[&](double heading){return world.ClearWaterLeg(unit,start,start,heading,depth);}))
+    return true;
   const double local=std::clamp(trim.beam*.75,2.,8.);
   // On a long river leg, start with long swept edges. The short helm grid
   // remains available for narrow channels and confined departures.
@@ -113,8 +141,6 @@ bool PlanPassage(const PhysicsWorld& world,BodyHandle unit,Point3 start,Point3 g
     if (SearchPassage(world,unit,start,goal,yaw,trim,step,via)) return true;
   return SearchPassage(world,unit,start,goal,yaw,trim,local,via);
 }
-// Inspect the lane needed to brake or turn before a newly occupied berth.
-constexpr unsigned trafficInterval=16;
 bool GiveWayAtCrossing(const PhysicsWorld& world,BodyHandle unit,Point3 p,const VehiclePathPoint& leg,
     const BoatTrim& trim,double cruise) {
   const double distance=Range(p,leg.center);
@@ -133,20 +159,6 @@ bool GiveWayAtCrossing(const PhysicsWorld& world,BodyHandle unit,Point3 p,const 
         other.seconds<=response+trim.beam/v) return true;
   }
   return false;
-}
-bool LaneStillClear(const PhysicsWorld& world,BodyHandle unit,const BodyState& state,const VehiclePathPoint& leg,
-    const BoatTrim& trim,double cruise,double depth) {
-  const auto p=state.pose.position;
-  const double distance=Range(p,leg.center);
-  if (distance<=leg.radius) return true;
-  const bool astern=leg.use==VehiclePathUse::Retreat;
-  const double speed=std::max(std::hypot(state.linearVelocity.x,state.linearVelocity.z),astern ? trim.reverseSpeed : cruise);
-  const double stopping=speed*speed/(2*trim.acceleration);
-  const double response=trafficInterval*PhysicsWorld::TickSeconds+1.5707963267948966/trim.turnRate;
-  const double fraction=std::min(1.,(trim.beam+stopping+speed*response)/distance);
-  const Point3 ahead{p.x+fraction*(leg.center.x-p.x),p.y,p.z+fraction*(leg.center.z-p.z)};
-  const double yaw=Heading(p,leg.center)+(astern ? 3.141592653589793 : 0.);
-  return world.ClearWaterLeg(unit,p,ahead,yaw,depth);
 }
 VehicleFollowStatus SailTo(physics::PhysicsWorld& world,physics::BodyHandle handle,
     const VehiclePathPoint& goal,double cruiseSpeed) {
@@ -205,13 +217,13 @@ VehicleFollowStatus WaterFollower::Update(physics::PhysicsWorld& world,physics::
     const auto& leg=next_<waypoints_.size() ? waypoints_[next_] : goal;
     if (GiveWayAtCrossing(world,unit,state.pose.position,leg,trim,speed))
       return world.Drive(unit,0,0) ? VehicleFollowStatus::Driving : VehicleFollowStatus::Invalid;
-    if ((world.TickNumber()+unit.unit)%trafficInterval==0 && !LaneStillClear(world,unit,state,leg,trim,speed,depth_))
+    if ((world.TickNumber()+unit.unit)%trafficInterval==0 && !ClearTrafficAhead(world,unit,state,leg,trim,speed,depth_))
       goal_.reset();
   }
   if (!goal_ || goal_->x!=goal.center.x || goal_->z!=goal.center.z) {
     const auto forward=physics::RotateVector(state.pose.rotation,{0,0,1});
     waypoints_.clear(); next_=0;
-    if (!PlanPassage(world,unit,state.pose.position,goal.center,std::atan2(forward.x,forward.z),trim,waypoints_,depth_)) {
+    if (!PlanPassage(world,unit,state,goal,speed,std::atan2(forward.x,forward.z),trim,waypoints_,depth_)) {
       world.Drive(unit,0,0);
       return VehicleFollowStatus::Stalled;
     }

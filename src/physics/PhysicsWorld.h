@@ -154,6 +154,7 @@ struct BoatEncounter {
   Point3 velocity;
   double seconds;
 };
+enum class WaterObstacles { All, LevelOnly };
 struct BodyContacts {
   std::vector<SurfaceId> surfaces;
   std::vector<UnitId> units;
@@ -357,7 +358,7 @@ class PhysicsWorld {
   // Sweep the actual hull at an upright heading between two chart positions.
   // The waterline, draft and additional immersion determine the height.
   bool ClearWaterLeg(BodyHandle handle,Point3 from,Point3 to,double heading,double immersion=0,
-      std::optional<double> arrivalImmersion={}) const;
+      std::optional<double> arrivalImmersion={},WaterObstacles obstacles=WaterObstacles::All) const;
   bool ReadBoatTrim(BodyHandle handle,BoatTrim& trim) const;
   // Earliest overlap of the moving hull envelopes at their current waterlines.
   std::vector<BoatEncounter> BoatEncounters(BodyHandle ship,Point3 courseVelocity,double horizon,double sideMargin) const;

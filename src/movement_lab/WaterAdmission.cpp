@@ -102,6 +102,8 @@ void FlaredHull() {
   constexpr double east=1.5707963267948966;
   Require(world.ClearWaterLeg(boat.body,farBank,farBank,east) &&
       !world.ClearWaterLeg(boat.body,pose.position,farBank,east),"mast crossed the bridge between two free berths");
+  Require(!world.ClearWaterLeg(boat.body,pose.position,farBank,east,0,{},WaterObstacles::LevelOnly),
+      "waterway survey missed the bridge between the two berths");
   Require(world.ClearWaterLeg(boat.body,pose.position,farBank,east,2),"submerged hull did not clear the bridge");
   Require(!world.ClearWaterLeg(boat.body,pose.position,farBank,east,5),"immersed keel passed through the bed");
   Require(!world.SetBoatImmersion(boat.body,2),"surface vessel accepted ballast");
@@ -177,6 +179,8 @@ void OccupiedPassage() {
       "pilot rejected its own hull or the free berth");
   Require(!lake.ClearWaterLeg(boat.body,occupied,occupied,0) && !lake.ClearWaterLeg(boat.body,start,beyond,0),
       "pilot admitted a course through a moored hull");
+  Require(lake.ClearWaterLeg(boat.body,start,occupied,0,0,{},WaterObstacles::LevelOnly),
+      "a moored hull closed the underlying waterway");
   WaterFollower pilot;
   PhysicsWorld receiver(lake.Definition());
   std::optional<WaterFollower> restored;
@@ -281,15 +285,17 @@ void CrossingBoatOrders(bool mirror) {
   }
   throw std::runtime_error("crossing patrols did not resume both orders");
 }
-void BerthBecomesAvailable() {
+void BerthBecomesAvailable(bool occupiedAtDeparture) {
   using namespace rr2nw::navigation;
   PhysicsWorld lake(Lake());
   const auto boat=lake.Spawn(Boat(1,50,-104));
   Require(boat.status==SpawnStatus::Created,"could not launch for the distant berth");
   const VehiclePathPoint berth{{50,5.5,-40},.3,.5};
   WaterFollower pilot;
-  Require(pilot.Update(lake,boat.body,berth,5)==VehicleFollowStatus::Driving,"clear berth rejected");
-  lake.Tick();
+  if (!occupiedAtDeparture) {
+    Require(pilot.Update(lake,boat.body,berth,5)==VehicleFollowStatus::Driving,"clear berth rejected");
+    lake.Tick();
+  }
   const auto moored=lake.Spawn(Boat(2,50,-40));
   Require(moored.status==SpawnStatus::Created,"could not occupy the distant berth");
   const auto start=Read(lake,boat.body).pose.position;
@@ -303,7 +309,8 @@ void BerthBecomesAvailable() {
       for (unsigned t=0;t<1200;++t) {
         const auto resume=pilot.Update(lake,boat.body,berth,5);
         if (resume==VehicleFollowStatus::Arrived) {
-          std::cout<<"PASS pilot resumed the same order after a late berth cleared\n";
+          std::cout<<"PASS pilot entered the cleared berth, occupied "
+              <<(occupiedAtDeparture ? "at departure" : "during the approach")<<"\n";
           return;
         }
         Require(resume==VehicleFollowStatus::Driving,"pilot retained the obstructed course");
@@ -313,6 +320,10 @@ void BerthBecomesAvailable() {
     }
     Require(status==VehicleFollowStatus::Driving,"occupied berth accepted");
     lake.Tick();
+    BodyContacts contacts;
+    Require(lake.ReadContacts(boat.body,contacts,false) &&
+        std::find(contacts.units.begin(),contacts.units.end(),moored.body.unit)==contacts.units.end(),
+        "pilot contacted the hull before giving way");
   }
   throw std::runtime_error("pilot did not wait for and enter the occupied berth");
 }
@@ -555,6 +566,6 @@ void FollowShoreCrossing() {
 }
 }
 int main() {
-  try { TerrainSampling(); Placement(); FlaredHull(); OccupiedPassage(); TrafficEnteringWaterCourse(); CrossingBoatOrders(false); CrossingBoatOrders(true); BerthBecomesAvailable(); LongRiverBend(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShallowSubmergedPlacement(); ShoreTransitions(); FollowShoreCrossing(); return 0; }
+  try { TerrainSampling(); Placement(); FlaredHull(); OccupiedPassage(); TrafficEnteringWaterCourse(); CrossingBoatOrders(false); CrossingBoatOrders(true); BerthBecomesAvailable(false); BerthBecomesAvailable(true); LongRiverBend(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShallowSubmergedPlacement(); ShoreTransitions(); FollowShoreCrossing(); return 0; }
   catch (const std::exception& e) { std::cerr << "water FAIL " << e.what() << '\n'; return 1; }
 }
