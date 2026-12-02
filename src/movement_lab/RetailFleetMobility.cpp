@@ -8,6 +8,7 @@
 #include <iostream>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string_view>
 
@@ -276,19 +277,76 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
     std::cout<<" min_radius_m="<<body.chassis.SteeringWheelbase()/std::tan(body.chassis.steeringRadians);
   return result;
 }
-}
-
-void CheckRetailCrestStance(SimulationContext& context,const std::string& attribute) {
+BodyDefinition ChassisFromLevel(SimulationContext& context,const std::string& attribute) {
   const auto people=BuildLegacyPeopleArchetypes(context);
   const auto taxis=BuildLegacyTaxiArchetypes(context);
   const auto models=BuildLegacyBodyTemplates(context,people,taxis,BuildLegacyTankArchetypes(context));
   const auto entry=models.find(attribute);
   if (entry==models.end() || !IsChassis(entry->second.movement.body.motion))
     throw std::runtime_error("expected a chassis attribute from this level: "+attribute);
+  return entry->second.movement.body;
+}
+}
+
+void CheckRetailChassisOrder(SimulationContext& context,const std::shared_ptr<const WorldDefinition>& level,
+    const std::string& attribute) {
+  SpawnRequest request;
+  double yaw=0,low=0,high=0,speed=0;
+  Point3 target;
+  int budget=0;
+  auto& start=request.pose.position;
+  std::string input,extra;
+  std::getline(std::cin,input);
+  std::istringstream fields(input);
+  const auto finite=[](Point3 p){ return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); };
+  if (!(fields>>start.x>>start.y>>start.z>>yaw>>low>>high>>target.x>>target.y>>target.z>>speed>>budget) ||
+      fields>>extra || !finite(start) || !finite(target) || !std::isfinite(yaw) ||
+      !std::isfinite(low) || !std::isfinite(high) || low>high ||
+      !std::isfinite(speed) || speed<=0 || budget<=0)
+    throw std::runtime_error("expected start XYZ, yaw radians, support min/max Y, target XYZ, cruise m/s and positive tick limit");
+  request.body=ChassisFromLevel(context,attribute);
+  request.body.unit=1;
+  request.pose.rotation={0,std::sin(yaw/2),0,std::cos(yaw/2)};
+  request.maximumSlopeRadians=request.body.chassis.slopeRadians;
+  request.supportMinimumY=low; request.supportMaximumY=high;
+  PhysicsWorld world(level);
+  const auto created=world.Spawn(request);
+  if (created.status!=SpawnStatus::Created)
+    throw std::runtime_error("chassis start refused (spawn status "+std::to_string(int(created.status))+")");
+  for (int i=0;i<60;++i) world.Tick();
+  const VehiclePathPoint goal{target,.5,.8};
+  GroundVehicleFollower driver(world,created.body,{goal},speed);
+  double minUp=1;
+  int ticks=0,unsupported=0;
+  std::vector<WheelState> wheels;
+  BodyState state;
+  auto status=driver.Update();
+  while (status==VehicleFollowStatus::Driving && ticks<budget) {
+    world.Tick(); ++ticks;
+    if (!world.Read(created.body,state) || !world.ReadWheels(created.body,wheels))
+      throw std::runtime_error("lost the chassis during the order");
+    minUp=std::min(minUp,RotateVector(state.pose.rotation,{0,1,0}).y);
+    if (std::none_of(wheels.begin(),wheels.end(),[](const auto& w){return w.bearing;})) ++unsupported;
+    status=driver.Update();
+  }
+  if (!world.Read(created.body,state)) throw std::runtime_error("missing chassis at end of order");
+  const auto p=state.pose.position;
+  const char* result=status==VehicleFollowStatus::Arrived ? "arrived" : status==VehicleFollowStatus::Stalled ? "stalled" :
+      status==VehicleFollowStatus::Driving ? "timeout" : "invalid";
+  const double miss=std::hypot(p.x-target.x,p.z-target.z);
+  std::cout<<"chassis-order attribute="<<attribute<<" result="<<result<<" ticks="<<ticks
+      <<" at="<<p.x<<','<<p.y<<','<<p.z<<" miss_m="<<miss<<" height_error_m="<<std::abs(p.y-target.y)
+      <<" min_up="<<minUp<<" unsupported_ticks="<<unsupported<<std::endl;
+  if (status!=VehicleFollowStatus::Arrived || miss>goal.radius || std::abs(p.y-target.y)>goal.verticalTolerance)
+    throw std::runtime_error("chassis did not arrive inside the requested position tolerance");
+}
+
+void CheckRetailCrestStance(SimulationContext& context,const std::string& attribute) {
+  const auto body=ChassisFromLevel(context,attribute);
   PhysicsWorld world(ReferenceFloor(32));
   const auto requestAt=[&](double x,double z,double yaw=0.) {
     SpawnRequest request;
-    request.body=entry->second.movement.body;
+    request.body=body;
     request.maximumSlopeRadians=request.body.chassis.slopeRadians;
     double floor=0;
     if (!world.SampleDriveSurface(x,z,-10,10,floor)) throw std::runtime_error("missing reference road");
