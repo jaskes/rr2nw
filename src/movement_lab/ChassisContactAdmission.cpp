@@ -293,6 +293,28 @@ void PassengerAtSurface() {
       "exit projected a passenger through a solid deck");
 }
 
+void InspectParkedChassis(MotionKind kind) {
+  PhysicsWorld world(Scene());
+  const auto car=world.Spawn(Chassis(kind));
+  Require(car.status==SpawnStatus::Created,"could not park chassis on test floor");
+  for (unsigned i=0;i<60;++i) world.Tick();
+  const auto parked=Read(world,1).pose;
+  std::vector<HullOverlap> hits;
+  Require(world.InspectHullOverlaps(car.body,parked,hits) && hits.empty(),
+      "parked chassis reported wheel clearance below the road as a hull overlap");
+  auto lowered=parked;
+  lowered.position.y=0;
+  Require(world.InspectHullOverlaps(car.body,lowered,hits) && std::any_of(hits.begin(),hits.end(),
+      [](const HullOverlap& h){return h.surface && h.depth>0;}),"buried chassis missed the road surface");
+
+  auto traffic=Block({4,parked.position.y,1.25});
+  traffic.mode=SpawnMode::Airborne;
+  Require(world.Spawn(traffic).status==SpawnStatus::Created,"could not place traffic alongside front wheel");
+  auto alongside=parked;
+  alongside.position.x=4-.95;
+  Require(world.InspectHullOverlaps(car.body,alongside,hits) && std::any_of(hits.begin(),hits.end(),
+      [&](const HullOverlap& h){return h.unit==traffic.body.unit;}),"chassis missed traffic at wheel outside hull");
+}
 void WheelDriveAgainstWall() {
   auto scene=Scene();
   scene->boxSurfaces.push_back({{{0,2,6},{}},{6,3,.5}});
@@ -376,6 +398,7 @@ void CheckChassisUnitContacts() {
   PassengerExit();
   ScriptedExit(MotionKind::Character);
   for (const auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) {
+    InspectParkedChassis(kind);
     ScriptedExit(kind);
     SideEntry(kind);
     for (bool first:{false,true}) {
