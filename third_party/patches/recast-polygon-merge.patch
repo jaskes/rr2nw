@@ -1,0 +1,86 @@
+--- a/RecastMesh.cpp
++++ b/RecastMesh.cpp
+@@ -525,6 +525,19 @@
+ 	int dy = (int)verts[va*3+2] - (int)verts[vb*3+2];
+ 	
+ 	return dx*dx + dy*dy;
++}
++
++// RR2NW: Cache the first maximum in each row of the original ordered pair scan.
++static void scoreMergePair(unsigned short* polys, const unsigned short* verts, const int nvp,
++                           const int row, const int other, int& bestValue, int& bestOther)
++{
++	int ea, eb;
++	const int value = getPolyMergeValue(&polys[row*nvp], &polys[other*nvp], verts, ea, eb, nvp);
++	if (value > bestValue || (value > 0 && value == bestValue && other < bestOther))
++	{
++		bestValue = value;
++		bestOther = other;
++	}
+ }
+ 
+ static void mergePolyVerts(unsigned short* pa, unsigned short* pb, int ea, int eb,
+@@ -1160,6 +1173,9 @@
+ 		// Merge polygons.
+ 		if (nvp > 3)
+ 		{
++			// The triangles have been copied to polys. Two of their three scratch
++			// integers per triangle hold each row's winning score and partner.
++			int merged = -1, moved = -1;
+ 			for(;;)
+ 			{
+ 				// Find best polygons to merge.
+@@ -1168,20 +1184,30 @@
+ 				
+ 				for (int j = 0; j < npolys-1; ++j)
+ 				{
+-					unsigned short* pj = &polys[j*nvp];
+-					for (int k = j+1; k < npolys; ++k)
++					int& value = tris[2*j];
++					int& other = tris[2*j+1];
++					// A merge changes one row, moves the last polygon into another
++					// slot and removes the last slot. All other pairs keep their score.
++					if (merged < 0 || j == merged || j == moved ||
++					    other == merged || other == moved || other == npolys)
+ 					{
+-						unsigned short* pk = &polys[k*nvp];
+-						int ea, eb;
+-						int v = getPolyMergeValue(pj, pk, mesh.verts, ea, eb, nvp);
+-						if (v > bestMergeVal)
+-						{
+-							bestMergeVal = v;
+-							bestPa = j;
+-							bestPb = k;
+-							bestEa = ea;
+-							bestEb = eb;
+-						}
++						value = 0;
++						other = -1;
++						for (int k = j+1; k < npolys; ++k)
++							scoreMergePair(polys, mesh.verts, nvp, j, k, value, other);
++					}
++					else
++					{
++						if (j < merged)
++							scoreMergePair(polys, mesh.verts, nvp, j, merged, value, other);
++						if (j < moved && moved < npolys)
++							scoreMergePair(polys, mesh.verts, nvp, j, moved, value, other);
++					}
++					if (value > bestMergeVal)
++					{
++						bestMergeVal = value;
++						bestPa = j;
++						bestPb = other;
+ 					}
+ 				}
+ 				
+@@ -1190,6 +1216,9 @@
+ 					// Found best, merge.
+ 					unsigned short* pa = &polys[bestPa*nvp];
+ 					unsigned short* pb = &polys[bestPb*nvp];
++					merged = bestPa;
++					moved = bestPb;
++					getPolyMergeValue(pa, pb, mesh.verts, bestEa, bestEb, nvp);
+ 					mergePolyVerts(pa, pb, bestEa, bestEb, tmpPoly, nvp);
+ 					unsigned short* lastPoly = &polys[(npolys-1)*nvp];
+ 					if (pb != lastPoly)

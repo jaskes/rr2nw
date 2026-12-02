@@ -1,4 +1,4 @@
-# Pinned Jolt corrections
+# Pinned movement dependency corrections
 
 The mesh bounds correction is documented in
 [Dependencies.md](../../docs/design/physics-navigation/Dependencies.md#границы-сжатого-mesh).
@@ -70,3 +70,10 @@ mixed-radius brake budget. The `tracked-radius-admission` CTest is labelled
 `movement`. All 16 cases pass against the configured dependency in Debug,
 Release and RelWithDebInfo. This verifies the library correction, not a calibrated
 retail chassis or gameplay integration.
+
+
+## Recast convex polygon merging
+
+At pinned revision `b4554541b658630816dba41466eb1cefb624519e`, Recast searches every polygon pair in a contour after each convex merge. The score of a pair depends on its two polygons. The patch remembers each row's highest positive score and first winning partner in the triangle-index scratch that Recast has finished reading. A merge changes one polygon and may move the last polygon into a vacated slot. Rows whose winner changed are rescanned. The remaining rows need only score the changed slots. The original pair order breaks equal-score ties. Edge selection and vertex merging still use the upstream functions.
+
+CMake verifies the pinned source and the patched result, then builds the patched file in the build directory. Multiple checkouts can use the same pristine Recast source. [Recast license](../notices/Recast-LICENSE.txt)
