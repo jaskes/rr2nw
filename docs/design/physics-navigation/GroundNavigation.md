@@ -465,6 +465,14 @@ stable body ID in the staged world and rebuilds corner speeds from the original
 departure. A cyclic vehicle ran another 1,200 ticks from a saved turn, crossed
 at least three markers, and reproduced the original physics and cursor bytes.
 The water follower retains its intermediate berths and requested immersion.
+If distant traffic occupies an otherwise navigable channel, the ship can
+start the approach. The planner sweeps the hull and its keel clearance
+against level geometry along the whole course. It checks all bodies along
+the departure turn and within braking and turning distance. The pilot
+repeats this traffic check every 16 physics ticks, including intermediate
+headings over the drift distance implied by its velocity and braking. An
+occupied berth close enough to affect the next manoeuvre triggers a fresh
+passage search.
 It first checks the straight leg and the turn at departure. When a long leg
 crosses land, it searches with a grid spacing of up to 64 m, decreasing the
 spacing to the local hull scale if necessary. Every accepted edge uses the
