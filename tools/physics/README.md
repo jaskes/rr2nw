@@ -98,6 +98,31 @@ compares the same mixed 209/418 population before and after adding a synthetic
 moving surface above the map with a 20 m/s bound. This measures the cost of
 contact prediction; it does not certify the campaign's animated machinery.
 
+## Drive a stock chassis between two points
+
+`--chassis-order=<attribute>` runs one wheeled or tracked chassis, including
+tracked profiles with articulated feet, on the installed level. It settles the
+vehicle on its suspension for 60 ticks and issues a destination to the game's
+ground vehicle follower. The input is one line containing the starting body
+centre XYZ, heading in radians, minimum and maximum support height at spawn,
+target body centre XYZ, cruise speed in m/s and maximum number of driving ticks.
+Coordinates are in world metres, with Y up. The vertical interval distinguishes
+roads that pass over one another.
+
+```powershell
+$lab = 'build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
+$data = 'E:/Games/The Next Worlds'
+$order = '1436.45719 321 -4924.78092 -2.75825 317 319.5 1427.48107 320.4 -4947.03916 4 1200'
+./tools/physics/Invoke-GameCheck.ps1 -Game $lab -GameArguments @("$data/Level.03N", '--chassis-order=peop.attr.Jeep.P1') -StandardInput $order
+```
+
+An arrival requires a physical stop within 0.5 m horizontally and 0.8 m
+vertically. The `chassis-order` row gives the driver's result, final position,
+errors, minimum vertical component of the chassis up vector, and ticks with
+no load-bearing wheel. Stalls, timeouts and refused spawns return a nonzero
+exit code. The original static level geometry is present. Use the populated
+route and mission checks for traffic interactions.
+
 ## Ordinary startup without destructive self-tests
 
 `rr2nw_startup_admission.exe "E:\Games\The Next Worlds\Level.03N"` runs the
