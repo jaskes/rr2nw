@@ -316,10 +316,11 @@ void CheckRetailChassisOrder(SimulationContext& context,const std::shared_ptr<co
   for (int i=0;i<60;++i) world.Tick();
   const VehiclePathPoint goal{target,.5,.8};
   GroundVehicleFollower driver(world,created.body,{goal},speed);
-  double minUp=1;
+  BodyState state;
+  if (!world.Read(created.body,state)) throw std::runtime_error("missing settled chassis");
+  double minUp=RotateVector(state.pose.rotation,{0,1,0}).y;
   int ticks=0,unsupported=0;
   std::vector<WheelState> wheels;
-  BodyState state;
   auto status=driver.Update();
   while (status==VehicleFollowStatus::Driving && ticks<budget) {
     world.Tick(); ++ticks;
@@ -329,7 +330,6 @@ void CheckRetailChassisOrder(SimulationContext& context,const std::shared_ptr<co
     if (std::none_of(wheels.begin(),wheels.end(),[](const auto& w){return w.bearing;})) ++unsupported;
     status=driver.Update();
   }
-  if (!world.Read(created.body,state)) throw std::runtime_error("missing chassis at end of order");
   const auto p=state.pose.position;
   const char* result=status==VehicleFollowStatus::Arrived ? "arrived" : status==VehicleFollowStatus::Stalled ? "stalled" :
       status==VehicleFollowStatus::Driving ? "timeout" : "invalid";
