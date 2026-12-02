@@ -2185,7 +2185,14 @@ bool PhysicsWorld::InspectHullOverlaps(BodyHandle handle,const Pose& pose,std::v
   const auto* record=impl_->Resolve(handle);
   if (!record || record->body.IsInvalid() || !Finite(pose.position) || !Valid(pose.rotation)) return false;
   const auto shape=impl_->physics.GetBodyInterface().GetShape(record->body);
-  impl_->Occupied(*shape,pose,handle.unit,{},0,&contacts);
+  if (IsChassis(record->definition.motion)) {
+    // Wheel guards reserve suspension and steering travel against other units.
+    // The chassis hull is the rigid shape that collides with the level.
+    impl_->Occupied(*impl_->chassis.at(handle.unit)->Hull(),pose,handle.unit,StaticOnly{},0,&contacts);
+    impl_->Occupied(*shape,pose,handle.unit,UnitsOnly{},0,&contacts);
+  } else {
+    impl_->Occupied(*shape,pose,handle.unit,{},0,&contacts);
+  }
   return true;
 }
 bool PhysicsWorld::Swim(BodyHandle handle,Point3 localVelocity,double steering) {
