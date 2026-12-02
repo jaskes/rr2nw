@@ -20,6 +20,7 @@ struct VehiclePathPoint {
   std::optional<SteeringArc> arc; // Fitted reference for the fixed axle in the selected gear.
   physics::Point3 CenterAt(physics::Quaternion orientation) const;
   std::optional<double> ArrivalHeight(const physics::LegacyTerrain& terrain,physics::Point3 target) const;
+  bool FitsArrivalHeight(const physics::LegacyTerrain& terrain,physics::Point3 parked,double targetHeight) const;
 };
 struct VehicleObstruction {
   physics::UnitId unit=0;

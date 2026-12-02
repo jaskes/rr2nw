@@ -201,6 +201,15 @@ To reproduce a map/seed pair, run `rr2nw_retail_unit_movement_admission <Level d
 
 ## Wheeled vehicles on the edge of a deck
 
+The authored height window applies throughout the horizontal arrival disc.
+For a terrain marker a second valid position is the same ride height above
+the terrain under the parked chassis. This lets a vehicle arrive on the
+uphill or downhill edge while retaining positions already inside the
+authored window. Both height checks use the same vertical tolerance.
+The follower still requires the correct bearing surface and a supported
+chassis. The parking planner uses the same height test for fitted poses.
+Rigid roads and bridges retain their specified world height.
+
 For a wheeled patrol, the planner can use the supported part of a mission
 marker near a road edge. When preparing the next through marker, it fits
 the chassis at the incoming heading, the outgoing heading and their

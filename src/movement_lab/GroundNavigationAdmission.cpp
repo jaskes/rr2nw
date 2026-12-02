@@ -1093,6 +1093,26 @@ void ReversedMarkerOnGrade() {
   point.center.y+=2;
   GroundVehicleFollower wrongHeight(world,spawn.body,{point},3);
   Require(wrongHeight.Update()==VehicleFollowStatus::Driving && !wrongHeight.Next(),"accepted a different arrival height");
+  // The two edges of one terrain marker are at different world heights.
+  double parkedFloor=0;
+  Require(SampleTerrainHeight(t,p.x,p.z,parkedFloor),"missing ground at parked chassis");
+  for (double dz:{-.75,.75}) {
+    double centerFloor=0;
+    Require(SampleTerrainHeight(t,p.x,p.z+dz,centerFloor),"missing ground at marker centre");
+    VehiclePathPoint disc{{p.x,p.y+centerFloor-parkedFloor,p.z+dz},1.,.1,0,true};
+    disc.marker=VehicleRouteMarker{disc.center,{}};
+    GroundVehicleFollower parked(world,spawn.body,{disc},3);
+    Require(parked.Update()==VehicleFollowStatus::Arrived && parked.AtDestination(),
+        "supported chassis at the edge of a sloping terrain marker was refused");
+    disc.center.y+=.3;
+    GroundVehicleFollower raised(world,spawn.body,{disc},3);
+    Require(raised.Update()==VehicleFollowStatus::Driving && !raised.AtDestination(),
+        "a sloping marker accepted a chassis below its required height");
+    disc.center.y=p.y;
+    GroundVehicleFollower level(world,spawn.body,{disc},3);
+    Require(level.Update()==VehicleFollowStatus::Arrived && level.AtDestination(),
+        "terrain correction invalidated a supported pose inside the authored height window");
+  }
 }
 void WheeledNoseMarker() {
   auto scene=Scene("wheel-steering-to-nose-marker");

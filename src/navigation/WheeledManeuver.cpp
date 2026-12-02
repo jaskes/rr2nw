@@ -130,7 +130,7 @@ class WheelArc {
     const auto target=goal.CenterAt(end->body.rotation);
     const auto landed=end->body.position;
     const auto y=goal.ArrivalHeight(world_.Definition()->terrain,target);
-    if (!y || std::abs(*y-landed.y)>goal.verticalTolerance ||
+    if (!y || !goal.FitsArrivalHeight(world_.Definition()->terrain,landed,*y) ||
         std::hypot(target.x-landed.x,target.z-landed.z)>tolerance) return {};
     auto result=goal;
     result.use=travel>0 ? VehiclePathUse::ForwardArc : VehiclePathUse::ReverseArc;
@@ -206,7 +206,7 @@ std::optional<VehiclePathPoint> FitWheeledMarkerRegion(const PhysicsWorld& world
   const auto from=start.position,here=goal.CenterAt(start.rotation);
   if (std::hypot(here.x-from.x,here.z-from.z)<=goal.radius) {
     const auto y=goal.ArrivalHeight(world.Definition()->terrain,here);
-    if (y && std::abs(*y-from.y)<=goal.verticalTolerance) return {};
+    if (y && goal.FitsArrivalHeight(world.Definition()->terrain,from,*y)) return {};
   }
   const auto marker=goal.marker->position;
   const double incoming=std::atan2(marker.x-from.x,marker.z-from.z);

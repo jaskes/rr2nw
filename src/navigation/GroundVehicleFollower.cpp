@@ -217,6 +217,14 @@ std::optional<double> VehiclePathPoint::ArrivalHeight(const LegacyTerrain& terra
       !SampleTerrainHeight(terrain,target.x,target.z,arrivalFloor)) return {};
   return center.y+arrivalFloor-plannedFloor;
 }
+bool VehiclePathPoint::FitsArrivalHeight(const LegacyTerrain& terrain,Point3 parked,double targetHeight) const {
+  if (std::abs(parked.y-targetHeight)<=verticalTolerance) return true;
+  if (!terrainOnly || !marker) return false;
+  // The authored height window remains valid across the disc. On a slope
+  // the same ride height above the ground at the parked position also fits.
+  const auto local=ArrivalHeight(terrain,parked);
+  return local && std::abs(parked.y-*local)<=verticalTolerance;
+}
 std::optional<VehiclePathPoint> FindVehicleRetreat(const PhysicsWorld& world,BodyHandle handle,const BodyDefinition& body,
     const BodyState& state,VehicleObstruction blocker,bool terrainOnly) {
   const auto bounds=GroundVehicleBounds(body);
@@ -593,7 +601,8 @@ bool GroundVehicleFollower::AtDestination() {
   const auto& point=path_->back();
   const auto goal=point.CenterAt(state.pose.rotation),p=state.pose.position;
   const auto y=point.ArrivalHeight(world_.Definition()->terrain,goal);
-  return y && std::hypot(p.x-goal.x,p.z-goal.z)<=point.radius && std::abs(p.y-*y)<=point.verticalTolerance && Supported(point,state);
+  return y && std::hypot(p.x-goal.x,p.z-goal.z)<=point.radius &&
+      point.FitsArrivalHeight(world_.Definition()->terrain,p,*y) && Supported(point,state);
 }
 bool GroundVehicleFollower::BeginPivotDeparture(const BodyState& state,Point3 goal) {
   if (motion_!=MotionKind::Tracked || chassis_.articulatedPads || !cursor_.chooseGear ||
@@ -688,7 +697,8 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   if (distance<=point.radius || passedTurn) {
     const auto targetY=point.ArrivalHeight(world_.Definition()->terrain,goal);
     if (!targetY) return Stop(VehicleFollowStatus::Invalid);
-    if (Supported(point,state) && std::abs(*targetY-p.y)<=point.verticalTolerance) {
+    const bool atHeight=point.FitsArrivalHeight(world_.Definition()->terrain,p,*targetY);
+    if (atHeight && Supported(point,state)) {
       const bool changeGear=!last && ((point.use==VehiclePathUse::ForwardArc && (*path_)[cursor_.next+1].use==VehiclePathUse::ReverseArc) ||
           (point.use==VehiclePathUse::ReverseArc && (*path_)[cursor_.next+1].use==VehiclePathUse::ForwardArc));
       if ((point.use==VehiclePathUse::Retreat || point.use==VehiclePathUse::PullForward || plannedStep ||
