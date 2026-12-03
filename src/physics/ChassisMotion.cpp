@@ -500,7 +500,6 @@ double ChassisMotion::TrackSteering(double target,std::optional<double>& straigh
 
 void ChassisMotion::ApplyTrackInput(double target,double turn,float velocity,float sign,bool pivot,float seconds,float throttle,float brake) {
   const auto& p=profile.chassis;
-  if (p.stanceLeanRadians && speed==0 && steering==0) BrakeStanceTilt();
   auto* controller=static_cast<JPH::TrackedVehicleController*>(vehicle->GetController());
   controller->GetTransmission().Set(speed<0 ? -1 : 1,1);
   const float divisor=1+float(std::abs(turn))*0.8f;
@@ -576,6 +575,7 @@ void ChassisMotion::PrepareStep(bool groundDrive,float seconds,std::optional<dou
   const bool pivot=tracked && speed==0 && std::abs(steering)>0.001 && PivotClear();
   const bool clear=TravelClear();
   const auto target=clear ? speed : 0.;
+  if (p.stanceLeanRadians && speed==0 && sideSpeed==0 && steering==0) BrakeStanceTilt();
   if (p.articulatedPads) {
     padTraction_=clear && (target!=0 || sideSpeed!=0 || pivot);
     auto* controller=static_cast<JPH::TrackedVehicleController*>(vehicle->GetController());
