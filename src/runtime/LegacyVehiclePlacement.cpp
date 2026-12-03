@@ -337,7 +337,7 @@ LegacyMovementProfile PrepareLegacyWalkerPlacement(SimulationContext& context,
   c.reverseSpeed=4; c.acceleration=12; c.brakeAcceleration=16;
   c.suspensionMinimum=biped ? .06 : .1; c.restCompression=biped ? .10 : .3;
   c.suspensionMaximum=biped ? .46 : .7;
-  c.articulatedPads=fourFeet || scout || sentry || warT05;
+  c.articulatedPads=biped || fourFeet || scout || sentry || warT05;
   if (scout) {
     c.suspensionMinimum=.02; c.suspensionMaximum=.12; c.restCompression=.04;
   }
