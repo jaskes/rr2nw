@@ -834,6 +834,14 @@ The follower drives to the site, turns with traction from the loaded pads,
 and steps into the original marker disk. Only physical arrival advances the
 mission cursor.
 
+A body-centre `MoveTo` order can also require a lateral step. When the turn
+would sweep into a wall or a neighbouring unit occupies the turning circle,
+the walker holds its heading and steps toward the target on supported feet.
+With room to turn, the driver keeps its normal approach and braking speed.
+The admission runs a 15 m crossing between walls 2.7 m apart with both a
+transit waypoint and a final destination. A separate case places a stationary
+pedestrian beside the walker and limits the pedestrian's displacement to 2 cm.
+
 A pedestrian whose destination is occupied can identify the blocking unit.
 When that unit is following a chassis route, the pedestrian can move to the
 side and wait for it to pass. The local search uses the current chassis
