@@ -52,8 +52,6 @@ void Check() {
   request.maximumSlopeRadians=.2;
   Require(incline.CheckPlacement(request).status==SpawnStatus::NoSupport,"excessive slope admitted");
   request.maximumSlopeRadians=.7;
-  PhysicsWorld edge(Floor(0,1));
-  Require(edge.CheckPlacement(request).status==SpawnStatus::NoSupport,"unsupported rear drum admitted");
   auto pads=Floor(0);
   pads->scene={};
   for (const auto& d:drums)
@@ -77,6 +75,29 @@ void Check() {
   auto driving=request;
   driving.body.motion=MotionKind::Drum;
   driving.body.mass=4000;
+  // The wide rear drum overhangs each edge of this two-metre road; both
+  // axles still have a bearing line on either side of the centre of mass.
+  PhysicsWorld narrowRoad(Floor(0,1));
+  auto dropped=driving;
+  dropped.mode=SpawnMode::Airborne;
+  dropped.pose.position.y=1.02;
+  const auto load=narrowRoad.Spawn(dropped);
+  Require(load.status==SpawnStatus::Created,"could not establish the independent dynamic control");
+  for (int tick=0;tick<120;++tick) narrowRoad.Tick();
+  BodyState supported;
+  std::array<DrumSupport,2> actual;
+  Require(narrowRoad.Read(load.body,supported) && narrowRoad.ReadDrumSupports(load.body,actual) &&
+      actual[0].lowestId && actual[1].lowestId && std::abs(supported.pose.position.y-1)<.02 &&
+      std::hypot(supported.linearVelocity.x,supported.linearVelocity.y,supported.linearVelocity.z)<.02,
+      "narrow road does not physically carry this roller");
+  Require(narrowRoad.Remove(load.body) && narrowRoad.Spawn(driving).status==SpawnStatus::Created,
+      "supported roller refused because the two ends of one drum overhang");
+  auto offCentre=Floor(0);
+  offCentre->scene={};
+  offCentre->boxSurfaces.push_back({{{.59,-.1,0},{}},{.15,.1,5},1});
+  PhysicsWorld oneSide(offCentre);
+  Require(oneSide.CheckPlacement(driving).status==SpawnStatus::NoSupport,
+      "road entirely to one side of the mass centre carried the roller");
   const auto seated=tripod.Spawn(driving);
   Require(seated.status==SpawnStatus::Created,"stable three-corner support refused");
   for (unsigned i=0;i<40;++i) tripod.Tick();
