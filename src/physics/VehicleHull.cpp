@@ -289,7 +289,7 @@ SpawnStatus FitFixedFootprint(const JPH::PhysicsSystem& physics,const JPH::Objec
     physics.GetNarrowPhaseQuery().CastShape(cast,settings,start,hits,{},layers,surfaces);
     const auto count=corners.size();
     for (const auto& hit:hits.mHits) {
-      if (!DriveDrumIndex(*hull.shape,hit.mSubShapeID1) || hit.mBackFaceHit ||
+      if (!DriveDrumIndex(*hull.shape,hit.mSubShapeID1) ||
           -hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetY()<minimumNormalY) continue;
       JPH::ContactPoints tread,road;
       JPH::ManifoldBetweenTwoFaces(hit.mContactPointOn1,hit.mContactPointOn2,hit.mPenetrationAxis,float(skin),
