@@ -123,6 +123,44 @@ SpawnStatus FitLandingSole(const std::vector<Point3>& sole,const SpawnRequest& r
   }
   return SpawnStatus::NoSupport;
 }
+bool AddDrumTreadSites(const JPH::PhysicsSystem& physics,const JPH::ObjectLayerFilter& layers,
+    const JPH::BodyFilter& surfaces,const SpawnRequest& request,JPH::QuatArg heading,double skin,
+    std::vector<Point3>& sites) {
+  const auto& hull=*request.body.vehicleHull;
+  const double minimumNormalY=std::cos(request.maximumSlopeRadians);
+  // If the rims overhang, clip each actual tread against the road faces
+  // below it. Their contact intervals can carry the load between the rims.
+  const JPH::RVec3 start(request.pose.position.x,request.supportMaximumY-hull.footprint->bottom+2*skin,request.pose.position.z);
+  const JPH::Vec3 drop(0,float(request.supportMinimumY-request.supportMaximumY-4*skin),0);
+  const JPH::RShapeCast cast(hull.shape,JPH::Vec3::sOne(),RigidTransform(heading,start),drop);
+  JPH::ShapeCastSettings settings;
+  settings.mCollectFacesMode=JPH::ECollectFacesMode::CollectFaces;
+  JPH::AllHitCollisionCollector<JPH::CastShapeCollector> hits;
+  physics.GetNarrowPhaseQuery().CastShape(cast,settings,start,hits,{},layers,surfaces);
+  const auto count=sites.size();
+  for (const auto& hit:hits.mHits) {
+    if (!DriveDrumIndex(*hull.shape,hit.mSubShapeID1) ||
+        -hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetY()<minimumNormalY) continue;
+    JPH::ContactPoints tread,road;
+    JPH::ManifoldBetweenTwoFaces(hit.mContactPointOn1,hit.mContactPointOn2,hit.mPenetrationAxis,float(skin),
+        hit.mShape1Face,hit.mShape2Face,tread,road JPH_IF_DEBUG_RENDERER(,start));
+    if (tread.empty()) continue;
+    auto middle=JPH::Vec3::sZero();
+    for (const auto site:tread) middle+=site;
+    middle/=float(tread.size());
+    for (const auto site:tread) {
+      // Put the supporting ray just inside the clipped interval. A ray on
+      // the boundary can land on the other side of a shared mesh edge.
+      const auto inward=middle-site;
+      const auto p=heading.Conjugated()*(site+inward.NormalizedOr(JPH::Vec3::sZero())*
+          std::min(float(skin),inward.Length())-hit.mFraction*drop);
+      if (std::none_of(sites.begin(),sites.end(),[&](Point3 q){
+            return std::hypot(p.GetX()-q.x,p.GetY()-q.y,p.GetZ()-q.z)<skin;
+          })) sites.push_back({p.GetX(),p.GetY(),p.GetZ()});
+    }
+  }
+  return sites.size()!=count;
+}
 void AddDrums(JPH::StaticCompoundShapeSettings& parts,const std::array<SupportDrum,2>& drums) {
   const double bottom=drums[0].y-drums[0].radius;
   Check(drums[0].z<0 && drums[1].z>0 && bottom<0,
@@ -278,38 +316,7 @@ SpawnStatus FitFixedFootprint(const JPH::PhysicsSystem& physics,const JPH::Objec
   if (hull.drums) {
     const auto status=FitLandingSole(corners,request,heading,skin,pose,support,sample,intersections);
     if (status!=SpawnStatus::NoSupport) return status;
-    // If the rims overhang, clip each actual tread against the road faces
-    // below it. Their contact intervals can carry the load between the rims.
-    const JPH::RVec3 start(pose.position.x,request.supportMaximumY-foot.bottom+2*skin,pose.position.z);
-    const JPH::Vec3 drop(0,float(request.supportMinimumY-request.supportMaximumY-4*skin),0);
-    const JPH::RShapeCast cast(hull.shape,JPH::Vec3::sOne(),RigidTransform(heading,start),drop);
-    JPH::ShapeCastSettings settings;
-    settings.mCollectFacesMode=JPH::ECollectFacesMode::CollectFaces;
-    JPH::AllHitCollisionCollector<JPH::CastShapeCollector> hits;
-    physics.GetNarrowPhaseQuery().CastShape(cast,settings,start,hits,{},layers,surfaces);
-    const auto count=corners.size();
-    for (const auto& hit:hits.mHits) {
-      if (!DriveDrumIndex(*hull.shape,hit.mSubShapeID1) ||
-          -hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetY()<minimumNormalY) continue;
-      JPH::ContactPoints tread,road;
-      JPH::ManifoldBetweenTwoFaces(hit.mContactPointOn1,hit.mContactPointOn2,hit.mPenetrationAxis,float(skin),
-          hit.mShape1Face,hit.mShape2Face,tread,road JPH_IF_DEBUG_RENDERER(,start));
-      if (tread.empty()) continue;
-      auto middle=JPH::Vec3::sZero();
-      for (const auto site:tread) middle+=site;
-      middle/=float(tread.size());
-      for (const auto site:tread) {
-        // Put the supporting ray just inside the clipped interval. A ray on
-        // the boundary can land on the other side of a shared mesh edge.
-        const auto inward=middle-site;
-        const auto p=heading.Conjugated()*(site+inward.NormalizedOr(JPH::Vec3::sZero())*
-            std::min(float(skin),inward.Length())-hit.mFraction*drop);
-        if (std::none_of(corners.begin(),corners.end(),[&](Point3 q){
-              return std::hypot(p.GetX()-q.x,p.GetY()-q.y,p.GetZ()-q.z)<skin;
-            })) corners.push_back({p.GetX(),p.GetY(),p.GetZ()});
-      }
-    }
-    if (corners.size()==count) return status;
+    if (!AddDrumTreadSites(physics,layers,surfaces,request,heading,skin,corners)) return status;
     pose=request.pose;
     return FitLandingSole(corners,request,heading,skin,pose,support,sample,intersections);
   }

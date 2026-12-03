@@ -98,6 +98,11 @@ void Check() {
   PhysicsWorld oneSide(offCentre);
   Require(oneSide.CheckPlacement(driving).status==SpawnStatus::NoSupport,
       "road entirely to one side of the mass centre carried the roller");
+  auto oneAxle=std::make_shared<WorldDefinition>(*pads);
+  oneAxle->boxSurfaces.pop_back();
+  PhysicsWorld unsupportedAxle(oneAxle);
+  Require(unsupportedAxle.CheckPlacement(driving).status==SpawnStatus::NoSupport,
+      "a single supported drum held the mass centre between the axles");
   const auto seated=tripod.Spawn(driving);
   Require(seated.status==SpawnStatus::Created,"stable three-corner support refused");
   for (unsigned i=0;i<40;++i) tripod.Tick();
