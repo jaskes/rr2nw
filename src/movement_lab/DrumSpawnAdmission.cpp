@@ -99,8 +99,9 @@ void Check() {
       onStrips.ReadDrumSupports(raised.body,contacts) && contacts[0].lowestId && contacts[1].lowestId,
       "drums lost tread support after the first physics step");
   // A post touching only the belly must still veto this installation.
-  strips->boxSurfaces.push_back({{{0,.6,0},{}},{.15,.6,.15},1});
-  PhysicsWorld obstructed(strips);
+  auto withPost=std::make_shared<WorldDefinition>(*strips);
+  withPost->boxSurfaces.push_back({{{0,.6,0},{}},{.15,.6,.15},1});
+  PhysicsWorld obstructed(withPost);
   Require(obstructed.CheckPlacement(driving).status!=SpawnStatus::Created,"chassis belly used as a drum support");
   // Removing a front pad still leaves a stable triangle. Removing a rear
   // pad instead puts the mass centre outside the triangle of the other three.
