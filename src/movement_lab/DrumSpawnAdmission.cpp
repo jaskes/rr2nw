@@ -83,6 +83,25 @@ void Check() {
   std::array<DrumSupport,2> contacts;
   Require(tripod.ReadDrumSupports(seated.body,contacts) && contacts[0].lowestId && contacts[1].lowestId,
       "stable placement lost an axle after settling");
+  // Both full-width drums can bear on two narrow raised strips under the
+  // tread even when all four outer ends of the drums see the lower floor.
+  auto strips=Floor(0);
+  for (double x : {-.36,.36})
+    strips->boxSurfaces.push_back({{{x,.04,0},{}},{.12,.04,4},1});
+  PhysicsWorld onStrips(strips);
+  const auto raised=onStrips.Spawn(driving);
+  Require(raised.status==SpawnStatus::Created,"flush bearing strips inside the drum rims refused");
+  BodyState initial,settled;
+  Require(onStrips.Read(raised.body,initial) && std::abs(initial.pose.position.y-1.081)<.005,
+      "drums were not placed at the tread contact height");
+  for (int tick=0;tick<40;++tick) onStrips.Tick();
+  Require(onStrips.Read(raised.body,settled) && std::abs(initial.pose.position.y-settled.pose.position.y)<.01 &&
+      onStrips.ReadDrumSupports(raised.body,contacts) && contacts[0].lowestId && contacts[1].lowestId,
+      "drums lost tread support after the first physics step");
+  // A post touching only the belly must still veto this installation.
+  strips->boxSurfaces.push_back({{{0,.6,0},{}},{.15,.6,.15},1});
+  PhysicsWorld obstructed(strips);
+  Require(obstructed.CheckPlacement(driving).status!=SpawnStatus::Created,"chassis belly used as a drum support");
   // Removing a front pad still leaves a stable triangle. Removing a rear
   // pad instead puts the mass centre outside the triangle of the other three.
   auto missing=std::make_shared<WorldDefinition>(*uneven);
