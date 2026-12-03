@@ -62,7 +62,7 @@ bool ValidChassis(const BodyDefinition& body) {
   const auto within=[](double x,double low,double high) { return std::isfinite(x) && x>=low && x<=high; };
   if (p.stanceLeanRadians && (body.motion!=MotionKind::Tracked || !within(*p.stanceLeanRadians,0,1.4))) return false;
   if (p.articulatedPads && body.motion!=MotionKind::Tracked) return false;
-  if (p.holdStraightHeading && (body.motion!=MotionKind::Tracked || p.articulatedPads)) return false;
+  if (p.holdStraightHeading && body.motion!=MotionKind::Tracked) return false;
   if (p.uprightOnFeet && (!p.articulatedPads || p.stanceLeanRadians)) return false;
   if (p.strafeSpeed && (!p.articulatedPads || !within(*p.strafeSpeed,0.1,100))) return false;
   if ((body.shape!=ShapeKind::Box && body.shape!=ShapeKind::VehicleHull) || p.axles.size()<2 || p.axles.size()>6 ||
@@ -473,17 +473,22 @@ double ChassisMotion::TrackSteering(double target,std::optional<double>& straigh
       std::none_of(wheels.begin(),wheels.end(),[](const JPH::Wheel* w){return w->HasContact() && w->GetSuspensionLambda()>0;}))
     return steering;
   const double heading=std::atan2(double(forward.GetX()),double(forward.GetZ()));
-  // The suspension supplies ordinary footing. If the solid body itself hits
-  // something, let the contact deflect it before holding a new heading.
+  // Release the heading after a body collision. A rigid sole touching the
+  // surface already carrying that foot is part of the walking stance.
   const auto& hull=*vehicle->GetVehicleBody();
   struct Contact final:JPH::AnyHitCollisionCollector<JPH::CollideShapeBodyCollector> {
     const JPH::PhysicsSystem& world;
     JPH::BodyID owner;
-    Contact(const JPH::PhysicsSystem& p,JPH::BodyID id):world(p),owner(id) {}
+    const JPH::VehicleConstraint* feet;
+    Contact(const JPH::PhysicsSystem& p,JPH::BodyID id,const JPH::VehicleConstraint* supported):
+        world(p),owner(id),feet(supported) {}
     void AddHit(const JPH::BodyID& other) override {
-      if (other!=owner && world.WereBodiesInContact(owner,other)) AnyHitCollisionCollector::AddHit(other);
+      if (other==owner || !world.WereBodiesInContact(owner,other)) return;
+      if (feet) for (const auto* foot:feet->GetWheels())
+        if (foot->GetContactBodyID()==other && foot->GetSuspensionLambda()>0) return;
+      AnyHitCollisionCollector::AddHit(other);
     }
-  } contact(physics,hull.GetID());
+  } contact(physics,hull.GetID(),profile.vehicleHull && profile.vehicleHull->hasFootPlates ? vehicle.GetPtr() : nullptr);
   auto bounds=hull.GetWorldSpaceBounds();
   bounds.ExpandBy(JPH::Vec3::sReplicate(physics.GetPhysicsSettings().mSpeculativeContactDistance));
   physics.GetBroadPhaseQuery().CollideAABox(bounds,contact);
@@ -492,10 +497,11 @@ double ChassisMotion::TrackSteering(double target,std::optional<double>& straigh
     return steering;
   }
   if (!straightHeading) straightHeading=heading;
-  // Use the existing differential drive in both gears. The driver corrects
-  // an azimuth error with the same quarter-second response as the speed loop.
+  // A pad drive commands yaw directly. A belt drive reverses its
+  // steering response in reverse gear.
   const double error=std::remainder(*straightHeading-heading,2*3.14159265358979323846);
-  return std::clamp(4*error/profile.chassis.pivotTurnRate,-1.,1.)*(target>0 ? 1. : -1.);
+  const double correction=std::clamp(4*error/profile.chassis.pivotTurnRate,-1.,1.);
+  return target<0 && !profile.chassis.articulatedPads ? -correction : correction;
 }
 
 void ChassisMotion::ApplyTrackInput(double target,double turn,float velocity,float sign,bool pivot,float seconds,float throttle,float brake) {
@@ -575,12 +581,13 @@ void ChassisMotion::PrepareStep(bool groundDrive,float seconds,std::optional<dou
   const bool pivot=tracked && speed==0 && std::abs(steering)>0.001 && PivotClear();
   const bool clear=TravelClear();
   const auto target=clear ? speed : 0.;
+  const double turn=tracked ? TrackSteering(target,straightHeading) : steering;
   if (p.stanceLeanRadians && speed==0 && sideSpeed==0 && steering==0) BrakeStanceTilt();
   if (p.articulatedPads) {
     padTraction_=clear && (target!=0 || sideSpeed!=0 || pivot);
     auto* controller=static_cast<JPH::TrackedVehicleController*>(vehicle->GetController());
     controller->SetDriverInput(0,1,1,padTraction_ ? 0.f : 1.f);
-    if (padTraction_) DrivePads(float(target),float(steering*p.pivotTurnRate),seconds);
+    if (padTraction_) DrivePads(float(target),float(turn*p.pivotTurnRate),seconds);
     return;
   }
   const float sign=speed<0 ? -1.0f : 1.0f;
@@ -595,7 +602,7 @@ void ChassisMotion::PrepareStep(bool groundDrive,float seconds,std::optional<dou
       pivot ? 0.0f : std::clamp(-acceleration/float(p.brakeAcceleration),0.0f,1.0f);
   if (brake>0) throttle=0;
   if (tracked) {
-    ApplyTrackInput(target,TrackSteering(target,straightHeading),velocity,sign,pivot,seconds,throttle,brake);
+    ApplyTrackInput(target,turn,velocity,sign,pivot,seconds,throttle,brake);
   } else {
     auto* controller=static_cast<JPH::WheeledVehicleController*>(vehicle->GetController());
     controller->GetTransmission().Set(speed<0 ? -1 : 1,1);
