@@ -790,15 +790,18 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
       pivot=std::abs(angle)>std::clamp(std::atan2(point.radius,distance),.04,.45);
       cursor_.shunting=pivot;
     }
-    if (chassis_.articulatedPads && (point.marker || point.use==VehiclePathUse::Transit)) {
+    if (chassis_.articulatedPads) {
       // For a step within the turning footprint keep the current heading.
-      // If a neighbour prevents a stationary pivot, walk clear before turning.
+      // If a neighbour occupies the turning circle, walk clear before turning.
       bool sidestep=distance<=point.radius+turnClearance_;
       if (!sidestep && std::abs(angle)>.45) {
         const double c=std::cos(angle/2),s=std::sin(angle/2);
         const Quaternion rotated{c*q.x+s*q.z,c*q.y+s*q.w,c*q.z-s*q.x,c*q.w-s*q.y};
+        // A centre waypoint can be reached sideways in a corridor too narrow
+        // to turn. An authored model-origin marker can require its own approach.
         sidestep=!world_.CanPivotInTraffic(vehicle_) ||
-            (point.use==VehiclePathUse::Transit && !world_.ClearHullMotion(vehicle_,state.pose,{p,rotated}));
+            ((point.use==VehiclePathUse::Transit || !point.marker) &&
+             !world_.ClearHullMotion(vehicle_,state.pose,{p,rotated}));
       }
       if (sidestep) {
         const double gain=std::min(1.,cruise_/distance);

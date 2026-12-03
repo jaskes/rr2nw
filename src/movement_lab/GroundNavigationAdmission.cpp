@@ -892,7 +892,7 @@ void TurnAlongQuay() {
   Require(status==VehicleFollowStatus::Arrived,"lorry could not follow its planned entry to the quay");
 }
 
-void WalkerLeavesOccupiedTurningCircle() {
+void WalkerLeavesOccupiedTurningCircle(bool authored) {
   auto scene=Scene("walker-occupied-turning-circle");
   Floor(*scene);
   PhysicsWorld world(scene);
@@ -908,7 +908,7 @@ void WalkerLeavesOccupiedTurningCircle() {
   const auto initial=other.pose.position;
   const Point3 goal{6,state.pose.position.y,-4};
   VehiclePathPoint point{goal,.4,.3,walker.surface};
-  point.marker=VehicleRouteMarker{goal,{}};
+  if (authored) point.marker=VehicleRouteMarker{goal,{}};
   GroundVehicleFollower follower(world,walker.body,{point},3);
   auto status=VehicleFollowStatus::Driving;
   for (unsigned i=0;i<600 && (status=follower.Update())==VehicleFollowStatus::Driving;++i) {
@@ -976,7 +976,7 @@ void TrackedTurnBesideNeighbour(bool facingOut,bool confined,double yaw=0) {
         "restoring a tracked departure changed the physical arrival");
   }
 }
-void WalkerCrossesNarrowPassage() {
+void WalkerCrossesNarrowPassage(VehiclePathUse use) {
   auto scene=Scene("walker-crosses-passage");
   Floor(*scene);
   Box(*scene,{4,0,-16},{28,4,-9.35});
@@ -990,7 +990,7 @@ void WalkerCrossesNarrowPassage() {
   BodyState state;
   Require(spawn.status==SpawnStatus::Created && world.Read(spawn.body,state),"passage fixture spawn failed");
   const Point3 goal{24,state.pose.position.y,-8};
-  VehiclePathPoint point{goal,.4,.3,spawn.surface,false,VehiclePathUse::Transit};
+  VehiclePathPoint point{goal,.4,.3,spawn.surface,false,use};
   GroundVehicleFollower follower(world,spawn.body,{point},3);
   auto status=VehicleFollowStatus::Driving;
   for (unsigned i=0;i<600 && (status=follower.Update())==VehicleFollowStatus::Driving;++i) {
@@ -2273,12 +2273,14 @@ int main(int argc,char** argv) {
       ParkBesideWall(kind,false);
     }
     WalkerSideStepAtEdge(false); WalkerSideStepAtEdge(true);
-    WalkerLeavesOccupiedTurningCircle();
+    WalkerLeavesOccupiedTurningCircle(true);
+    WalkerLeavesOccupiedTurningCircle(false);
     TrackedTurnBesideNeighbour(false,false);
     TrackedTurnBesideNeighbour(true,false);
     TrackedTurnBesideNeighbour(false,true);
     TrackedTurnBesideNeighbour(true,false,kPi/5);
-    WalkerCrossesNarrowPassage();
+    WalkerCrossesNarrowPassage(VehiclePathUse::Transit);
+    WalkerCrossesNarrowPassage(VehiclePathUse::Destination);
     WalkerTurnNearWall();
     WalkerTurnPastPost();
     ReversedMarkerOnGrade();
