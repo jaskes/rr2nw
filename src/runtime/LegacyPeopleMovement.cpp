@@ -581,8 +581,13 @@ void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
       if (world.ReadObstacle(handle,footprint)) SelectPassingPlace(other,neighbour,r,footprint,true);
       break;
     } else if ((r.walkingChassis || r.motion==MotionKind::Wheeled) &&
-               (other.walkingChassis || other.motion==MotionKind::Wheeled) && r.blocker.unit==neighbour.unit &&
-               other.blocker.unit==handle.unit && !r.passing && !other.passing) {
+               (other.walkingChassis || other.motion==MotionKind::Wheeled) && !r.passing && !other.passing) {
+      const bool seesOther=r.blocker.unit==neighbour.unit;
+      const bool seesUs=other.blocker.unit==handle.unit;
+      // After both have stopped, a neighbour alongside can block a turn
+      // while remaining outside the driver's forward clearance query.
+      const bool oneSidedStop=other.blocked && ((seesOther && !other.blocker.unit) || (seesUs && !r.blocker.unit));
+      if (!(seesOther && seesUs) && !oneSidedStop) continue;
       // A walker can step sideways while a wheeled vehicle needs a turn.
       // Within one class, break ties identically for both participants.
       const bool giveWay=r.walkingChassis!=other.walkingChassis ? r.walkingChassis : handle.unit>neighbour.unit;
@@ -592,7 +597,7 @@ void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
   }
 }
 
-bool LegacyPeopleMovement::OfferPassingPlace(Route& yielding,BodyHandle handle,const Route& driver,BodyHandle vehicle) {
+bool LegacyPeopleMovement::OfferPassingPlace(Route& yielding,BodyHandle handle,Route& driver,BodyHandle vehicle) {
   GroundObstacle footprint;
   if (yielding.passing || !session_.World().ReadObstacle(vehicle,footprint)) return false;
   SelectPassingPlace(yielding,handle,driver,footprint,false);
@@ -602,6 +607,12 @@ bool LegacyPeopleMovement::OfferPassingPlace(Route& yielding,BodyHandle handle,c
   yielding.trafficOwner=vehicle.unit;
   yielding.blocker=vehicle;
   yielding.blockedBy[vehicle.unit]=footprint;
+  // Wake the waiting driver when the agreed passing manoeuvre clears space,
+  // including a neighbour first seen by the yielding party.
+  if (driver.blocked && !driver.blockedBy.count(handle.unit)) {
+    GroundObstacle neighbour;
+    if (session_.World().ReadObstacle(handle,neighbour)) driver.blockedBy.emplace(handle.unit,std::move(neighbour));
+  }
   return true;
 }
 

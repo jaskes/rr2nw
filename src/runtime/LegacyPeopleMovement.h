@@ -130,7 +130,7 @@ private:
   bool AdvanceSteeringSearch(Route& route,const LegacyBodyBinding& binding,BodyHandle handle);
   void Retry(Route& route,BodyHandle handle);
   void WaitForPassage(Route& route,BodyHandle handle);
-  bool OfferPassingPlace(Route& yielding,BodyHandle handle,const Route& driver,BodyHandle vehicle);
+  bool OfferPassingPlace(Route& yielding,BodyHandle handle,Route& driver,BodyHandle vehicle);
   bool YieldToDrivenChassis(Route& route,BodyHandle handle);
   bool BeginPassing(Route& route,BodyHandle handle,const navigation::GroundPassingPlace& place,int node,const char* driver);
   void SelectPassingPlace(Route& route,BodyHandle handle,const Route& driver,const GroundObstacle& footprint,bool turning);

@@ -853,7 +853,11 @@ current deck. A passing place has its own
 temporary progress and leaves the mission's next waypoint pending.
 
 Two walkers that identify each other as blockers agree which chassis will
-step aside. The planner projects both footprints onto the incoming lane and
+step aside. Two stopped drivers can also negotiate when one sees the other
+and the second has a clear forward probe, as happens when a neighbour blocks
+a turn from the side. After a driver accepts a passing place, the waiting
+vehicle watches that driver's footprint and retries when it moves. The
+planner projects both footprints onto the incoming lane and
 checks the next original segments through the intersection. On 03N the first
 straight leads directly to a right-angle turn. A berth that clears the
 straight can cover the next marker. Each proposed side step keeps the
