@@ -41,12 +41,14 @@ std::uint64_t PhysicsGeometryFingerprint(const WorldDefinition& world) {
   return h.value;
 }
 std::uint64_t HullGeometryFingerprint(const std::vector<std::vector<Point3>>& parts,
-    const std::optional<std::array<SupportDrum,2>>& drums,unsigned landing,std::optional<std::size_t> bearingPart) {
+    const std::optional<std::array<SupportDrum,2>>& drums,unsigned landing,std::optional<std::size_t> bearingPart,
+    std::uint64_t footMask) {
   Hash h;
   h.Fields(landing,bool(bearingPart),bool(drums),std::uint64_t(parts.size()));
   if (bearingPart) h.Field(std::uint64_t(*bearingPart));
   if (drums) for (const auto& drum:*drums) h.Fields(drum,DrumRimRadius(drum));
   for (const auto& part:parts) h.Array(part);
+  if (footMask) h.Field(footMask);
   return h.value;
 }
 std::uint64_t BodyProfileFingerprint(const BodyDefinition& b) {

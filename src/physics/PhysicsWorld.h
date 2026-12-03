@@ -2,6 +2,7 @@
 #include "LegacyTerrain.h"
 #include <array>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <string>
@@ -69,6 +70,9 @@ std::shared_ptr<const VehicleHull> PrepareLandingHull(const std::vector<std::vec
 // A rigid implement may share the vehicle weight with its sprung wheels.
 std::shared_ptr<const VehicleHull> PrepareChassisHull(const std::vector<std::vector<Point3>>& hulls,
     std::size_t groundBearingPart);
+// Solid foot plates may share load with the suspension on a crest.
+std::shared_ptr<const VehicleHull> PrepareFootedHull(const std::vector<std::vector<Point3>>& hulls,
+    std::initializer_list<std::size_t> footParts);
 enum class ShapeKind { Box, Capsule, VehicleHull };
 enum class MotionKind { Rigid, Character, Wheeled, Tracked, Hover, Plane, Boat, Drum, Fixed };
 struct CharacterProfile {

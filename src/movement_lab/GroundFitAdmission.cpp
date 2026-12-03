@@ -271,7 +271,7 @@ void RoadUnderCrossbeam(MotionKind kind) {
   Require(world.SelectGroundLayer(request,false) && request.supportMaximumY>2.6,"road beam fixture missed the competing layer");
   IdleAndReplay(world,request,6,false,"road under crossbeam");
 }
-void ParkOverCrest(MotionKind kind,bool rear) {
+void ParkOverCrest(MotionKind kind,bool rear,bool footed=false) {
   auto scene=Scene(-3);
   const double yaw=rear ? .47 : 0.;
   const double sign=rear ? -1. : 1.;
@@ -285,8 +285,18 @@ void ParkOverCrest(MotionKind kind,bool rear) {
   std::vector<Point3> deck;
   for (double x:{-.8,.8}) for (double y:{-.68,.3}) for (double z:{-2.,7.}) deck.push_back({x,y,sign*z});
   request.body.shape=ShapeKind::VehicleHull;
-  request.body.vehicleHull=PrepareVehicleHull({deck});
   PhysicsWorld world(scene);
+  if (footed) {
+    auto roof=deck;
+    for (auto& vertex:roof) vertex.y+=2;
+    request.body.chassis.articulatedPads=true;
+    request.body.vehicleHull=PrepareFootedHull({deck,roof},{1});
+    Require(world.CheckPlacement(request).status!=SpawnStatus::Created,
+        "walker used an unmarked body panel as a foot on a crest");
+    request.body.vehicleHull=PrepareFootedHull({deck,roof},{0});
+  } else {
+    request.body.vehicleHull=PrepareVehicleHull({deck});
+  }
   IdleAndReplay(world,request,4,true,rear ? "rear overhang on crest" : "front overhang on crest");
   Require(world.Remove(world.Find(1)),"could not clear the parked chassis");
   SpawnRequest neighbour;
@@ -523,6 +533,7 @@ void CheckChassisGroundFit() {
     DriveRise(kind);
   }
   LowFrictionCrossSlopeDiagnostic();
+  ParkOverCrest(MotionKind::Tracked,false,true);
   ParkAtSuspensionStop();
   WheelStopOnFlatRoad();
   ParkOnTyreEdge();
