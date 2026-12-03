@@ -791,9 +791,9 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
       cursor_.shunting=pivot;
     }
     if (chassis_.articulatedPads) {
-      // For a step within the turning footprint keep the current heading.
-      // If a neighbour occupies the turning circle, walk clear before turning.
-      bool sidestep=distance<=point.radius+turnClearance_;
+      // Step into nearby patrol markers and route corners at the current
+      // heading. An open body-centre destination uses the normal braking approach.
+      bool sidestep=(point.marker || point.use==VehiclePathUse::Transit) && distance<=point.radius+turnClearance_;
       if (!sidestep && std::abs(angle)>.45) {
         const double c=std::cos(angle/2),s=std::sin(angle/2);
         const Quaternion rotated{c*q.x+s*q.z,c*q.y+s*q.w,c*q.z-s*q.x,c*q.w-s*q.y};
