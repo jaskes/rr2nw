@@ -10,6 +10,8 @@
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
+#include <Jolt/Physics/Collision/ManifoldBetweenTwoFaces.h>
 #include "PhysicsTransform.h"
 #include <algorithm>
 #include <cmath>
@@ -120,6 +122,44 @@ SpawnStatus FitLandingSole(const std::vector<Point3>& sole,const SpawnRequest& r
     pose.position.y+=step*(plane->height+skin/normal.GetY());
   }
   return SpawnStatus::NoSupport;
+}
+bool AddDrumTreadSites(const JPH::PhysicsSystem& physics,const JPH::ObjectLayerFilter& layers,
+    const JPH::BodyFilter& surfaces,const SpawnRequest& request,JPH::QuatArg heading,double skin,
+    std::vector<Point3>& sites) {
+  const auto& hull=*request.body.vehicleHull;
+  const double minimumNormalY=std::cos(request.maximumSlopeRadians);
+  // If the rims overhang, clip each actual tread against the road faces
+  // below it. Their contact intervals can carry the load between the rims.
+  const JPH::RVec3 start(request.pose.position.x,request.supportMaximumY-hull.footprint->bottom+2*skin,request.pose.position.z);
+  const JPH::Vec3 drop(0,float(request.supportMinimumY-request.supportMaximumY-4*skin),0);
+  const JPH::RShapeCast cast(hull.shape,JPH::Vec3::sOne(),RigidTransform(heading,start),drop);
+  JPH::ShapeCastSettings settings;
+  settings.mCollectFacesMode=JPH::ECollectFacesMode::CollectFaces;
+  JPH::AllHitCollisionCollector<JPH::CastShapeCollector> hits;
+  physics.GetNarrowPhaseQuery().CastShape(cast,settings,start,hits,{},layers,surfaces);
+  const auto count=sites.size();
+  for (const auto& hit:hits.mHits) {
+    if (!DriveDrumIndex(*hull.shape,hit.mSubShapeID1) ||
+        -hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()).GetY()<minimumNormalY) continue;
+    JPH::ContactPoints tread,road;
+    JPH::ManifoldBetweenTwoFaces(hit.mContactPointOn1,hit.mContactPointOn2,hit.mPenetrationAxis,float(skin),
+        hit.mShape1Face,hit.mShape2Face,tread,road JPH_IF_DEBUG_RENDERER(,start));
+    if (tread.empty()) continue;
+    auto middle=JPH::Vec3::sZero();
+    for (const auto site:tread) middle+=site;
+    middle/=float(tread.size());
+    for (const auto site:tread) {
+      // Put the supporting ray just inside the clipped interval. A ray on
+      // the boundary can land on the other side of a shared mesh edge.
+      const auto inward=middle-site;
+      const auto p=heading.Conjugated()*(site+inward.NormalizedOr(JPH::Vec3::sZero())*
+          std::min(float(skin),inward.Length())-hit.mFraction*drop);
+      if (std::none_of(sites.begin(),sites.end(),[&](Point3 q){
+            return std::hypot(p.GetX()-q.x,p.GetY()-q.y,p.GetZ()-q.z)<skin;
+          })) sites.push_back({p.GetX(),p.GetY(),p.GetZ()});
+    }
+  }
+  return sites.size()!=count;
 }
 void AddDrums(JPH::StaticCompoundShapeSettings& parts,const std::array<SupportDrum,2>& drums) {
   const double bottom=drums[0].y-drums[0].radius;
@@ -241,35 +281,44 @@ SpawnStatus FitFixedFootprint(const JPH::PhysicsSystem& physics,const JPH::Objec
     id=hit.mBodyID;
     return true;
   };
-  const auto& sole=request.body.vehicleHull->landingVertices;
-  if (!sole.empty()) {
-    const auto intersections=[&](JPH::QuatArg rotation,std::vector<Point3>& sites) {
-      const auto count=sites.size();
-      const JPH::RVec3 origin(pose.position.x,pose.position.y,pose.position.z);
-      JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
-      JPH::CollideShapeSettings settings;
-      settings.mBackFaceMode=JPH::EBackFaceMode::CollideWithBackFaces;
-      physics.GetNarrowPhaseQuery().CollideShape(request.body.vehicleHull->shape,JPH::Vec3::sOne(),
-          RigidTransform(rotation,origin),settings,origin,hits,{},layers,surfaces);
-      for (const auto& hit:hits.mHits) if (hit.mPenetrationDepth>.0005f) {
-        const auto where=origin+hit.mContactPointOn2;
-        JPH::BodyLockRead lock(physics.GetBodyLockInterface(),hit.mBodyID2);
-        if (!lock.Succeeded() || lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,where).GetY()<minimumNormalY ||
-            where.GetY()<request.supportMinimumY || where.GetY()>request.supportMaximumY) continue;
-        const auto point=rotation.Conjugated()*hit.mContactPointOn1;
-        const Point3 p{point.GetX(),point.GetY(),point.GetZ()};
-        if (std::none_of(sites.begin(),sites.end(),[&](Point3 q){return std::hypot(p.x-q.x,p.y-q.y,p.z-q.z)<.0001;})) sites.push_back(p);
-      }
-      return sites.size()!=count;
-    };
-    return FitLandingSole(sole,request,heading,skin,pose,support,sample,intersections);
-  }
-  const auto& foot=*request.body.vehicleHull->footprint;
+  const auto& hull=*request.body.vehicleHull;
+  const auto intersections=[&](JPH::QuatArg rotation,std::vector<Point3>& sites) {
+    const auto count=sites.size();
+    const JPH::RVec3 origin(pose.position.x,pose.position.y,pose.position.z);
+    JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+    JPH::CollideShapeSettings settings;
+    settings.mBackFaceMode=JPH::EBackFaceMode::CollideWithBackFaces;
+    physics.GetNarrowPhaseQuery().CollideShape(hull.shape,JPH::Vec3::sOne(),
+        RigidTransform(rotation,origin),settings,origin,hits,{},layers,surfaces);
+    for (const auto& hit:hits.mHits) if (hit.mPenetrationDepth>.0005f) {
+      if (hull.drums && !DriveDrumIndex(*hull.shape,hit.mSubShapeID1)) continue;
+      const auto where=origin+hit.mContactPointOn2;
+      JPH::BodyLockRead lock(physics.GetBodyLockInterface(),hit.mBodyID2);
+      if (!lock.Succeeded() || lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,where).GetY()<minimumNormalY ||
+          where.GetY()<request.supportMinimumY || where.GetY()>request.supportMaximumY) continue;
+      const auto point=rotation.Conjugated()*hit.mContactPointOn1;
+      const Point3 p{point.GetX(),point.GetY(),point.GetZ()};
+      if (std::none_of(sites.begin(),sites.end(),[&](Point3 q){return std::hypot(p.x-q.x,p.y-q.y,p.z-q.z)<.0001;})) sites.push_back(p);
+    }
+    return sites.size()!=count;
+  };
+  if (!hull.landingVertices.empty())
+    return FitLandingSole(hull.landingVertices,request,heading,skin,pose,support,sample,intersections);
+  const auto& foot=*hull.footprint;
   std::vector<Point3> corners;
   corners.reserve(4);
   for (unsigned i=0;i<2;++i) {
     corners.push_back({-foot.halfWidth[i],foot.bottom,foot.z[i]});
     corners.push_back({ foot.halfWidth[i],foot.bottom,foot.z[i]});
+  }
+  // An interior patch of either cylindrical tread can carry weight. A
+  // collision on the cabin still vetoes the pose in the whole-body check.
+  if (hull.drums) {
+    const auto status=FitLandingSole(corners,request,heading,skin,pose,support,sample,intersections);
+    if (status!=SpawnStatus::NoSupport) return status;
+    if (!AddDrumTreadSites(physics,layers,surfaces,request,heading,skin,corners)) return status;
+    pose=request.pose;
+    return FitLandingSole(corners,request,heading,skin,pose,support,sample,intersections);
   }
   // Only the designated feet can carry a grounded vehicle. The caller
   // separately verifies clearance of the entire hull at the supported pose.

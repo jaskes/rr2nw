@@ -52,8 +52,6 @@ void Check() {
   request.maximumSlopeRadians=.2;
   Require(incline.CheckPlacement(request).status==SpawnStatus::NoSupport,"excessive slope admitted");
   request.maximumSlopeRadians=.7;
-  PhysicsWorld edge(Floor(0,1));
-  Require(edge.CheckPlacement(request).status==SpawnStatus::NoSupport,"unsupported rear drum admitted");
   auto pads=Floor(0);
   pads->scene={};
   for (const auto& d:drums)
@@ -77,12 +75,60 @@ void Check() {
   auto driving=request;
   driving.body.motion=MotionKind::Drum;
   driving.body.mass=4000;
+  // The wide rear drum overhangs each edge of this two-metre road; both
+  // axles still have a bearing line on either side of the centre of mass.
+  PhysicsWorld narrowRoad(Floor(0,1));
+  auto dropped=driving;
+  dropped.mode=SpawnMode::Airborne;
+  dropped.pose.position.y=1.02;
+  const auto load=narrowRoad.Spawn(dropped);
+  Require(load.status==SpawnStatus::Created,"could not establish the independent dynamic control");
+  for (int tick=0;tick<120;++tick) narrowRoad.Tick();
+  BodyState supported;
+  std::array<DrumSupport,2> actual;
+  Require(narrowRoad.Read(load.body,supported) && narrowRoad.ReadDrumSupports(load.body,actual) &&
+      actual[0].lowestId && actual[1].lowestId && std::abs(supported.pose.position.y-1)<.02 &&
+      std::hypot(supported.linearVelocity.x,supported.linearVelocity.y,supported.linearVelocity.z)<.02,
+      "narrow road does not physically carry this roller");
+  Require(narrowRoad.Remove(load.body) && narrowRoad.Spawn(driving).status==SpawnStatus::Created,
+      "supported roller refused because the two ends of one drum overhang");
+  auto offCentre=Floor(0);
+  offCentre->scene={};
+  offCentre->boxSurfaces.push_back({{{.59,-.1,0},{}},{.15,.1,5},1});
+  PhysicsWorld oneSide(offCentre);
+  Require(oneSide.CheckPlacement(driving).status==SpawnStatus::NoSupport,
+      "road entirely to one side of the mass centre carried the roller");
+  auto oneAxle=std::make_shared<WorldDefinition>(*pads);
+  oneAxle->boxSurfaces.pop_back();
+  PhysicsWorld unsupportedAxle(oneAxle);
+  Require(unsupportedAxle.CheckPlacement(driving).status==SpawnStatus::NoSupport,
+      "a single supported drum held the mass centre between the axles");
   const auto seated=tripod.Spawn(driving);
   Require(seated.status==SpawnStatus::Created,"stable three-corner support refused");
   for (unsigned i=0;i<40;++i) tripod.Tick();
   std::array<DrumSupport,2> contacts;
   Require(tripod.ReadDrumSupports(seated.body,contacts) && contacts[0].lowestId && contacts[1].lowestId,
       "stable placement lost an axle after settling");
+  // Both full-width drums can bear on two narrow raised strips under the
+  // tread even when all four outer ends of the drums see the lower floor.
+  auto strips=Floor(0);
+  for (double x : {-.36,.36})
+    strips->boxSurfaces.push_back({{{x,.04,0},{}},{.12,.04,4},1});
+  PhysicsWorld onStrips(strips);
+  const auto raised=onStrips.Spawn(driving);
+  Require(raised.status==SpawnStatus::Created,"flush bearing strips inside the drum rims refused");
+  BodyState initial,settled;
+  Require(onStrips.Read(raised.body,initial) && std::abs(initial.pose.position.y-1.081)<.005,
+      "drums were not placed at the tread contact height");
+  for (int tick=0;tick<40;++tick) onStrips.Tick();
+  Require(onStrips.Read(raised.body,settled) && std::abs(initial.pose.position.y-settled.pose.position.y)<.01 &&
+      onStrips.ReadDrumSupports(raised.body,contacts) && contacts[0].lowestId && contacts[1].lowestId,
+      "drums lost tread support after the first physics step");
+  // A post touching only the belly must still veto this installation.
+  auto withPost=std::make_shared<WorldDefinition>(*strips);
+  withPost->boxSurfaces.push_back({{{0,.6,0},{}},{.15,.6,.15},1});
+  PhysicsWorld obstructed(withPost);
+  Require(obstructed.CheckPlacement(driving).status!=SpawnStatus::Created,"chassis belly used as a drum support");
   // Removing a front pad still leaves a stable triangle. Removing a rear
   // pad instead puts the mass centre outside the triangle of the other three.
   auto missing=std::make_shared<WorldDefinition>(*uneven);
