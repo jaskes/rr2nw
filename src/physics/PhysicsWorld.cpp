@@ -1219,6 +1219,11 @@ std::shared_ptr<const VehicleHull> PrepareChassisHull(const std::vector<std::vec
   InitializeBackend();
   return BuildVehicleHull(hulls,std::nullopt,LandingGear::None,groundBearingPart);
 }
+std::shared_ptr<const VehicleHull> PrepareFootedHull(const std::vector<std::vector<Point3>>& hulls,
+    std::initializer_list<std::size_t> footParts) {
+  InitializeBackend();
+  return BuildVehicleHull(hulls,std::nullopt,LandingGear::None,{},footParts);
+}
 
 PhysicsWorld::PhysicsWorld(std::shared_ptr<const WorldDefinition> definition,WorldLimits limits) {
   InitializeBackend();

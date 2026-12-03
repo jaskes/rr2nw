@@ -337,7 +337,8 @@ LegacyMovementProfile PrepareLegacyWalkerPlacement(SimulationContext& context,
   c.reverseSpeed=4; c.acceleration=12; c.brakeAcceleration=16;
   c.suspensionMinimum=biped ? .06 : .1; c.restCompression=biped ? .10 : .3;
   c.suspensionMaximum=biped ? .46 : .7;
-  c.articulatedPads=fourFeet || scout || sentry || warT05;
+  c.articulatedPads=biped || fourFeet || scout || sentry || warT05;
+  c.holdStraightHeading=biped;
   if (scout) {
     c.suspensionMinimum=.02; c.suspensionMaximum=.12; c.restCompression=.04;
   }
@@ -412,7 +413,9 @@ LegacyMovementProfile PrepareLegacyWalkerPlacement(SimulationContext& context,
     const double footSpan=c.axles.back().attachment.z-c.axles[c.axles.size()-2].attachment.z;
     c.stanceLeanRadians=std::atan2(.5*footSpan,com.y);
   }
-  body.vehicleHull=PrepareVehicleHull(hulls);
+  // On the two-foot model, 2 and 7 are the soles. The raised rear skid
+  // consists of the two runners (14, 15) and their middle plate (17).
+  body.vehicleHull=biped ? PrepareFootedHull(hulls,{2,7,14,15,17}) : PrepareVehicleHull(hulls);
   return result;
 }
 
@@ -1103,6 +1106,8 @@ std::optional<LegacyMovementProfile> ShareLegacyChassis(SimulationContext& conte
     // Re-anchor the springs so changing suspension travel preserves the loaded stance.
     const auto oldNeutral=c.suspensionMaximum-c.restCompression;
     SetParkedChassis(c,source,IsBipedMount(donor));
+    if (c.articulatedPads && LegacySourceValue(source,"vessel.bAllowStrafe")!=0)
+      c.strafeSpeed=LegacySourceValue(source,"vessel.fMaxStrafeSpeed");
     for (auto& axle:c.axles) axle.attachment.y+=c.suspensionMaximum-c.restCompression-oldNeutral;
     body.mass=LegacySourceValue(source,"vessel.fMass");
     if (LegacySourceValue(source,"vessel.bJump")!=0) c.gravity=LegacySourceValue(source,"vessel.g");

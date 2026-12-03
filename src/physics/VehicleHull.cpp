@@ -197,12 +197,18 @@ std::optional<JPH::Vec3> LandingTrim(const std::vector<Point3>& clearances) {
 }
 std::shared_ptr<const VehicleHull> BuildVehicleHull(const std::vector<std::vector<Point3>>& hulls,
     std::optional<std::array<SupportDrum,2>> drums,LandingGear landing,
-    std::optional<std::size_t> groundBearingPart) {
+    std::optional<std::size_t> groundBearingPart,std::initializer_list<std::size_t> footParts) {
   Check(!hulls.empty() && hulls.size()<=64,"invalid vehicle hull count");
+  std::uint64_t footMask=0;
+  for (auto i:footParts) {
+    Check(i<hulls.size(),"invalid foot plate index");
+    footMask|=std::uint64_t{1}<<i;
+  }
   JPH::StaticCompoundShapeSettings parts;
   if (drums) AddDrums(parts,*drums);
   auto collisionParts=hulls;
-  for (auto& hull:collisionParts) {
+  for (std::size_t i=0;i<collisionParts.size();++i) {
+    auto& hull=collisionParts[i];
     Check(hull.size()>=3 && hull.size()<=1024,"invalid vehicle hull point count");
     JPH::Array<JPH::Vec3> points;
     for (const auto& p:hull) {
@@ -228,12 +234,14 @@ std::shared_ptr<const VehicleHull> BuildVehicleHull(const std::vector<std::vecto
       hull.clear();
       for (const auto p:sheet) hull.push_back({p.GetX(),p.GetY(),p.GetZ()});
     }
+    if ((footMask>>i)&1) hullShape.Get()->SetUserData(VehicleHull::FootPlateTag);
     parts.AddShape(JPH::Vec3::sZero(),JPH::Quat::sIdentity(),hullShape.Get());
   }
   const auto compound=parts.Create();
   Check(!compound.HasError(),"failed to build compound vehicle hull");
   auto result=std::make_shared<VehicleHull>();
-  result->geometryFingerprint=HullGeometryFingerprint(collisionParts,drums,unsigned(landing),groundBearingPart);
+  result->hasFootPlates=footMask!=0;
+  result->geometryFingerprint=HullGeometryFingerprint(collisionParts,drums,unsigned(landing),groundBearingPart,footMask);
   result->shape=new JPH::OffsetCenterOfMassShape(compound.Get(),-compound.Get()->GetCenterOfMass());
   result->drums=drums;
   if (drums) {

@@ -521,6 +521,8 @@ float AddGroundWitnesses(const Fit& fit,const Evaluation& state,std::vector<Poin
   float witnessDepth=.0005f;
   float patchDepth=.0005f;
   for (const auto& hit:hits.mHits) {
+    if (fit.request.body.vehicleHull->hasFootPlates &&
+        fit.hull.GetSubShapeUserData(hit.mSubShapeID1)!=VehicleHull::FootPlateTag) continue;
     const auto normal=hit.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
     if (hit.mPenetrationDepth<=.0005f || -normal.GetY()<minimumY) continue;
     const auto road=origin+hit.mContactPointOn2;
@@ -724,7 +726,7 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
     }
   }
   if (!initial || (result.status!=SpawnStatus::Occupied && result.status!=SpawnStatus::NoSupport) ||
-      request.body.chassis.articulatedPads) return result;
+      (request.body.chassis.articulatedPads && !request.body.vehicleHull->hasFootPlates)) return result;
   std::vector<Point3> sites(corners.begin(),corners.end());
   const auto limit=sites.size()+9;
   std::optional<ContactTriangle> patch;

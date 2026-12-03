@@ -10,7 +10,9 @@ struct FixedFootprint {
   std::array<double,2> z,halfWidth;
 };
 struct VehicleHull {
+  static constexpr std::uint64_t FootPlateTag=0x525232464f4f54ULL;
   std::uint64_t geometryFingerprint=0;
+  bool hasFootPlates=false;
   JPH::RefConst<JPH::Shape> shape;
   std::optional<std::array<SupportDrum,2>> drums;
   std::optional<FixedFootprint> footprint;
@@ -24,7 +26,7 @@ float DrumRimRadius(const SupportDrum& drum);
 enum class LandingGear { None, PairedSkids, RigidSole };
 std::shared_ptr<const VehicleHull> BuildVehicleHull(const std::vector<std::vector<Point3>>& hulls,
     std::optional<std::array<SupportDrum,2>> drums,LandingGear landing=LandingGear::None,
-    std::optional<std::size_t> groundBearingPart={});
+    std::optional<std::size_t> groundBearingPart={},std::initializer_list<std::size_t> footParts={});
 SpawnStatus FitFixedFootprint(const JPH::PhysicsSystem& physics,const JPH::ObjectLayerFilter& layers,
     const JPH::BodyFilter& surfaces,const SpawnRequest& request,double skin,Pose& pose,JPH::BodyID& support);
 }

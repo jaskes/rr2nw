@@ -518,12 +518,13 @@ void StraightHeadingOnGrade() {
   auto scene=Scene();
   scene->scene.placements.resize(1);
   for (auto& p:scene->scene.models[0].mesh.vertices) p.y=.25*p.x;
-  for (double speed:{-3.,3.}) {
+  for (bool pads:{false,true}) for (double speed:{-3.,3.}) {
     PhysicsWorld world(scene);
     auto request=Chassis(121,MotionKind::Tracked,0,0);
     request.body.profile=121;
     request.body.dimensions={.65,1,.55};
     auto& legs=request.body.chassis;
+    legs.articulatedPads=pads;
     legs.axles={{{1.25,-1.48,-.26},.09,.1},{{1.25,-1.48,.26},.09,.5}};
     legs.suspensionMinimum=.03; legs.suspensionMaximum=.83; legs.restCompression=.4;
     legs.stanceLeanRadians=std::atan2(.26,2.); legs.holdStraightHeading=true;
