@@ -54,6 +54,7 @@
 #include "RecoveredDrawableSceneRuntime.h"
 #ifdef RR2NW_GAME_MOVEMENT
 #include "LegacyLevelMovement.h"
+#include "MissionWalkTiming.h"
 #endif
 #include "RecoveredFramePreview.h"
 #include "RecoveredGameLevelRuntime.h"
@@ -6652,7 +6653,8 @@ bool WalkToMissionTaxi(SimulationContext& context,Vehicle& player,const KR_Objec
   std::size_t next=0;
   std::string pathFailure;
   unsigned tick=0, replans=0;
-  for (;tick<2400 && stalled<100;++tick) {
+  double tickLimit=2400.;
+  for (;tick<tickLimit && stalled<100;++tick) {
     if (player.nearestBoardableTaxi()==taxi) { reached=true; break; }
     auto* target=static_cast<IDynamicObject*>(context.queryInterface(taxi,IDynamicObjectIID));
     SRecoveredVehicleRuntimeState foot{};
@@ -6668,6 +6670,10 @@ bool WalkToMissionTaxi(SimulationContext& context,Vehicle& player,const KR_Objec
         next=0;
       }
       catch (const std::exception& e) { pathFailure=e.what(); }
+      if (!tick) {
+        try { tickLimit=rr2nw::MissionWalkTickLimit(*g_levelMovement,player.getObjectID(),walkStart,corners,destination,tickLimit); }
+        catch (const std::exception& e) { failure=e.what(); return false; }
+      }
     }
 #endif
     while (next<corners.size() && std::hypot(corners[next].x-foot.position.x,corners[next].z-foot.position.z)<.3) ++next;
@@ -6695,7 +6701,7 @@ bool WalkToMissionTaxi(SimulationContext& context,Vehicle& player,const KR_Objec
   std::ostringstream reason;
   reason<<"mission Taxi approach from "<<walkStart.x<<','<<walkStart.z<<" stopped at "<<p.x<<','<<p.y<<','<<p.z;
   if (target) {const auto t=target->getPos(); reason<<" toward "<<t.x<<','<<t.y<<','<<t.z;}
-  reason<<" tick="<<tick<<" stalled="<<stalled<<" replans="<<replans<<" health="<<player.getDamage();
+  reason<<" tick="<<tick<<" limit="<<tickLimit<<" stalled="<<stalled<<" replans="<<replans<<" health="<<player.getDamage();
   reason<<" path_corner="<<next<<'/'<<corners.size();
   if (next<corners.size()) reason<<" at "<<corners[next].x<<','<<corners[next].z;
   if (!pathFailure.empty()) reason<<" ("<<pathFailure<<')';

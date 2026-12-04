@@ -1,4 +1,5 @@
 #include "RetailMissionPlaythrough.h"
+#include "MissionWalkTiming.h"
 #include "MovementTickTiming.h"
 #include "LegacyLevelMovement.h"
 #include "LegacyPhysicsSession.h"
@@ -43,21 +44,7 @@ template<class Arrived> unsigned Walk(SimulationContext& context,KR_ObjectID pla
   auto last=Inspect(context,player).position;
   auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
   auto corners=movement.GroundApproach(player,target,radius);
-  BodyHandle handle;
-  BodyState pose;
-  BodyDefinition body;
-  Check(movement.ReadBody(player,handle,pose) && movement.PhysicsSession().World().ReadDefinition(handle,body) &&
-      body.motion==MotionKind::Character && body.character.speed>0,"walk requires a physical pedestrian");
-  // Allow time for bends and braking on long approaches. A blocked walker
-  // still stops after its three local replans.
-  auto previous=last;
-  double length=0;
-  for (const auto& corner:corners) {
-    length+=Abs(corner-previous);
-    previous=corner;
-  }
-  length+=Abs(target-previous);
-  const double tickLimit=(std::max)(3200.,2*length/(body.character.speed*PhysicsWorld::TickSeconds));
+  const double tickLimit=MissionWalkTickLimit(movement,player,last,corners,target,3200.);
   std::size_t next=0;
   unsigned stalled=0,replans=0;
   for (;tick<tickLimit && !arrived();++tick) {
