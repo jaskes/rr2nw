@@ -17,7 +17,7 @@ void PlayMissionPointOrder(SimulationContext& context,const std::string& actor,c
 void PlayUnitFollowing(SimulationContext& context,const KR_ObjectID& leader,const CFVector3& post,double radius,
     const std::function<void()>& advance,const std::function<void()>& checkpoint,std::ostream& report);
 // The caller advances one ordinary game tick and owns the presentation loop.
-unsigned WalkToRecruitment(SimulationContext& context,const char* name,const std::function<void()>& advance);
+unsigned WalkToRecruitment(SimulationContext& context,const char* name,const std::function<void()>& advance,std::ostream* report=nullptr);
 void TurnIssuedTurret(SimulationContext& context,const std::vector<KR_ObjectID>& previousTaxis,const std::string& taxi,
     const std::function<void()>& advance,std::ostream& report);
 void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& previousTaxis,const std::string& taxi,

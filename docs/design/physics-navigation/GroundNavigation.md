@@ -1208,3 +1208,39 @@ and `--check-unit-order "m.unit.ms25.jp00 3193.58 75 -2590.23 6"`.
 The populated runtime check `03N-jeep-arena-traffic` issued the same order
 and measured 5.289 m after 5,816 ticks. Orders into the wall and the isolated
 pocket both reported `NoPathInRepresentation`.
+
+## Walking and swimming between banks
+
+A character with the retail swimming capability can use one Detour corridor
+across land and surface water. Each terrain triangle is clipped at the height
+of the swimmer's feet. The submerged part contributes a flat navigation face
+at that height. Dry terrain, structures, headroom, capsule erosion and moving
+obstacles go through the existing Recast pipeline. The height comes from the
+physics controller's waterline, reference point, immersion threshold and
+capsule dimensions. No collision body is added. The tile archive distinguishes
+walking and swimming profiles and the depth they require.
+
+A new order issued afloat locates a swimming polygon and sweeps the actual
+capsule to its projected starting point. The follower uses its swimming speed
+and acceleration in water and vertical input to recover the surface after a
+fall. At a walkable bank the motor projects the requested swimming velocity
+onto the measured support plane when the input points into it. A destination
+on land still requires physical support in the requested height band.
+
+`ground-navigation-admission` checks both banks of a channel, a turn around
+an obstacle rising through the surface, a new order issued while swimming, a low ceiling and
+the refusal of the same crossing for a non-swimmer. A separate character
+approaches a bank with a 1.5:1 grade at 1 m/s. Before the motor correction it
+stayed at the waterline under continuous input. The corrected motor takes it
+onto dry terrain with a measured support contact.
+
+On populated 05D the original Win32 client reached `Civilians.Recruit.0`
+from the original player start in 2,413 ticks. Physics reported swimming
+for 1,054 ticks. The centre presented ProjectA30. One point order sent its
+surface turtle 25.2 m from its spawn. It arrived after 236 ticks and remained
+within the 1 m radius for 40 more ticks. Final horizontal error was 0.762 m.
+Use the standard campaign placement pack with the following client arguments.
+
+```text
+--start-level Level.05D --new-movement --skip-level-briefing --walk-to-centre-smoke Civilians.Recruit.0 --check-unit-order "r.unit.ma30.tr02 1544.8 37.5 -1551.2 1"
+```

@@ -1,4 +1,5 @@
 #include "GroundCharacterFollower.h"
+#include "CharacterSwimming.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -162,7 +163,12 @@ FollowStatus GroundCharacterFollower::Update() {
   const double epsilon=std::clamp(.01*(profile_.dimensions.x+profile_.dimensions.y),.001,.02);
   const double radius=final ? std::max(2*epsilon,.5*profile_.dimensions.x) : 2*epsilon;
   const double speed=std::hypot(std::hypot(state.linearVelocity.x,state.linearVelocity.z),state.linearVelocity.y);
-  if (distance<=radius && speed<=.05*movement.speed && support.grounded) {
+  bool swimming=false;
+  if (profile_.swim.enabled) world_.ReadSwimming(body_,swimming);
+  const double maxSpeed=swimming ? profile_.swim.speed : movement.speed;
+  const bool atSwimCorner=!final && swimming &&
+      std::abs(state.pose.position.y-profile_.dimensions.x-profile_.dimensions.y-path.corners[corner_].y)<=profile_.dimensions.x;
+  if (distance<=radius && speed<=.05*maxSpeed && (support.grounded || atSwimCorner)) {
     if (!final) {
       ++corner_;
       progressTick_=tick;
@@ -188,7 +194,7 @@ FollowStatus GroundCharacterFollower::Update() {
       retries_=0;
     }
   }
-  const bool noFloor=support.grounded && distance>radius &&
+  const bool noFloor=!swimming && support.grounded && distance>radius &&
       !HasWalkingApproach(world_,body_,state,support,{state.pose.position.x+dx,state.pose.position.y,state.pose.position.z+dz});
   if (noFloor || tick-progressTick_>=stallTicks) {
     if (!firstStall_) {
@@ -200,10 +206,12 @@ FollowStatus GroundCharacterFollower::Update() {
   }
   Point3 intent{};
   if (distance>radius) {
-    const double dv=movement.acceleration*dt;
-    const double targetSpeed=std::min(movement.speed,std::sqrt(dv*dv+2*movement.acceleration*distance)-dv);
+    const double acceleration=swimming ? profile_.swim.acceleration : movement.acceleration;
+    const double dv=acceleration*dt;
+    const double targetSpeed=std::min(maxSpeed,std::sqrt(dv*dv+2*acceleration*distance)-dv);
     intent={dx*targetSpeed/distance,0,dz*targetSpeed/distance};
   }
+  if (swimming) intent.y=SurfaceSwimSpeed(profile_.swim,*world_.Definition()->scene.waterHeight,state.pose.position.y);
   if (!world_.MoveCharacter(body_,intent)) Stop(FollowStatus::Rejected,GroundReason::InvalidInput);
   return status_;
 }

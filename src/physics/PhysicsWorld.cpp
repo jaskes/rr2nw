@@ -770,6 +770,14 @@ struct PhysicsWorld::Impl {
     JPH::CharacterVirtual::ExtendedUpdateSettings update;
     if (unit.swimming) {
       desired.SetY(float(input.y));
+      // On a walkable bank the swimming motor must be able to drive along
+      // the slope. Repeated small horizontal impulses into the floor can
+      // otherwise lose every increment of speed to the same contact.
+      if (character.GetGroundState()==JPH::CharacterVirtual::EGroundState::OnGround && Surface(character.GetGroundBodyID())) {
+        const auto normal=character.GetGroundNormal();
+        const float inward=desired.Dot(normal);
+        if (inward<0) desired-=inward*normal;
+      }
       auto change=desired-velocity;
       const float maximum=float(swim.acceleration)*kSubstep;
       if (change.LengthSq()>maximum*maximum) change=change.Normalized()*maximum;

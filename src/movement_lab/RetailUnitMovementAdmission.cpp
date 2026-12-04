@@ -1623,7 +1623,7 @@ int main(int argc,char** argv) {
     if (walkToCentre) {
       AdvanceRetailTicks(40);
       const auto name=mode.substr(centrePrefix.size());
-      const auto ticks=rr2nw::WalkToRecruitment(*g_super.m_context,name.c_str(),[]{AdvanceRetailTicks(1);});
+      const auto ticks=rr2nw::WalkToRecruitment(*g_super.m_context,name.c_str(),[]{AdvanceRetailTicks(1);},&std::cout);
       RecruitCenterMissionProbeSummary mission{};
       Require(RecruitCenterSubjectState_LastMissionSummary(&mission) && name==mission.centerName,
           "walk did not result in admission at the requested centre");

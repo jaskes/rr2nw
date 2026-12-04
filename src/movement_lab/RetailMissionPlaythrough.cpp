@@ -45,7 +45,7 @@ void ApplyInput(SimulationContext& context,int action,double value) {
     throw std::runtime_error(error.str());
   }
 }
-template<class Arrived> unsigned Walk(SimulationContext& context,KR_ObjectID player,const CFVector3& target,double radius,const std::function<void()>& advance,Arrived arrived) {
+template<class Arrived> unsigned Walk(SimulationContext& context,KR_ObjectID player,const CFVector3& target,double radius,const std::function<void()>& advance,Arrived arrived,std::ostream* report=nullptr) {
   unsigned tick=0;
   auto last=Inspect(context,player).position;
   auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
@@ -53,6 +53,7 @@ template<class Arrived> unsigned Walk(SimulationContext& context,KR_ObjectID pla
   const double tickLimit=MissionWalkTickLimit(movement,player,last,corners,target,3200.);
   std::size_t next=0;
   unsigned stalled=0,replans=0;
+  unsigned swimmingTicks=0;
   for (;tick<tickLimit && !arrived();++tick) {
     const auto state=Inspect(context,player);
     while (next<corners.size() && std::hypot(corners[next].x-state.position.x,corners[next].z-state.position.z)<.35) ++next;
@@ -62,9 +63,22 @@ template<class Arrived> unsigned Walk(SimulationContext& context,KR_ObjectID pla
     const auto right=state.direction.Row(0),back=state.direction.Row(2);
     ApplyInput(context,STRAFE_RIGHT,(dx*right.x+dz*right.z)/scale);
     ApplyInput(context,MOVE_FORWARD,-(dx*back.x+dz*back.z)/scale);
+    bool swimming=false;
+    ApplyInput(context,STRAFE_UP,MissionSwimInput(movement,player,&swimming));
+    if (swimming) ++swimmingTicks;
     advance();
     if (std::hypot(last.x-state.position.x,last.z-state.position.z)>.5) { last=state.position; stalled=0; }
     else if (++stalled>=65) {
+      if (report) {
+        BodyHandle body;
+        BodyState pose;
+        if (movement.ReadBody(player,body,pose)) {
+          const auto p=pose.pose.position,v=pose.linearVelocity;
+          *report<<"approach tick="<<tick<<" body="<<p.x<<','<<p.y<<','<<p.z<<" velocity="<<v.x<<','<<v.y<<','<<v.z
+              <<" corner="<<next<<'/'<<corners.size()<<" at="<<toward.x<<','<<toward.y<<','<<toward.z
+              <<" swimming="<<swimming<<" swimming_ticks="<<swimmingTicks<<std::endl;
+        }
+      }
       if (replans==3) break;
       corners=movement.GroundApproach(player,target,radius,&toward);
       next=0; stalled=0; ++replans;
@@ -72,6 +86,7 @@ template<class Arrived> unsigned Walk(SimulationContext& context,KR_ObjectID pla
   }
   ApplyInput(context,STRAFE_RIGHT,0);
   ApplyInput(context,MOVE_FORWARD,0);
+  ApplyInput(context,STRAFE_UP,0);
   if (!arrived()) {
     const auto p=Inspect(context,player).position;
     std::ostringstream reason;
@@ -85,6 +100,7 @@ template<class Arrived> unsigned Walk(SimulationContext& context,KR_ObjectID pla
     }
     throw std::runtime_error(reason.str());
   }
+  if (report) *report<<"approach_ticks="<<tick<<" swimming_ticks="<<swimmingTicks<<std::endl;
   return tick;
 }
 struct BoardedTaxi { unsigned approachTicks; BodyHandle body; };
@@ -520,12 +536,12 @@ void FlyIssuedRotor(SimulationContext& context,const std::vector<KR_ObjectID>& b
       "issued rotorcraft did not settle into a controlled hover");
   if (land) LandPlayerRotor(context,ride.body,&parked.pose.position,advance,report);
 }
-unsigned WalkToRecruitment(SimulationContext& context,const char* name,const std::function<void()>& advance) {
+unsigned WalkToRecruitment(SimulationContext& context,const char* name,const std::function<void()>& advance,std::ostream* report) {
   const auto player=context.searchObject("Vehicle.Default");
   auto* center=static_cast<IDynamicObject*>(context.queryInterface(context.searchObject(name),IDynamicObjectIID));
   Check(center!=nullptr,"missing recruitment centre "+std::string(name));
   const auto visits=RecruitCenterSubjectState_AdmissionCount();
-  return Walk(context,player,center->getPos(),11.,advance,[&]{return RecruitCenterSubjectState_AdmissionCount()>visits;});
+  return Walk(context,player,center->getPos(),11.,advance,[&]{return RecruitCenterSubjectState_AdmissionCount()>visits;},report);
 }
 void PlayActekBoarding(SimulationContext& context,const std::function<void()>& tick,std::ostream& log) {
   const auto player=context.searchObject("Vehicle.Default");

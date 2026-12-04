@@ -532,9 +532,14 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
   SurfaceId surface=0;
   if (walking) {
     CharacterSupport foot;
-    if (!world.ReadCharacterSupport(unit,foot) || !foot.grounded) return {};
-    SetCharacterDepartureBand(request,foot);
-    surface=foot.surface;
+    if (!world.ReadCharacterSupport(unit,foot)) return {};
+    if (foot.grounded) {
+      SetCharacterDepartureBand(request,foot);
+      surface=foot.surface;
+    } else {
+      bool swimming=false;
+      if (!world.ReadSwimming(unit,swimming) || !swimming) return {};
+    }
   } else {
     if (!IsChassis(request.body.motion) && request.body.motion!=MotionKind::Drum) return {};
     const auto p=state.pose.position;

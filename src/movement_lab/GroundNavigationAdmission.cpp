@@ -1586,6 +1586,18 @@ void CookedTileCases() {
   Require(BakeGroundNavigation(scene,wider,all,settings,{},&archive).Report().loadedTiles==8,
       "second profile lost its cooked tiles");
   Require(run(scene,all).report.loadedTiles==8,"profiles overwrote each other's tiles");
+  {
+    auto shore=std::make_shared<WorldDefinition>(*scene);
+    shore->scene.waterHeight=1.;
+    GroundTileArchive waterArchive(shore,root);
+    auto swimmer=body;
+    const auto loaded=[&] {return BakeGroundNavigation(shore,swimmer,all,settings,{},&waterArchive).Report().loadedTiles;};
+    Require(loaded()==0,"dry shoreline reused the dry scene's tiles");
+    swimmer.swim.enabled=true;
+    Require(loaded()==0 && loaded()==8,"swimming capability shared stale tiles with a dry pedestrian");
+    swimmer.swim.referenceHeight+=.25;
+    Require(loaded()==0 && loaded()==8,"changed swimming depth reused the original tiles");
+  }
   auto blocked=settings;
   GroundObstacle barrier;
   barrier.base={Point3{16,0,-16},Point3{16,0,0},Point3{18,0,0},Point3{18,0,-16}};
@@ -1893,6 +1905,83 @@ void GeometryCases(const BodyDefinition& body) {
     Require(ResolveGroundEndpoint(submerged,wet,Request(body,{4,0,-8})).reason==GroundReason::NoPolygon,
         "ground navigation silently routed through submerged terrain");
   }
+}
+
+void CrossWaterChannel() {
+  auto scene=Scene("pedestrian-channel");
+  auto& terrain=scene->terrain;
+  terrain.width=8; terrain.height=4; terrain.cellSize=4; terrain.heightRatio=.25;
+  for (unsigned row=0;row<terrain.height;++row)
+    terrain.samples.insert(terrain.samples.end(),{4,4,3,1,0,1,3,4});
+  scene->scene.placements.clear();
+  scene->scene.waterHeight=3;
+  const Point3 nearBank{4,4,-8},farBank{28,4,-8};
+  auto body=Soldier();
+  ExpectPath(scene,body,nearBank,farBank,GroundPathStatus::Partial,"dry walker stops at the channel");
+  body.swim.enabled=true;
+  ExpectPath(scene,body,nearBank,farBank,GroundPathStatus::Full,"swimmer crosses between dry banks");
+  scene->scene.placements.push_back(Identity());
+  Box(*scene,{15,0,-10},{17,6,-6});
+  {
+    const auto mesh=BakeGroundNavigation(scene,body,{0,0,4,2},Settings(body));
+    PhysicsWorld world(scene);
+    const auto spawn=world.Spawn(Request(body,farBank));
+    Require(spawn.status==SpawnStatus::Created,"could not place swimmer on the bank");
+    for (unsigned i=0;i<5;++i) world.Tick();
+    GroundCharacterFollower follower(world,mesh,spawn.body);
+    Require(follower.Begin(1,{nearBank.x,nearBank.z,3.85,4.15}),"swimmer could not start the return crossing");
+    unsigned swimmingTicks=0;
+    for (unsigned i=0;i<1000 && follower.Status()!=FollowStatus::Arrived;++i) {
+      follower.Update(); world.Tick();
+      bool swimming=false;
+      Require(world.ReadSwimming(spawn.body,swimming),"swimmer disappeared during crossing");
+      if (swimming && ++swimmingTicks==50)
+        Require(follower.Begin(2,{nearBank.x,nearBank.z,3.85,4.15}),"could not replan from the water surface");
+    }
+    CharacterSupport support;
+    Require(follower.Status()==FollowStatus::Arrived && swimmingTicks>=50 &&
+        world.ReadCharacterSupport(spawn.body,support) && support.grounded,
+        "follower did not swim through the channel and finish on the opposite bank");
+    auto dry=body; dry.swim.enabled=false;
+    Require(!mesh.Covers(dry,{0,0,4,2},Settings(dry)),"non-swimmer reused a swimming corridor");
+    std::cout<<"PASS swimmer rounded obstruction, replanned afloat and landed, swimming_ticks="<<swimmingTicks<<'\n';
+  }
+  Box(*scene,{15,3.05,-16},{17,12,0});
+  ExpectPath(scene,body,nearBank,farBank,GroundPathStatus::Partial,"low clearance blocks a surface swimmer");
+}
+
+void SwimOntoSteepBank() {
+  auto scene=Scene("walkable-steep-bank");
+  auto& terrain=scene->terrain;
+  terrain.width=8; terrain.height=4; terrain.cellSize=4; terrain.heightRatio=.25;
+  for (unsigned row=0;row<terrain.height;++row)
+    terrain.samples.insert(terrain.samples.end(),{0,0,0,0,6,12,12,0});
+  scene->scene.placements.clear();
+  scene->scene.waterHeight=5;
+  PhysicsWorld world(scene);
+  auto body=Soldier();
+  body.dimensions={1,0,1};
+  body.character={10,100,70*kPi/180,1.,0.};
+  body.swim.enabled=true; body.swim.speed=5; body.swim.acceleration=5;
+  SpawnRequest request;
+  request.body=body; request.mode=SpawnMode::Airborne; request.pose.position={10,4.94,-8};
+  const auto spawn=world.Spawn(request);
+  Require(spawn.status==SpawnStatus::Created,"steep shore swimmer spawn failed");
+  BodyState state;
+  CharacterSupport support;
+  bool swimming=true;
+  for (unsigned tick=0;tick<600;++tick) {
+    Require(world.Read(spawn.body,state) && world.ReadSwimming(spawn.body,swimming),"shore swimmer disappeared");
+    const double up=swimming ? std::clamp((4.95-state.pose.position.y)*4.,-4.,4.) : 0.;
+    Require(world.MoveCharacter(spawn.body,{1,up,0}),"slow shore input rejected");
+    world.Tick();
+    if (state.pose.position.x>=16 && !swimming) break;
+  }
+  if (state.pose.position.x<16) std::cerr<<"steep bank x="<<state.pose.position.x<<" y="<<state.pose.position.y
+      <<" swimming="<<swimming<<" support="<<(world.ReadCharacterSupport(spawn.body,support) && support.grounded)
+      <<" up="<<support.normal.y<<'\n';
+  Require(state.pose.position.x>=16 && !swimming && world.ReadCharacterSupport(spawn.body,support) && support.grounded,
+      "swimmer could not climb a walkable bank under slow horizontal input");
 }
 
 void FailureAndLifetimeCases() {
@@ -2292,6 +2381,8 @@ int main(int argc,char** argv) {
     DepartBelowOverhang(); EmptyMemory();
     GeometryCases(Soldier()); EmptyMemory();
     GeometryCases(Walker()); EmptyMemory();
+    CrossWaterChannel(); EmptyMemory();
+    SwimOntoSteepBank(); EmptyMemory();
     FailureAndLifetimeCases(); EmptyMemory();
     PhysicalFollowerCases(); EmptyMemory();
     ChassisWallDetour(MotionKind::Wheeled); ChassisWallDetour(MotionKind::Tracked); EmptyMemory();

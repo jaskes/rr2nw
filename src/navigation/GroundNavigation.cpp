@@ -1,5 +1,7 @@
 #include "GroundNavigation.h"
 #include "GroundTileArchive.h"
+#include "CharacterSwimming.h"
+#include "WaterMotion.h"
 
 #include <Recast.h>
 #include <RecastAlloc.h>
@@ -27,6 +29,7 @@ namespace {
 using namespace physics;
 constexpr double kPadding=.001;
 constexpr unsigned char kCloseToWall=1;
+constexpr unsigned char kSwimming=2;
 static_assert(sizeof(dtPolyRef)==8,"ground navigation requires Detour DT_POLYREF64; process ABI is unchanged");
 constexpr unsigned kMaximumTiles=8192,kMaximumPolygons=4096;
 constexpr std::size_t kMiB=1024u*1024u;
@@ -156,8 +159,33 @@ bool SameProfile(const BodyDefinition& a,const BodyDefinition& b) {
       a.dimensions.x!=b.dimensions.x || a.dimensions.y!=b.dimensions.y || a.dimensions.z!=b.dimensions.z) return false;
   if (IsChassis(a.motion)) return SameChassis(a.chassis,b.chassis);
   if (a.motion==MotionKind::Drum) return a.drum.slopeRadians==b.drum.slopeRadians;
-  return a.character.slopeRadians==b.character.slopeRadians && a.character.stepUp==b.character.stepUp &&
+  return a.swim.enabled==b.swim.enabled && (!a.swim.enabled ||
+      (a.swim.referenceHeight==b.swim.referenceHeight && a.swim.hysteresis==b.swim.hysteresis)) &&
+      a.character.slopeRadians==b.character.slopeRadians && a.character.stepUp==b.character.stepUp &&
       a.character.stepDown==b.character.stepDown;
+}
+// Recast stores the height of the capsule's feet. At swimming entry the
+// physics controller tests its reference point against the lower water band.
+std::optional<double> SwimFloor(const BodyDefinition& body,std::optional<double> water) {
+  if (!water || body.motion!=MotionKind::Character || !body.swim.enabled) return {};
+  return SurfaceSwimHeight(body.swim,*water)-body.dimensions.x-body.dimensions.y;
+}
+template<class Visit> void AddSwimSurface(const std::array<Point3,3>& terrain,double floor,Visit& visit) {
+  // Clip against the actual terrain triangle before projecting the wet part.
+  // The scene's original solid geometry (including decks and walls) stays in
+  // the same clearance raster. No water geometry enters the physics world.
+  std::array<Point3,4> wet;
+  unsigned count=0;
+  auto previous=terrain.back();
+  for (auto point:terrain) {
+    if ((previous.y<floor && point.y>floor) || (previous.y>floor && point.y<floor)) {
+      const double t=(floor-previous.y)/(point.y-previous.y);
+      wet[count++]={previous.x+t*(point.x-previous.x),floor,previous.z+t*(point.z-previous.z)};
+    }
+    if (point.y<=floor) wet[count++]={point.x,floor,point.z};
+    previous=point;
+  }
+  for (unsigned i=2;i<count;++i) visit({wet[0],wet[i-1],wet[i]},true);
 }
 bool Inside(Point3 point,const Bounds& bounds) {
   return point.x>=bounds.minimum.x && point.x<=bounds.maximum.x &&
@@ -383,6 +411,8 @@ GroundBake::Impl::Impl(std::shared_ptr<const WorldDefinition> definition,const B
       profile.character.slopeRadians>=0&&profile.character.slopeRadians<=1.4&&Finite(profile.character.stepUp)&&
       profile.character.stepUp>=0&&profile.character.stepUp<=profile.dimensions.x+profile.dimensions.y),
       GroundReason::InvalidProfile,"unsupported ground navigation profile");
+  if (profile.motion==MotionKind::Character)
+    Require(ValidSwim(profile),GroundReason::InvalidProfile,"invalid character swimming profile");
   Require(Finite(settings.cellSize)&&settings.cellSize>=.01&&settings.cellSize<=10&&
       Finite(settings.cellHeight)&&settings.cellHeight>=.01&&settings.cellHeight<=1&&
       Finite(settings.tileSize)&&settings.tileSize>=1&&settings.tileSize<=128&&
@@ -493,6 +523,9 @@ GroundBake::Impl::Impl(std::shared_ptr<const WorldDefinition> definition,const B
     field(settings.maximumPolygonsPerTile); field(settings.scratchBytes); field(settings.residentBytes);
     if (settings.triangulateDenseContours) field(std::uint32_t{0x31495254}); // TRI1
     if (IsChassis(profile.motion) && profile.chassis.canDriveSubmerged) field(std::uint32_t{0x31444542}); // BED1
+    if (const auto floor=SwimFloor(profile,mesh->definition->scene.waterHeight)) {
+      field(std::uint32_t{0x324d5753}); field(*floor); // SWM2
+    }
   }
   padded=std::uint64_t(tileCells)+2*report.borderCells;
   Require(padded*padded<=1100000&&report.heightCells<255,GroundReason::TileCapacity,"tile grid or compact clearance range exceeded");
@@ -644,14 +677,18 @@ void GroundBake::Impl::BuildTile(unsigned x,unsigned z) {
       terrainMesh=BuildTerrainMesh(terrain,{loX,loRow,w,h});
     }
   }
+  const auto swimFloor=SwimFloor(mesh->profile,scene.waterHeight);
   auto triangles=[&](auto visit) {
-    auto accept=[&](const std::array<Point3,3>& triangle) {
+    auto accept=[&](const std::array<Point3,3>& triangle,bool swimming=false) {
       Require(++report.triangleVisits<=settings.maximumTriangleVisits,GroundReason::TriangleBudget,"triangle visit budget exhausted");
       auto box=EmptyBounds(); for (auto p:triangle) Include(box,p);
-      if (Overlap(box,tile)&&GoodTriangle(triangle)) visit(triangle);
+      if (Overlap(box,tile)&&GoodTriangle(triangle)) visit(triangle,swimming);
     };
-    for (const auto& t:terrainMesh.triangles)
-      accept({terrainMesh.vertices[t.a],terrainMesh.vertices[t.b],terrainMesh.vertices[t.c]});
+    for (const auto& t:terrainMesh.triangles) {
+      const std::array<Point3,3> triangle{terrainMesh.vertices[t.a],terrainMesh.vertices[t.b],terrainMesh.vertices[t.c]};
+      accept(triangle);
+      if (swimFloor) AddSwimSurface(triangle,*swimFloor,accept);
+    }
     for (std::size_t i=0;i<scene.placements.size();++i) if (Overlap(placementBounds[i],tile)) {
       const auto& placement=scene.placements[i]; const auto& model=scene.models[placement.model].mesh;
       for (const auto& t:model.triangles) accept({TransformPoint(placement,model.vertices[t.a]),
@@ -659,7 +696,7 @@ void GroundBake::Impl::BuildTile(unsigned x,unsigned z) {
     }
   };
   auto extent=EmptyBounds();
-  triangles([&](const auto& triangle) { for (auto point:triangle) Include(extent,point); });
+  triangles([&](const auto& triangle,bool) { for (auto point:triangle) Include(extent,point); });
   if (extent.minimum.y>extent.maximum.y) {
     if (tileArchive) tileArchive->Write(key,nullptr,0);
     ++report.emptyTiles; return;
@@ -681,7 +718,7 @@ void GroundBake::Impl::BuildTile(unsigned x,unsigned z) {
   Owner<rcHeightfield,rcFreeHeightField> field(rcAllocHeightfield(),rcFreeHeightField);
   backend(bool(field),"heightfield allocation");
   backend(rcCreateHeightfield(&context,*field,config.width,config.height,config.bmin,config.bmax,config.cs,config.ch),"heightfield creation");
-  triangles([&](const auto& triangle) {
+  triangles([&](const auto& triangle,bool swimming) {
     float vertices[9]; for (unsigned i=0;i<3;++i) {
       vertices[3*i]=float(triangle[i].x); vertices[3*i+1]=float(triangle[i].y); vertices[3*i+2]=float(triangle[i].z);
     }
@@ -692,6 +729,7 @@ void GroundBake::Impl::BuildTile(unsigned x,unsigned z) {
       const auto& a=triangle[0]; const auto& b=triangle[1]; const auto& c=triangle[2];
       if (a.y==b.y && a.y==c.y && (b.z-a.z)*(c.x-a.x)>(b.x-a.x)*(c.z-a.z)) area=RC_WALKABLE_AREA;
     } else rcMarkWalkableTriangles(&context,config.walkableSlopeAngle,vertices,3,indices,1,&area);
+    if (swimming) area=kSwimming;
     backend(rcRasterizeTriangle(&context,vertices,vertices+3,vertices+6,area,*field,config.walkableClimb),"triangle rasterization");
     ++report.rasterizedTriangles;
   });
@@ -716,9 +754,19 @@ void GroundBake::Impl::BuildTile(unsigned x,unsigned z) {
   backend(bool(compact),"compact heightfield allocation");
   backend(rcBuildCompactHeightfield(&context,config.walkableHeight,config.walkableClimb,*field,*compact),"compact heightfield build");
   field.reset();
-  if (scene.waterHeight && !(IsChassis(mesh->profile.motion) && mesh->profile.chassis.canDriveSubmerged)) {
-    for (int i=0;i<compact->spanCount;++i)
-      if (config.bmin[1]+compact->spans[i].y*double(config.ch)<=*scene.waterHeight+kPadding) compact->areas[i]=RC_NULL_AREA;
+  if (scene.waterHeight && extent.minimum.y<=*scene.waterHeight+kPadding &&
+      !(IsChassis(mesh->profile.motion) && mesh->profile.chassis.canDriveSubmerged)) {
+    const auto mask=[&](unsigned begin,unsigned end,double limit) {
+      for (unsigned i=begin;i<end;++i)
+        if (config.bmin[1]+compact->spans[i].y*double(config.ch)<=limit) compact->areas[i]=RC_NULL_AREA;
+    };
+    if (!swimFloor) mask(0,compact->spanCount,*scene.waterHeight+kPadding);
+    else for (int z=0;z<compact->height;++z) for (int x=0;x<compact->width;++x) {
+      const double px=config.bmin[0]+(x+.5)*config.cs,pz=config.bmin[2]+(z+.5)*config.cs;
+      const bool wetTerrain=px>=0 && px<terrain.width*terrain.cellSize && pz<=0 && pz>-double(terrain.height)*terrain.cellSize;
+      const auto cell=compact->cells[z*compact->width+x];
+      mask(cell.index,cell.index+cell.count,wetTerrain ? *swimFloor-kPadding : *scene.waterHeight+kPadding);
+    }
   }
   if (carve) for (const auto& f:footprints) {
     if (!Overlap(tile,f.bounds)) continue;
@@ -970,6 +1018,7 @@ struct WalkingLink {
   BodyHandle walker;
   Point3 from;
   unsigned* previewSteps=nullptr;
+  bool swimming=false;
 };
 
 bool ReachesWalkingPolygon(const PhysicsWorld& world,const WalkingLink& link,SpawnRequest candidate,
@@ -1015,7 +1064,7 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
     if ((!IsChassis(request.body.motion) && request.body.motion!=MotionKind::Drum) ||
         !Finite(request.pose.position) || !Finite(request.supportMinimumY) || !Finite(request.supportMaximumY) ||
         request.supportMinimumY>=request.supportMaximumY) return result;
-  } else if (!link || !link->previewSteps) {
+  } else if (!link || (!link->previewSteps && !link->swimming)) {
     const auto original=world.CheckPlacement(request);
     result.blockingUnit=original.blockingUnit;
     result.reason=PlacementReason(original.status); if (result.reason!=GroundReason::None) return result;
@@ -1060,6 +1109,11 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
       const double high=std::min(request.supportMaximumY,double(projected[1])+tolerance);
       if (!world.SampleDriveSurface(projected[0],projected[2],low,high,y,&surface,request.requiredSurface,request.terrainOnly) ||
           (!request.requiredSurface && !world.IsTerrainSurface(surface))) continue;
+    } else if (link && link->swimming) {
+      unsigned char area=0;
+      const Point3 center{projected[0],projected[1]+request.body.dimensions.y+mesh.radius,projected[2]};
+      if (dtStatusFailed(mesh.nav->getPolyArea(refs[i],&area)) || area!=kSwimming ||
+          !world.ClearCharacterSweep(link->walker,link->from,center)) continue;
     } else {
       auto candidate=request;
       candidate.pose.position.x=projected[0]; candidate.pose.position.z=projected[2];
@@ -1072,7 +1126,7 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
         continue;
       surface=placement.surface;
     }
-    if (!surface || (request.requiredSurface && request.requiredSurface!=surface)) continue;
+    if ((!surface && (!link || !link->swimming)) || (request.requiredSurface && request.requiredSurface!=surface)) continue;
     // Grounded placement proves support in the explicitly intersected band.
     // COM-halfHeight is NOT the surface height on a tilted support plane.
     // The terrain is a height field. Neighbouring projected points can be
@@ -1167,8 +1221,18 @@ GroundEndpoint ResolveWalkingDeparture(const GroundNavMesh& mesh,const PhysicsWo
   CharacterSupport foot;
   if (!world.Read(walker,live) || !world.ReadDefinition(walker,request.body) || !world.ReadCharacterSupport(walker,foot))
     return {GroundReason::InvalidProfile};
-  if (!foot.grounded) return {GroundReason::NoSupport};
   request.pose=live.pose;
+  bool swimming=false;
+  if (world.ReadSwimming(walker,swimming) && swimming) {
+    const auto floor=SwimFloor(request.body,world.Definition()->scene.waterHeight);
+    if (!floor) return {GroundReason::NoSupport};
+    request.supportMinimumY=*floor-kPadding;
+    request.supportMaximumY=*floor+mesh.impl_->settings.cellHeight;
+    const WalkingLink link{walker,live.pose.position,nullptr,true};
+    const auto start=QueryEndpoint(*mesh.impl_,world,request,snap,GroundEndpointUse::Placement,&link);
+    if (start.reason==GroundReason::None || !foot.grounded) return start;
+  }
+  if (!foot.grounded) return {GroundReason::NoSupport};
   request.terrainOnly=world.IsTerrainSurface(foot.surface);
   request.requiredSurface=request.terrainOnly ? 0 : foot.surface;
   SetCharacterDepartureBand(request,foot);

@@ -6683,6 +6683,9 @@ bool WalkToMissionTaxi(SimulationContext& context,Vehicle& player,const KR_Objec
     if (length<.01) break;
     const auto right=foot.direction.Row(0),back=foot.direction.Row(2);
     const double scale=(std::max)(1.5,length);
+#ifdef RR2NW_GAME_MOVEMENT
+    if (!VehicleRuntimeState_ApplyControl(&context,STRAFE_UP,rr2nw::MissionSwimInput(*g_levelMovement,player.getObjectID()))) break;
+#endif
     if (!VehicleRuntimeState_ApplyControl(&context,STRAFE_RIGHT,(dx*right.x+dz*right.z)/scale) ||
         !VehicleRuntimeState_ApplyControl(&context,MOVE_FORWARD,-(dx*back.x+dz*back.z)/scale) ||
         !RecoveredGameServices_RunScheduledPresentation(.025)) break;
@@ -6695,7 +6698,8 @@ bool WalkToMissionTaxi(SimulationContext& context,Vehicle& player,const KR_Objec
   }
   const bool releasedSide=VehicleRuntimeState_ApplyControl(&context,STRAFE_RIGHT,0);
   const bool releasedForward=VehicleRuntimeState_ApplyControl(&context,MOVE_FORWARD,0);
-  if (reached && releasedSide && releasedForward) return true;
+  const bool releasedVertical=VehicleRuntimeState_ApplyControl(&context,STRAFE_UP,0);
+  if (reached && releasedSide && releasedForward && releasedVertical) return true;
   const auto p=player.getPos();
   auto* target=static_cast<IDynamicObject*>(context.queryInterface(taxi,IDynamicObjectIID));
   std::ostringstream reason;

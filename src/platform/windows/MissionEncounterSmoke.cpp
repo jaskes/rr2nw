@@ -175,7 +175,7 @@ std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string
   if (!taxi.empty())
     Require(TaxiSubjectState_ObjectIDs(&context,&previousTaxis),"could not record parked vehicles before the briefing");
   const auto visits=RecruitCenterSubjectState_AdmissionCount(),exits=RecruitCenterSubjectState_EjectionCount();
-  const auto ticks=WalkToRecruitment(context,centre.c_str(),advance);
+  const auto ticks=WalkToRecruitment(context,centre.c_str(),advance,&report);
   RecruitCenterMissionProbeSummary mission{};
   Require(RecruitCenterSubjectState_AdmissionCount()==visits+1 && RecruitCenterSubjectState_EjectionCount()==exits+1 &&
       RecruitCenterSubjectState_LastMissionSummary(&mission) && centre==mission.centerName && mission.presentedBriefings==1 &&
