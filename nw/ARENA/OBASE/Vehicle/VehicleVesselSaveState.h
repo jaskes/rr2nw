@@ -2,6 +2,8 @@
 #define RR2NW_VEHICLE_VESSEL_SAVE_STATE_H
 
 #include <cstdint>
+#include <cmath>
+#include <cstddef>
 
 #include "mathlib.h"
 
@@ -66,6 +68,21 @@ struct SVehicleWheelsSaveState
     SFVector3 jumpSpeed;
     SFVector3 walkPendulumTravel;
     int jumpPhase;
+    double turretYaw;
+    double turretSpeed;
+    double strafe;
+    double turnRequest;
+    bool strafeMode;
+
+    // Pitch leaves the gun's right axis unchanged. Older saves include
+    // both coordinate frames, so even a pitched or banked turret has a yaw.
+    double TurretYawFromFrames() const {
+        const auto gunRight = direction.Row(0);
+        const auto hullRight = base.Row(0);
+        if (gunRight.x == hullRight.x && gunRight.y == hullRight.y && gunRight.z == hullRight.z)
+            return 0.;
+        return std::atan2(gunRight * base.Row(2), gunRight * hullRight);
+    }
 };
 
 #endif

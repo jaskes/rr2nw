@@ -5684,11 +5684,45 @@ static bool WalkingLookSurvivesStopAndLoad() {
   return Abs(aim + walker.GetDir().Row(2)) < 1.e-6;
 }
 
+static bool TurretControlRestores() {
+  SWheelsAttrs profile;
+  profile.eAccelControl = VAE_WHEELS_AC_THROTTLE;
+  profile.update();
+  static CVesselWheels original, restored;
+  original.Attach(&profile);
+  restored.Attach(&profile);
+  original.Init();
+  restored.Init();
+  original.Incline(.25);
+  original.SetStrafe(true);
+  original.StrafeHorz(.5);
+  for (int i=0;i<8;++i) original.AccumulatePhysicalInput(.025);
+  auto saved = *static_cast<const SVehicleWheelsSaveState*>(original.SaveGame());
+  if (saved.turretYaw <= 0. || saved.turretSpeed <= 0. || !restored.LoadGame(&saved)) return false;
+  for (int i=0;i<12;++i) {
+    original.AccumulatePhysicalInput(.025);
+    restored.AccumulatePhysicalInput(.025);
+    if (Abs(original.GetDir().Row(2)-restored.GetDir().Row(2)) > 1.e-10) return false;
+  }
+  // The original native layout ends just before the new control fields.
+  // Bank the hull and elevate the gun so a horizontal world angle is wrong.
+  saved.base.LoadIdentity().RotateOzL(.7).RotateOxL(-.3);
+  (saved.direction=saved.base).RotateOyL(.85).RotateOxL(.4);
+  saved.size = offsetof(SVehicleWheelsSaveState,turretYaw);
+  std::vector<unsigned char> old(saved.size);
+  std::memcpy(old.data(),&saved,old.size());
+  if (!restored.LoadGame(old.data())) return false;
+  const auto& migrated = *static_cast<const SVehicleWheelsSaveState*>(restored.SaveGame());
+  return std::abs(migrated.turretYaw-.85)<1.e-10 && migrated.turretSpeed==0. &&
+      migrated.strafe==0. && migrated.turnRequest==0. && !migrated.strafeMode;
+}
+
 int main(int argc, char** argv) {
   SModRuntimeCleanup modRuntimeCleanup;
   if (!WalkingLookSurvivesStopAndLoad()) {
     return Fail("walking look direction, level travel or pitch after stop/load");
   }
+  if (!TurretControlRestores()) return Fail("turret input, angular motion or legacy aimed pose after load");
   if (!PeopleRouteMotion_Probe()) {
     return Fail("People multi-segment route-motion kernel failed");
   }

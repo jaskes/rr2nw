@@ -3,6 +3,7 @@
 #include "filesys.h"
 #include "vs_zav.h"
 #include "VehicleVesselSaveState.h"
+#include <cstring>
 
 //#define	CHECK_DELTAT()	ASSERT(fDeltaT>=0&&fDeltaT<2)
 //#define	CHECK_DELTAT()	(void)0
@@ -2138,16 +2139,23 @@ TCvoid *CVesselWheels::SaveGame()
 	s.walkPendulumTravel	= m_walkPendulumWay;
 	s.jumpPhase				= m_nJump;
 
+    s.turretYaw = m_fTower;
+    s.turretSpeed = m_fTowerSpeed;
+    s.strafe = m_fStrafe;
+    s.turnRequest = m_fTurnReq;
+    s.strafeMode = m_bStrafe;
 	return &s;
 }
 
 bool CVesselWheels::LoadGame(TCvoid *pSavedGame)
 {
-	SVehicleWheelsSaveState	&s = *(SVehicleWheelsSaveState*)pSavedGame;
-	if( s.size != sizeof(s) ) {
-		ASSERT(0);
-		return FALSE;
-	}
+    if (!pSavedGame) return false;
+    std::uint32_t size;
+    std::memcpy(&size,pSavedGame,sizeof(size));
+    SVehicleWheelsSaveState s{};
+    if (size != sizeof(s) && size != offsetof(SVehicleWheelsSaveState,turretYaw)) return false;
+    std::memcpy(&s,pSavedGame,size);
+    if (size != sizeof(s)) s.turretYaw = s.TurretYawFromFrames();
 	// Stop clears transient inputs and seeds the walking pitch target.
 	m_fMouseRaise = s.mouseRaise;
 	Stop();
@@ -2186,6 +2194,11 @@ bool CVesselWheels::LoadGame(TCvoid *pSavedGame)
 	m_jumpSpeed            =   s.jumpSpeed;
 	m_walkPendulumWay      =   s.walkPendulumTravel;
 	m_nJump                =   s.jumpPhase;
+    m_fTower = s.turretYaw;
+    m_fTowerSpeed = s.turretSpeed;
+    m_fStrafe = s.strafe;
+    m_fTurnReq = s.turnRequest;
+    m_bStrafe = s.strafeMode;
 
 	return TRUE;
 }

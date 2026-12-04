@@ -23,6 +23,7 @@ namespace
 
 const std::uint32_t kVehicleMagic = 0x31484556u; // VEH1
 const std::uint32_t kVehicleVersion = 1u;
+const std::uint32_t kWheelControlVersion = 2u;
 const std::size_t kMaximumVehicles = 1;
 const std::size_t kMaximumPlayerSides = 5;
 
@@ -166,7 +167,8 @@ bool ValidateWheels(const SVehicleWheelsSaveState &state)
         state.walkPendulumSpeedCoefficient, state.mouseTurnSpeed,
         state.mouseRaise, state.mouseRaiseSpeed, state.jumpTime,
         state.jumpAccumulation, state.jumpDownVelocity,
-        state.lastFallVelocity};
+        state.lastFallVelocity, state.turretYaw, state.turretSpeed,
+        state.strafe, state.turnRequest};
     return state.size == sizeof(state) && FiniteMatrix(state.direction) &&
            FiniteMatrix(state.base) && FiniteVector(state.position) &&
            FiniteVector(state.speed) && FiniteVector(state.moment) &&
@@ -176,6 +178,7 @@ bool ValidateWheels(const SVehicleWheelsSaveState &state)
            FiniteVector(state.jumpOffset) && FiniteVector(state.jumpSpeed) &&
            FiniteVector(state.walkPendulumTravel) &&
            FiniteDoubles(values, sizeof(values) / sizeof(values[0])) &&
+           std::abs(state.strafe) <= 1. && std::abs(state.turnRequest) <= 1. &&
            state.forward >= -1 && state.forward <= 1 &&
            state.braking >= 0 && state.braking <= 8 &&
            state.jumpPhase >= -1 && state.jumpPhase <= 1;
@@ -590,6 +593,7 @@ bool GetWheels(const std::vector<unsigned char> &bytes, std::size_t *offset,
         !GetI32(bytes, offset, &state->jumpPhase))
         return false;
     state->size = sizeof(*state);
+    state->turretYaw = state->TurretYawFromFrames();
     return ValidateWheels(*state);
 }
 
@@ -757,14 +761,31 @@ bool EncodeRecords(const std::vector<StableVehicleRecord> &records,
 {
     if (bytes == NULL || records.size() > kMaximumVehicles)
         return false;
+    // Preserve the original bytes (and replay hash) whenever its two saved
+    // frames describe the exact angle and there are no outstanding controls.
+    const bool wheelControls = std::any_of(records.begin(),records.end(),[](const StableVehicleRecord& record) {
+        const auto& w = record.vessel.wheels;
+        return record.vessel.kind == RECOVERED_VEHICLE_VESSEL_WHEELS &&
+            (w.turretSpeed != 0. || w.strafe != 0. || w.turnRequest != 0. || w.strafeMode ||
+             w.turretYaw != w.TurretYawFromFrames());
+    });
     bytes->clear();
     PutU32(bytes, kVehicleMagic);
-    PutU32(bytes, kVehicleVersion);
+    PutU32(bytes, wheelControls ? kWheelControlVersion : kVehicleVersion);
     PutU32(bytes, static_cast<std::uint32_t>(records.size()));
-    for (std::size_t index = 0; index < records.size(); ++index)
+    for (std::size_t index = 0; index < records.size(); ++index) {
         if (!ValidateRecord(records[index]) ||
             !PutRecord(bytes, records[index]))
             return false;
+        if (wheelControls && records[index].vessel.kind == RECOVERED_VEHICLE_VESSEL_WHEELS) {
+            const auto& w = records[index].vessel.wheels;
+            PutDouble(bytes,w.turretYaw);
+            PutDouble(bytes,w.turretSpeed);
+            PutDouble(bytes,w.strafe);
+            PutDouble(bytes,w.turnRequest);
+            PutU32(bytes,w.strafeMode ? 1u : 0u);
+        }
+    }
     return true;
 }
 
@@ -776,13 +797,23 @@ bool DecodeRecords(const std::vector<unsigned char> &bytes,
     if (records == NULL || !GetU32(bytes, &offset, &magic) ||
         !GetU32(bytes, &offset, &version) ||
         !GetU32(bytes, &offset, &count) || magic != kVehicleMagic ||
-        version != kVehicleVersion || count > kMaximumVehicles)
+        (version != kVehicleVersion && version != kWheelControlVersion) || count > kMaximumVehicles)
         return false;
     records->clear();
     for (std::uint32_t index = 0; index < count; ++index)
     {
         StableVehicleRecord record;
-        if (!GetRecord(bytes, &offset, &record) || !ValidateRecord(record) ||
+        if (!GetRecord(bytes, &offset, &record)) return false;
+        if (version == kWheelControlVersion && record.vessel.kind == RECOVERED_VEHICLE_VESSEL_WHEELS) {
+            int strafeMode;
+            auto& w = record.vessel.wheels;
+            if (!GetDouble(bytes,&offset,&w.turretYaw) || !GetDouble(bytes,&offset,&w.turretSpeed) ||
+                !GetDouble(bytes,&offset,&w.strafe) || !GetDouble(bytes,&offset,&w.turnRequest) ||
+                !GetBool(bytes,&offset,&strafeMode))
+                return false;
+            w.strafeMode = strafeMode != 0;
+        }
+        if (!ValidateRecord(record) ||
             (index != 0 && records->back().name >= record.name))
             return false;
         records->push_back(record);
