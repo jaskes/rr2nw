@@ -247,7 +247,9 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
     const auto p=state.pose.position;
     BodyDefinition body;
     Check(world.ReadDefinition(handle,body),"S25 target lost its shape");
-    aimRadii[i]=.4*(std::min)(body.dimensions.x,body.dimensions.y);
+    const auto bounds=GroundVehicleBounds(body);
+    Check(bounds.has_value(),"S25 target has no chassis bounds");
+    aimRadii[i]=.4*(std::min)(bounds->maximum.x-bounds->minimum.x,bounds->maximum.y-bounds->minimum.y);
     log<<"S25 fielded "<<objectives[i]<<" unit="<<handle.unit<<" pos="<<p.x<<','<<p.y<<','<<p.z<<std::endl;
     arena+=CFVector3(p.x,p.y,p.z)/double(rivals.size());
   }
@@ -268,7 +270,7 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
     const auto p=chassis.pose.position;
     const auto right=driver.direction.Row(0), up=driver.direction.Row(1), forward=-driver.direction.Row(2);
     const auto muzzle=driver.position-.7*up;
-    int alive=0, target=-1;
+    int target=-1;
     bool visible=false;
     double nearest=std::numeric_limits<double>::infinity();
     CFVector3 at(0,0,0);
@@ -276,7 +278,6 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
     for (unsigned i=0;i<rivals.size();++i) {
       auto* actor=static_cast<IUnit*>(context.queryInterface(rivals[i],IUnitIID));
       if (!actor || actor->getDamage()<=0.) continue;
-      ++alive;
       BodyHandle other;
       BodyState rival;
       if (!movement.ReadBody(rivals[i],other,rival)) continue;
@@ -324,12 +325,16 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
     Check(RecruitCenterSubjectState_ObjectiveState(&context,&mission) && mission.missions==1 &&
         !mission.failedMissions && BulletSubjectState_OwnerRuntimeTelemetry(&context,"Vehicle.Default",&shots),
         "S25 mission or player telemetry lost");
-    unsigned rivalShots=0,rivalHits=0;
-    for (const auto name:objectives) {
+    unsigned alive=0,rivalShots=0,rivalHits=0;
+    for (unsigned i=0;i<rivals.size();++i) {
+      auto* actor=static_cast<IUnit*>(context.queryInterface(rivals[i],IUnitIID));
+      if (actor && actor->getDamage()>0.) ++alive;
       BulletRuntimeTelemetry rival{};
-      Check(BulletSubjectState_OwnerRuntimeTelemetry(&context,name,&rival),"S25 lost a rival's shot counters");
+      Check(BulletSubjectState_OwnerRuntimeTelemetry(&context,objectives[i],&rival),"S25 lost a rival's shot counters");
       rivalShots+=rival.acceptedStarts;
       rivalHits+=rival.playerImpacts;
+      if (mission.successMissions)
+        log<<"S25 rival="<<objectives[i]<<" shots="<<rival.acceptedStarts<<" direct_player_hits="<<rival.playerImpacts<<std::endl;
     }
     log<<"S25 tick="<<tick<<" pos="<<p.x<<','<<p.y<<','<<p.z<<" target="<<target<<" range="<<nearest
        <<" visible="<<visible<<" yaw="<<yaw<<" pitch="<<pitch<<" alive="<<alive<<" hp="<<driver.damage
