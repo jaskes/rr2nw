@@ -19,6 +19,11 @@ mission scripts and rendered frames still run. The startup log records
 `graph_output=offscreen`. Supply `-WithWindow` when a check needs a real
 window, for example to verify focus and mouse capture.
 
+On Windows 10 LTSC the offscreen client walked from the original 03N start
+to the Marauders' centre and received S25 in 1,616 ticks. Two runs produced
+the same final frame. On build `86cd9cb4`, 1,594 Windows samples spanning
+the run recorded zero game windows, foreground activations and mouse captures.
+
 ## On-foot look
 
 The walking controls use W/S for forward/back and A/D for strafing. The mouse
