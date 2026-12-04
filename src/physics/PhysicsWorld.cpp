@@ -1566,13 +1566,18 @@ BodyHandle PhysicsWorld::BlockingWalkingContact(BodyHandle walker,Point3 directi
   double best=0.;
   BodyHandle blocker{};
   for (const auto& contact:character.GetActiveContacts()) {
-    if (!contact.mHadCollision || contact.mWasDiscarded || contact.mBodyB.IsInvalid()) continue;
+    if (!contact.mHadCollision || contact.mWasDiscarded) continue;
     const auto normal=contact.mContactNormal;
     const double opposition=-(direction.x*normal.GetX()+direction.z*normal.GetZ())/length;
     if (opposition<=1.e-5 || opposition<best) continue;
-    const auto id=impl_->physics.GetBodyInterface().GetUserData(contact.mBodyB);
+    const auto id=contact.mUserData;
     const auto other=impl_->units.find(id);
-    if (id==walker.unit || other==impl_->units.end() || other->second.body!=contact.mBodyB) continue;
+    if (id==walker.unit || other==impl_->units.end() || other->second.body.IsInvalid()) continue;
+    // CreateCharacter gives the virtual capsule its proxy body's index and sequence.
+    // Match both contact kinds without dereferencing a potentially removed neighbour.
+    const auto contactID=contact.mBodyB.IsInvalid() ? contact.mCharacterIDB.GetValue() :
+        contact.mBodyB.GetIndexAndSequenceNumber();
+    if (contactID!=other->second.body.GetIndexAndSequenceNumber()) continue;
     if (opposition>best || id<blocker.unit) {
       best=opposition;
       blocker=Find(id);

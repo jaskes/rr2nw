@@ -228,6 +228,9 @@ void Characters() {
     }
   };
   advance(160);
+  Require(world.BlockingWalkingContact(left.body,{1,0,0}).unit==right.body.unit &&
+      world.BlockingWalkingContact(right.body,{-1,0,0}).unit==left.body.unit,
+      "head-on walkers did not identify their opposing contact");
   std::cout << "character-head-on left_x=" << Read(world,left.body).pose.position.x
             << " right_x=" << Read(world,right.body).pose.position.x << '\n';
   Require(Read(world,left.body).pose.position.x>-0.5,"character made no progress");
