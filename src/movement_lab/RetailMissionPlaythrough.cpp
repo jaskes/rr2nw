@@ -1,6 +1,7 @@
 #include "RetailMissionPlaythrough.h"
 #include "MissionWalkTiming.h"
 #include "MovementTickTiming.h"
+#include "RecoveredGameServicesRuntime.h"
 #include "LegacyLevelMovement.h"
 #include "LegacyPhysicsSession.h"
 #include "LegacyPeopleMovement.h"
@@ -133,10 +134,11 @@ void TurnIssuedTurret(SimulationContext& context,const std::vector<KR_ObjectID>&
     const std::function<void()>& advance,std::ostream& report) {
   const auto ride=BoardIssuedTaxi(context,previousTaxis,taxi.c_str(),nullptr,advance);
   const auto player=context.searchObject("Vehicle.Default");
-  const auto& world=dynamic_cast<LegacyLevelMovement&>(*context.movement).PhysicsSession().World();
   BodyState hull;
   const auto aim=[&] {
-    Check(world.Read(ride.body,hull),"issued chassis disappeared during turret check");
+    BodyHandle current;
+    Check(dynamic_cast<LegacyLevelMovement&>(*context.movement).ReadBody(player,current,hull) &&
+        current.unit==ride.body.unit && current.generation==ride.body.generation,"issued chassis changed during turret check");
     const auto back=Inspect(context,player).direction.Row(2);
     const auto q=hull.pose.rotation;
     const auto local=RotateVector({-q.x,-q.y,-q.z,q.w},{-back.x,-back.y,-back.z});
@@ -148,7 +150,25 @@ void TurnIssuedTurret(SimulationContext& context,const std::vector<KR_ObjectID>&
   ApplyInput(context,STRAFE_RIGHT,1);
   step(24);
   ApplyInput(context,STRAFE_RIGHT,0);
-  step(40);
+  advance();
+  const double saved=aim();
+  std::vector<std::uint8_t> checkpoint;
+  SLevelContinuationSummary continuation;
+  Check(RecoveredGameServices_CaptureLevelContinuation(&checkpoint,&continuation) && continuation.ready,
+      "could not save player while turret was braking");
+  std::array<double,4> braking;
+  for (auto& angle:braking) { advance(); angle=aim(); }
+  Check(braking.back()-saved>.01,"turret was stationary at the save boundary");
+  Check(RecoveredGameServices_RestoreLevelContinuation(checkpoint,&continuation) && continuation.worldMatches,
+      "could not restore player while turret was braking");
+  double replayError=std::abs(aim()-saved);
+  for (auto expected:braking) {
+    advance();
+    replayError=(std::max)(replayError,std::abs(aim()-expected));
+  }
+  report<<"turret saved_rad="<<saved<<" stopped_rad="<<braking.back()<<" replay_error_rad="<<replayError<<std::endl;
+  Check(replayError<1.e-7,"restored turret took a different path to rest");
+  step(35);
   const double right=aim();
   report<<"turret taxi="<<taxi<<" unit="<<ride.body.unit<<" walk_ticks="<<ride.approachTicks
         <<" initial_rad="<<initial<<" right_rad="<<right<<std::endl;
