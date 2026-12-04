@@ -100,6 +100,7 @@ class GroundVehicleFollower {
   physics::ChassisProfile chassis_;
   physics::MotionKind motion_=physics::MotionKind::Wheeled;
   bool amphibious_=false;
+  std::optional<double> waterline_; // Surface boundary for this drive on this map.
   double turnRate_=0,brakeAcceleration_=0,slopeRadians_=0;
   physics::Point3 start_{};
   double cruise_=0;

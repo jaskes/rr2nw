@@ -61,6 +61,7 @@ bool ValidChassis(const BodyDefinition& body) {
   const auto& p=body.chassis;
   const auto within=[](double x,double low,double high) { return std::isfinite(x) && x>=low && x<=high; };
   if (p.stanceLeanRadians && (body.motion!=MotionKind::Tracked || !within(*p.stanceLeanRadians,0,1.4))) return false;
+  if (p.canDriveSubmerged && body.swim.enabled) return false;
   if (p.articulatedPads && body.motion!=MotionKind::Tracked) return false;
   if (p.holdStraightHeading && body.motion!=MotionKind::Tracked) return false;
   if (p.uprightOnFeet && (!p.articulatedPads || p.stanceLeanRadians)) return false;
@@ -95,7 +96,8 @@ bool SameChassis(const ChassisProfile& a,const ChassisProfile& b) {
       a.reverseSpeed!=b.reverseSpeed || a.acceleration!=b.acceleration || a.brakeAcceleration!=b.brakeAcceleration ||
       a.gravity!=b.gravity || a.steeringRadians!=b.steeringRadians || a.trackLateralFriction!=b.trackLateralFriction ||
       a.pivotTurnRate!=b.pivotTurnRate || a.slopeRadians!=b.slopeRadians || a.holdStraightHeading!=b.holdStraightHeading ||
-      a.stanceLeanRadians!=b.stanceLeanRadians || a.articulatedPads!=b.articulatedPads || a.uprightOnFeet!=b.uprightOnFeet ||
+      a.canDriveSubmerged!=b.canDriveSubmerged || a.stanceLeanRadians!=b.stanceLeanRadians ||
+      a.articulatedPads!=b.articulatedPads || a.uprightOnFeet!=b.uprightOnFeet ||
       a.strafeSpeed!=b.strafeSpeed || a.trailingSupportAxles!=b.trailingSupportAxles || a.axles.size()!=b.axles.size()) return false;
   for (std::size_t i=0; i<a.axles.size(); ++i) {
     const auto& aa=a.axles[i]; const auto& ba=b.axles[i];

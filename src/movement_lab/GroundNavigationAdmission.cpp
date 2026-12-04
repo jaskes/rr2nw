@@ -1471,6 +1471,50 @@ void DisconnectedSector(bool openEnd) {
       "complete mesh did not match the physical corridor");
 }
 
+void SubmergedRoad(const std::filesystem::path& root,bool gap) {
+  auto scene=Scene(gap ? "submerged broken road" : "submerged road");
+  scene->terrain.width=8; scene->terrain.height=4; scene->terrain.cellSize=4;
+  scene->terrain.heightRatio=.25; scene->terrain.samples.resize(32);
+  scene->scene.waterHeight=8.;
+  constexpr double deck=4.;
+  Floor(*scene,0,14,-16,0,deck);
+  Floor(*scene,gap ? 20 : 14,32,-16,0,deck);
+  GroundTileArchive archive(scene,root);
+  for (bool submerged:{false,true}) {
+    PhysicsWorld world(scene);
+    auto body=Chassis(MotionKind::Tracked);
+    body.chassis.canDriveSubmerged=submerged;
+    const Point3 start{5,deck,-8},end{26,deck,-8};
+    const auto mesh=BakeGroundNavigation(scene,body,{0,0,4,2},Settings(body),{},&archive);
+    Require(mesh.Report().loadedTiles==0,"different submerged capability reused the same tiles");
+    if (submerged) {
+      const auto path=Route(mesh,world,body,start,end);
+      Require(path.status==(gap ? GroundPathStatus::Partial : GroundPathStatus::Full),
+          "submerged planner failed to distinguish the road from a drop");
+    } else {
+      Require(ResolveGroundEndpoint(mesh,world,Request(body,start)).reason==GroundReason::NoPolygon,
+          "ordinary chassis acquired a submerged navigation polygon");
+    }
+    auto request=Request(body,start);
+    request.pose.rotation={0,std::sin(kPi/4),0,std::cos(kPi/4)};
+    const auto unit=world.Spawn(request);
+    BodyState state;
+    Require(unit.status==SpawnStatus::Created && world.Read(unit.body,state),"submerged test chassis failed to spawn");
+    const double height=state.pose.position.y;
+    GroundVehicleFollower driver(world,unit.body,{{{end.x,height,end.z},.4,.5}},6.);
+    auto status=VehicleFollowStatus::Driving;
+    for (unsigned tick=0;tick<1000 && status==VehicleFollowStatus::Driving;++tick) {
+      status=driver.Update();
+      world.Tick();
+      Require(world.Read(unit.body,state) && std::abs(state.pose.position.y-height)<.3,
+          "submerged chassis lost the deck or floated off it");
+    }
+    Require(submerged && !gap ? status==VehicleFollowStatus::Arrived :
+        status==VehicleFollowStatus::Stalled && state.pose.position.x<14.,
+        "submerged road following disagreed with the chassis capability or physical support");
+  }
+}
+
 void CookedTileCases() {
   const auto root=std::filesystem::temp_directory_path()/("rr2nw-ground-admission-"+
       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -1567,6 +1611,8 @@ void CookedTileCases() {
   const auto clear=run(scene,all);
   Require(clear.report.loadedTiles==8 && clear.report.contentHash==cold.report.contentHash,
       "temporary vehicle obstruction changed persistent navigation");
+  SubmergedRoad(root,false);
+  SubmergedRoad(root,true);
   std::cout<<"PASS cooked tiles reload, subset reuse, damage recovery, geometry and profile invalidation\n";
 }
 

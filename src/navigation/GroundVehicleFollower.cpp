@@ -10,15 +10,14 @@ constexpr double lateralAcceleration=3;
 constexpr double crestAcceleration=1.5;
 // Leave time for the native transmission and tyres to reach the target speed.
 constexpr double approachDeceleration=1.5;
-bool AdvanceRoadSurface(const PhysicsWorld& world,const WorldDefinition& definition,bool amphibious,
+bool AdvanceRoadSurface(const PhysicsWorld& world,std::optional<double> water,bool amphibious,
     double x,double z,double band,double& floor,double minimumUp=0,double* surfaceUp=nullptr) {
   const double low=floor-band,high=floor+band;
   const bool hit=world.SampleDriveSurface(x,z,low,high,floor,nullptr,0,false,minimumUp,surfaceUp);
-  const auto water=definition.scene.waterHeight;
   if (amphibious && water && *water>=low && *water<=high && (!hit || floor<*water)) {
     // A shore within reach can transfer the chassis to its swim drive.
     double land=0;
-    if (SampleTerrainHeight(definition.terrain,x,z,land) && land<*water) {
+    if (SampleTerrainHeight(world.Definition()->terrain,x,z,land) && land<*water) {
       floor=*water;
       if (surfaceUp) *surfaceUp=1;
       return true;
@@ -35,25 +34,25 @@ struct TyreLane {
 // A tyre may bear on the bevel beside a deck while its opposite tyre is
 // on the deck. The chassis rests across both lanes. Measure pitch along
 // the requested travel and bank across the axle at the predicted position.
-bool AdvanceAxleSurface(const PhysicsWorld& world,const WorldDefinition& definition,bool amphibious,
+bool AdvanceAxleSurface(const PhysicsWorld& world,std::optional<double> water,bool amphibious,
     double x,double z,double band,double& floor,double minimumUp,Point3 direction,std::optional<Point3> across,
     const TyreLane* tyre=nullptr) {
   const double from=floor;
-  if (AdvanceRoadSurface(world,definition,amphibious,x,z,band,floor,minimumUp)) return true;
+  if (AdvanceRoadSurface(world,water,amphibious,x,z,band,floor,minimumUp)) return true;
   const double horizontal=std::hypot(direction.x,direction.z);
   if ((!across && !tyre) || horizontal<.1 || minimumUp<=0) return false;
   // A ray through the previous contact may already be on the steep side
   // of a seam while the rolling tread still has a load-bearing contact.
   if (tyre && world.SampleTyreSupport(tyre->axle,tyre->axis,{x+tyre->dx,from,z+tyre->dz},band,minimumUp,floor) &&
-      (!definition.scene.waterHeight || floor>*definition.scene.waterHeight)) return true;
+      (!water || floor>*water)) return true;
   Point3 normal{};
   if (!world.SampleDriveSurface(x,z,from-band,from+band,floor,nullptr,0,false,0,nullptr,&normal)) return false;
-  if (!across || normal.y<=0 || (definition.scene.waterHeight && floor<=*definition.scene.waterHeight)) return false;
+  if (!across || normal.y<=0 || (water && floor<=*water)) return false;
   const double dx=direction.x/horizontal,dz=direction.z/horizontal;
   const double width=std::abs(across->x*dz-across->z*dx);
   if (width<.01) return false;
   double otherY=floor+across->y;
-  if (!AdvanceRoadSurface(world,definition,false,x+across->x,z+across->z,band,otherY,minimumUp)) return false;
+  if (!AdvanceRoadSurface(world,water,false,x+across->x,z+across->z,band,otherY,minimumUp)) return false;
   const double pitch=-(normal.x*dx+normal.z*dz)/normal.y;
   const double stagger=across->x*dx+across->z*dz;
   const double bank=(otherY-floor-pitch*stagger)/width;
@@ -62,7 +61,7 @@ bool AdvanceAxleSurface(const PhysicsWorld& world,const WorldDefinition& definit
 // A turn or a shove can leave one tyre on the steep side of a road seam.
 // Allow it to drive out only if the lane regains legal grade within the
 // wheelbase, with continuous support and no face steeper than the starting one.
-double RegainRoad(const PhysicsWorld& world,const WorldDefinition& definition,const ChassisProfile& chassis,
+double RegainRoad(const PhysicsWorld& world,std::optional<double> water,const ChassisProfile& chassis,
     const WheelState& wheel,Point3 direction,double minimumUp,double& exitHeight) {
   const auto p=wheel.contactPoint;
   const double travel=chassis.suspensionMaximum;
@@ -73,7 +72,7 @@ double RegainRoad(const PhysicsWorld& world,const WorldDefinition& definition,co
   for (double d=0;d<limit;) {
     const double next=std::min(d+.25,limit);
     double up=0;
-    if (!AdvanceRoadSurface(world,definition,false,p.x+next*direction.x,p.z+next*direction.z,
+    if (!AdvanceRoadSurface(world,water,false,p.x+next*direction.x,p.z+next*direction.z,
         travel+(next-d)*grade,floor,std::max(0.,initialUp-1.e-5),&up)) return 0;
     if (up>=minimumUp) { exitHeight=floor; return next; }
     d=next;
@@ -292,6 +291,7 @@ bool GroundVehicleFollower::Configure(const BodyDefinition& profile) {
   motion_=profile.motion;
   amphibious_=profile.swim.enabled;
   if (motion_!=MotionKind::Wheeled && motion_!=MotionKind::Tracked && motion_!=MotionKind::Drum) return false;
+  waterline_=IsChassis(motion_) && profile.chassis.canDriveSubmerged ? std::nullopt : world_.Definition()->scene.waterHeight;
   const auto& traversal=traversal_;
   if (traversal.firstTarget>=path_->size() ||
       (traversal.repeatFrom && *traversal.repeatFrom>=path_->size()-1) || !std::isfinite(cruise_) || cruise_<=0 ||
@@ -340,7 +340,6 @@ bool GroundVehicleFollower::CheckDepartureRoad(const BodyState& state,const Vehi
   cursor_.checkDeparture=false;
   const auto p=state.pose.position;
   const auto goal=point.CenterAt(state.pose.rotation);
-  const auto definition=world_.Definition();
   const double grade=std::tan(slopeRadians_),up=std::cos(slopeRadians_);
   double floor=loaded->contactPoint.y;
   const double reach=std::hypot(loaded->contactPoint.x-p.x,loaded->contactPoint.z-p.z)*grade+chassis_.suspensionMaximum;
@@ -348,7 +347,7 @@ bool GroundVehicleFollower::CheckDepartureRoad(const BodyState& state,const Vehi
   const double dx=goal.x-p.x,dz=goal.z-p.z,distance=std::hypot(dx,dz);
   for (double d=0;d<distance-point.radius;) {
     const double next=std::min(d+1.,distance-point.radius);
-    if (!AdvanceRoadSurface(world_,*definition,false,p.x+dx*next/distance,p.z+dz*next/distance,
+    if (!AdvanceRoadSurface(world_,waterline_,false,p.x+dx*next/distance,p.z+dz*next/distance,
         chassis_.suspensionMaximum+(next-d)*grade,floor,up)) return false;
     d=next;
   }
@@ -367,7 +366,7 @@ bool GroundVehicleFollower::CheckDepartureRoad(const BodyState& state,const Vehi
       std::optional<Point3> across;
       if (!axle.single) across=RotateVector(facing,{-2*axle.WheelX(i!=0),0,0});
       const TyreLane tyre{axle,RotateVector(facing,{1,0,0}),0,0};
-      if (!AdvanceAxleSurface(world_,*definition,false,x,z,band,y,up,direction,across,&tyre)) return false;
+      if (!AdvanceAxleSurface(world_,waterline_,false,x,z,band,y,up,direction,across,&tyre)) return false;
     }
   }
   return true;
@@ -381,7 +380,6 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
   // distance. Each lane can cross between terrain and a separate bridge.
   const double grade=std::tan(slopeRadians_);
   const double minimumUp=chassis_.articulatedPads ? 0. : std::cos(slopeRadians_);
-  const auto definition=world_.Definition();
   std::array<bool,2> supported{};
   const bool tracks=motion_==MotionKind::Tracked && !chassis_.articulatedPads && chassis_.axles.size()>2;
   if (tracks) rollerTravel_.resize(wheels_.size());
@@ -415,13 +413,13 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
       // height band across their joints and onto adjoining terrain.
       // Supported() checks the requested layer at the destination.
       const auto sample=[&](double at,double previous,double& y) {
-        return AdvanceAxleSurface(world_,*definition,amphibious_,x+at*direction.x,z+at*direction.z,
+        return AdvanceAxleSurface(world_,waterline_,amphibious_,x+at*direction.x,z+at*direction.z,
             chassis_.suspensionMaximum+(at-previous)*grade,y,minimumUp,direction,across,tyre ? &*tyre : nullptr);
       };
       double y=floor;
       if (!sample(next,d,y)) {
         if (d==0) {
-          const double recovered=RegainRoad(world_,*definition,chassis_,foot,direction,minimumUp,y);
+          const double recovered=RegainRoad(world_,waterline_,chassis_,foot,direction,minimumUp,y);
           if (recovered>0) { d=recovered; floor=y; continue; }
         }
         // Keep the supported fraction of the last metre. Losing the entire

@@ -778,6 +778,8 @@ LegacyMovementProfile PrepareLegacyCrawlerPlacement(SimulationContext& context,
   // their loaded contact points, including the moment needed to turn in place.
   c.articulatedPads=true;
   if (segmented) {
+    // Its authored ON_LAND routes continue along the terrain beneath the waterline.
+    c.canDriveSubmerged=true;
     c.slopeRadians=1.0471975511965976;
     c.trackLateralFriction=2;
   }

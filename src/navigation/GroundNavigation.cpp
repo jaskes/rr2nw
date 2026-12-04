@@ -492,6 +492,7 @@ GroundBake::Impl::Impl(std::shared_ptr<const WorldDefinition> definition,const B
     field(profile.motion); field(settings.maximumSpansPerTile); field(settings.maximumTriangleVisits);
     field(settings.maximumPolygonsPerTile); field(settings.scratchBytes); field(settings.residentBytes);
     if (settings.triangulateDenseContours) field(std::uint32_t{0x31495254}); // TRI1
+    if (IsChassis(profile.motion) && profile.chassis.canDriveSubmerged) field(std::uint32_t{0x31444542}); // BED1
   }
   padded=std::uint64_t(tileCells)+2*report.borderCells;
   Require(padded*padded<=1100000&&report.heightCells<255,GroundReason::TileCapacity,"tile grid or compact clearance range exceeded");
@@ -715,8 +716,10 @@ void GroundBake::Impl::BuildTile(unsigned x,unsigned z) {
   backend(bool(compact),"compact heightfield allocation");
   backend(rcBuildCompactHeightfield(&context,config.walkableHeight,config.walkableClimb,*field,*compact),"compact heightfield build");
   field.reset();
-  if (scene.waterHeight) for (int i=0;i<compact->spanCount;++i)
-    if (config.bmin[1]+compact->spans[i].y*double(config.ch)<=*scene.waterHeight+kPadding) compact->areas[i]=RC_NULL_AREA;
+  if (scene.waterHeight && !(IsChassis(mesh->profile.motion) && mesh->profile.chassis.canDriveSubmerged)) {
+    for (int i=0;i<compact->spanCount;++i)
+      if (config.bmin[1]+compact->spans[i].y*double(config.ch)<=*scene.waterHeight+kPadding) compact->areas[i]=RC_NULL_AREA;
+  }
   if (carve) for (const auto& f:footprints) {
     if (!Overlap(tile,f.bounds)) continue;
     // Remove floors from which this body would overlap the blocker in Y.

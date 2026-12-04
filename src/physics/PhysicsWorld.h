@@ -109,6 +109,7 @@ struct ChassisProfile {
   std::optional<double> stanceLeanRadians; // Additional body lean while powered feet bear on a slope.
   bool uprightOnFeet=false; // Independent biped legs level the torso while bearing on the ground.
   bool holdStraightHeading=false; // Differential steering keeps the ordered heading during a straight drive.
+  bool canDriveSubmerged=false; // The chassis can travel on solid ground below the waterline.
 };
 bool IsChassis(MotionKind kind);
 bool IsFlight(MotionKind kind);
