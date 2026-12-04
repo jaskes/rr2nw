@@ -27,6 +27,7 @@ class CGRPanel;
 #include <ostream>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 namespace rr2nw {
 using namespace physics;
@@ -255,10 +256,15 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
   }
   const auto ride=BoardIssuedTaxi(context,previousTaxis,taxi.c_str(),nullptr,advance,&arena);
   log<<"S25 boarded "<<taxi<<" unit="<<ride.body.unit<<" walk_ticks="<<ride.approachTicks<<std::endl;
-  AttributeBullet* round=nullptr;
-  Check(BulletAttributeState_ResolveEncodedIndex(&context,g_vehicle->CurrentAttribute().m_bulletAttrIndex,&round) &&
-      round && round->m_startSpeed>0,"S25 issued jeep has no usable primary weapon");
-  const double shotSpeed=round->m_startSpeed;
+  const auto shotSpeed=[&](int index) {
+    AttributeBullet* round=nullptr;
+    Check(BulletAttributeState_ResolveEncodedIndex(&context,index,&round) && round && round->m_startSpeed>0,
+        "S25 issued jeep has no usable weapon profile");
+    return round->m_startSpeed;
+  };
+  const auto& weapons=g_vehicle->CurrentAttribute();
+  const double primarySpeed=shotSpeed(weapons.m_bulletAttrIndex);
+  const double secondarySpeed=shotSpeed(weapons.m_bulletSecAttrIndex);
   std::vector<CFVector3> route;
   std::size_t corner=0;
   int drivingTo=-1;
@@ -289,15 +295,20 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
       target=int(i); at=point; nearest=range; visible=sight;
       velocity={rival.linearVelocity.x,rival.linearVelocity.y,rival.linearVelocity.z};
     }
-    const double flight=visible ? Abs(at+velocity*(nearest/shotSpeed)-muzzle)/shotSpeed : 0.;
-    const auto delta=at+velocity*flight+CFVector3(0,4.9*flight*flight,0)-muzzle;
-    const double yaw=std::atan2(delta*right,delta*forward);
-    const double pitch=std::atan2(delta*up,std::hypot(delta*right,delta*forward));
+    const auto aimAngles=[&](double speed) {
+      if (!visible) return std::pair{0.,0.};
+      const double flight=Abs(at+velocity*(nearest/speed)-muzzle)/speed;
+      const auto delta=at+velocity*flight+CFVector3(0,4.9*flight*flight,0)-muzzle;
+      return std::pair{std::atan2(delta*right,delta*forward),std::atan2(delta*up,std::hypot(delta*right,delta*forward))};
+    };
+    const auto [yaw,pitch]=aimAngles(primarySpeed);
     ApplyInput(context,STRAFE_RIGHT,visible ? 3*yaw : 0.);
     ApplyInput(context,LOOK_DOWN,visible ? 3*pitch : 0.);
     const double tolerance=visible ? std::atan2(aimRadii[target],nearest) : 0.;
     ApplyInput(context,FIRE_PRIMARY,visible && std::hypot(yaw,pitch)<tolerance ? 1. : 0.);
-    const bool approach=target>=0 && (!visible || nearest>.75*shotSpeed);
+    const auto [secondaryYaw,secondaryPitch]=aimAngles(secondarySpeed);
+    ApplyInput(context,FIRE_SECONDARY,driver.secondaryBulletCount>0 && std::hypot(secondaryYaw,secondaryPitch)<tolerance ? 1. : 0.);
+    const bool approach=target>=0 && (!visible || nearest>.75*primarySpeed);
     double drive=0.,turn=0.;
     if (approach) {
       CFVector3 waypoint=at;
@@ -338,11 +349,11 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
     }
     log<<"S25 tick="<<tick<<" pos="<<p.x<<','<<p.y<<','<<p.z<<" target="<<target<<" range="<<nearest
        <<" visible="<<visible<<" yaw="<<yaw<<" pitch="<<pitch<<" alive="<<alive<<" hp="<<driver.damage
-       <<" shots="<<shots.acceptedStarts<<" hits="<<shots.dynamicImpacts<<" rival_shots="<<rivalShots
+       <<" shots="<<shots.acceptedStarts<<" hits="<<shots.dynamicImpacts<<" secondary_left="<<driver.secondaryBulletCount<<" rival_shots="<<rivalShots
        <<" rival_player_hits="<<rivalHits<<" success="<<mission.successMissions<<std::endl;
     if (!mission.successMissions) continue;
     Check(!alive && shots.dynamicImpacts>0,"S25 victory requires three defeated objectives and player impacts");
-    for (int action:{FIRE_PRIMARY,STRAFE_RIGHT,LOOK_DOWN,TURN_RIGHT,MOVE_FORWARD}) ApplyInput(context,action,0.);
+    for (int action:{FIRE_PRIMARY,FIRE_SECONDARY,STRAFE_RIGHT,LOOK_DOWN,TURN_RIGHT,MOVE_FORWARD}) ApplyInput(context,action,0.);
     return;
   }
   throw std::runtime_error("S25 arena battle timed out");
