@@ -129,6 +129,7 @@ private:
   void BeginSteeringSearch(Route& route,BodyHandle handle);
   bool AdvanceSteeringSearch(Route& route,const LegacyBodyBinding& binding,BodyHandle handle);
   void Retry(Route& route,BodyHandle handle);
+  static bool SameOrderNumber(double stored,double polled);
   void WaitForPassage(Route& route,BodyHandle handle);
   bool OfferPassingPlace(Route& yielding,BodyHandle handle,Route& driver,BodyHandle vehicle);
   bool YieldToDrivenChassis(Route& route,BodyHandle handle);

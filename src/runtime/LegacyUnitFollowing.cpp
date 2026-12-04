@@ -12,7 +12,7 @@ bool LegacyPeopleMovement::FollowUnit(const KR_ObjectID& id,std::uint64_t sequen
   const auto current=routes_.find(binding->unit);
   if (current!=routes_.end() && current->second.pointOrder>=sequence) {
     const auto& follow=current->second.follow;
-    return current->second.pointOrder==sequence && follow && follow->leader==other->unit && follow->clearance==clearance;
+    return current->second.pointOrder==sequence && follow && follow->leader==other->unit && SameOrderNumber(follow->clearance,clearance);
   }
   BodyState state;
   auto& world=session_.World();

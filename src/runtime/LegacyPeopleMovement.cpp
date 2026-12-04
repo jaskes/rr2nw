@@ -273,6 +273,11 @@ bool LegacyPeopleMovement::LeadAlongRoute(const KR_ObjectID& id,const KR_ObjectI
   return true;
 }
 
+bool LegacyPeopleMovement::SameOrderNumber(double stored,double polled) {
+  // The SCI lexer and a native caller can round a decimal to adjacent doubles.
+  return stored==polled || std::nextafter(stored,polled)==polled;
+}
+
 PointMotion LegacyPeopleMovement::MoveTo(const KR_ObjectID& id,std::uint64_t sequence,Point3 destination,double radius,PointDuty duty) {
   const auto* binding=session_.Binding(id.id);
   if (!binding || binding->slot!=id.getCachePos() || !sequence || !std::isfinite(radius) || radius<=0 ||
@@ -288,8 +293,8 @@ PointMotion LegacyPeopleMovement::MoveTo(const KR_ObjectID& id,std::uint64_t seq
   if (old!=routes_.end() && old->second.pointOrder>=sequence) {
     const auto& r=old->second;
     const auto goal=r.source.nodes.back();
-    if (r.follow || r.pointOrder!=sequence || goal.x!=destination.x || goal.y!=destination.y || goal.z!=destination.z ||
-        r.arrivalRadius!=radius || r.duty!=duty)
+    if (r.follow || r.pointOrder!=sequence || r.duty!=duty || !SameOrderNumber(r.arrivalRadius,radius) ||
+        !SameOrderNumber(goal.x,destination.x) || !SameOrderNumber(goal.y,destination.y) || !SameOrderNumber(goal.z,destination.z))
       return PointMotion::Rejected;
     if (!r.finished) {
       if (r.blocked) return r.passing || !r.blockedBy.empty() || !r.waitingObstacles.empty() ? PointMotion::Waiting : r.pointFailure;
