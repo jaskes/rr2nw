@@ -112,6 +112,34 @@ restores reproduced the captured bytes. Run `--mission-smoke --mission-center
 Marauders.Recruit.0` on Level.03N and inspect `mission_smoke_vehicle_target`
 and `mission_smoke_vehicle_drive`.
 
+## Pedestrian point orders in traffic
+
+A pedestrian who stops making progress checks the contacts from its last
+physics step. A contact can identify a rigid vehicle or another walking
+character. Its normal must oppose the intended horizontal movement, and
+the body index and generation must still match the live unit. The
+pedestrian passes the strongest opposing contact to the existing detour
+planner, which uses the obstacle's current footprint.
+
+On populated 03N, the infantryman `i.unit.ms25.mn00` received an order to
+descend from the upper platform to (2783, 61.25, −2670), radius 0.85 m. On
+`eda70862` two runs stopped at (2926.12, 76.05, −2657.90), beside the
+parked jeep, with 143.63 m left. With contact identification, the native
+simulation identified unit 96 there, planned a five-corner detour and
+arrived on foot after 2935 ticks with 0.746 m of horizontal error. To repeat,
+use `--runtime-point-order=s25:i.unit.ms25.mn00` on Level.03N with the
+standard placement pack and pass `2783 61.25 -2670 0.85` on stdin.
+
+The Win32 client also exercised the order through the mission script.
+Build a separate pack with `tools/physics/build_campaign_placement_pack.py
+<retail-root> <fixture-dir> --pedestrian-traffic`. Set
+`RR2NW_ROUTE_TRACE=i.unit.ms25.mn00` and run the 03N boarding check above
+with `--mod-dir <fixture-dir>`. In build `540d699c` the actor arrived on
+surface 6564 at (2783.833, 62.300, −2669.941), 0.835 m horizontally from
+the commanded point. Both boarding attempts reproduced the arrival.
+No blocking contact was recorded on these two walks. The native simulation
+above exercises contact recovery on the same map.
+
 ## A physical walk from the medieval portal
 
 The Win32 campaign driver starts the pedestrian at the original portal,
