@@ -3,11 +3,11 @@
 import argparse
 import json
 import math
-import os
 from pathlib import Path
 import subprocess
 
 from build_03n_placement_pack import write_pack
+from run_game_check import run_game_check
 
 
 def build(lab: Path, level: Path, route: Path, seed: int, kind: str, pack: Path, output: Path,
@@ -21,16 +21,7 @@ def build(lab: Path, level: Path, route: Path, seed: int, kind: str, pack: Path,
     # The fleet command reports unsuccessful drives on other courses through
     # its exit status. A complete survey has a summary with the requested seed.
     command = [str(lab.resolve(strict=True)), str(level), f"--fleet-mobility={seed}"]
-    env = None
-    if os.name == "nt":
-        guard = Path(__file__).resolve().with_name("Invoke-GameCheck.ps1")
-        env = {**os.environ, "RR2NW_SURVEY_GUARD": str(guard), "RR2NW_SURVEY_LAB": command[0],
-               "RR2NW_SURVEY_LEVEL": command[1], "RR2NW_SURVEY_MODE": command[2]}
-        command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                   "$ErrorActionPreference='Stop'; $code=0; & $env:RR2NW_SURVEY_GUARD "
-                   "-Game $env:RR2NW_SURVEY_LAB -GameArguments @($env:RR2NW_SURVEY_LEVEL, "
-                   "$env:RR2NW_SURVEY_MODE) -ExitCode ([ref]$code); exit $code"]
-    run = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    run = run_game_check(command, output=subprocess.PIPE)
     lines = run.stdout.splitlines()
     if not any(line.startswith(f"fleet-summary seed={seed} ".encode()) for line in lines):
         detail = run.stdout[-1500:].decode(errors="replace").strip()

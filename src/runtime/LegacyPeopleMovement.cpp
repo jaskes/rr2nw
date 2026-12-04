@@ -78,11 +78,24 @@ GroundTileRect RouteTiles(const WorldDefinition& level,const std::vector<Vehicle
 }
 // Both ends have already passed the level bounds check in RouteTiles.
 void SelectLegCorridor(const WorldDefinition& level,Point3 from,Point3 to,GroundTileRect area,
-    unsigned padding,GroundBakeSettings& grid) {
+    unsigned padding,GroundBakeSettings& grid,bool fitPadding) {
   const auto tileAt=[&](Point3 p) -> GroundTileIndex {
     return {unsigned((p.x-level.bounds.minimum.x)/grid.tileSize),unsigned((p.z-level.bounds.minimum.z)/grid.tileSize)};
   };
-  grid.selectedTiles=GroundTileCorridor(area,tileAt(from),tileAt(to),padding,grid.maximumTiles);
+  for (;;) {
+    try {
+      grid.selectedTiles=GroundTileCorridor(area,tileAt(from),tileAt(to),padding,grid.maximumTiles);
+      return;
+    } catch (const GroundNavigationError& error) {
+      if (!fitPadding || padding==0 || error.Reason()!=GroundReason::TileCapacity) throw;
+      --padding;
+    }
+  }
+}
+GroundQueryLimits ResidentQueryLimits(const GroundNavMesh& mesh) {
+  GroundQueryLimits limits;
+  limits.nodes=std::clamp(mesh.Report().polygons,limits.nodes,(std::min)(limits.maximumExpansions,65535u));
+  return limits;
 }
 std::vector<Point3> FindApproach(const GroundNavMesh& mesh,const PhysicsWorld& world,BodyHandle unit,
     SpawnRequest request,SurfaceId surface,Point3 destination,double radius,const std::optional<Point3>& blockedToward,
@@ -135,9 +148,10 @@ std::vector<Point3> FindApproach(const GroundNavMesh& mesh,const PhysicsWorld& w
       lastReason=path->reason;
       // A dense but already resident region can exceed the default node pool.
       // Size the retry from its actual polygons; keep the byte and expansion caps.
-      const auto nodes=(std::min)({mesh.Report().polygons,limits.maximumExpansions,65535u});
-      if (lastReason!=GroundReason::NodeCapacity || nodes<=limits.nodes) break;
-      limits.nodes=nodes;
+      if (lastReason!=GroundReason::NodeCapacity) break;
+      const auto retry=ResidentQueryLimits(mesh);
+      if (retry.nodes<=limits.nodes) break;
+      limits=retry;
     }
   }
   if (missingCoverage) lastReason=GroundReason::UnknownCoverage;
@@ -554,16 +568,9 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
   }
   const auto search=[&](GroundTileRect tiles,double padding,bool fitPadding=false) {
     settings.selectedTiles.clear();
-    if (std::uint64_t(tiles.width)*tiles.height>settings.maximumTiles) {
-      unsigned width=unsigned(std::ceil(padding/settings.tileSize));
-      for (;;) {
-        try { SelectLegCorridor(*level_,state.pose.position,destination,tiles,width,settings); break; }
-        catch (const GroundNavigationError& error) {
-          if (!fitPadding || width==0 || error.Reason()!=GroundReason::TileCapacity) throw;
-          --width;
-        }
-      }
-    }
+    if (std::uint64_t(tiles.width)*tiles.height>settings.maximumTiles)
+      SelectLegCorridor(*level_,state.pose.position,destination,tiles,
+          unsigned(std::ceil(padding/settings.tileSize)),settings,fitPadding);
     std::optional<GroundNavMesh> detour;
     if (!settings.obstacles.empty())
       detour=BakeGroundNavigation(level_,request.body,tiles,settings,{},&archive_,&world);
@@ -1100,6 +1107,10 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
         bake.tileSize=32;
         const auto& goal=r.path[1].center;
         const double leg=std::hypot(goal.x-state.pose.position.x,goal.z-state.pose.position.z);
+        // Carving the encountered vehicle can close the direct street. Keep
+        // neighbouring streets in the native-resolution search for a bypass.
+        if (r.pointOrder && avoid && leg>4*bake.tileSize)
+          margin=(std::max)(margin,4*bake.tileSize);
         // A long road may run around a ridge far outside the straight strip.
         // Search at the next coarser scale once the local bypass has failed.
         const auto side=static_cast<unsigned>(1024*bake.cellSize/bake.tileSize);
@@ -1111,13 +1122,16 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
           const auto fine=RouteTiles(*level_,r.path,count,bake.tileSize,margin);
           exceedsFineGrid=std::uint64_t(fine.width)*fine.height>side*side;
         }
-        if (r.detourAttempts>=2 && (leg>4*bake.tileSize || exceedsFineGrid) &&
+        if (!(r.pointOrder && avoid) && r.detourAttempts>=2 && (leg>4*bake.tileSize || exceedsFineGrid) &&
             bounds->maximum.x-bounds->minimum.x>=6*bake.cellSize) {
           bake.cellSize*=2; bake.tileSize*=2;
           margin=(std::max)(margin,leg*.25);
         }
-        // Bound every resolution by the same number of interior columns.
+        // The first retry can cover a wider native-resolution street network.
+        // Terrain allocation and triangle visit limits still apply per bake.
         bake.maximumTiles=side*side;
+        if (r.pointOrder && (avoid || (r.pointFailure==PointMotion::SearchLimit && r.detourAttempts==1)))
+          bake.maximumTiles*=2;
       }
     }
     std::optional<GroundNavMesh> bypass;
@@ -1128,19 +1142,22 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     const auto obstruction=r.bumper.unit || r.bumper.surface ? r.bumper : VehicleObstruction{r.blocker.unit,0,false};
     const auto retreat=(avoid || againstWall) ?
         FindVehicleRetreat(world,handle,body,state,obstruction,!r.pointOrder && binding.terrainOnly) : std::nullopt;
+    auto area=RouteTiles(*level_,r.path,count,bake.tileSize,wholeCourse ? bake.tileSize : margin);
+    const bool sliced=!avoid;
+    bake.triangulateDenseContours=sliced;
+    if (r.pointOrder && std::uint64_t(area.width)*area.height>bake.maximumTiles) {
+      const unsigned padding=1u<<(std::min)(3u,r.detourAttempts);
+      area=RouteTiles(*level_,r.path,count,bake.tileSize,(padding+1)*bake.tileSize);
+      SelectLegCorridor(*level_,r.path.front().center,r.path[1].center,area,padding,bake,IsChassis(body.motion));
+    }
     if (avoid) {
       auto local=bake;
       for (const auto& [id,footprint]:r.blockedBy) local.obstacles.push_back(footprint);
       if (avoidSurface) local.obstacles.push_back(blockerBounds);
-      bypass=BakeGroundNavigation(level_,body,RouteTiles(*level_,r.path,2,bake.tileSize,margin),local,{},&archive_,&world);
-    }
-    auto area=RouteTiles(*level_,r.path,count,bake.tileSize,wholeCourse ? bake.tileSize : margin);
-    const bool sliced=!avoid;
-    bake.triangulateDenseContours=sliced;
-    if (r.pointOrder && sliced && std::uint64_t(area.width)*area.height>bake.maximumTiles) {
-      const unsigned padding=1u<<(std::min)(3u,r.detourAttempts);
-      area=RouteTiles(*level_,r.path,count,bake.tileSize,(padding+1)*bake.tileSize);
-      SelectLegCorridor(*level_,r.path.front().center,r.path[1].center,area,padding,bake);
+      // Individual orders have one leg. Keep its selected tiles when rebaking
+      // a traffic footprint, including on a long diagonal across the map.
+      const auto localArea=r.pointOrder ? area : RouteTiles(*level_,r.path,2,bake.tileSize,margin);
+      bypass=BakeGroundNavigation(level_,body,localArea,local,{},&archive_,&world);
     }
     if (sliced && (!ready || !ready->Covers(body,area,bake,&world))) {
       r.groundBake.emplace(level_,body,area,bake,&archive_,&world);
@@ -1199,8 +1216,10 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     for (std::size_t i=1;i<count+(wholeCourse && repeat ? 1 : 0);++i) {
       const bool wrap=i==goals.size();
       const auto target=wrap ? *repeat : i;
+      const auto limits=r.pointOrder && (avoid || r.pointFailure==PointMotion::SearchLimit) ?
+          ResidentQueryLimits(mesh) : GroundQueryLimits{};
       auto search=i==1 && wholeCourse && bypass ? BeginGroundPath(*bypass,resolve(*bypass,0),resolve(*bypass,target)) :
-          BeginGroundPath(mesh,endpoints[i-1],endpoints[target]);
+          BeginGroundPath(mesh,endpoints[i-1],endpoints[target],limits);
       const GroundPathResult* path;
       do { path=&AdvanceGroundPath(search,256); } while (path->status==GroundPathStatus::Pending);
       if (r.trace && path->status==GroundPathStatus::Partial && !path->corners.empty()) {
@@ -1474,6 +1493,8 @@ void LegacyPeopleMovement::Update() {
         }
         const bool retry=error.Reason()==GroundReason::Occupied || (r.blocker.unit && error.Reason()==GroundReason::NoPolygon) ||
             (error.Reason()==GroundReason::UnknownCoverage && (r.pointOrder ? r.detourAttempts<2 : r.detourAttempts!=0)) ||
+            (r.pointOrder && IsChassis(r.motion) && r.detourAttempts<2 &&
+                (reason==GroundReason::TileCapacity || reason==GroundReason::NodeCapacity)) ||
             (r.pointOrder && reason==GroundReason::None && r.detourAttempts<2);
         echo("Movement route %s %s: %s (%s)",r.source.name.c_str(),retry ? "retrying" : "blocked",
             error.what(),GroundReasonName(error.Reason()));

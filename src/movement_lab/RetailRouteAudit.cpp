@@ -107,7 +107,10 @@ void CheckRetailPointOrder(SimulationContext& context,const std::string& name,co
   BodyHandle handle; BodyState live; BodyDefinition body;
   if (!movement.ReadBody(id,handle,live) || !world.ReadDefinition(handle,body))
     throw std::runtime_error("point order actor is unavailable: "+name);
-  auto* person=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(id,IUnknownIID)));
+  const auto lookupPerson=[&] { return dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(id,IUnknownIID))); };
+  const auto* person=lookupPerson();
+  const bool checkPatrol=person!=nullptr;
+  double lastHealth=person ? person->m_damage : 0.;
   const int previous=person ? person->m_previousRouteNode : -1, next=person ? person->m_curNode : -1;
   const auto start=live.pose.position;
   std::cout<<"point-order start actor="<<name<<" unit="<<handle.unit<<" motion="<<int(body.motion)
@@ -163,8 +166,18 @@ void CheckRetailPointOrder(SimulationContext& context,const std::string& name,co
   if (!record.empty()) CheckRetailMovementArchive(context,level,record,BindingArchiveMode::Write,8);
   const unsigned elapsedBeforePoll=1+(record.empty() ? 0 : 108);
   for (unsigned tick=0;tick<24000;++tick) {
-    if (!world.Read(handle,live) || (person && (previous!=person->m_previousRouteNode || next!=person->m_curNode)))
-      throw std::runtime_error("point order lost its actor or advanced an authored patrol marker");
+    person=checkPatrol ? lookupPerson() : nullptr;
+    if (!world.Read(handle,live) || (checkPatrol && !person)) {
+      std::ostringstream why;
+      why<<name<<" lost its physical actor at order tick "<<elapsedBeforePoll+tick
+         <<" last_center="<<live.pose.position.x<<','<<live.pose.position.y<<','<<live.pose.position.z;
+      if (checkPatrol) why<<" last_health="<<lastHealth;
+      if (person) why<<" health="<<person->m_damage<<" kill_state="<<person->m_killed;
+      throw std::runtime_error(why.str());
+    }
+    if (person && (previous!=person->m_previousRouteNode || next!=person->m_curNode))
+      throw std::runtime_error(name+" advanced its authored patrol during the point order at tick "+std::to_string(elapsedBeforePoll+tick));
+    if (person) lastHealth=person->m_damage;
     const auto status=movement.ReadPointOrder(id,2);
     const auto p=live.pose.position;
     const double horizontal=std::hypot(goal.x-p.x,goal.z-p.z);

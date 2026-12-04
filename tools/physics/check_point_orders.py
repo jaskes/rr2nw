@@ -1,7 +1,7 @@
 """Run off-route orders on populated retail maps and reload active orders in fresh processes."""
 import argparse
 from pathlib import Path
-import subprocess
+from run_game_check import run_game_check
 
 
 # Native world coordinates. The selector identifies the actor, never the path.
@@ -15,6 +15,7 @@ CASES = (
     ("03N-roller", "s22:i.unit.ms22.rl00", "2196 61.25 -2583 .8"),
     ("03N-jeep", "s25:m.unit.ms25.jp00", "2762 61.25 -2651 .85"),
     ("03N-jeep-arena-ramp", "s25:m.unit.ms25.jp00", "2888.8 75 -2683.2 1"),
+    ("03N-jeep-arena-traffic", "s25:m.unit.ms25.jp00", "3193.58 75 -2590.23 6"),
     ("03N-jeep-wall", "s25:m.unit.ms25.jp00", "2759 61.25 -2642 .10 blocked-placement"),
     ("03N-jeep-pocket", "s25:m.unit.ms25.jp00", "2762 61.25 -2640 .85 isolated-placement"),
     ("04D-dock", "Patrol.Peop.37", "4235 42.5 -3093 .35"),
@@ -26,13 +27,13 @@ CASES = (
     ("04D-boat", "Patrol.Boat.01", "2655 39.375 -2135 .45"),
     ("05D-road", "route:Route.car0", "3671 73.09 -3856 .65"),
     ("06N-flyer", "E.Unit.05G.fly4", "1258 210 -4160 .30"),
+    ("06N-torpedo", "E.Unit.1G.msl38", "949.386 0 -3536.638 1 hold"),
 )
 
 
-def run(command, log, marker, point=""):
+def run(command, log, marker, point=None):
     with log.open("wb") as output:
-        result = subprocess.run(command, input=(point + "\n").encode("ascii"),
-                                stdout=output, stderr=subprocess.STDOUT)
+        result = run_game_check(command, output=output, point=point)
     with log.open(encoding="utf-8", errors="replace") as output:
         passed = next((line.strip() for line in output if line.startswith(marker)), None)
     if result.returncode or passed is None:

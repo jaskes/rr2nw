@@ -97,7 +97,7 @@ double TrackSupportDistance(const std::vector<WheelState>& wheels,const std::vec
   }
   return distance;
 }
-double SteeringOnArc(const SteeringArc& arc,const Pose& pose,const ChassisProfile& chassis,bool reverse) {
+double CurvatureOnArc(const SteeringArc& arc,const Pose& pose,const ChassisProfile& chassis,bool reverse) {
   const auto axle=RotateVector(pose.rotation,{0,0,chassis.axles[chassis.trailingSupportAxles].attachment.z});
   const auto forward=RotateVector(pose.rotation,{0,0,1});
   const double yaw=std::atan2(forward.x,forward.z);
@@ -113,8 +113,10 @@ double SteeringOnArc(const SteeringArc& arc,const Pose& pose,const ChassisProfil
   const double travel=projected+(reverse ? -lookahead : lookahead);
   const double half=.5*travel*k,chord=half==0 ? travel : travel*std::sin(half)/half;
   const double x=chord*std::sin(arc.heading+half)-dx,z=chord*std::cos(arc.heading+half)-dz;
-  const double bend=2*(std::cos(yaw)*x-std::sin(yaw)*z)/(std::max)(.01,x*x+z*z);
-  return std::clamp(std::atan(wheelbase*bend)/chassis.steeringRadians,-1.,1.);
+  return 2*(std::cos(yaw)*x-std::sin(yaw)*z)/(std::max)(.01,x*x+z*z);
+}
+double SteeringForCurvature(const ChassisProfile& chassis,double curvature) {
+  return std::clamp(std::atan(chassis.SteeringWheelbase()*curvature)/chassis.steeringRadians,-1.,1.);
 }
 double RoadSpeed(const PhysicsWorld& world,const ChassisProfile& chassis,const BodyState& state,double target,bool terrainOnly) {
   const auto definition=world.Definition();
@@ -824,7 +826,8 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   if (point.arc) {
     const bool reverse=point.use==VehiclePathUse::ReverseArc;
     const double limit=std::min({cruise_,2.,std::sqrt(2*approachDeceleration*(distance-.5*point.radius))});
-    return Drive(state,reverse ? -limit : limit,SteeringOnArc(*point.arc,state.pose,chassis_,reverse),speed);
+    const double curvature=CurvatureOnArc(*point.arc,state.pose,chassis_,reverse);
+    return Drive(state,reverse ? -limit : limit,SteeringForCurvature(chassis_,curvature),speed);
   }
   const auto segmentStart=cursor_.previous ? (*path_)[*cursor_.previous].center : start_;
   const double sx=goal.x-segmentStart.x,sz=goal.z-segmentStart.z;
@@ -861,13 +864,31 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     cursor_.chooseGear=false;
   }
   const double radius=wheelbase/std::tan(chassis_.steeringRadians);
+  // A car crossing a shallow funnel corner can keep tracking its fixed
+  // axle along the incoming lane. Chasing the corner with the body centre
+  // demands unbounded curvature as it passes, especially in reverse.
+  std::optional<double> laneCurvature;
+  if (point.use==VehiclePathUse::Transit && !last && length>.001) {
+    const auto next=(*path_)[cursor_.next+1].center;
+    const double tx=next.x-goal.x,tz=next.z-goal.z,outLength=std::hypot(tx,tz);
+    const double gear=cursor_.reverse ? -1. : 1.;
+    const double alignment=gear*(sx*fx+sz*fz)/(length*horizontal);
+    const double crossTrack=std::abs((p.x-goal.x)*sz-(p.z-goal.z)*sx)/length;
+    // Extending the lane by one wheelbase must stay inside the corner's
+    // horizontal tolerance on the outgoing side.
+    if (sx*tx+sz*tz>0 && wheelbase*std::abs(sx*tz-sz*tx)<=point.radius*length*outLength &&
+        alignment>.8 && crossTrack<=halfWidth_) {
+      const SteeringArc line{goal,std::atan2(gear*sx,gear*sz),0.};
+      laneCurvature=CurvatureOnArc(line,state.pose,chassis_,cursor_.reverse);
+    }
+  }
   // A feedback approach can change curvature as the car advances. Shunt
   // only when it saturates the steering and the fixed-axle arc cannot fit.
   const double required=std::min(std::abs(pursuit),std::abs(targetCurvature));
   const double alignment=(cursor_.reverse ? -ahead : ahead)/(std::max)(.01,distance);
   const bool aligned=alignment>.65 && (required*radius<.75 || std::abs(side)<point.radius*.6);
-  if (cursor_.shunting && aligned && distance>=1.25*wheelbase) cursor_.shunting=false;
-  if (!cursor_.shunting && chassis_.reverseSpeed>0 && distance<2.5*radius &&
+  if (laneCurvature || (cursor_.shunting && aligned && distance>=1.25*wheelbase)) cursor_.shunting=false;
+  if (!laneCurvature && !cursor_.shunting && chassis_.reverseSpeed>0 && distance<2.5*radius &&
       (alignment<-.1 || (required*radius>1.05 && std::abs(side)>point.radius*.8))) {
     cursor_.shunting=true;
     cursor_.shuntSteer=side>=0 ? -1. : 1.;
@@ -894,9 +915,8 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   if (distance<2*radius) aim=goal;
   const double dx=aim.x-p.x,dz=aim.z-p.z;
   const double lateral=(dx*fz-dz*fx)/horizontal;
-  const double curvature=distance<2*radius ? pursuit :
-      2*lateral/(std::max)(.25,dx*dx+dz*dz);
-  const double steer=std::clamp(std::atan(wheelbase*curvature)/chassis_.steeringRadians,-1.,1.);
+  const double curvature=laneCurvature.value_or(distance<2*radius ? pursuit : 2*lateral/(std::max)(.25,dx*dx+dz*dz));
+  const double steer=SteeringForCurvature(chassis_,curvature);
   // Limit lateral acceleration in bends, and leave enough room to stop at the
   // final point. Native tyre/suspension contacts remain the sole source of motion.
   double limit=(std::min)(cruise_,std::sqrt(lateralAcceleration/(std::max)(.01,std::abs(curvature))));

@@ -698,6 +698,15 @@ horizontal tolerance, height and support layer govern the script event.
 The physics solver supplies every pose. The tracking geometry follows the
 pure pursuit method. [Coulter, CMU-RI-TR-92-01](https://www.ri.cmu.edu/publication_view.html?pub_id=278)
 
+On nearly straight runs, successive funnel vertices can be closer together
+than the wheelbase. A wheeled vehicle aligned with the incoming lane tracks
+its fixed axle along that lane through an intermediate vertex if extending
+the lane by one wheelbase stays within the outgoing segment's lateral
+tolerance. This avoids steering harder as the body centre passes a vertex.
+The same geometry works in reverse. The driver still checks physical arrival
+at the destination. The wheeled follower admission drives a narrow lane with
+two closely spaced vertices in both gears and on both mirrored layouts.
+
 A long vehicle can fit a quay marker side-on while its front wheels would
 overhang the quay on a straight approach. Before departure the driver checks
 support below each axle at the incoming heading. On a detour the planner
@@ -1181,3 +1190,18 @@ to query both original issued jeeps against all three live patrol positions.
 The check reads the six endpoints from the world. It requires each path
 to reach the target radius on the upper level. Physical driving and collision
 recovery use separate tests.
+
+An individual `MoveTo` also selects tiles along its current physical leg.
+If traffic blocks a long leg, the driver carves the observed footprint and
+includes neighbouring streets at the original resolution. When the bounding
+rectangle exceeds the tile budget, the rebuild uses the selected corridor
+instead of allocating the rectangle. A query that exhausts its node pool
+can retry using the resident polygon count within the existing limits.
+
+On populated 03N, the Win32 client walked to the Marauders' recruiter in
+1,616 ticks. One order sent the guide jeep from the lower street to a point
+425 m away on the upper level. Its bumper encountered a parked vehicle. The
+driver backed up 4.5 m and followed a new route with 35 vertices. It arrived
+after 5,828 ticks and stayed inside the 6 m radius for another 40 ticks.
+Final horizontal error was 5.379 m. Reproduce with the client command above
+and `--check-unit-order "m.unit.ms25.jp00 3193.58 75 -2590.23 6"`.

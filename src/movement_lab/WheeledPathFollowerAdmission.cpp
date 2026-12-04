@@ -105,6 +105,39 @@ void ReversePastPost() {
   Require(result==WheelFollowStatus::Arrived && world.ChassisHullClearance(car.body,-2,.6,gap) && gap==2,
       "car failed to pull clear of the post");
 }
+void ShallowTransitBend(int gear,int side) {
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->identity="shallow-transit-bend";
+  scene->bounds={{-8,-2,-36},{8,8,36}};
+  scene->boxSurfaces={{{{0,-.5,0},{}},{7,.5,35},1},
+      {{{-1.85,1,gear*22.},{}},{.1,1,10},1},{{{1.85,1,gear*22.},{}},{.1,1,10},1}};
+  PhysicsWorld world(scene);
+  auto request=CarAt({-2.*side,1,0},-.1,.1);
+  const auto half=.5*std::atan2(2.*gear*side,11.);
+  request.pose.rotation={0,std::sin(half),0,std::cos(half)};
+  const auto car=world.Spawn(request);
+  Require(car.status==SpawnStatus::Created,"transit bend spawn");
+  BodyState state;
+  Require(world.Read(car.body,state),"transit bend body missing");
+  const auto y=state.pose.position.y;
+  const std::vector<VehiclePathPoint> path{
+      {{0,y,gear*11.},.35,.4,0,false,VehiclePathUse::Transit},
+      {{0,y,gear*11.25},.35,.4,0,false,VehiclePathUse::Transit},
+      {{-.25*side,y,gear*17.75},.35,.4,0,false,VehiclePathUse::Transit},
+      {{-.25*side,y,gear*30.},.35,.4}};
+  GroundVehicleFollower pilot(world,car.body,path,5.);
+  auto result=VehicleFollowStatus::Driving;
+  for (unsigned i=0;i<1000 && (result=pilot.Update())==VehicleFollowStatus::Driving;++i) {
+    if (pilot.Shunting()) throw std::runtime_error("shunt on a through lane, gear="+std::to_string(gear));
+    world.Tick();
+  }
+  if (result!=VehicleFollowStatus::Arrived) {
+    Require(world.Read(car.body,state),"lost through-lane chassis");
+    std::cerr<<"through lane gear="<<gear<<" mirror="<<side<<" point="<<pilot.Next()<<" position="
+        <<state.pose.position.x<<','<<state.pose.position.z<<" status="<<int(result)<<'\n';
+    throw std::runtime_error("failed to stop at the end of the through lane");
+  }
+}
 void Run() {
   auto def=std::make_shared<WorldDefinition>();
   def->bounds={{-40,-5,-40},{40,30,40}};
@@ -218,6 +251,7 @@ void Run() {
 }
 int main() {
   try { Run(); BridgeJoint(); ReversePastPost(); MultiAxleBend(-1); MultiAxleBend(1);
+    for (int gear:{-1,1}) for (int side:{-1,1}) ShallowTransitBend(gear,side);
     std::cout<<"wheeled-path PASS\n"; return 0; }
   catch (const std::exception& e) { std::cerr<<"wheeled-path FAIL "<<e.what()<<'\n'; return 1; }
 }
