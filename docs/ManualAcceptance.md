@@ -478,7 +478,11 @@ initial Level-entry suppression, ordinary center flick, Project briefing and
 two post-admission collision suppressions. Its
 `mission_smoke_vehicle_drive` must begin
 `2/2/2/2/2` and end `2/2`, proving both same-name mission jeeps, both HUDs,
-forward-aligned travel and exact rollback. A transaction-only success with
+forward-aligned travel and exact rollback. Check both `mission_smoke_vehicle_target`
+lines against retail `Brief/ms25.sc`. Both must identify `taxi.attr.war_t07`,
+one near world X/Z (2924.79, -2658.12) and one near (2736.63, -2645.75).
+The test identifies new owners when the mission creates them and resolves
+their TXI1 name occurrences after each restore. A transaction-only success with
 zero presentations, a missing center flick or a non-zero center failure is a
 presentation regression.
 
