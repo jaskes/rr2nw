@@ -222,6 +222,42 @@ void StageGuideMission(bool jeep) {
   StageMission(jeep ? "Marauders.Recruit.0" : "Inhabitants.Recruit.0",jeep ? "ProjectS25" : "ProjectS22");
 }
 
+// Repeat the long requests separately from player steering and the arena battle.
+void CheckArenaApproaches(SimulationContext& context) {
+  auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+  std::set<int> previousTaxis;
+  for (const auto& unit:BuildLegacyUnitProfiles(context))
+    if (unit.key.family==LegacyUnitFamily::Taxi) previousTaxis.insert(unit.liveOwner);
+  StageGuideMission(true);
+  AdvanceRetailTicks(24);
+  auto* player=static_cast<IDynamicObject*>(context.queryInterface(context.searchObject("Vehicle.Default"),IDynamicObjectIID));
+  Require(player!=nullptr,"approach check lacks player");
+  KR_ObjectID start=KR_ObjectID::NUL(),upper=KR_ObjectID::NUL();
+  double nearest=std::numeric_limits<double>::infinity(),farthest=-1;
+  for (const auto& unit:BuildLegacyUnitProfiles(context)) {
+    if (unit.key.family!=LegacyUnitFamily::Taxi || unit.attribute!="taxi.attr.war_t07" || previousTaxis.count(unit.liveOwner)) continue;
+    const double distance=std::hypot(unit.subjectOrigin.x-player->getPos().x,unit.subjectOrigin.z-player->getPos().z);
+    if (distance<nearest) { start=KR_ObjectID(unit.liveOwner,unit.liveSlot); nearest=distance; }
+    if (distance>farthest) { upper=KR_ObjectID(unit.liveOwner,unit.liveSlot); farthest=distance; }
+  }
+  Require(!start.isNUL() && start!=upper,"briefing did not issue two jeeps");
+  BodyHandle handle;
+  for (const auto car:{start,upper}) {
+    BodyState origin;
+    Require(movement.ReadBody(car,handle,origin),"issued jeep has no body");
+    for (const char* name:{"i.unit.ms25.jp00","i.unit.ms25.jp01","i.unit.ms25.jp02"}) {
+      BodyState target;
+      Require(movement.ReadBody(context.searchObject(name),handle,target),"mission jeep was not fielded");
+      const auto at=target.pose.position,from=origin.pose.position;
+      const auto path=movement.GroundApproach(car,{at.x,at.y,at.z},6.);
+      Require(!path.empty() && std::hypot(path.back().x-at.x,path.back().z-at.z)<7.5 &&
+          std::abs(path.back().y-at.y)<3.,"approach did not reach the intended arena or target");
+      std::cout<<"arena approach PASS from="<<(car==start ? "street" : "upper")<<" target="<<name
+          <<" range="<<std::hypot(at.x-from.x,at.z-from.z)<<" corners="<<path.size()<<std::endl;
+    }
+  }
+}
+
 // Keep the original event queue running while measuring the authored starts in
 // a separate world. The normal runtime aborts on the first invalid placement.
 void CheckMissionFooting(const std::shared_ptr<const WorldDefinition>& definition) {
@@ -1357,6 +1393,7 @@ int main(int argc,char** argv) {
       mode=="--movement-only-actek-formation" || mode=="--runtime-actek-bridge" ||
       mode=="--runtime-actek-cannon-open" || mode=="--runtime-actek-cannon-covered" || mode=="--runtime-actek-relations";
   const bool death=mode=="--runtime-death";
+  const bool arenaApproach=mode=="--runtime-s25-approach";
   const bool levelStart=mode=="--runtime-level-start";
   const std::string auditPrefix="--runtime-route-audit";
   const bool routeAudit=mode==auditPrefix || mode.rfind(auditPrefix+"=",0)==0;
@@ -1405,7 +1442,7 @@ int main(int argc,char** argv) {
   const bool walkToCentre=mode.rfind(centrePrefix,0)==0 && mode.size()>centrePrefix.size();
   const std::string pointPrefix="--runtime-point-order=";
   const bool pointOrder=mode.rfind(pointPrefix,0)==0 && mode.size()>pointPrefix.size();
-  const bool runtime=physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || occupiedFit || walkToCentre || pointOrder;
+  const bool runtime=physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || occupiedFit || walkToCentre || pointOrder || arenaApproach;
   const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--tank-templates" || mode=="--ground-templates";
   const bool missionFooting=mode=="--mission-footing";
   const std::string fitPrefix="--walker-route-fit=";
@@ -1445,7 +1482,7 @@ int main(int argc,char** argv) {
               << "  --movement-archive-{write,read}=file, --movement-{s22,s25}-archive-write=file [--mod-dir path] [--at-tick N for writers]\n"
               << "  --movement-actek-archive-write=file [--mod-dir path] records after the original G0 briefing and boarding\n"
               << "  --people-templates, --taxi-templates, --tank-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,actek-submarine,lorry,river-road,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
-              << "  --runtime-{robot-third,rubble,biped-slope}-patrol, --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat,plane,rotor,rotor-pad},\n"
+              << "  --runtime-{robot-third,rubble,biped-slope}-patrol, --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-s25-approach, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat,plane,rotor,rotor-pad},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;
   }
@@ -1633,6 +1670,10 @@ int main(int argc,char** argv) {
     }
     if (routeAudit) {
       AuditRetailRoutes(*g_super.m_context,auditTicks);
+      return 0;
+    }
+    if (arenaApproach) {
+      CheckArenaApproaches(*g_super.m_context);
       return 0;
     }
     if (levelStart) {

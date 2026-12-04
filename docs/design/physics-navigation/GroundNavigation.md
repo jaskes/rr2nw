@@ -1165,3 +1165,19 @@ The pinned Recast erosion distance and doubled-radius threshold are 8-bit.
 The adapter rejects erosion radii above 127 cells before baking. This also
 protects coarse-grid callers with oversized bodies. It prevents native integer
 wraparound from admitting a corridor too narrow for the capsule.
+
+### Long chassis approach queries
+
+`GroundApproach` returns the complete corner list to a supported point on the
+requested arrival ring. The departure layer comes from the live vehicle.
+If a 64-tile region cuts off a detour, the query tries a wider corridor at
+the original 0.25 m resolution with up to 128 tiles. A longer leg can use
+0.5 m cells if the vehicle is at least three of those cells wide. Each bake
+retains its memory and triangle visit limits. A dense resident mesh can
+request a larger Detour node pool within the same query memory and work limits.
+
+Run `--runtime-s25-approach` on Level.03N with the campaign placement pack
+to query both original issued jeeps against all three live patrol positions.
+The check reads the six endpoints from the world. It requires each path
+to reach the target radius on the upper level. Physical driving and collision
+recovery use separate tests.

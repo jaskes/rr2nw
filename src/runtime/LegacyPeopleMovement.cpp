@@ -111,6 +111,9 @@ std::vector<Point3> FindApproach(const GroundNavMesh& mesh,const PhysicsWorld& w
   request.supportMinimumY=destination.y-5; request.supportMaximumY=destination.y+2;
   GroundReason lastReason=GroundReason::NoSupport;
   bool partial=false,missingCoverage=false;
+  std::optional<Point3> closestPartial;
+  const auto distance=[&](Point3 p){return std::hypot(p.x-destination.x,p.z-destination.z);};
+  GroundQueryLimits limits;
   for (int sector:{0,1,-1,2,-2,3,-3,4}) {
     const double angle=bearing+sector*.7853981633974483;
     request.pose.position={destination.x+radius*std::cos(angle),destination.y,destination.z+radius*std::sin(angle)};
@@ -118,17 +121,31 @@ std::vector<Point3> FindApproach(const GroundNavMesh& mesh,const PhysicsWorld& w
     if (!world.SelectGroundLayer(endpoint,false)) continue;
     const auto goal=ResolveGroundEndpoint(mesh,world,endpoint,1.,use);
     if (goal.reason!=GroundReason::None) { lastReason=goal.reason; continue; }
-    auto search=BeginGroundPath(mesh,start,goal);
-    const GroundPathResult* path;
-    do { path=&AdvanceGroundPath(search,256); } while (path->status==GroundPathStatus::Pending);
-    if (path->status==GroundPathStatus::Full) return path->corners;
-    partial|=path->status==GroundPathStatus::Partial;
-    missingCoverage|=path->reason==GroundReason::UnknownCoverage;
-    lastReason=path->reason;
+    for (;;) {
+      auto search=BeginGroundPath(mesh,start,goal,limits);
+      const GroundPathResult* path;
+      do { path=&AdvanceGroundPath(search,256); } while (path->status==GroundPathStatus::Pending);
+      if (path->status==GroundPathStatus::Full) return path->corners;
+      if (path->status==GroundPathStatus::Partial && !path->corners.empty() &&
+          (!closestPartial || distance(path->corners.back())<distance(*closestPartial))) {
+        closestPartial=path->corners.back();
+      }
+      partial|=path->status==GroundPathStatus::Partial;
+      missingCoverage|=path->reason==GroundReason::UnknownCoverage;
+      lastReason=path->reason;
+      // A dense but already resident region can exceed the default node pool.
+      // Size the retry from its actual polygons; keep the byte and expansion caps.
+      const auto nodes=(std::min)({mesh.Report().polygons,limits.maximumExpansions,65535u});
+      if (lastReason!=GroundReason::NodeCapacity || nodes<=limits.nodes) break;
+      limits.nodes=nodes;
+    }
   }
   if (missingCoverage) lastReason=GroundReason::UnknownCoverage;
-  throw GroundNavigationError(lastReason,(std::string(partial ? "partial approach: " : "approach destination: ")+
-      GroundReasonName(lastReason)).c_str());
+  std::ostringstream failure;
+  failure<<(partial ? "partial approach: " : "approach destination: ")<<GroundReasonName(lastReason);
+  if (closestPartial) failure<<" reached "<<closestPartial->x<<','<<closestPartial->y<<','<<closestPartial->z
+      <<" distance_left="<<distance(*closestPartial);
+  throw GroundNavigationError(lastReason,failure.str().c_str());
 }
 GroundBakeSettings GroundGrid(double cellSize,double cellHeight=.05) {
   GroundBakeSettings grid;
@@ -535,9 +552,18 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
       }
     }
   }
-  const auto search=[&](GroundTileRect tiles,double padding) {
-    if (std::uint64_t(tiles.width)*tiles.height>settings.maximumTiles)
-      SelectLegCorridor(*level_,state.pose.position,destination,tiles,unsigned(std::ceil(padding/settings.tileSize)),settings);
+  const auto search=[&](GroundTileRect tiles,double padding,bool fitPadding=false) {
+    settings.selectedTiles.clear();
+    if (std::uint64_t(tiles.width)*tiles.height>settings.maximumTiles) {
+      unsigned width=unsigned(std::ceil(padding/settings.tileSize));
+      for (;;) {
+        try { SelectLegCorridor(*level_,state.pose.position,destination,tiles,width,settings); break; }
+        catch (const GroundNavigationError& error) {
+          if (!fitPadding || width==0 || error.Reason()!=GroundReason::TileCapacity) throw;
+          --width;
+        }
+      }
+    }
     std::optional<GroundNavMesh> detour;
     if (!settings.obstacles.empty())
       detour=BakeGroundNavigation(level_,request.body,tiles,settings,{},&archive_,&world);
@@ -546,27 +572,40 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
   };
   const auto area=RouteTiles(*level_,span,2,settings.tileSize,margin);
   try {
-    return search(area,margin);
+    return search(area,margin,!walking);
   } catch (const GroundNavigationError& e) {
     // Even a fully baked rectangle can cut off a detour at its outer edge.
     // Widen once. Keep the fine grid whenever the larger area fits.
     const bool sparse=std::uint64_t(area.width)*area.height>settings.maximumTiles;
-    if (!walking || (e.Reason()!=GroundReason::UnknownCoverage &&
-        !(sparse && e.Reason()==GroundReason::TileCapacity))) throw;
+    if (e.Reason()!=GroundReason::UnknownCoverage && !(sparse && e.Reason()==GroundReason::TileCapacity)) throw;
     const double wideMargin=(std::max)(margin,4*settings.tileSize);
     const auto wideArea=RouteTiles(*level_,span,2,settings.tileSize,wideMargin);
-    settings.selectedTiles.clear();
     if (std::uint64_t(wideArea.width)*wideArea.height<=settings.maximumTiles) {
       if (wideArea.width==area.width && wideArea.height==area.height) throw;
       return search(wideArea,wideMargin);
     }
-    // At the coarser resolution the capsule still needs four cells across.
-    if (request.body.dimensions.x<4*settings.cellSize) throw;
+    // Keep four cells across a capsule or three across a chassis at the
+    // coarser scale, as in the vehicle point-order planner.
+    if (walking) {
+      if (request.body.dimensions.x<4*settings.cellSize) throw;
+    } else {
+      // A long, thin field can lose a ramp beside the direct corridor. Try a
+      // wider field at the original resolution while keeping the allocator
+      // and triangle visit budgets in force.
+      settings.maximumTiles*=2;
+      try { return search(wideArea,wideMargin,true); }
+      catch (const GroundNavigationError& wide) {
+        if (wide.Reason()!=GroundReason::UnknownCoverage && wide.Reason()!=GroundReason::TileCapacity) throw;
+      }
+      settings.maximumTiles/=2;
+      const auto bounds=GroundVehicleBounds(request.body);
+      if (!bounds || bounds->maximum.x-bounds->minimum.x<6*settings.cellSize) throw;
+    }
   }
   settings.cellSize*=2;
   settings.tileSize*=2;
   const double wideMargin=(std::max)(margin,2*settings.tileSize);
-  return search(RouteTiles(*level_,span,2,settings.tileSize,wideMargin),wideMargin);
+  return search(RouteTiles(*level_,span,2,settings.tileSize,wideMargin),wideMargin,!walking);
 }
 
 void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
