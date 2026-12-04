@@ -196,8 +196,13 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
     ground.emplace(world,spawn.body,std::move(path),speed);
   }
   const double dx=std::sin(course.yaw),dz=std::cos(course.yaw);
+  const auto courseHeadingError=[&](const BodyState& sample) {
+    const auto f=RotateVector(sample.pose.rotation,{0,0,1});
+    return std::atan2(f.x*dz-f.z*dx,f.x*dx+f.z*dz)*90./quarterTurn;
+  };
   BodyState state=initial;
   double sideError=0.,advance=0.;
+  double peakHeadingError=0.;
   unsigned brake=0;
   const double distance=course.turn ? course.radius*quarterTurn : length;
   const auto limit=unsigned(std::ceil((2*distance/speed+6)*PhysicsWorld::TicksPerSecond));
@@ -244,6 +249,8 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
     } else {
       advance=dx*x+dz*z;
       sideError=std::max(sideError,std::abs(dz*x-dx*z));
+      if (!follower && IsChassis(body.motion))
+        peakHeadingError=std::max(peakHeadingError,std::abs(courseHeadingError(state)));
     }
     minUp=std::min(minUp,RotateVector(state.pose.rotation,{0,1,0}).y);
     if (minUp<=0.) { result="overturned"; break; }
@@ -273,6 +280,9 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
       <<" miss_m="<<std::hypot(state.pose.position.x-course.end.x,state.pose.position.z-course.end.z)
       <<" speed_mps="<<std::hypot(state.linearVelocity.x,state.linearVelocity.z);
   if (ground) std::cout<<" next="<<ground->Next()<<'/'<<ground->Path().size();
+  if (!follower && !course.turn && IsChassis(body.motion))
+    std::cout<<" start_heading_error_deg="<<courseHeadingError(initial)<<" peak_heading_error_deg="<<peakHeadingError
+        <<" start_lateral_m="<<dz*(at.x-course.start.x)-dx*(at.z-course.start.z);
   if (course.turn && body.motion==MotionKind::Wheeled)
     std::cout<<" min_radius_m="<<body.chassis.SteeringWheelbase()/std::tan(body.chassis.steeringRadians);
   return result;

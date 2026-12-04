@@ -897,8 +897,13 @@ LegacyMovementProfile PrepareLegacyHighwayGroundPlacement(SimulationContext& con
     for (double z:{back+radius,backInner-radius,frontInner+radius,front-radius}) axle(z);
   } else for (unsigned i=0;i<stations;++i)
     axle(back+radius+(front-back-2*radius)*i/(stations-1));
-  if (robot) c.stanceLeanRadians=std::atan2(.5*(front-back-2*radius),com.y);
-  body.vehicleHull=dozer ? PrepareChassisHull(hulls,15) : PrepareVehicleHull(hulls);
+  if (robot) {
+    // The outer shoe and two toe pieces on each foot touch the ground.
+    body.vehicleHull=PrepareFootedHull(hulls,{7,19,29,30,31,32});
+    c.articulatedPads=true;
+    c.holdStraightHeading=true;
+    c.stanceLeanRadians=std::atan2(.5*(front-back-2*radius),com.y);
+  } else body.vehicleHull=dozer ? PrepareChassisHull(hulls,15) : PrepareVehicleHull(hulls);
   return result;
 }
 

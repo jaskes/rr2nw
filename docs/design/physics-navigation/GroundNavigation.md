@@ -1244,3 +1244,35 @@ Use the standard campaign placement pack with the following client arguments.
 ```text
 --start-level Level.05D --new-movement --skip-level-briefing --walk-to-centre-smoke Civilians.Recruit.0 --check-unit-order "r.unit.ma30.tr02 1544.8 37.5 -1551.2 1"
 ```
+
+## Medium city walker
+
+The baseline meshes of `sk.htk.robot.medium` and `sk.taxi.robot.medium`
+have the same two soles. Parts 7 and 19 are the outer shoes. Parts 29–32
+form the remaining contact surface on both feet. The chassis uses its
+existing sprung supports and the common articulated foot drive. A sole
+touching terrain that already supports a loaded foot preserves the driver's
+straight heading. The body still responds to external contacts.
+[Model projections](../../geometry-atlas/plates/sk.taxi.robot.medium.png)
+
+The 24 m incline selected by seed `20261205` on 01D and 01N is the same
+geometry in daylight and at night. The largest lateral excursion of the
+stock People walker under straight input was 3.83 m with belt drive,
+3.52 m with articulated drive alone and 0.47 m with the soles identified.
+With the path follower it was 0.28 m. The drivable Taxi version measured
+0.48 m and 0.28 m respectively. On a second incline (01D, seed `7439`)
+both versions stayed below 0.38 m in either mode. Across all nine maps
+16 of 886 powered runs changed from leaving the lane to passing. The
+remaining outcomes matched the previous survey. Of the 61 failures, 26
+were refused spawns, 13 timeouts, 10 stalled controllers, six lane
+departures, four vessels aground at the stop and two missed stops.
+
+In the Win32 client with the campaign placement pack, use the following
+arguments for orders to actors already present at level start. The goal Y
+is the surveyed ground elevation. Each actor held the destination for 40
+additional ticks after arrival.
+
+| Level | Client arguments | Arrival tick | Final horizontal error |
+| --- | --- | ---: | ---: |
+| Day | `--start-level Level.01D --check-unit-order "Rbt_Patrol.06 3370 32.5 -4195 2"` | 218 | 1.852 m |
+| Night | `--start-level Level.01N --check-unit-order "Rbt_Patrol.04 2400.45 108.75 -3998.36 2"` | 256 | 1.851 m |

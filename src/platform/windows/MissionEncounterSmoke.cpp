@@ -167,6 +167,11 @@ std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string
   Require(context.movement && context.movement->Owns(player),"centre walk requires the physical player");
   const auto advance=[&]{AdvanceEncounterFrame(context,runFrame);};
   for (unsigned tick=0;tick<40;++tick) advance();
+  if (centre.empty()) {
+    Require(!actor.empty(),"expected a point order for a live level actor");
+    PlayMissionPointOrder(context,actor,goal,radius,advance,report);
+    return "success arrived="+actor;
+  }
   SRecoveredVehicleRuntimeState foot{};
   Require(VehicleRuntimeState_Inspect(&context,player,&foot) && !foot.dead && foot.touchingGround &&
       foot.attribute==context.searchObject("Vehicle.Attr.default"),"centre walk requires a grounded player on foot");

@@ -394,6 +394,8 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
     } else if (argument == L"--check-unit-order") {
       if (!ParseOptionValue(argc,argv,&index,L"--check-unit-order",&options->unitOrder,failure)) return false;
       if (options->unitOrder.empty()) { *failure=L"expected an actor and world X Y Z radius"; return false; }
+      options->newMovement=true;
+      options->runtimeSmoke=true;
     } else if (argument == L"--fly-issued-rotor" || argument == L"--land-issued-rotor" ||
                argument == L"--check-issued-turret" || argument == L"--play-s25-arena") {
       if (!options->issuedTaxi.empty()) { *failure=L"select one issued vehicle check"; return false; }
@@ -679,7 +681,7 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
       (options->missionNoRewardResultSmoke ||
        options->missionTerminalNoRewardResultSmoke);
   if (int(options->followUnitSmoke)+int(options->actekEscortSmoke)+int(!options->s22Encounter.empty())+
-      int(!options->walkToCentre.empty())>1) {
+      int(!options->walkToCentre.empty() || !options->unitOrder.empty())>1) {
     *failure=L"select one physical encounter on its retail level";
     return false;
   }
@@ -687,8 +689,8 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
     *failure=L"issued vehicle checks require --walk-to-centre-smoke";
     return false;
   }
-  if (!options->unitOrder.empty() && (options->walkToCentre.empty() || !options->issuedTaxi.empty())) {
-    *failure=L"--check-unit-order requires a recruitment walk without an issued vehicle check";
+  if (!options->unitOrder.empty() && !options->issuedTaxi.empty()) {
+    *failure=L"select either --check-unit-order or an issued vehicle check";
     return false;
   }
   if (options->startupSaveSlot >= 0 && options->startupLoadSlot >= 0 &&
@@ -2278,6 +2280,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                 L"           --mission-natural-combat-smoke |\n"
                 L"           --s22-encounter-smoke open|lethal|guard|covered|entry|exit|sortie | --actek-escort-smoke | --follow-unit-smoke |\n"
                 L"           --walk-to-centre-smoke <centre name> [--fly-issued-rotor <taxi> | --land-issued-rotor <taxi> | --check-issued-turret <taxi> | --play-s25-arena <taxi> | --check-unit-order \"actor X Y Z radius\"] |\n"
+                L"           --check-unit-order \"actor X Y Z radius\" |\n"
                 L"           --mission-guide-route-smoke |\n"
                 L"           --mission-continuation-smoke |\n"
                  L"           --mission-result-smoke |\n"
@@ -4620,9 +4623,10 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                PortalActiveWorldState_LastFailure());
     loopFailed = !portalTransitionCompleted;
   }
-  if (!loopFailed && (options.followUnitSmoke || options.actekEscortSmoke || !options.s22Encounter.empty() || !options.walkToCentre.empty())) {
+  const bool walkOrOrder=!options.walkToCentre.empty() || !options.unitOrder.empty();
+  if (!loopFailed && (options.followUnitSmoke || options.actekEscortSmoke || !options.s22Encounter.empty() || walkOrOrder)) {
     const std::wstring artifact=options.followUnitSmoke ? L"follow-unit" : options.actekEscortSmoke ? L"actek-escort" :
-        options.walkToCentre.empty() ? L"s22-encounter" : L"walk-to-centre";
+        !options.walkToCentre.empty() ? L"walk-to-centre" : !options.unitOrder.empty() ? L"unit-order" : L"s22-encounter";
     auto key=WideToUtf8(artifact);
     std::replace(key.begin(),key.end(),'-','_');
     std::string result;
@@ -4644,7 +4648,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
       };
       std::ofstream report(JoinPath(options.diagnosticsDirectory,(artifact+L".log").c_str()).c_str());
       if (!report) throw std::runtime_error("could not open the encounter report");
-      if (!options.walkToCentre.empty()) {
+      if (walkOrOrder) {
         result=RunRecruitmentWalkSmoke(*g_super.m_context,WideToUtf8(options.walkToCentre),WideToUtf8(options.issuedTaxi),
             options.taxiCheck,WideToUtf8(options.unitOrder),runCompleteFrame,report);
       } else if (options.actekEscortSmoke) {
