@@ -7,6 +7,7 @@
 #include "LegacyPeopleMovement.h"
 #include "obase/Recrcen/RecruitCenterSubjectState.h"
 #include "obase/bullet/BulletSubjectState.h"
+#include "obase/bullet/BulletAttributeState.h"
 #include "obase/people/People.h"
 #include "obase/vehicle/VehicleRuntimeState.h"
 #include "obase/vehicle/VehicleActiveWorldState.h"
@@ -224,6 +225,7 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
   const auto& world=movement.PhysicsSession().World();
   const std::array<const char*,3> objectives{"i.unit.ms25.jp00","i.unit.ms25.jp01","i.unit.ms25.jp02"};
   std::array<KR_ObjectID,3> rivals;
+  std::array<double,3> aimRadii{};
   CFVector3 arena(0,0,0);
   advance();
   double lastShow=Session::m_viewTime;
@@ -243,11 +245,18 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
     BodyState state;
     Check(movement.ReadBody(rivals[i],handle,state),std::string("S25 objective has no body after scheduled show: ")+objectives[i]);
     const auto p=state.pose.position;
+    BodyDefinition body;
+    Check(world.ReadDefinition(handle,body),"S25 target lost its shape");
+    aimRadii[i]=.4*(std::min)(body.dimensions.x,body.dimensions.y);
     log<<"S25 fielded "<<objectives[i]<<" unit="<<handle.unit<<" pos="<<p.x<<','<<p.y<<','<<p.z<<std::endl;
     arena+=CFVector3(p.x,p.y,p.z)/double(rivals.size());
   }
   const auto ride=BoardIssuedTaxi(context,previousTaxis,taxi.c_str(),nullptr,advance,&arena);
   log<<"S25 boarded "<<taxi<<" unit="<<ride.body.unit<<" walk_ticks="<<ride.approachTicks<<std::endl;
+  AttributeBullet* round=nullptr;
+  Check(BulletAttributeState_ResolveEncodedIndex(&context,g_vehicle->CurrentAttribute().m_bulletAttrIndex,&round) &&
+      round && round->m_startSpeed>0,"S25 issued jeep has no usable primary weapon");
+  const double shotSpeed=round->m_startSpeed;
   std::vector<CFVector3> route;
   std::size_t corner=0;
   int drivingTo=-1;
@@ -263,6 +272,7 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
     bool visible=false;
     double nearest=std::numeric_limits<double>::infinity();
     CFVector3 at(0,0,0);
+    CFVector3 velocity(0,0,0);
     for (unsigned i=0;i<rivals.size();++i) {
       auto* actor=static_cast<IUnit*>(context.queryInterface(rivals[i],IUnitIID));
       if (!actor || actor->getDamage()<=0.) continue;
@@ -276,14 +286,17 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
       const bool sight=world.ClearFireLine(ride.body,other,{muzzle.x,muzzle.y,muzzle.z},pos);
       if ((visible && !sight) || (visible==sight && range>=nearest)) continue;
       target=int(i); at=point; nearest=range; visible=sight;
+      velocity={rival.linearVelocity.x,rival.linearVelocity.y,rival.linearVelocity.z};
     }
-    const auto delta=at-muzzle;
+    const double flight=visible ? Abs(at+velocity*(nearest/shotSpeed)-muzzle)/shotSpeed : 0.;
+    const auto delta=at+velocity*flight+CFVector3(0,4.9*flight*flight,0)-muzzle;
     const double yaw=std::atan2(delta*right,delta*forward);
     const double pitch=std::atan2(delta*up,std::hypot(delta*right,delta*forward));
     ApplyInput(context,STRAFE_RIGHT,visible ? 3*yaw : 0.);
     ApplyInput(context,LOOK_DOWN,visible ? 3*pitch : 0.);
-    ApplyInput(context,FIRE_PRIMARY,visible && std::abs(yaw)<.05 && std::abs(pitch)<.05 ? 1. : 0.);
-    const bool approach=target>=0 && (!visible || nearest>40.);
+    const double tolerance=visible ? std::atan2(aimRadii[target],nearest) : 0.;
+    ApplyInput(context,FIRE_PRIMARY,visible && std::hypot(yaw,pitch)<tolerance ? 1. : 0.);
+    const bool approach=target>=0 && (!visible || nearest>.75*shotSpeed);
     double drive=0.,turn=0.;
     if (approach) {
       CFVector3 waypoint=at;
