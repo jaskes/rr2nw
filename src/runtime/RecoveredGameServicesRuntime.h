@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+struct STaxiOccurrence;
+
 #include "LevelContinuation.h"
 #include "LevelSaveSlot.h"
 #include "LegacyImport.h"
@@ -258,6 +260,7 @@ struct SRecoveredMissionVehicleDriveProbe {
   double minimumForwardTravel;
   double maximumLateralTravel;
   double maximumLateralRatio;
+  std::vector<std::string> targets;
   std::string failure;
 };
 
@@ -863,7 +866,7 @@ bool RecoveredGameServices_RestoreLevelContinuation(
     SLevelContinuationSummary* summary);
 bool RecoveredGameServices_ProbeMissionTaxiForwardTravel(
     const char* taxiObjectName,
-    const std::vector<KR_ObjectID>& preMissionTaxis,
+    const std::vector<STaxiOccurrence>& issuedTaxis,
     SRecoveredMissionVehicleDriveProbe* summary);
 // Test-only one-shot failpoint. The next otherwise successful continuation
 // restore is rejected after world, CTJ1, Vehicle, camera and panel authority

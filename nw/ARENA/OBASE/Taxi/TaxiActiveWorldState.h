@@ -3,9 +3,23 @@
 
 #include "kernel/h/krtypes.h"
 
+#include <cstddef>
+#include <string>
 #include <vector>
 
 class SimulationContext;
+
+// TXI1 restores equal-name owners in class-table order. A live KR_ObjectID
+// is only valid until the next world reconstruction.
+struct STaxiOccurrence
+{
+    std::size_t ordinal;
+    std::string attribute;
+};
+bool TaxiActiveWorldState_NewOccurrences(SimulationContext *context, const char *name,
+    const std::vector<KR_ObjectID> &before, std::vector<STaxiOccurrence> &issued);
+KR_ObjectID TaxiActiveWorldState_ResolveOccurrence(SimulationContext *context, const char *name,
+    const STaxiOccurrence &owner);
 
 void TaxiActiveWorldState_Link();
 const char *TaxiActiveWorldState_LastFailure();

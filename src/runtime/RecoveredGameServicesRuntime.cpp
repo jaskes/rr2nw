@@ -87,6 +87,7 @@
 #include "sound.h"
 #include "obase/spark/SparkSubjectState.h"
 #include "obase/taxi/TaxiSubjectState.h"
+#include "obase/taxi/TaxiActiveWorldState.h"
 #include "obase/vehicle/VehicleRuntimeState.h"
 
 extern int g_godMode;
@@ -6705,7 +6706,7 @@ bool WalkToMissionTaxi(SimulationContext& context,Vehicle& player,const KR_Objec
 
 bool RecoveredGameServices_ProbeMissionTaxiForwardTravel(
     const char* taxiObjectName,
-    const std::vector<KR_ObjectID>& preMissionTaxis,
+    const std::vector<STaxiOccurrence>& issuedTaxis,
     SRecoveredMissionVehicleDriveProbe* summary) {
   if (summary == nullptr) return false;
   *summary = {};
@@ -6717,36 +6718,11 @@ bool RecoveredGameServices_ProbeMissionTaxiForwardTravel(
     return false;
   }
 
-  KR_ObjectID vehicleID = context->searchObject("Vehicle.Default");
-  Vehicle* vehicle = vehicleID.isNUL()
-      ? nullptr
-      : static_cast<Vehicle*>(
-            context->queryInterface(vehicleID, IVehicleIID));
-  const auto collectMissionTaxis = [&]() {
-    std::vector<KR_ObjectID> allTaxis;
-    std::vector<KR_ObjectID> missionTaxis;
-    if (!TaxiSubjectState_ObjectIDs(context, &allTaxis))
-      return missionTaxis;
-    for (KR_ObjectID candidate : allTaxis) {
-      const char* candidateName = context->searchObject(candidate);
-      const bool existedBefore = std::find(
-          preMissionTaxis.begin(), preMissionTaxis.end(), candidate) !=
-          preMissionTaxis.end();
-      if (!existedBefore && candidateName != nullptr &&
-          std::strcmp(candidateName, taxiObjectName) == 0) {
-        missionTaxis.push_back(candidate);
-      }
-    }
-    return missionTaxis;
-  };
-  const std::vector<KR_ObjectID> initialMissionTaxis =
-      collectMissionTaxis();
-  if (vehicle == nullptr || initialMissionTaxis.empty()) {
-    summary->failure = "mission Taxi or default Vehicle is unavailable";
+  if (issuedTaxis.empty()) {
+    summary->failure = "mission did not issue a Taxi";
     return false;
   }
-  const int taxiCount = static_cast<int>(initialMissionTaxis.size());
-  summary->availableTaxis = static_cast<unsigned int>(taxiCount);
+  summary->availableTaxis = static_cast<unsigned int>(issuedTaxis.size());
 
   std::vector<std::uint8_t> checkpoint;
   SLevelContinuationSummary captured;
@@ -6762,17 +6738,32 @@ bool RecoveredGameServices_ProbeMissionTaxiForwardTravel(
   summary->minimumForwardTravel =
       std::numeric_limits<double>::infinity();
   constexpr unsigned int kMovementFrames = 80u;
-  for (int ordinal = 0; ordinal < taxiCount; ++ordinal) {
-    const std::vector<KR_ObjectID> missionTaxis = collectMissionTaxis();
-    KR_ObjectID taxiID = ordinal < static_cast<int>(missionTaxis.size())
-        ? missionTaxis[static_cast<std::size_t>(ordinal)]
-        : KR_ObjectID::NUL();
+  for (const auto& issued : issuedTaxis) {
+    auto vehicleID = context->searchObject("Vehicle.Default");
+    auto* vehicle = vehicleID.isNUL() ? nullptr :
+        static_cast<Vehicle*>(context->queryInterface(vehicleID,IVehicleIID));
+    if (!vehicle) {
+      summary->failure = "default Vehicle missing at mission Taxi checkpoint";
+      return false;
+    }
+    auto taxiID = TaxiActiveWorldState_ResolveOccurrence(context,taxiObjectName,issued);
+    auto* target = taxiID.isNUL() ? nullptr :
+        static_cast<IDynamicObject*>(context->queryInterface(taxiID,IDynamicObjectIID));
+    if (!target) {
+      summary->failure = "issued Taxi missing from the restored roster: " + issued.attribute +
+          " ordinal=" + std::to_string(issued.ordinal);
+      return false;
+    }
+    const auto position = target->getPos();
+    std::ostringstream description;
+    description << taxiObjectName << '[' << issued.ordinal << "] " << issued.attribute
+                << " at " << position.x << ',' << position.y << ',' << position.z;
+    summary->targets.push_back(description.str());
     SRecoveredVehicleRuntimeState before = {};
     SRecoveredVehicleRuntimeState entered = {};
     SRecoveredVehicleRuntimeState driven = {};
     std::string transitionFailure;
-    bool movementReady = !taxiID.isNUL() && context->isExist(taxiID) &&
-        (!context->movement || WalkToMissionTaxi(*context,*vehicle,taxiID,transitionFailure)) &&
+    bool movementReady = (!context->movement || WalkToMissionTaxi(*context,*vehicle,taxiID,transitionFailure)) &&
         VehicleRuntimeState_Inspect(context, vehicleID, &before);
     const double transitionTime = movementReady
         ? (std::max)(0.1, before.lastTime)

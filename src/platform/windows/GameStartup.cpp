@@ -38,6 +38,7 @@
 #include "obase/portal/PortalActiveWorldState.h"
 #include "obase/recrcen/RecruitCenterSubjectState.h"
 #include "obase/taxi/TaxiSubjectState.h"
+#include "obase/taxi/TaxiActiveWorldState.h"
 #include "sound.h"
 #include "suavik.h"
 
@@ -4827,6 +4828,9 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
     }
     postPresentationReady = postPresentationReady &&
         TaxiSubjectState_AllReady(g_super.m_context);
+    std::vector<STaxiOccurrence> issuedTaxis;
+    const bool issuedTaxisReady = preMissionTaxisReady && postPresentationReady &&
+        TaxiActiveWorldState_NewOccurrences(g_super.m_context,"Taxi.Obj",preMissionTaxis,issuedTaxis);
     log.Line("mission_smoke_post_presentation_frames=" +
              std::to_string(postPresentationFrames) + "/" +
              std::to_string(postPresentationReady ? 1 : 0));
@@ -5927,9 +5931,11 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
          missionProject == "ProjectS24" ||
          missionProject == "ProjectS25")) {
       SRecoveredMissionVehicleDriveProbe missionVehicle = {};
-      const bool missionVehicleReady = preMissionTaxisReady &&
+      const bool missionVehicleReady = issuedTaxisReady &&
           RecoveredGameServices_ProbeMissionTaxiForwardTravel(
-              "Taxi.Obj", preMissionTaxis, &missionVehicle);
+              "Taxi.Obj", issuedTaxis, &missionVehicle);
+      for (const auto& target : missionVehicle.targets)
+        log.Line("mission_smoke_vehicle_target=" + target);
       log.Line("mission_smoke_pre_taxis=" +
                std::to_string(preMissionTaxis.size()));
       log.Line("mission_smoke_vehicle_drive=" +

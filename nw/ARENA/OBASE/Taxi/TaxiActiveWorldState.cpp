@@ -524,6 +524,41 @@ void TaxiActiveWorldState_Link()
 {
 }
 
+bool TaxiActiveWorldState_NewOccurrences(SimulationContext *context, const char *name,
+    const std::vector<KR_ObjectID> &before, std::vector<STaxiOccurrence> &issued)
+{
+    issued.clear();
+    TaxiRoster roster = {};
+    if (name == NULL || !CollectRoster(context, true, &roster)) return false;
+    std::size_t ordinal = 0;
+    for (const auto &entry : roster.entries) {
+        if (entry.name != name) continue;
+        const auto id = entry.taxi->getObjectID();
+        if (std::find(before.begin(), before.end(), id) == before.end()) {
+            const char *attribute = context->searchObject(entry.taxi->taxiAttributeID());
+            if (attribute == NULL) return false;
+            issued.push_back({ordinal, attribute});
+        }
+        ++ordinal;
+    }
+    return true;
+}
+
+KR_ObjectID TaxiActiveWorldState_ResolveOccurrence(SimulationContext *context, const char *name,
+    const STaxiOccurrence &owner)
+{
+    TaxiRoster roster = {};
+    if (name == NULL || !CollectRoster(context, true, &roster)) return KR_ObjectID::NUL();
+    std::size_t ordinal = 0;
+    for (const auto &entry : roster.entries) {
+        if (entry.name != name || ordinal++ != owner.ordinal) continue;
+        const char *attribute = context->searchObject(entry.taxi->taxiAttributeID());
+        if (attribute != NULL && owner.attribute == attribute) return entry.taxi->getObjectID();
+        break;
+    }
+    return KR_ObjectID::NUL();
+}
+
 const char *TaxiActiveWorldState_LastFailure()
 {
     return g_lastFailure.c_str();
