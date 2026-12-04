@@ -110,8 +110,8 @@ struct StartupOptions {
   std::wstring s22Encounter;
   std::wstring walkToCentre;
   std::wstring unitOrder;
-  std::wstring issuedRotor;
-  bool landIssuedRotor=false;
+  std::wstring issuedTaxi;
+  IssuedTaxiCheck taxiCheck=IssuedTaxiCheck::FlyRotor;
   bool actekEscortSmoke=false;
   bool followUnitSmoke=false;
   bool missionGuideRouteSmoke = false;
@@ -394,11 +394,12 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
     } else if (argument == L"--check-unit-order") {
       if (!ParseOptionValue(argc,argv,&index,L"--check-unit-order",&options->unitOrder,failure)) return false;
       if (options->unitOrder.empty()) { *failure=L"expected an actor and world X Y Z radius"; return false; }
-    } else if (argument == L"--fly-issued-rotor" || argument == L"--land-issued-rotor") {
-      if (!options->issuedRotor.empty()) { *failure=L"select one rotorcraft flight check"; return false; }
-      options->landIssuedRotor=argument==L"--land-issued-rotor";
-      if (!ParseOptionValue(argc,argv,&index,argument.c_str(),&options->issuedRotor,failure)) return false;
-      if (options->issuedRotor.empty()) { *failure=L"expected a rotorcraft taxi attribute"; return false; }
+    } else if (argument == L"--fly-issued-rotor" || argument == L"--land-issued-rotor" || argument == L"--check-issued-turret") {
+      if (!options->issuedTaxi.empty()) { *failure=L"select one issued vehicle check"; return false; }
+      if (argument==L"--land-issued-rotor") options->taxiCheck=IssuedTaxiCheck::LandRotor;
+      if (argument==L"--check-issued-turret") options->taxiCheck=IssuedTaxiCheck::TurnTurret;
+      if (!ParseOptionValue(argc,argv,&index,argument.c_str(),&options->issuedTaxi,failure)) return false;
+      if (options->issuedTaxi.empty()) { *failure=L"expected a taxi attribute"; return false; }
     } else if (argument == L"--follow-unit-smoke") {
       options->followUnitSmoke=true;
       options->newMovement=true;
@@ -680,12 +681,12 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
     *failure=L"select one physical encounter on its retail level";
     return false;
   }
-  if (!options->issuedRotor.empty() && options->walkToCentre.empty()) {
-    *failure=L"issued rotorcraft checks require --walk-to-centre-smoke";
+  if (!options->issuedTaxi.empty() && options->walkToCentre.empty()) {
+    *failure=L"issued vehicle checks require --walk-to-centre-smoke";
     return false;
   }
-  if (!options->unitOrder.empty() && (options->walkToCentre.empty() || !options->issuedRotor.empty())) {
-    *failure=L"--check-unit-order requires a recruitment walk without an aircraft check";
+  if (!options->unitOrder.empty() && (options->walkToCentre.empty() || !options->issuedTaxi.empty())) {
+    *failure=L"--check-unit-order requires a recruitment walk without an issued vehicle check";
     return false;
   }
   if (options->startupSaveSlot >= 0 && options->startupLoadSlot >= 0 &&
@@ -2274,7 +2275,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                 L"           --mission-combat-smoke |\n"
                 L"           --mission-natural-combat-smoke |\n"
                 L"           --s22-encounter-smoke open|lethal|guard|covered|entry|exit|sortie | --actek-escort-smoke | --follow-unit-smoke |\n"
-                L"           --walk-to-centre-smoke <centre name> [--fly-issued-rotor <taxi> | --land-issued-rotor <taxi> | --check-unit-order \"actor X Y Z radius\"] |\n"
+                L"           --walk-to-centre-smoke <centre name> [--fly-issued-rotor <taxi> | --land-issued-rotor <taxi> | --check-issued-turret <taxi> | --check-unit-order \"actor X Y Z radius\"] |\n"
                 L"           --mission-guide-route-smoke |\n"
                 L"           --mission-continuation-smoke |\n"
                  L"           --mission-result-smoke |\n"
@@ -4642,8 +4643,8 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
       std::ofstream report(JoinPath(options.diagnosticsDirectory,(artifact+L".log").c_str()).c_str());
       if (!report) throw std::runtime_error("could not open the encounter report");
       if (!options.walkToCentre.empty()) {
-        result=RunRecruitmentWalkSmoke(*g_super.m_context,WideToUtf8(options.walkToCentre),WideToUtf8(options.issuedRotor),
-            options.landIssuedRotor,WideToUtf8(options.unitOrder),runCompleteFrame,report);
+        result=RunRecruitmentWalkSmoke(*g_super.m_context,WideToUtf8(options.walkToCentre),WideToUtf8(options.issuedTaxi),
+            options.taxiCheck,WideToUtf8(options.unitOrder),runCompleteFrame,report);
       } else if (options.actekEscortSmoke) {
         RunActekEscortSmoke(*g_super.m_context,runCompleteFrame,options.startupLoadSlot>=0,checkpoint,report);
         result="success project=ProjectG0";

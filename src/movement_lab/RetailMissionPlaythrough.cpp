@@ -129,6 +129,54 @@ BoardedTaxi BoardIssuedTaxi(SimulationContext& context,const std::vector<KR_Obje
   return {toTaxi,occupied};
 }
 }
+void TurnIssuedTurret(SimulationContext& context,const std::vector<KR_ObjectID>& previousTaxis,const std::string& taxi,
+    const std::function<void()>& advance,std::ostream& report) {
+  const auto ride=BoardIssuedTaxi(context,previousTaxis,taxi.c_str(),nullptr,advance);
+  const auto player=context.searchObject("Vehicle.Default");
+  const auto& world=dynamic_cast<LegacyLevelMovement&>(*context.movement).PhysicsSession().World();
+  BodyState hull;
+  const auto aim=[&] {
+    Check(world.Read(ride.body,hull),"issued chassis disappeared during turret check");
+    const auto back=Inspect(context,player).direction.Row(2);
+    const auto q=hull.pose.rotation;
+    const auto local=RotateVector({-q.x,-q.y,-q.z,q.w},{-back.x,-back.y,-back.z});
+    // The legacy model's right points along the physical chassis's -X.
+    return std::atan2(-local.x,local.z);
+  };
+  const auto step=[&](unsigned ticks){ while (ticks--) advance(); };
+  const double initial=aim();
+  ApplyInput(context,STRAFE_RIGHT,1);
+  step(24);
+  ApplyInput(context,STRAFE_RIGHT,0);
+  step(40);
+  const double right=aim();
+  report<<"turret taxi="<<taxi<<" unit="<<ride.body.unit<<" walk_ticks="<<ride.approachTicks
+        <<" initial_rad="<<initial<<" right_rad="<<right<<std::endl;
+  Check(right-initial>.1,"right input did not turn the gun right relative to the chassis");
+
+  BulletRuntimeTelemetry before{},after{};
+  Check(BulletSubjectState_OwnerRuntimeTelemetry(&context,"Vehicle.Default",&before),"missing player shot counters");
+  ApplyInput(context,FIRE_PRIMARY,1);
+  step(16);
+  ApplyInput(context,FIRE_PRIMARY,0);
+  Check(BulletSubjectState_OwnerRuntimeTelemetry(&context,"Vehicle.Default",&after) && after.acceptedStarts>before.acceptedStarts,
+      "primary weapon did not fire with the turret turned");
+  Check(std::abs(aim()-right)<.01,"released turret kept turning");
+
+  const auto start=hull.pose.position;
+  ApplyInput(context,MOVE_FORWARD,1);
+  ApplyInput(context,STRAFE_LEFT,1);
+  step(24);
+  ApplyInput(context,STRAFE_LEFT,0);
+  step(40);
+  ApplyInput(context,MOVE_FORWARD,0);
+  const double returned=aim();
+  const auto end=hull.pose.position;
+  const double travel=std::hypot(end.x-start.x,end.z-start.z);
+  report<<"turret returned_rad="<<returned<<" drive_m="<<travel
+        <<" player_shots="<<after.acceptedStarts-before.acceptedStarts<<std::endl;
+  Check(std::abs(returned-initial)<.05 && travel>1,"turret did not return to centre while driving");
+}
 void LandPlayerRotor(SimulationContext& context,const BodyHandle& aircraft,const Point3* pad,
     const std::function<void()>& advance,std::ostream& report) {
   auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);

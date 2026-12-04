@@ -18,6 +18,8 @@ void PlayUnitFollowing(SimulationContext& context,const KR_ObjectID& leader,cons
     const std::function<void()>& advance,const std::function<void()>& checkpoint,std::ostream& report);
 // The caller advances one ordinary game tick and owns the presentation loop.
 unsigned WalkToRecruitment(SimulationContext& context,const char* name,const std::function<void()>& advance);
+void TurnIssuedTurret(SimulationContext& context,const std::vector<KR_ObjectID>& previousTaxis,const std::string& taxi,
+    const std::function<void()>& advance,std::ostream& report);
 void LandPlayerRotor(SimulationContext& context,const physics::BodyHandle& aircraft,const physics::Point3* pad,
     const std::function<void()>& advance,std::ostream& report);
 void FlyIssuedRotor(SimulationContext& context,const std::vector<KR_ObjectID>& previousTaxis,const std::string& taxiAttribute,bool land,

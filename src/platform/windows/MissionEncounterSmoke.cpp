@@ -150,7 +150,7 @@ std::string ObserveLethalFire(SimulationContext& context,const KR_ObjectID& play
 
 }
 
-std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string& centre,const std::string& rotor,bool land,
+std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string& centre,const std::string& taxi,IssuedTaxiCheck check,
     const std::string& unitOrder,const std::function<bool()>& runFrame,std::ostream& report) {
 #ifdef RR2NW_GAME_MOVEMENT
   std::string actor;
@@ -172,8 +172,8 @@ std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string
       foot.attribute==context.searchObject("Vehicle.Attr.default"),"centre walk requires a grounded player on foot");
   report<<"start x="<<foot.position.x<<" y="<<foot.position.y<<" z="<<foot.position.z<<std::endl;
   std::vector<KR_ObjectID> previousTaxis;
-  if (!rotor.empty())
-    Require(TaxiSubjectState_ObjectIDs(&context,&previousTaxis),"could not record parked aircraft before the briefing");
+  if (!taxi.empty())
+    Require(TaxiSubjectState_ObjectIDs(&context,&previousTaxis),"could not record parked vehicles before the briefing");
   const auto visits=RecruitCenterSubjectState_AdmissionCount(),exits=RecruitCenterSubjectState_EjectionCount();
   const auto ticks=WalkToRecruitment(context,centre.c_str(),advance);
   RecruitCenterMissionProbeSummary mission{};
@@ -186,9 +186,15 @@ std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string
     PlayMissionPointOrder(context,actor,goal,radius,advance,report);
     result+=" arrived="+actor;
   }
-  if (!rotor.empty()) {
-    FlyIssuedRotor(context,previousTaxis,rotor,land,advance,report);
-    result+=(land ? " landed_and_exited=" : " airborne=")+rotor;
+  if (!taxi.empty()) {
+    if (check==IssuedTaxiCheck::TurnTurret) {
+      TurnIssuedTurret(context,previousTaxis,taxi,advance,report);
+      result+=" turret_checked="+taxi;
+    } else {
+      const bool land=check==IssuedTaxiCheck::LandRotor;
+      FlyIssuedRotor(context,previousTaxis,taxi,land,advance,report);
+      result+=(land ? " landed_and_exited=" : " airborne=")+taxi;
+    }
   }
   return result;
 #else
