@@ -112,6 +112,45 @@ restores reproduced the captured bytes. Run `--mission-smoke --mission-center
 Marauders.Recruit.0` on Level.03N and inspect `mission_smoke_vehicle_target`
 and `mission_smoke_vehicle_drive`.
 
+## Driving from the street to the S25 arena approach
+
+The original S25 map overlay marks the road from the town to the elevated
+arena. The jeep can stand on the approach at (2888.8, 75, −2683.2).
+Build `540d699c` stopped 123.63 m short with `UnknownCoverage`. Its
+first two searches loaded the same 15 tiles. On a chassis point order,
+retries now expand the search margin in whole tiles. The covered area
+can grow at a coarser resolution when the finer grid exceeds its existing
+tile budget and the hull is wide enough. On 03N the second search used
+54 tiles, covering the road around the block.
+
+The guide's spawn also schedules a patrol departure 35 seconds later.
+On `aa2adb83` that event cancelled the jeep's newer order on tick 1400.
+The private departure callback now respects an existing individual order.
+A script that explicitly starts a new patrol still replaces that order.
+The acceptance check sends one script event and reads the order state
+without sending further commands.
+
+To reproduce in the Win32 client, use the standard placement pack 1.12.0
+on Level.03N with `--new-movement --skip-level-briefing
+--walk-to-centre-smoke Marauders.Recruit.0 --check-unit-order
+"m.unit.ms25.jp00 2888.8 75 -2683.2 1"`. On `e8f40430` the player
+walked from the retail start to the recruiter in 1616 ticks. The jeep
+then reached the approach in 3684 ticks, held for another 40 and ended
+0.861 m from the target with a 1 m tolerance. The client shut down cleanly.
+In the separate populated retail simulation the same order took 3696 ticks
+and ended 0.823 m from the target. Orders into a wall and into an isolated
+pocket still returned `NoPathInRepresentation`. On this build all 20 cases
+in `tools/physics/check_point_orders.py` passed, including the long walk
+across the port on 04D, along with five reloads in fresh processes.
+With the original mission and no injected point order, the client's guide
+waited for its 35 s departure and then drove 1.076 m by tick 1419.
+The player boarded and drove each issued jeep for 80 ticks. The shorter
+drive covered 10.216 m, and both restores reproduced the checkpoint bytes.
+The last map symbol lies farther on at (2902.4, 75, −2679.2). None of
+32 sampled headings admitted the full stationary jeep at that exact point.
+The three enemy jeeps named by the S25 victory script remain a separate
+campaign encounter.
+
 ## Pedestrian point orders in traffic
 
 A pedestrian who stops making progress checks the contacts from its last
