@@ -265,6 +265,13 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
   const auto& weapons=g_vehicle->CurrentAttribute();
   const double primarySpeed=shotSpeed(weapons.m_bulletAttrIndex);
   const double secondarySpeed=shotSpeed(weapons.m_bulletSecAttrIndex);
+  struct EnemyObservation {
+    unsigned playerVisible=0,playerSelected=0,otherSelected=0;
+    double bestPlayerAngle=180.,maximumPlayerRange=0.;
+  };
+  std::array<EnemyObservation,3> observations{};
+  auto* playerObject=static_cast<IDynamicObject*>(context.queryInterface(player,IDynamicObjectIID));
+  Check(playerObject!=nullptr,"S25 missing player subject");
   std::vector<CFVector3> route;
   std::size_t corner=0;
   int drivingTo=-1;
@@ -282,8 +289,24 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
     CFVector3 at(0,0,0);
     CFVector3 velocity(0,0,0);
     for (unsigned i=0;i<rivals.size();++i) {
-      auto* actor=static_cast<IUnit*>(context.queryInterface(rivals[i],IUnitIID));
+      auto* actor=dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(rivals[i],IUnknownIID)));
       if (!actor || actor->getDamage()<=0.) continue;
+      const auto eye=playerObject->getPos();
+      CFVector3 enemyMuzzle,enemyForward;
+      if (actor->physicalWeaponSight(player,eye,enemyMuzzle,enemyForward)) {
+        auto& sight=observations[i];
+        ++sight.playerVisible;
+        if (actor->getState()==pe_STATE_ATTACK) {
+          if (actor->getEnemyID()==player) {
+            ++sight.playerSelected;
+            const auto to=eye-enemyMuzzle;
+            const double angle=std::atan2(std::abs(enemyForward.x*to.z-enemyForward.z*to.x),
+                enemyForward.x*to.x+enemyForward.z*to.z);
+            sight.bestPlayerAngle=(std::min)(sight.bestPlayerAngle,angle*180./3.141592653589793);
+            sight.maximumPlayerRange=(std::max)(sight.maximumPlayerRange,Abs(to));
+          } else ++sight.otherSelected;
+        }
+      }
       BodyHandle other;
       BodyState rival;
       if (!movement.ReadBody(rivals[i],other,rival)) continue;
@@ -344,8 +367,13 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
       Check(BulletSubjectState_OwnerRuntimeTelemetry(&context,objectives[i],&rival),"S25 lost a rival's shot counters");
       rivalShots+=rival.acceptedStarts;
       rivalHits+=rival.playerImpacts;
-      if (mission.successMissions)
-        log<<"S25 rival="<<objectives[i]<<" shots="<<rival.acceptedStarts<<" direct_player_hits="<<rival.playerImpacts<<std::endl;
+      if (mission.successMissions) {
+        const auto& sight=observations[i];
+        log<<"S25 rival="<<objectives[i]<<" shots="<<rival.acceptedStarts<<" direct_player_hits="<<rival.playerImpacts
+           <<" player_visible_ticks="<<sight.playerVisible<<" selected_player_ticks="<<sight.playerSelected
+           <<" selected_other_ticks="<<sight.otherSelected<<" closest_aim_deg="<<sight.bestPlayerAngle
+           <<" farthest_selected_m="<<sight.maximumPlayerRange<<std::endl;
+      }
     }
     log<<"S25 tick="<<tick<<" pos="<<p.x<<','<<p.y<<','<<p.z<<" target="<<target<<" range="<<nearest
        <<" visible="<<visible<<" yaw="<<yaw<<" pitch="<<pitch<<" alive="<<alive<<" hp="<<driver.damage
