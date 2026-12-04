@@ -532,14 +532,21 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
   try {
     return search(area,margin);
   } catch (const GroundNavigationError& e) {
-    // An open edge of a long, narrow strip can hide a way around a ridge.
-    // Widen only a sparse walking search, retaining at least four cells
-    // across the diameter and the original tile, voxel-column and memory caps.
-    if (!walking || std::uint64_t(area.width)*area.height<=settings.maximumTiles ||
-        (e.Reason()!=GroundReason::UnknownCoverage && e.Reason()!=GroundReason::TileCapacity) ||
-        request.body.dimensions.x<4*settings.cellSize) throw;
+    // Even a fully baked rectangle can cut off a detour at its outer edge.
+    // Widen once. Keep the fine grid whenever the larger area fits.
+    const bool sparse=std::uint64_t(area.width)*area.height>settings.maximumTiles;
+    if (!walking || (e.Reason()!=GroundReason::UnknownCoverage &&
+        !(sparse && e.Reason()==GroundReason::TileCapacity))) throw;
+    const double wideMargin=(std::max)(margin,4*settings.tileSize);
+    const auto wideArea=RouteTiles(*level_,span,2,settings.tileSize,wideMargin);
+    settings.selectedTiles.clear();
+    if (std::uint64_t(wideArea.width)*wideArea.height<=settings.maximumTiles) {
+      if (wideArea.width==area.width && wideArea.height==area.height) throw;
+      return search(wideArea,wideMargin);
+    }
+    // At the coarser resolution the capsule still needs four cells across.
+    if (request.body.dimensions.x<4*settings.cellSize) throw;
   }
-  settings.selectedTiles.clear();
   settings.cellSize*=2;
   settings.tileSize*=2;
   const double wideMargin=(std::max)(margin,2*settings.tileSize);
