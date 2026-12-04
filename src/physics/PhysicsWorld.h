@@ -319,6 +319,7 @@ class PhysicsWorld {
   // World-space velocity intent; the character controller owns acceleration,
   // gravity and accepted position. Unsupported motion kinds reject the command.
   bool MoveCharacter(BodyHandle handle, Point3 desiredVelocity);
+  BodyHandle BlockingWalkingContact(BodyHandle walker,Point3 direction) const;
   bool ClearCharacterSweep(BodyHandle handle,Point3 from,Point3 to) const;
   // Simulate a short grounded approach against the current scene without moving
   // live bodies. The caller shares a substep budget across departure candidates.

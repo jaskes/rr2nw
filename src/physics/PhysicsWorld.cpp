@@ -1557,6 +1557,29 @@ bool PhysicsWorld::ClearCharacterSweep(BodyHandle handle,Point3 from,Point3 to) 
   return impl_->ClearUprightSweep(impl_->characters.at(handle.unit).character->GetShape(),R(from),R(to),
       JPH::IgnoreSingleBodyFilter(record->body));
 }
+BodyHandle PhysicsWorld::BlockingWalkingContact(BodyHandle walker,Point3 direction) const {
+  const auto* record=impl_->Resolve(walker);
+  if (!record || record->definition.motion!=MotionKind::Character || !Finite(direction)) return {};
+  const auto& character=*impl_->characters.at(walker.unit).character;
+  const double length=std::hypot(direction.x,direction.z);
+  if (length<.001) return {};
+  double best=0.;
+  BodyHandle blocker{};
+  for (const auto& contact:character.GetActiveContacts()) {
+    if (!contact.mHadCollision || contact.mWasDiscarded || contact.mBodyB.IsInvalid()) continue;
+    const auto normal=contact.mContactNormal;
+    const double opposition=-(direction.x*normal.GetX()+direction.z*normal.GetZ())/length;
+    if (opposition<=1.e-5 || opposition<best) continue;
+    const auto id=impl_->physics.GetBodyInterface().GetUserData(contact.mBodyB);
+    const auto other=impl_->units.find(id);
+    if (id==walker.unit || other==impl_->units.end() || other->second.body!=contact.mBodyB) continue;
+    if (opposition>best || id<blocker.unit) {
+      best=opposition;
+      blocker=Find(id);
+    }
+  }
+  return blocker;
+}
 bool PhysicsWorld::PreviewWalkingApproach(BodyHandle walker,Point3 target,unsigned& remainingSteps) const {
   const auto* unit=impl_->Resolve(walker);
   if (!unit || impl_->failed || unit->definition.motion!=MotionKind::Character || unit->swimming ||

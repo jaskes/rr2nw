@@ -1537,6 +1537,9 @@ void LegacyPeopleMovement::Update() {
         r.bestDistance=d;
         r.progressTick=world.TickNumber();
       } else if (world.TickNumber()-r.progressTick>=80) {
+        r.blocker=world.BlockingWalkingContact(handle,{dx,0,dz});
+        if (r.trace) echo("Movement route %s pedestrian stalled at %.2f %.2f %.2f toward %.2f %.2f %.2f blocker %llu",
+            r.source.name.c_str(),p.x,p.y,p.z,goal.x,goal.y,goal.z,static_cast<unsigned long long>(r.blocker.unit));
         Retry(r,handle);
         continue;
       }
