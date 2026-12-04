@@ -1016,21 +1016,6 @@ void	CVesselWheels::AccumAccelThrottle(double fDeltaT)
 		m_lastAccel = CFVector3(0,0,0);
 	}
 
-	if( m_attr->bRotatableTower ) {
-		double	fReq = AbsNoGreater(m_fStrafe + (m_bStrafe ? m_fTurnReq : 0),1.);
-		double	fTowerAccel;
-		if( fabs(fReq)>=0.01 ) {
-			if( m_fTowerSpeed*(fReq>0?1:-1) >= 0 )
-				fTowerAccel = m_attr->_fTowerAccel;
-			else
-				fTowerAccel = m_attr->_fTowerStopAccel;
-		}
-		else
-			fTowerAccel = m_attr->_fTowerStopAccel;
-		m_fTowerSpeed += AbsNoGreater(fReq*m_attr->_fMaxTowerSpeed-m_fTowerSpeed,
-				fTowerAccel*fDeltaT);
-		m_fTower +=  AbsNoGreater(m_fTowerSpeed,m_attr->_fMaxTowerSpeed)*fDeltaT;
-	}
 }
 
 // The native and physical owners share button timing, crouch and takeoff.
@@ -1579,6 +1564,14 @@ void CVesselWheels::AccumulateControls(double fDeltaT, bool move)
 		case VAE_WHEELS_AC_WALK:		AccumAccelWalk(fDeltaT); break;
 		default: ASSERT(0);
 	}
+
+    if (m_attr->eAccelControl == VAE_WHEELS_AC_THROTTLE && m_attr->bRotatableTower) {
+        const double request = AbsNoGreater(m_fStrafe + (m_bStrafe ? m_fTurnReq : 0.),1.);
+        const bool accelerating = fabs(request) >= .01 && request*m_fTowerSpeed >= 0.;
+        const double acceleration = accelerating ? m_attr->_fTowerAccel : m_attr->_fTowerStopAccel;
+        m_fTowerSpeed += AbsNoGreater(request*m_attr->_fMaxTowerSpeed-m_fTowerSpeed,acceleration*fDeltaT);
+        m_fTower += AbsNoGreater(m_fTowerSpeed,m_attr->_fMaxTowerSpeed)*fDeltaT;
+    }
 
     {
         double f;
