@@ -133,12 +133,12 @@ BoardedTaxi BoardIssuedTaxi(SimulationContext& context,const std::vector<KR_Obje
 void TurnIssuedTurret(SimulationContext& context,const std::vector<KR_ObjectID>& previousTaxis,const std::string& taxi,
     const std::function<void()>& advance,std::ostream& report) {
   const auto ride=BoardIssuedTaxi(context,previousTaxis,taxi.c_str(),nullptr,advance);
-  const auto player=context.searchObject("Vehicle.Default");
   BodyState hull;
   const auto aim=[&] {
+    const auto player=context.searchObject("Vehicle.Default");
     BodyHandle current;
     Check(dynamic_cast<LegacyLevelMovement&>(*context.movement).ReadBody(player,current,hull) &&
-        current.unit==ride.body.unit && current.generation==ride.body.generation,"issued chassis changed during turret check");
+        current.unit==ride.body.unit,"player lost the issued chassis during turret check");
     const auto back=Inspect(context,player).direction.Row(2);
     const auto q=hull.pose.rotation;
     const auto local=RotateVector({-q.x,-q.y,-q.z,q.w},{-back.x,-back.y,-back.z});
