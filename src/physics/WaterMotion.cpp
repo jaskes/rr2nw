@@ -14,6 +14,25 @@ namespace {
 JPH::Vec3 Limit(JPH::Vec3 value,double maximum) {
   return value.LengthSq()>maximum*maximum ? value.Normalized()*float(maximum) : value;
 }
+bool ApplySurfaceWater(JPH::Body& body,double height,float buoyancy,const BoatProfile& profile,JPH::Vec3Arg gravity,float dt) {
+  float volume=0,wet=0;
+  JPH::Vec3 center;
+  body.GetSubmergedVolume(JPH::RVec3(0,height,0),JPH::Vec3::sAxisY(),volume,wet,center);
+  if (wet<=0) return false;
+  // Jolt estimates drag from the projected bounding box. For flow along the
+  // hull, use its mean immersed section: displaced volume divided by length
+  // (or beam). Retain the box's waterplane area for vertical flow.
+  const auto size=body.GetShape()->GetLocalBounds().GetSize();
+  const auto flow=body.GetRotation().InverseRotate(body.GetLinearVelocity()+body.GetAngularVelocity().Cross(center)).Abs();
+  const float waterplane=size.GetX()*size.GetZ();
+  const float horizontal=flow.GetX()*size.GetZ()+flow.GetZ()*size.GetX();
+  const float vertical=flow.GetY()*waterplane;
+  const float full=vertical+horizontal*size.GetY();
+  const float depth=std::clamp(wet/waterplane,0.f,size.GetY());
+  const float scale=full>0 ? (vertical+horizontal*depth)/full : 1.f;
+  return body.ApplyBuoyancyImpulse(volume,wet,center,buoyancy,float(profile.linearDrag)*scale,
+      float(profile.angularDrag),JPH::Vec3::sZero(),gravity,dt);
+}
 }
 bool ValidSwim(const BodyDefinition& definition) {
   const auto& p=definition.swim;
@@ -118,8 +137,7 @@ void StepBoat(JPH::PhysicsSystem& world,JPH::BodyID id,const BodyDefinition& def
     const auto correction=Limit((up.Cross(JPH::Vec3::sAxisY())*float(p.response)-tiltRate)*float(p.response),
         p.angularAcceleration);
     body.AddTorque(body.GetInverseInertia().Inversed3x3().Multiply3x3(correction));
-  } else if (!body.ApplyBuoyancyImpulse(JPH::RVec3(0,waterHeight,0),JPH::Vec3::sAxisY(),buoyancy,
-      float(p.linearDrag),float(p.angularDrag),JPH::Vec3::sZero(),world.GetGravity(),dt)) return;
+  } else if (!ApplySurfaceWater(body,waterHeight,buoyancy,p,world.GetGravity(),dt)) return;
   auto forward=body.GetRotation()*JPH::Vec3::sAxisZ();
   forward.SetY(0); forward=forward.NormalizedOr(JPH::Vec3::sAxisZ());
   auto velocity=body.GetLinearVelocity(); velocity.SetY(0);

@@ -3,6 +3,7 @@
 #include "GroundVehicleFollower.h"
 #include "PhysicsArchiveIO.h"
 #include <algorithm>
+#include <array>
 #include <string_view>
 #include <vector>
 #include <cmath>
@@ -77,6 +78,36 @@ void Placement() {
   PhysicsWorld noWater(dry);
   Require(noWater.Spawn(Boat(8)).status==SpawnStatus::NoSupport,"waterborne spawn without water accepted");
   std::cout << "PASS waterborne-spawn draft shallow dry bridge occupied atomic-refusal\n";
+}
+void DrySuperstructure() {
+  PhysicsWorld world(Lake());
+  std::array<double,2> speeds{};
+  std::array<BodyHandle,2> boats{};
+  for (unsigned i=0;i<boats.size();++i) {
+    auto request=Boat(i+1,30+20*i,-180);
+    std::vector<Point3> hull,mast;
+    for (double x:{-1.5,1.5}) for (double z:{-4.,4.}) for (double y:{-.1,1.}) hull.push_back({x,y,z});
+    for (double x:{-.1,.1}) for (double z:{-.1,.1}) for (double y:{1.,i ? 9. : 1.5}) mast.push_back({x,y,z});
+    request.body.shape=ShapeKind::VehicleHull;
+    request.body.vehicleHull=PrepareVehicleHull({hull,mast});
+    request.body.boat.draft=.3;
+    request.body.mass=1000*DisplacementAtDraft(*request.body.vehicleHull,.3).volume;
+    const auto spawn=world.Spawn(request);
+    Require(spawn.status==SpawnStatus::Created,"mast comparison spawn");
+    boats[i]=spawn.body;
+  }
+  for (unsigned tick=0;tick<240;++tick) {
+    for (const auto handle:boats) Require(world.Drive(handle,4,0),"mast comparison helm");
+    world.Tick();
+  }
+  for (unsigned i=0;i<boats.size();++i) {
+    const auto state=Read(world,boats[i]);
+    Require(RotateVector(state.pose.rotation,{0,1,0}).y>.99,"mast comparison lost level trim");
+    speeds[i]=state.linearVelocity.z;
+  }
+  std::cout<<"dry mast forward speed_mps="<<speeds[0]<<','<<speeds[1]<<'\n';
+  Require(speeds[0]>3 && speeds[1]>3,"boats did not reach cruising speed");
+  Require(std::abs(speeds[0]-speeds[1])<.1,"a taller dry mast slowed the same immersed hull");
 }
 void FlaredHull() {
   PhysicsWorld world(Lake());
@@ -732,6 +763,6 @@ int main(int argc,char** argv) {
   try {
     if (argc==2 && std::string_view(argv[1])=="--traffic-survey") return TrafficSurvey();
     Require(argc==1,"usage: rr2nw_water_admission [--traffic-survey]");
-    TerrainSampling(); Placement(); FlaredHull(); OccupiedPassage(); TrafficEnteringWaterCourse(); CrossingBoatOrders(false); CrossingBoatOrders(true); TurnWithApproachingTraffic(); RestoreOncomingPass(); BerthBecomesAvailable(false); BerthBecomesAvailable(true); LongRiverBend(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShallowSubmergedPlacement(); ShoreTransitions(); FollowShoreCrossing(); return 0; }
+    TerrainSampling(); Placement(); DrySuperstructure(); FlaredHull(); OccupiedPassage(); TrafficEnteringWaterCourse(); CrossingBoatOrders(false); CrossingBoatOrders(true); TurnWithApproachingTraffic(); RestoreOncomingPass(); BerthBecomesAvailable(false); BerthBecomesAvailable(true); LongRiverBend(); MotionAndRestore(); OpposingBoats(); SubmergedMotion(); SubmergedContact(); ShallowSubmergedPlacement(); ShoreTransitions(); FollowShoreCrossing(); return 0; }
   catch (const std::exception& e) { std::cerr << "water FAIL " << e.what() << '\n'; return 1; }
 }
