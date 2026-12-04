@@ -3242,6 +3242,12 @@ bool PeopleSubjectState_AuditCombatScheduling(
             pe_EVC_FIND_ENEMY, roster.ids[index], findEvents, 2);
         if (findCount == 1)
             ++summary->scheduledFindEnemy;
+        // Show starts sensing once the body exists. Before then the single
+        // pending show event owns activation, including retries at a busy spawn.
+        else if (findCount == 0 && context->movement && people->m_isNotCreate &&
+                 people->m_killed == KILL_NONE && !context->movement->Owns(roster.ids[index]) &&
+                 context->copyEvents(pe_EV_STARTSHOW, roster.ids[index], findEvents, 2) == 1)
+            ++summary->awaitingPhysicalShow;
         else
             ++summary->malformedQueues;
 
@@ -3257,11 +3263,10 @@ bool PeopleSubjectState_AuditCombatScheduling(
         else
             ++summary->malformedQueues;
     }
-    // Armed ambience and scripted set pieces can deliberately have no
-    // commander.  Once retail assigns a commander, however, all four pieces
-    // of the live combat schedule are mandatory.
+    // Every commanded shooter needs a commander interface, a motion event,
+    // and either a scheduled enemy search or a pending physical activation.
     return summary->commanderInterfaces == summary->commandedShooters &&
-           summary->scheduledFindEnemy == summary->commandedShooters &&
+           summary->scheduledFindEnemy + summary->awaitingPhysicalShow == summary->commandedShooters &&
            summary->scheduledMotion == summary->commandedShooters &&
            summary->malformedQueues == 0;
 }

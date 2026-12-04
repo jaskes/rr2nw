@@ -6418,11 +6418,11 @@ bool PublishPeopleSubject(SimulationContext* context, double startTime,
         message, sizeof(message),
         "People combat scheduling "
         "live/shooters/commanded/interfaces/find/motion/attack/malformed="
-        "%d/%d/%d/%d/%d/%d/%d/%d",
+        "%d/%d/%d/%d/%d/%d/%d/%d pending_show=%d",
         schedule.livePeople, schedule.shooters,
         schedule.commandedShooters, schedule.commanderInterfaces,
         schedule.scheduledFindEnemy, schedule.scheduledMotion,
-        schedule.attackStates, schedule.malformedQueues);
+        schedule.attackStates, schedule.malformedQueues, schedule.awaitingPhysicalShow);
     ReportExtended(RECOVERED_ARENA_SEANCE_EXT_PEOPLE_LIFECYCLE_FAILURE,
                    message);
     return false;

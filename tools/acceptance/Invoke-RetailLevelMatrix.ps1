@@ -644,7 +644,8 @@ foreach ($configurationName in $Configuration) {
                         (Get-LogInteger $log "people_subject_count") -and
                     [int]$peopleCombatSchedule[3] -le [int]$peopleCombatSchedule[2] -and
                     [int]$peopleCombatSchedule[3] -eq [int]$peopleCombatSchedule[4] -and
-                    [int]$peopleCombatSchedule[3] -eq [int]$peopleCombatSchedule[5] -and
+                    [int]$peopleCombatSchedule[3] -eq
+                        ([int]$peopleCombatSchedule[5] + [int]$log["people_sensing_pending_show"]) -and
                     [int]$peopleCombatSchedule[3] -eq [int]$peopleCombatSchedule[6] -and
                     [int]$peopleCombatSchedule[8] -eq 0
                 if (-not $peopleScheduleValid) {

@@ -170,6 +170,7 @@ struct SPeopleCombatScheduleSummary
     int commandedShooters;
     int commanderInterfaces;
     int scheduledFindEnemy;
+    int awaitingPhysicalShow;
     int scheduledMotion;
     int attackStates;
     int malformedQueues;

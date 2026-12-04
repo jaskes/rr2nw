@@ -3923,6 +3923,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
            std::to_string(peopleSchedule.scheduledMotion) + "/" +
            std::to_string(peopleSchedule.attackStates) + "/" +
            std::to_string(peopleSchedule.malformedQueues));
+  log.Line("people_sensing_pending_show=" + std::to_string(peopleSchedule.awaitingPhysicalShow));
   log.Line("tank_cannon_attributes_initialized=" +
            std::to_string(
                RecoveredGameServices_TankCannonAttributesReady() ? 1 : 0));
@@ -5105,6 +5106,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
              std::to_string(missionPeopleSchedule.scheduledMotion) + "/" +
               std::to_string(missionPeopleSchedule.attackStates) + "/" +
               std::to_string(missionPeopleSchedule.malformedQueues));
+    log.Line("mission_smoke_sensing_pending_show=" + std::to_string(missionPeopleSchedule.awaitingPhysicalShow));
     loopFailed = loopFailed || !missionPeopleScheduleReady;
     }
     if (!loopFailed && options.missionReachedScriptSmoke) {
