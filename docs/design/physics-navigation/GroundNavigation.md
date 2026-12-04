@@ -1205,3 +1205,6 @@ driver backed up 4.5 m and followed a new route with 35 vertices. It arrived
 after 5,828 ticks and stayed inside the 6 m radius for another 40 ticks.
 Final horizontal error was 5.379 m. Reproduce with the client command above
 and `--check-unit-order "m.unit.ms25.jp00 3193.58 75 -2590.23 6"`.
+The populated runtime check `03N-jeep-arena-traffic` issued the same order
+and measured 5.289 m after 5,816 ticks. Orders into the wall and the isolated
+pocket both reported `NoPathInRepresentation`.
