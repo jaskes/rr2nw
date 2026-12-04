@@ -11,6 +11,14 @@ guide routes remain open. Historical route-completion and combat counters below
 do not supersede these visible failures. Reproduce and close the actual gameplay
 cases before using a new package ledger as release acceptance.
 
+## Background gameplay checks
+
+Run automated mission checks through [Invoke-GameCheck.ps1](../tools/physics/Invoke-GameCheck.ps1).
+It selects the offscreen software renderer for bounded client runs. The simulation,
+mission scripts and rendered frames still run. The startup log records
+`graph_output=offscreen`. Supply `-WithWindow` when a check needs a real
+window, for example to verify focus and mouse capture.
+
 ## On-foot look
 
 The walking controls use W/S for forward/back and A/D for strafing. The mouse

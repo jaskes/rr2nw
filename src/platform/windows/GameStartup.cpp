@@ -2792,7 +2792,10 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
   RecoveredGameServices_UseRuntime(options.runtimeSmoke,options.newMovement);
   log.Line(std::string("new_movement=") + (options.newMovement ? "1" : "0"));
   log.Line(std::string("startup_diagnostics=") + (options.runtimeSmoke ? "1" : "0"));
-  const bool graphInitialized = ZAV_InitGraph(instance) != FALSE;
+  const bool offscreen = options.runtimeSmoke &&
+      EnvironmentValue(L"RR2NW_OFFSCREEN_CHECK") == L"1";
+  const bool graphInitialized = ZAV_InitGraph(offscreen ? nullptr : instance) != FALSE;
+  log.Line(std::string("graph_output=") + (offscreen ? "offscreen" : "window"));
   log.Line(std::string("graph_initialized=") +
            (graphInitialized ? "1" : "0"));
   const bool ditherTableLoaded =
