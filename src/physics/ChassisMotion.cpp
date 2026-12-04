@@ -429,7 +429,7 @@ void ChassisMotion::BrakeStanceTilt() {
   body->AddAngularImpulse(-axis*std::min(tilt.Length()/inverseInertia,available));
 }
 
-void ChassisMotion::DrivePads(float target,float yawRate,float seconds) {
+void ChassisMotion::DrivePads(float target,float yawRate,float seconds,std::optional<double> heading) {
   auto* body=vehicle->GetVehicleBody();
   const auto& feet=vehicle->GetWheels();
   float load=0;
@@ -437,6 +437,7 @@ void ChassisMotion::DrivePads(float target,float yawRate,float seconds) {
     load+=foot->GetSuspensionLambda();
   if (load<=0) return;
   const auto transform=body->GetWorldTransform();
+  const auto right=heading ? JPH::Vec3(float(std::cos(*heading)),0,-float(std::sin(*heading))) : JPH::Vec3::sZero();
   for (const auto* foot:feet) {
     if (!foot->HasContact() || foot->GetSuspensionLambda()<=0) continue;
     const auto* ground=physics.GetBodyLockInterfaceNoLock().TryGetBody(foot->GetContactBodyID());
@@ -449,7 +450,10 @@ void ChassisMotion::DrivePads(float target,float yawRate,float seconds) {
     const auto site=transform*foot->GetSettings()->mSuspensionForcePoint;
     const JPH::Vec3 arm(site-body->GetCenterOfMassPosition());
     const auto sideways=normal.Cross(forward);
-    const auto desired=target*forward+float(sideSpeed)*sideways+yawRate*normal.Cross(arm);
+    // The feet can push along the ordered bearing while the torso recovers
+    // its yaw. Traction limits stay in the physical sole's frame below.
+    const auto travel=heading ? right.Cross(normal).NormalizedOr(forward) : forward;
+    const auto desired=target*travel+float(sideSpeed)*sideways+yawRate*normal.Cross(arm);
     const auto slip=tangent(body->GetPointVelocity(site)-ground->GetPointVelocity(site));
     const float share=foot->GetSuspensionLambda()/load;
     const float mass=float(profile.mass)*share;
@@ -593,7 +597,7 @@ void ChassisMotion::PrepareStep(bool groundDrive,float seconds,std::optional<dou
     padTraction_=clear && (target!=0 || sideSpeed!=0 || pivot);
     auto* controller=static_cast<JPH::TrackedVehicleController*>(vehicle->GetController());
     controller->SetDriverInput(0,1,1,padTraction_ ? 0.f : 1.f);
-    if (padTraction_) DrivePads(float(target),float(turn*p.pivotTurnRate),seconds);
+    if (padTraction_) DrivePads(float(target),float(turn*p.pivotTurnRate),seconds,straightHeading);
     return;
   }
   const float sign=speed<0 ? -1.0f : 1.0f;

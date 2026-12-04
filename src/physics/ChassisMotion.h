@@ -36,7 +36,7 @@ class ChassisMotion {
   bool TravelClear() const;
   void UpdateFootBalance();
   void BrakeStanceTilt();
-  void DrivePads(float target,float yawRate,float seconds);
+  void DrivePads(float target,float yawRate,float seconds,std::optional<double> heading);
   double TrackSteering(double target,std::optional<double>& straightHeading) const;
   void ApplyTrackInput(double target,double turn,float velocity,float sign,bool pivot,float seconds,float throttle,float brake);
   struct SupportFilter final : JPH::ObjectLayerFilter {

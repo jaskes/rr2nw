@@ -1308,3 +1308,34 @@ each row, with the campaign placement pack and `--new-movement
 | 01D | `Recruit.Robots` | `Robot_01` | 2,141 | 0 |
 | 03N | `Marauders.Recruit.0` | `ProjectS25` | 1,609 | 0 |
 | 05D | `Civilians.Recruit.0` | `ProjectA30` | 2,050 | 1,196 |
+
+## Straight travel on small articulated feet
+
+The city's small robot uses two narrow triangular soles, mesh parts 1 and
+5 of `sk.htk.robot.small`. The lowest joint of the shin (part 4) stands
+0.128 m above the sole in the original mesh. Each leg can compress or
+extend by that amount from its loaded position. The upright constraint
+engages while the supporting feet surround the projected centre of mass.
+While the driver requests a straight course, each
+loaded foot pushes along the requested compass bearing on its own contact
+plane. The torso can correct its yaw during that step. The same foot force
+remains limited by normal load and by longitudinal and lateral friction in
+the sole's own frame. A turn releases the held bearing. This uses the
+existing differential steering and its saved heading.
+
+On the 24 m incline selected on 01D by seed `20261205`, before this change
+three small robot variants left the line by over 62 m and timed out. With
+direct input their maximum lateral excursions were 0.38 m. On a different
+incline (seed `7439`) all three stayed within 0.15 m. The greatest heading
+deviations over a drive and stop were 10.8° and 16.7° respectively.
+
+The original parade robot `Parade.Robot.05` appears during `Robot_01`
+on a slope with a measured upward normal component of 0.936. On the
+previous build the chassis refused to spawn with three different
+initial headings. All three placements gained support with the new
+leg travel. The survey and the mission use the same chassis profile.
+
+The nine-map survey with seed `20261205` passed 831 of 886 powered runs.
+Six former timeouts changed to passes on the shared daytime and nighttime
+incline. Every other outcome matched the previous build. Four unpowered
+variants were counted separately.

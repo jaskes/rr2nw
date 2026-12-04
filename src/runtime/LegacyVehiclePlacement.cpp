@@ -338,9 +338,17 @@ LegacyMovementProfile PrepareLegacyWalkerPlacement(SimulationContext& context,
   c.suspensionMinimum=biped ? .06 : .1; c.restCompression=biped ? .10 : .3;
   c.suspensionMaximum=biped ? .46 : .7;
   c.articulatedPads=biped || fourFeet || scout || sentry || warT05;
-  c.holdStraightHeading=biped;
+  c.holdStraightHeading=biped || scout;
   if (scout) {
-    c.suspensionMinimum=.02; c.suspensionMaximum=.12; c.restCompression=.04;
+    const auto shin=points({4});
+    if (shin.empty()) throw std::runtime_error("missing scout shin");
+    const auto ankle=std::min_element(shin.begin(),shin.end(),[](Point3 a,Point3 b){return a.y<b.y;});
+    // Let each foot rise or drop by the neutral ankle height. The torso
+    // balances upright only while the supporting feet surround its mass.
+    c.suspensionMinimum=.02;
+    c.restCompression=ankle->y+com.y;
+    c.suspensionMaximum=c.suspensionMinimum+2*c.restCompression;
+    c.uprightOnFeet=true;
   }
   if (warT05) {
     c.suspensionMinimum=.06; c.suspensionMaximum=1.16; c.restCompression=.55;
@@ -407,7 +415,7 @@ LegacyMovementProfile PrepareLegacyWalkerPlacement(SimulationContext& context,
   std::sort(c.axles.begin(),c.axles.end(),[](const ChassisAxle& a,const ChassisAxle& b) {
     return a.attachment.z<b.attachment.z;
   });
-  if (biped || scout) {
+  if (biped) {
     // Keep the mass projection inside the short bearing soles during a
     // change of speed. The raised rear pads can engage independently.
     const double footSpan=c.axles.back().attachment.z-c.axles[c.axles.size()-2].attachment.z;
@@ -415,7 +423,9 @@ LegacyMovementProfile PrepareLegacyWalkerPlacement(SimulationContext& context,
   }
   // On the two-foot model, 2 and 7 are the soles. The raised rear skid
   // consists of the two runners (14, 15) and their middle plate (17).
-  body.vehicleHull=biped ? PrepareFootedHull(hulls,{2,7,14,15,17}) : PrepareVehicleHull(hulls);
+  if (biped) body.vehicleHull=PrepareFootedHull(hulls,{2,7,14,15,17});
+  else if (scout) body.vehicleHull=PrepareFootedHull(hulls,{1,5});
+  else body.vehicleHull=PrepareVehicleHull(hulls);
   return result;
 }
 
