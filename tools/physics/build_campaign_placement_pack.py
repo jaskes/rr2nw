@@ -28,7 +28,7 @@ def incline_01n_rail_frame(route: bytes) -> tuple[bytes, bytes]:
 
 def build(retail: Path, destination: Path, submarine_shoal: bool = False, damaged_garage: bool = False,
           encounter_s22: str | None = None, four_legged_corner: bool = False, follow_observer: bool = False,
-          *, walker_drive: bool = False) -> None:
+          *, walker_drive: bool = False, pedestrian_traffic: bool = False) -> None:
     manifest, files = placement_03n(retail)
     manifest.update(id="rr2nw.campaign-placement", version="1.12.0")
 
@@ -208,6 +208,22 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
                 ((b"Init=2514.982 64.428 -2296.926", b"Init=4149.000 44.200 -2978.000"),),
                 "maps/04D/LEVEL.CFG")
         manifest["id"] = "rr2nw.test-follow-observer"
+    if pedestrian_traffic:
+        overlay("Level.03N/Brief/ms25.sc",
+                "f0c1854d003c2844ba24d8ded74b18ed6294704f3b4f37749c45334235fe6a56",
+                ((b"func void main()", b"const int unit_EV_MOVE_TO extern;\r\nfunc void main()\r\n var int owner,slot,ev;"),
+                 (b" CreateGroupsS25();", b""" CreateGroupsS25();
+ s_SearchObjectID(owner,slot,"i.unit.ms25.mn00");
+ ev:=s_OpenEventData(EDO_WRITE);
+ s_WriteInt(ev,2);
+ s_WriteFloat(ev,2783.0);
+ s_WriteFloat(ev,61.25);
+ s_WriteFloat(ev,-2670.0);
+ s_WriteFloat(ev,0.85);
+ s_CloseEventData(ev);
+ s_IssueEvent(ev,unit_EV_MOVE_TO,s_GetTime()+1.0,owner,slot);""")),
+                "scripts/03N/ms25-order.sc")
+        manifest["id"] = "rr2nw.test-pedestrian-traffic"
     if walker_drive:
         overlay("Level.06N/LEVEL.CFG",
                 "01e0ab0c7287cbdfdbdecd51751b1f3d8debc6d967eb56d9b02c48656129d2da",
@@ -284,10 +300,12 @@ if __name__ == "__main__":
     fixture.add_argument("--submarine-shoal", action="store_true", help="use 04D route nodes 174 through 180 for the regression")
     fixture.add_argument("--follow-observer", action="store_true", help="watch the two 04D walkers from the quay")
     fixture.add_argument("--walker-drive", action="store_true", help="start on foot beside a rideable 06N biped on a slope")
+    fixture.add_argument("--pedestrian-traffic", action="store_true", help="order an S25 infantryman from the upper platform to the street")
     fixture.add_argument("--damaged-garage", action="store_true", help="start the 01N player beside the damaged mission tank")
     fixture.add_argument("--encounter-s22", choices=("entry", "open", "guard", "covered"),
                          help="stage a walk into the original 03N centre or an encounter at its scripted exit")
     fixture.add_argument("--four-legged-corner", action="store_true", help="start the 03N patrol at retail nodes 22 through 27")
     arguments = parser.parse_args()
     build(arguments.retail, arguments.destination, arguments.submarine_shoal, arguments.damaged_garage,
-          arguments.encounter_s22, arguments.four_legged_corner, arguments.follow_observer, walker_drive=arguments.walker_drive)
+          arguments.encounter_s22, arguments.four_legged_corner, arguments.follow_observer,
+          walker_drive=arguments.walker_drive, pedestrian_traffic=arguments.pedestrian_traffic)
