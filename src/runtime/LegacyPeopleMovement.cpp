@@ -409,9 +409,13 @@ bool LegacyPeopleMovement::DriveTo(Tank& tank,Point3 destination,double radius,d
 
 void LegacyPeopleMovement::Start(People& actor) {
   const auto id=actor.getObjectID();
+  const auto* binding=session_.Binding(id.id);
+  // The spawn can schedule its private patrol departure well after the
+  // visible actor receives an individual order. An explicit new patrol
+  // removes the old binding before it schedules this callback.
+  if (binding && HasIndividualOrder(binding->unit)) return;
   Stop(id.id);
   if (!actor.m_attr || actor.movementSpeed()<=0) return;
-  const auto* binding=session_.Binding(id.id);
   if (!binding) throw std::logic_error("visible route owner has no physical body");
   Route order;
   order.actor=&actor;

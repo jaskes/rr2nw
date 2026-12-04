@@ -14,6 +14,7 @@ CASES = (
     ("03N-pedestrian-traffic", "s25:i.unit.ms25.mn00", "2783 61.25 -2670 .85"),
     ("03N-roller", "s22:i.unit.ms22.rl00", "2196 61.25 -2583 .8"),
     ("03N-jeep", "s25:m.unit.ms25.jp00", "2762 61.25 -2651 .85"),
+    ("03N-jeep-arena-ramp", "s25:m.unit.ms25.jp00", "2888.8 75 -2683.2 1"),
     ("03N-jeep-wall", "s25:m.unit.ms25.jp00", "2759 61.25 -2642 .10 blocked-placement"),
     ("03N-jeep-pocket", "s25:m.unit.ms25.jp00", "2762 61.25 -2640 .85 isolated-placement"),
     ("04D-dock", "Patrol.Peop.37", "4235 42.5 -3093 .35"),

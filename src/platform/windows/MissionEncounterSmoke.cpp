@@ -153,6 +153,16 @@ std::string ObserveLethalFire(SimulationContext& context,const KR_ObjectID& play
 std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string& centre,const std::string& rotor,bool land,
     const std::string& unitOrder,const std::function<bool()>& runFrame,std::ostream& report) {
 #ifdef RR2NW_GAME_MOVEMENT
+  std::string actor;
+  CFVector3 goal;
+  double radius=0;
+  if (!unitOrder.empty()) {
+    std::istringstream input(unitOrder);
+    std::string extra;
+    if (!(input>>actor>>goal.x>>goal.y>>goal.z>>radius) || (input>>extra) || !std::isfinite(goal.x) ||
+        !std::isfinite(goal.y) || !std::isfinite(goal.z) || !std::isfinite(radius) || radius<=0)
+      throw std::runtime_error("expected an actor, finite world X Y Z and positive arrival radius");
+  }
   const auto player=context.searchObject("Vehicle.Default");
   Require(context.movement && context.movement->Owns(player),"centre walk requires the physical player");
   const auto advance=[&]{AdvanceEncounterFrame(context,runFrame);};
@@ -172,16 +182,9 @@ std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string
       !mission.centerPresentationFailures && mission.projectName[0],"centre walk did not present a mission and release the player");
   auto result="success centre="+centre+" project="+mission.projectName+" walk_ticks="+std::to_string(ticks);
   report<<result<<std::endl;
-  if (!unitOrder.empty()) {
-    std::istringstream input(unitOrder);
-    std::string name,extra;
-    CFVector3 goal;
-    double radius=0;
-    if (!(input>>name>>goal.x>>goal.y>>goal.z>>radius) || (input>>extra) || !std::isfinite(goal.x) ||
-        !std::isfinite(goal.y) || !std::isfinite(goal.z) || !std::isfinite(radius) || radius<=0)
-      throw std::runtime_error("expected an actor, finite world X Y Z and positive arrival radius");
-    PlayMissionPointOrder(context,name,goal,radius,advance,report);
-    result+=" arrived="+name;
+  if (!actor.empty()) {
+    PlayMissionPointOrder(context,actor,goal,radius,advance,report);
+    result+=" arrived="+actor;
   }
   if (!rotor.empty()) {
     FlyIssuedRotor(context,previousTaxis,rotor,land,advance,report);

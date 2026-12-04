@@ -63,6 +63,10 @@ void PlayMissionPointOrder(SimulationContext& context,const std::string& actor,c
   }
   if (!movement.ReadBody(id,body,state)) throw std::runtime_error("mission actor unavailable: "+actor);
   const auto start=state.pose.position;
+  const auto& world=movement.PhysicsSession().World();
+  const auto distance=[&](Point3 p) {
+    return std::hypot(goal.x-p.x,goal.z-p.z);
+  };
   KR_Event pending;
   const bool delayed=context.copyEvents(pe_EV_STARTMOVE,id,&pending,1)==1;
   const double departure=delayed ? pending.timeStamp : 0.;
@@ -73,14 +77,14 @@ void PlayMissionPointOrder(SimulationContext& context,const std::string& actor,c
   for (unsigned tick=1;tick<=24000;++tick) {
     advance();
     const auto status=movement.ReadPointOrder(id,1);
-    if (status==PointMotion::Moving || status==PointMotion::Waiting) continue;
-    if (status!=PointMotion::Arrived || !movement.ReadBody(id,body,state))
+    if (!arrived && (status==PointMotion::Moving || status==PointMotion::Waiting)) continue;
+    if (status!=PointMotion::Arrived || !world.Read(body,state) || distance(state.pose.position)>radius+1.e-5)
       throw std::runtime_error(actor+" point order status "+std::to_string(int(status))+" at tick "+std::to_string(tick));
     if (!arrived) arrived=tick;
     if (tick-arrived<40 || Session::m_viewTime<departure+PhysicsWorld::TickSeconds) continue;
     const auto p=state.pose.position;
     report<<"point order arrived actor="<<actor<<" arrival_tick="<<arrived<<" observed_ticks="<<tick
-          <<" center="<<p.x<<','<<p.y<<','<<p.z<<" horizontal_error_m="<<std::hypot(goal.x-p.x,goal.z-p.z)<<std::endl;
+          <<" center="<<p.x<<','<<p.y<<','<<p.z<<" horizontal_error_m="<<distance(p)<<std::endl;
     return;
   }
   throw std::runtime_error(actor+" did not complete its point order within 24000 ticks");
