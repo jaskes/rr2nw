@@ -332,6 +332,7 @@ class PhysicsWorld {
   bool ReadChassisTravel(BodyHandle handle,Point3& localVelocity) const;
   // The drive refuses a stationary pivot if another unit occupies its turning circle.
   bool CanPivotInTraffic(BodyHandle handle) const;
+  bool BlocksChassisPivot(BodyHandle obstacle,BodyHandle vehicle) const;
   // Test the same unit interlocks after driving straight along the local Z axis.
   bool CanDriveToPivot(BodyHandle handle,double travel) const;
   // Linear cast of the oriented chassis hull and, for a wheeled drive, its tyres.

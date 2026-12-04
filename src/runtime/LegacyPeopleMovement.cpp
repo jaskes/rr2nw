@@ -589,10 +589,14 @@ void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
                (other.walkingChassis || other.motion==MotionKind::Wheeled) && !r.passing && !other.passing) {
       const bool seesOther=r.blocker.unit==neighbour.unit;
       const bool seesUs=other.blocker.unit==handle.unit;
-      // After both have stopped, a neighbour alongside can block a turn
-      // while remaining outside the driver's forward clearance query.
-      const bool oneSidedStop=other.blocked && ((seesOther && !other.blocker.unit) || (seesUs && !r.blocker.unit));
-      if (!(seesOther && seesUs) && !oneSidedStop) continue;
+      if (!(seesOther && seesUs)) {
+        // A neighbour beside stopped feet can occupy the pivot envelope
+        // without appearing in the forward cast. Verify that specific body.
+        if (!other.blocked) continue;
+        const bool blocksTurn=(seesOther && !other.blocker.unit && other.walkingChassis && world.BlocksChassisPivot(handle,neighbour)) ||
+            (seesUs && !r.blocker.unit && r.walkingChassis && world.BlocksChassisPivot(neighbour,handle));
+        if (!blocksTurn) continue;
+      }
       // A walker can step sideways while a wheeled vehicle needs a turn.
       // Within one class, break ties identically for both participants.
       const bool giveWay=r.walkingChassis!=other.walkingChassis ? r.walkingChassis : handle.unit>neighbour.unit;

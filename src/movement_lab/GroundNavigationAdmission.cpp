@@ -934,6 +934,11 @@ void TrackedTurnBesideNeighbour(bool facingOut,bool confined,double yaw=0) {
   request.pose.rotation={0,std::sin(heading/2),0,std::cos(heading/2)};
   const auto vehicle=world.Spawn(request);
   const auto neighbour=world.Spawn(Request(Soldier(),onShelf({13.55,0,-8})));
+  auto spectator=Soldier();
+  ++spectator.unit;
+  const auto distant=world.Spawn(Request(spectator,onShelf({24,0,-8})));
+  Require(distant.status==SpawnStatus::Created && world.BlocksChassisPivot(neighbour.body,vehicle.body) &&
+      !world.BlocksChassisPivot(distant.body,vehicle.body),"wrong neighbour identified as blocking the pivot");
   BodyState state,other;
   Require(vehicle.status==SpawnStatus::Created && neighbour.status==SpawnStatus::Created &&
       world.Read(vehicle.body,state) && world.Read(neighbour.body,other) && !world.CanPivotInTraffic(vehicle.body),

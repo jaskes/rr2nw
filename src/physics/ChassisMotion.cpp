@@ -337,7 +337,7 @@ bool ChassisMotion::TrafficLaneClear(JPH::Vec3Arg direction) const {
   return !hits.HadHit();
 }
 
-bool ChassisMotion::PivotClear(float longitudinalOffset) const {
+bool ChassisMotion::PivotClear(float longitudinalOffset,JPH::BodyID only) const {
   const auto* body=vehicle->GetVehicleBody();
   const auto bounds=ChassisEnvelope(profile);
   const auto radius=JPH::Vec3::sMax(bounds.mMin.Abs(),bounds.mMax.Abs());
@@ -347,8 +347,12 @@ bool ChassisMotion::PivotClear(float longitudinalOffset) const {
   auto transform=body->GetWorldTransform();
   transform.SetTranslation(transform*JPH::Vec3(0,bounds.GetCenter().GetY(),longitudinalOffset));
   JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> hits;
-  JPH::IgnoreSingleBodyFilter self(body->GetID());
-  physics.GetNarrowPhaseQuery().CollideShape(&envelope,JPH::Vec3::sReplicate(1),transform,{},body->GetPosition(),hits,{},UnitsOnly{},self);
+  struct TrafficFilter : JPH::BodyFilter {
+    JPH::BodyID owner,only;
+    TrafficFilter(JPH::BodyID self,JPH::BodyID neighbour):owner(self),only(neighbour) {}
+    bool ShouldCollide(const JPH::BodyID& id) const override { return id!=owner && (only.IsInvalid() || id==only); }
+  } traffic(body->GetID(),only);
+  physics.GetNarrowPhaseQuery().CollideShape(&envelope,JPH::Vec3::sReplicate(1),transform,{},body->GetPosition(),hits,{},UnitsOnly{},traffic);
   return !hits.HadHit();
 }
 

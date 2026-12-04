@@ -1763,6 +1763,12 @@ bool PhysicsWorld::CanPivotInTraffic(BodyHandle handle) const {
   const auto found=impl_->chassis.find(handle.unit);
   return found!=impl_->chassis.end() && found->second->PivotClear();
 }
+bool PhysicsWorld::BlocksChassisPivot(BodyHandle obstacle,BodyHandle vehicle) const {
+  const auto* other=impl_->Resolve(obstacle);
+  if (!other || !impl_->Resolve(vehicle)) return false;
+  const auto chassis=impl_->chassis.find(vehicle.unit);
+  return chassis!=impl_->chassis.end() && !chassis->second->PivotClear(0,other->body);
+}
 bool PhysicsWorld::CanDriveToPivot(BodyHandle handle,double travel) const {
   const auto* record=impl_->Resolve(handle);
   if (!record || !std::isfinite(travel) || !travel || std::abs(travel)>100.) return false;
