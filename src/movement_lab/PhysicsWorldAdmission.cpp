@@ -293,9 +293,14 @@ void CharacterUnitSupport() {
     const auto p=Read(world,person.body).pose.position;
     Require(p.y<1.055 && p.x<-0.65,"character used another unit as a low step");
   }
+  Require(world.BlockingWalkingContact(person.body,{1,0,0}).unit==unit.body.unit,
+      "stalled pedestrian did not identify the unit in front");
+  Require(!world.BlockingWalkingContact(person.body,{-1,0,0}).unit,
+      "contact behind the pedestrian blocked retreat");
   Require(world.MoveCharacter(person.body,{-3.5,0,0}),"back-away command");
   for (unsigned i=0; i<40; ++i) world.Tick();
   Require(Read(world,person.body).pose.position.x<-2,"unit avoidance prevents backing away");
+  Require(!world.BlockingWalkingContact(person.body,{1,0,0}).unit,"departed unit still blocks the walker");
   std::cout << "PASS character-unit-no-support back-away\n";
 }
 SpawnRequest Chassis(UnitId id,MotionKind kind,double x=0,double z=-8) {

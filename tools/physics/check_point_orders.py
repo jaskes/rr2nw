@@ -11,6 +11,7 @@ CASES = (
     ("02D-dragon", "k.unit.mdef.ap00", "2860 147 -3335 .4"),
     ("02N-dragon", "k.unit.mdef.ap00", "2890 148 -3337 .4"),
     ("03N-walker", "r.unit.rb00", "2492 60.25 -2438 .85"),
+    ("03N-pedestrian-traffic", "s25:i.unit.ms25.mn00", "2783 61.25 -2670 .85"),
     ("03N-roller", "s22:i.unit.ms22.rl00", "2196 61.25 -2583 .8"),
     ("03N-jeep", "s25:m.unit.ms25.jp00", "2762 61.25 -2651 .85"),
     ("03N-jeep-wall", "s25:m.unit.ms25.jp00", "2759 61.25 -2642 .10 blocked-placement"),
