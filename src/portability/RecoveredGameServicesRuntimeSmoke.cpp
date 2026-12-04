@@ -5713,8 +5713,20 @@ static bool TurretControlRestores() {
   std::memcpy(old.data(),&saved,old.size());
   if (!restored.LoadGame(old.data())) return false;
   const auto& migrated = *static_cast<const SVehicleWheelsSaveState*>(restored.SaveGame());
-  return std::abs(migrated.turretYaw-.85)<1.e-10 && migrated.turretSpeed==0. &&
-      migrated.strafe==0. && migrated.turnRequest==0. && !migrated.strafeMode;
+  if (std::abs(migrated.turretYaw-.85)>1.e-10 || migrated.turretSpeed!=0. ||
+      migrated.strafe!=0. || migrated.turnRequest!=0. || migrated.strafeMode) return false;
+  // A walking base uses lateral input for travel. A fixed turret ignores it.
+  for (const auto mode : {VAE_WHEELS_AC_WALK,VAE_WHEELS_AC_THROTTLE}) {
+    profile.eAccelControl = mode;
+    profile.bRotatableTower = mode==VAE_WHEELS_AC_WALK;
+    profile.update();
+    restored.Init();
+    restored.StrafeHorz(1.);
+    for (int i=0;i<16;++i) restored.AccumulatePhysicalInput(.025);
+    const auto& fixed = *static_cast<const SVehicleWheelsSaveState*>(restored.SaveGame());
+    if (fixed.turretYaw!=0. || fixed.turretSpeed!=0.) return false;
+  }
+  return true;
 }
 
 int main(int argc, char** argv) {
