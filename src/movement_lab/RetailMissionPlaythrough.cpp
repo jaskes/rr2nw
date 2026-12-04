@@ -12,6 +12,8 @@
 #include "obase/vehicle/VehicleActiveWorldState.h"
 #include "obase/Taxi/TaxiSubjectState.h"
 #include "obase/Artefact/ArtefactActiveWorldState.h"
+#include "kernel/h/Session.h"
+#include "message/peopmsg.h"
 #include "hardware.h"
 class CGRPanel;
 #include "h/vehicle.h"
@@ -220,15 +222,28 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
   const auto player=context.searchObject("Vehicle.Default");
   auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
   const auto& world=movement.PhysicsSession().World();
+  const std::array<const char*,3> objectives{"i.unit.ms25.jp00","i.unit.ms25.jp01","i.unit.ms25.jp02"};
   std::array<KR_ObjectID,3> rivals;
   CFVector3 arena(0,0,0);
   advance();
+  double lastShow=Session::m_viewTime;
   for (unsigned i=0;i<rivals.size();++i) {
-    rivals[i]=context.searchObject(("i.unit.ms25.jp0"+std::to_string(i)).c_str());
+    rivals[i]=context.searchObject(objectives[i]);
+    Check(!rivals[i].isNUL(),std::string("S25 briefing did not create ")+objectives[i]);
+    KR_Event pending;
+    if (context.copyEvents(pe_EV_STARTSHOW,rivals[i],&pending,1)==1) {
+      lastShow=(std::max)(lastShow,pending.timeStamp);
+      log<<"S25 pending show "<<objectives[i]<<" time="<<pending.timeStamp<<" now="<<Session::m_viewTime<<std::endl;
+    }
+  }
+  // People start events stagger presentation even when the mission requests zero delay.
+  while (Session::m_viewTime<=lastShow) advance();
+  for (unsigned i=0;i<rivals.size();++i) {
     BodyHandle handle;
     BodyState state;
-    Check(!rivals[i].isNUL() && movement.ReadBody(rivals[i],handle,state),"S25 did not field all three objective jeeps");
+    Check(movement.ReadBody(rivals[i],handle,state),std::string("S25 objective has no body after scheduled show: ")+objectives[i]);
     const auto p=state.pose.position;
+    log<<"S25 fielded "<<objectives[i]<<" unit="<<handle.unit<<" pos="<<p.x<<','<<p.y<<','<<p.z<<std::endl;
     arena+=CFVector3(p.x,p.y,p.z)/double(rivals.size());
   }
   const auto ride=BoardIssuedTaxi(context,previousTaxis,taxi.c_str(),nullptr,advance,&arena);
@@ -296,9 +311,17 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
     Check(RecruitCenterSubjectState_ObjectiveState(&context,&mission) && mission.missions==1 &&
         !mission.failedMissions && BulletSubjectState_OwnerRuntimeTelemetry(&context,"Vehicle.Default",&shots),
         "S25 mission or player telemetry lost");
+    unsigned rivalShots=0,rivalHits=0;
+    for (const auto name:objectives) {
+      BulletRuntimeTelemetry rival{};
+      Check(BulletSubjectState_OwnerRuntimeTelemetry(&context,name,&rival),"S25 lost a rival's shot counters");
+      rivalShots+=rival.acceptedStarts;
+      rivalHits+=rival.playerImpacts;
+    }
     log<<"S25 tick="<<tick<<" pos="<<p.x<<','<<p.y<<','<<p.z<<" target="<<target<<" range="<<nearest
        <<" visible="<<visible<<" yaw="<<yaw<<" pitch="<<pitch<<" alive="<<alive<<" hp="<<driver.damage
-       <<" shots="<<shots.acceptedStarts<<" hits="<<shots.dynamicImpacts<<" success="<<mission.successMissions<<std::endl;
+       <<" shots="<<shots.acceptedStarts<<" hits="<<shots.dynamicImpacts<<" rival_shots="<<rivalShots
+       <<" rival_player_hits="<<rivalHits<<" success="<<mission.successMissions<<std::endl;
     if (!mission.successMissions) continue;
     Check(!alive && shots.dynamicImpacts>0,"S25 victory requires three defeated objectives and player impacts");
     for (int action:{FIRE_PRIMARY,STRAFE_RIGHT,LOOK_DOWN,TURN_RIGHT,MOVE_FORWARD}) ApplyInput(context,action,0.);
