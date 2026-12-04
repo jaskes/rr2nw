@@ -756,6 +756,14 @@ bool ValidateRecord(const StableVehicleRecord &record)
     return true;
 }
 
+bool NeedsWheelControls(const StableVehicleRecord& record)
+{
+    const auto& w = record.vessel.wheels;
+    return record.vessel.kind == RECOVERED_VEHICLE_VESSEL_WHEELS &&
+        (w.turretSpeed != 0. || w.strafe != 0. || w.turnRequest != 0. || w.strafeMode ||
+         w.turretYaw != w.TurretYawFromFrames());
+}
+
 bool EncodeRecords(const std::vector<StableVehicleRecord> &records,
                    std::vector<unsigned char> *bytes)
 {
@@ -763,12 +771,7 @@ bool EncodeRecords(const std::vector<StableVehicleRecord> &records,
         return false;
     // Preserve the original bytes (and replay hash) whenever its two saved
     // frames describe the exact angle and there are no outstanding controls.
-    const bool wheelControls = std::any_of(records.begin(),records.end(),[](const StableVehicleRecord& record) {
-        const auto& w = record.vessel.wheels;
-        return record.vessel.kind == RECOVERED_VEHICLE_VESSEL_WHEELS &&
-            (w.turretSpeed != 0. || w.strafe != 0. || w.turnRequest != 0. || w.strafeMode ||
-             w.turretYaw != w.TurretYawFromFrames());
-    });
+    const bool wheelControls = std::any_of(records.begin(),records.end(),NeedsWheelControls);
     bytes->clear();
     PutU32(bytes, kVehicleMagic);
     PutU32(bytes, wheelControls ? kWheelControlVersion : kVehicleVersion);
@@ -818,7 +821,8 @@ bool DecodeRecords(const std::vector<unsigned char> &bytes,
             return false;
         records->push_back(record);
     }
-    return offset == bytes.size();
+    return offset == bytes.size() && (version == kVehicleVersion ||
+        std::any_of(records->begin(),records->end(),NeedsWheelControls));
 }
 
 bool ResolveAttribute(SimulationContext *context, const std::string &name,
