@@ -394,10 +394,12 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
     } else if (argument == L"--check-unit-order") {
       if (!ParseOptionValue(argc,argv,&index,L"--check-unit-order",&options->unitOrder,failure)) return false;
       if (options->unitOrder.empty()) { *failure=L"expected an actor and world X Y Z radius"; return false; }
-    } else if (argument == L"--fly-issued-rotor" || argument == L"--land-issued-rotor" || argument == L"--check-issued-turret") {
+    } else if (argument == L"--fly-issued-rotor" || argument == L"--land-issued-rotor" ||
+               argument == L"--check-issued-turret" || argument == L"--play-s25-arena") {
       if (!options->issuedTaxi.empty()) { *failure=L"select one issued vehicle check"; return false; }
       if (argument==L"--land-issued-rotor") options->taxiCheck=IssuedTaxiCheck::LandRotor;
       if (argument==L"--check-issued-turret") options->taxiCheck=IssuedTaxiCheck::TurnTurret;
+      if (argument==L"--play-s25-arena") options->taxiCheck=IssuedTaxiCheck::S25Arena;
       if (!ParseOptionValue(argc,argv,&index,argument.c_str(),&options->issuedTaxi,failure)) return false;
       if (options->issuedTaxi.empty()) { *failure=L"expected a taxi attribute"; return false; }
     } else if (argument == L"--follow-unit-smoke") {
@@ -2275,7 +2277,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                 L"           --mission-combat-smoke |\n"
                 L"           --mission-natural-combat-smoke |\n"
                 L"           --s22-encounter-smoke open|lethal|guard|covered|entry|exit|sortie | --actek-escort-smoke | --follow-unit-smoke |\n"
-                L"           --walk-to-centre-smoke <centre name> [--fly-issued-rotor <taxi> | --land-issued-rotor <taxi> | --check-issued-turret <taxi> | --check-unit-order \"actor X Y Z radius\"] |\n"
+                L"           --walk-to-centre-smoke <centre name> [--fly-issued-rotor <taxi> | --land-issued-rotor <taxi> | --check-issued-turret <taxi> | --play-s25-arena <taxi> | --check-unit-order \"actor X Y Z radius\"] |\n"
                 L"           --mission-guide-route-smoke |\n"
                 L"           --mission-continuation-smoke |\n"
                  L"           --mission-result-smoke |\n"

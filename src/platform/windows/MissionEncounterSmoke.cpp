@@ -187,7 +187,11 @@ std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string
     result+=" arrived="+actor;
   }
   if (!taxi.empty()) {
-    if (check==IssuedTaxiCheck::TurnTurret) {
+    if (check==IssuedTaxiCheck::S25Arena) {
+      Require(std::string(mission.projectName)=="ProjectS25","arena encounter requires the S25 briefing");
+      PlayS25Arena(context,previousTaxis,taxi,advance,report);
+      result+=" won=ProjectS25";
+    } else if (check==IssuedTaxiCheck::TurnTurret) {
       TurnIssuedTurret(context,previousTaxis,taxi,advance,report);
       result+=" turret_checked="+taxi;
     } else {

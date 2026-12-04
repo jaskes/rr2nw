@@ -85,11 +85,12 @@ template<class Arrived> unsigned Walk(SimulationContext& context,KR_ObjectID pla
 }
 struct BoardedTaxi { unsigned approachTicks; BodyHandle body; };
 BoardedTaxi BoardIssuedTaxi(SimulationContext& context,const std::vector<KR_ObjectID>& previous,
-    const char* taxiAttribute,const char* vehicleAttribute,const std::function<void()>& tick) {
+    const char* taxiAttribute,const char* vehicleAttribute,const std::function<void()>& tick,
+    const CFVector3* destination=nullptr) {
   const auto player=context.searchObject("Vehicle.Default");
   auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
   tick();
-  const auto exit=Inspect(context,player).position;
+  const auto nearestTo=destination ? *destination : Inspect(context,player).position;
   KR_ObjectID taxi=KR_ObjectID::NUL();
   double nearest=std::numeric_limits<double>::infinity();
   BodyHandle selected;
@@ -103,7 +104,7 @@ BoardedTaxi BoardIssuedTaxi(SimulationContext& context,const std::vector<KR_Obje
     BodyHandle handle;
     if (!movement.ReadBody(id,handle,state)) continue;
     const auto at=state.pose.position;
-    const double distance=std::hypot(at.x-exit.x,at.z-exit.z);
+    const double distance=std::hypot(at.x-nearestTo.x,at.z-nearestTo.z);
     if (distance<nearest) {
       nearest=distance; taxi=id; selected=handle; parked=state;
       linkedAttribute=unit.linkedVehicleAttribute;
@@ -214,6 +215,98 @@ void TurnIssuedTurret(SimulationContext& context,const std::vector<KR_ObjectID>&
         <<" player_shots="<<after.acceptedStarts-before.acceptedStarts<<std::endl;
   Check(std::abs(returned-initial)<.05 && travel>1,"turret did not return to centre while driving");
 }
+void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& previousTaxis,const std::string& taxi,
+    const std::function<void()>& advance,std::ostream& log) {
+  const auto player=context.searchObject("Vehicle.Default");
+  auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+  const auto& world=movement.PhysicsSession().World();
+  std::array<KR_ObjectID,3> rivals;
+  CFVector3 arena(0,0,0);
+  advance();
+  for (unsigned i=0;i<rivals.size();++i) {
+    rivals[i]=context.searchObject(("i.unit.ms25.jp0"+std::to_string(i)).c_str());
+    BodyHandle handle;
+    BodyState state;
+    Check(!rivals[i].isNUL() && movement.ReadBody(rivals[i],handle,state),"S25 did not field all three objective jeeps");
+    const auto p=state.pose.position;
+    arena+=CFVector3(p.x,p.y,p.z)/double(rivals.size());
+  }
+  const auto ride=BoardIssuedTaxi(context,previousTaxis,taxi.c_str(),nullptr,advance,&arena);
+  log<<"S25 boarded "<<taxi<<" unit="<<ride.body.unit<<" walk_ticks="<<ride.approachTicks<<std::endl;
+  std::vector<CFVector3> route;
+  std::size_t corner=0;
+  int drivingTo=-1;
+  CFVector3 routeGoal(0,0,0);
+  for (unsigned tick=0;tick<12000;++tick) {
+    const auto driver=Inspect(context,player);
+    BodyState chassis;
+    Check(world.Read(ride.body,chassis),"S25 lost the player's jeep");
+    const auto p=chassis.pose.position;
+    const auto right=driver.direction.Row(0), up=driver.direction.Row(1), forward=-driver.direction.Row(2);
+    const auto muzzle=driver.position-.7*up;
+    int alive=0, target=-1;
+    bool visible=false;
+    double nearest=std::numeric_limits<double>::infinity();
+    CFVector3 at(0,0,0);
+    for (unsigned i=0;i<rivals.size();++i) {
+      auto* actor=static_cast<IUnit*>(context.queryInterface(rivals[i],IUnitIID));
+      if (!actor || actor->getDamage()<=0.) continue;
+      ++alive;
+      BodyHandle other;
+      BodyState rival;
+      if (!movement.ReadBody(rivals[i],other,rival)) continue;
+      const auto pos=rival.pose.position;
+      const auto point=CFVector3(pos.x,pos.y,pos.z);
+      const double range=Abs(point-muzzle);
+      const bool sight=world.ClearFireLine(ride.body,other,{muzzle.x,muzzle.y,muzzle.z},pos);
+      if ((visible && !sight) || (visible==sight && range>=nearest)) continue;
+      target=int(i); at=point; nearest=range; visible=sight;
+    }
+    const auto delta=at-muzzle;
+    const double yaw=std::atan2(delta*right,delta*forward);
+    const double pitch=std::atan2(delta*up,std::hypot(delta*right,delta*forward));
+    ApplyInput(context,STRAFE_RIGHT,visible ? 3*yaw : 0.);
+    ApplyInput(context,LOOK_DOWN,visible ? 3*pitch : 0.);
+    ApplyInput(context,FIRE_PRIMARY,visible && std::abs(yaw)<.05 && std::abs(pitch)<.05 ? 1. : 0.);
+    const bool approach=target>=0 && (!visible || nearest>40.);
+    double drive=0.,turn=0.;
+    if (approach) {
+      CFVector3 waypoint=at;
+      if (!visible) {
+        if (drivingTo!=target || corner>=route.size() || std::hypot(at.x-routeGoal.x,at.z-routeGoal.z)>18.) {
+          route=movement.GroundApproach(player,at,6.);
+          Check(!route.empty(),"no driving route to the arena objective");
+          routeGoal=at; corner=0; drivingTo=target;
+        }
+        while (corner+1<route.size() && std::hypot(route[corner].x-p.x,route[corner].z-p.z)<3.) ++corner;
+        waypoint=route[corner];
+      } else drivingTo=-1;
+      const auto f=RotateVector(chassis.pose.rotation,{0,0,1});
+      const double dx=waypoint.x-p.x,dz=waypoint.z-p.z;
+      const double angle=std::atan2(f.x*dz-f.z*dx,f.x*dx+f.z*dz);
+      turn=2*angle;
+      drive=std::clamp(1.-std::abs(angle)/1.57,.24,.85);
+    }
+    ApplyInput(context,TURN_RIGHT,turn);
+    ApplyInput(context,MOVE_FORWARD,drive);
+    advance();
+    if (tick%100) continue;
+    RecruitCenterObjectiveStateSummary mission{};
+    BulletRuntimeTelemetry shots{};
+    Check(RecruitCenterSubjectState_ObjectiveState(&context,&mission) && mission.missions==1 &&
+        !mission.failedMissions && BulletSubjectState_OwnerRuntimeTelemetry(&context,"Vehicle.Default",&shots),
+        "S25 mission or player telemetry lost");
+    log<<"S25 tick="<<tick<<" pos="<<p.x<<','<<p.y<<','<<p.z<<" target="<<target<<" range="<<nearest
+       <<" visible="<<visible<<" yaw="<<yaw<<" pitch="<<pitch<<" alive="<<alive<<" hp="<<driver.damage
+       <<" shots="<<shots.acceptedStarts<<" hits="<<shots.dynamicImpacts<<" success="<<mission.successMissions<<std::endl;
+    if (!mission.successMissions) continue;
+    Check(!alive && shots.dynamicImpacts>0,"S25 victory requires three defeated objectives and player impacts");
+    for (int action:{FIRE_PRIMARY,STRAFE_RIGHT,LOOK_DOWN,TURN_RIGHT,MOVE_FORWARD}) ApplyInput(context,action,0.);
+    return;
+  }
+  throw std::runtime_error("S25 arena battle timed out");
+}
+
 void LandPlayerRotor(SimulationContext& context,const BodyHandle& aircraft,const Point3* pad,
     const std::function<void()>& advance,std::ostream& report) {
   auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
