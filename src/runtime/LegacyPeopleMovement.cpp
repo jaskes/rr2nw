@@ -1047,13 +1047,21 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
         const double leg=std::hypot(goal.x-state.pose.position.x,goal.z-state.pose.position.z);
         // A long road may run around a ridge far outside the straight strip.
         // Search at the next coarser scale once the local bypass has failed.
-        if (r.detourAttempts>=2 && leg>4*bake.tileSize &&
+        const auto side=static_cast<unsigned>(1024*bake.cellSize/bake.tileSize);
+        bool exceedsFineGrid=false;
+        if (r.pointOrder && r.pointFailure==PointMotion::SearchLimit && !avoid) {
+          // A blocked street can require a detour several tiles wide even
+          // when the two endpoints are close in a straight line.
+          margin=(std::max)(margin,double(1u<<(std::min)(3u,r.detourAttempts))*bake.tileSize);
+          const auto fine=RouteTiles(*level_,r.path,count,bake.tileSize,margin);
+          exceedsFineGrid=std::uint64_t(fine.width)*fine.height>side*side;
+        }
+        if (r.detourAttempts>=2 && (leg>4*bake.tileSize || exceedsFineGrid) &&
             bounds->maximum.x-bounds->minimum.x>=6*bake.cellSize) {
           bake.cellSize*=2; bake.tileSize*=2;
           margin=(std::max)(margin,leg*.25);
         }
         // Bound every resolution by the same number of interior columns.
-        const auto side=static_cast<unsigned>(1024*bake.cellSize/bake.tileSize);
         bake.maximumTiles=side*side;
       }
     }
@@ -1393,6 +1401,7 @@ void LegacyPeopleMovement::Update() {
         }
         Prepare(r,*binding,handle,ready ? &*ready : nullptr);
         if (!r.prepared) continue;
+        if (r.pointOrder) r.pointFailure=PointMotion::Blocked;
       } catch (const GroundNavigationError& error) {
         r.groundBake.reset();
         const auto reason=error.Reason();
