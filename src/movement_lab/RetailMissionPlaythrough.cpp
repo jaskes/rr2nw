@@ -382,6 +382,24 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
     if (!mission.successMissions) continue;
     Check(!alive && shots.dynamicImpacts>0,"S25 victory requires three defeated objectives and player impacts");
     for (int action:{FIRE_PRIMARY,FIRE_SECONDARY,STRAFE_RIGHT,LOOK_DOWN,TURN_RIGHT,MOVE_FORWARD}) ApplyInput(context,action,0.);
+    for (unsigned i=0;i<40;++i) advance();
+    ApplyInput(context,CHANGE_VEHICLE,1); ApplyInput(context,CHANGE_VEHICLE,0);
+    for (unsigned i=0;i<4;++i) advance();
+    BodyHandle foot;
+    BodyState walker;
+    CharacterSupport support;
+    Check(movement.ReadBody(player,foot,walker) && foot.unit!=ride.body.unit &&
+        world.ReadCharacterSupport(foot,support) && support.grounded,"S25 player could not dismount on the arena");
+    const auto visits=RecruitCenterSubjectState_AdmissionCount(), exits=RecruitCenterSubjectState_EjectionCount();
+    const auto returning=WalkToRecruitment(context,"Marauders.Recruit.0",advance);
+    RecruitCenterMissionProbeSummary briefing{};
+    Check(RecruitCenterSubjectState_AdmissionCount()==visits+1 && RecruitCenterSubjectState_EjectionCount()==exits+1 &&
+        RecruitCenterSubjectState_LastMissionSummary(&briefing) && std::string(briefing.centerName)=="Marauders.Recruit.0" &&
+        briefing.stagedMissions==1 && briefing.presentedBriefings==1 && !briefing.centerPresentationFailures &&
+        briefing.projectName[0] && std::string(briefing.projectName)!="ProjectS25","S25 return did not present the next Marauder mission");
+    Check(RecruitCenterSubjectState_ObjectiveState(&context,&mission) && mission.missions==1 &&
+        mission.inProcessMissions==1,"S25 successor is missing from the player's journal");
+    log<<"S25 reported return_ticks="<<returning<<" next_project="<<briefing.projectName<<std::endl;
     return;
   }
   throw std::runtime_error("S25 arena battle timed out");
