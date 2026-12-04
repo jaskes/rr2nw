@@ -212,6 +212,44 @@ void CharacterSlopeLanding() {
   }
   std::cout << "PASS character airborne-slope-landing walkable-rest steep-slide\n";
 }
+void CharacterUphillDrive() {
+  auto scene=Scene();
+  scene->scene.placements.resize(1);
+  scene->bounds.minimum.y=-50;
+  for (auto& p:scene->scene.models[0].mesh.vertices) p.y=1.5*p.x;
+  PhysicsWorld world(scene);
+  auto request=Person(55,0);
+  request.body.dimensions={.8,0,.8};
+  request.body.character={10.,100.,1.22,.8,0.};
+  request.mode=SpawnMode::Airborne;
+  request.pose.position.y=3.;
+  const auto person=world.Spawn(request);
+  Require(person.status==SpawnStatus::Created,"uphill pedestrian spawn failed");
+  for (unsigned i=0;i<80;++i) world.Tick();
+  CharacterSupport contact;
+  Require(world.ReadCharacterSupport(person.body,contact) && contact.grounded,"pedestrian did not land on the grade");
+  const auto from=Read(world,person.body).pose.position;
+  Require(world.MoveCharacter(person.body,{4.,0,0}),"uphill walking input rejected");
+  for (unsigned i=0;i<80;++i) world.Tick();
+  const auto end=Read(world,person.body).pose.position;
+  std::cout<<"character uphill horizontal_m="<<end.x-from.x<<" rise_m="<<end.y-from.y<<'\n';
+  Require(end.x-from.x>4. && end.y-from.y>6. && world.ReadCharacterSupport(person.body,contact) && contact.grounded,
+      "pedestrian lost sustained progress on a walkable grade");
+  Require(world.MoveCharacter(person.body,{0,0,0}),"slope stop rejected");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  const auto stopped=Read(world,person.body).pose.position;
+  Require(std::abs(stopped.x-end.x)<.2,"released walker drifted downhill");
+  Require(world.MoveCharacter(person.body,{-4.,0,0}),"downhill command rejected");
+  for (unsigned i=0;i<80;++i) world.Tick();
+  const auto returned=Read(world,person.body).pose.position;
+  Require(stopped.x-returned.x>4. && stopped.y-returned.y>6. && world.ReadCharacterSupport(person.body,contact) && contact.grounded,
+      "pedestrian lost ground contact or speed on the descent");
+  Require(world.MoveCharacter(person.body,{0,0,0}) && world.ApplyImpulse(person.body,{0,request.body.mass*5.,0}),
+      "jump from the slope rejected");
+  for (unsigned i=0;i<8;++i) world.Tick();
+  Require(Read(world,person.body).pose.position.y>returned.y+.4 && world.ReadCharacterSupport(person.body,contact) && !contact.grounded,
+      "slope motor absorbed an explicit jump");
+}
 void Characters() {
   PhysicsWorld world(Scene());
   auto left=world.Spawn(Person(61,-3));
@@ -627,6 +665,6 @@ int main(int argc,char** argv) {
     if (argc==3) { ArchiveTest(argv[1],argv[2]); return 0; }
     Require(argc==1,"expected --write-archive or --read-archive followed by a path");
     FlatPanelCollision();
-    ArchiveTest(); CheckPlacementPoses(); CheckCharacterVelocities(); CheckCharacterSupportReadback(); CheckCylinderOccupancyDepth(); CheckChassisGroundFit(); CheckPerAxleChassis(); SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); CharacterSlopeLanding(); Characters(); CharacterSteps(); CharacterUnitSupport(); ChassisMotionTest(); ChassisPlacement(); BipedStanceStop(); ChassisSlopeAndPivot(); StraightHeadingOnGrade(); ChassisNeighboursAndRestore(); CheckChassisUnitContacts(); return 0; }
+    ArchiveTest(); CheckPlacementPoses(); CheckCharacterVelocities(); CheckCharacterSupportReadback(); CheckCylinderOccupancyDepth(); CheckChassisGroundFit(); CheckPerAxleChassis(); SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); CharacterSlopeLanding(); CharacterUphillDrive(); Characters(); CharacterSteps(); CharacterUnitSupport(); ChassisMotionTest(); ChassisPlacement(); BipedStanceStop(); ChassisSlopeAndPivot(); StraightHeadingOnGrade(); ChassisNeighboursAndRestore(); CheckChassisUnitContacts(); return 0; }
   catch (const std::exception& error) { std::cerr << "physics-owner FAIL " << error.what() << '\n'; return 1; }
 }

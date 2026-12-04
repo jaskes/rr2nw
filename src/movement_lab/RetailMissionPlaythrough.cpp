@@ -45,11 +45,25 @@ void ApplyInput(SimulationContext& context,int action,double value) {
     throw std::runtime_error(error.str());
   }
 }
-template<class Arrived> unsigned Walk(SimulationContext& context,KR_ObjectID player,const CFVector3& target,double radius,const std::function<void()>& advance,Arrived arrived,std::ostream* report=nullptr) {
+template<class Arrived> unsigned Walk(SimulationContext& context,KR_ObjectID player,const CFVector3& target,double radius,const std::function<void()>& advance,Arrived arrived,std::ostream* report=nullptr,const CFVector3* approach=nullptr) {
   unsigned tick=0;
   auto last=Inspect(context,player).position;
   auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
-  auto corners=movement.GroundApproach(player,target,radius);
+  const auto plan=[&](const CFVector3* obstruction=nullptr) {
+    try { return movement.GroundApproach(player,target,radius,obstruction); }
+    catch (const navigation::GroundNavigationError& error) {
+      using navigation::GroundReason;
+      const auto reason=error.Reason();
+      if (!approach || (reason!=GroundReason::AmbiguousLayer && reason!=GroundReason::NoPolygon &&
+          reason!=GroundReason::NoSupport && reason!=GroundReason::Occupied && reason!=GroundReason::UnknownCoverage)) throw;
+    }
+    // An indoor trigger may lie beyond the baked mesh. Approach its
+    // exterior doorway and let the normal controls cover the final metres.
+    auto route=movement.GroundApproach(player,*approach,g_vehicle->getRadius(),obstruction);
+    route.push_back(*approach);
+    return route;
+  };
+  auto corners=plan();
   const double tickLimit=MissionWalkTickLimit(movement,player,last,corners,target,3200.);
   std::size_t next=0;
   unsigned stalled=0,replans=0;
@@ -80,7 +94,7 @@ template<class Arrived> unsigned Walk(SimulationContext& context,KR_ObjectID pla
         }
       }
       if (replans==3) break;
-      corners=movement.GroundApproach(player,target,radius,&toward);
+      corners=plan(&toward);
       next=0; stalled=0; ++replans;
     }
   }
@@ -541,7 +555,9 @@ unsigned WalkToRecruitment(SimulationContext& context,const char* name,const std
   auto* center=static_cast<IDynamicObject*>(context.queryInterface(context.searchObject(name),IDynamicObjectIID));
   Check(center!=nullptr,"missing recruitment centre "+std::string(name));
   const auto visits=RecruitCenterSubjectState_AdmissionCount();
-  return Walk(context,player,center->getPos(),11.,advance,[&]{return RecruitCenterSubjectState_AdmissionCount()>visits;},report);
+  CFVector3 outside;
+  Check(RecruitCenterSubjectState_ReadEjectionPosition(&context,name,outside),"missing recruiter's exit");
+  return Walk(context,player,center->getPos(),center->getRadius(),advance,[&]{return RecruitCenterSubjectState_AdmissionCount()>visits;},report,&outside);
 }
 void PlayActekBoarding(SimulationContext& context,const std::function<void()>& tick,std::ostream& log) {
   const auto player=context.searchObject("Vehicle.Default");

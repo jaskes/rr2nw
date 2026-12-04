@@ -4392,6 +4392,15 @@ bool RecruitCenterSubjectState_StageMissionExecutionProbeForProject(
                                  projectName, staged, summary);
 }
 
+bool RecruitCenterSubjectState_ReadEjectionPosition(
+    SimulationContext *context, const char *centerName, CFVector3 &position)
+{
+    const RecruitCenter *center = FindRecruitCenter(context, centerName);
+    if (!center) return false;
+    position = center->ejectPosition();
+    return true;
+}
+
 bool RecruitCenterSubjectState_EjectPlayerForCenter(
     SimulationContext *context, double timeStamp, const char *centerName)
 {

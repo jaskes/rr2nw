@@ -7,6 +7,7 @@
 
 class SimulationContext;
 class KR_ObjectID;
+class CFVector3;
 
 struct RecruitCenterMissionProbeSummary
 {
@@ -278,6 +279,8 @@ bool RecruitCenterSubjectState_StageMissionExecutionProbeForProject(
     RecruitCenterMissionProbeSummary *summary);
 bool RecruitCenterSubjectState_EjectPlayerForCenter(
     SimulationContext *context, double timeStamp, const char *centerName);
+bool RecruitCenterSubjectState_ReadEjectionPosition(
+    SimulationContext *context, const char *centerName, CFVector3 &position);
 bool RecruitCenterSubjectState_StageMissionPresentationProbe(
     SimulationContext *context, double timeStamp, bool *staged,
     RecruitCenterMissionProbeSummary *summary);

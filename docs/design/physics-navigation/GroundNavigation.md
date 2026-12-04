@@ -1276,3 +1276,35 @@ additional ticks after arrival.
 | --- | --- | ---: | ---: |
 | Day | `--start-level Level.01D --check-unit-order "Rbt_Patrol.06 3370 32.5 -4195 2"` | 218 | 1.852 m |
 | Night | `--start-level Level.01N --check-unit-order "Rbt_Patrol.04 2400.45 108.75 -3998.36 2"` | 256 | 1.851 m |
+
+## Walking pace on grades and access to recruitment centres
+
+The dry character motor takes its requested speed along the supporting
+surface. It retains the compass direction of the input and gets the slope
+from the face under the capsule. Adjacent bodies can contribute to Jolt's
+averaged contact normal, so that average cannot define the walking plane.
+The motor consumes the vertical part of a walking step once the solver
+has advanced the position. A jump keeps its own vertical velocity.
+
+On a grade rising 1.5 m per horizontal metre, two seconds of 4 m/s uphill
+input previously covered 1.11 m horizontally and gained 1.66 m in height.
+The corrected controller covers 4.41 m horizontally and gains 6.61 m.
+`physics-world-admission` also checks stopping, descending in contact
+and jumping from this slope.
+
+The campaign test driver first asks for an approach within the recruitment
+trigger's actual radius. If the ground search cannot resolve the interior,
+it uses the mission's exterior ejection point to approach the doorway.
+Ordinary player controls cover the route and the final metres. The centre's
+admission counter and the project in the player's journal verify entry.
+
+Starting a fresh offscreen Win32 process at the original player spawn for
+each row, with the campaign placement pack and `--new-movement
+--skip-level-briefing`, produced the following results. Use
+`--start-level Level.<map> --walk-to-centre-smoke <centre>` to reproduce.
+
+| Map | Centre | Project received | Walking and swimming ticks | Of which swimming |
+| --- | --- | --- | ---: | ---: |
+| 01D | `Recruit.Robots` | `Robot_01` | 2,141 | 0 |
+| 03N | `Marauders.Recruit.0` | `ProjectS25` | 1,609 | 0 |
+| 05D | `Civilians.Recruit.0` | `ProjectA30` | 2,050 | 1,196 |

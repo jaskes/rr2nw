@@ -768,6 +768,7 @@ struct PhysicsWorld::Impl {
     const float speed=float(unit.swimming ? swim.speed : profile.speed);
     if (desired.LengthSq()>speed*speed) desired=desired.Normalized()*speed;
     JPH::CharacterVirtual::ExtendedUpdateSettings update;
+    bool droveOnSupport=false;
     if (unit.swimming) {
       desired.SetY(float(input.y));
       // On a walkable bank the swimming motor must be able to drive along
@@ -788,16 +789,33 @@ struct PhysicsWorld::Impl {
       const bool supported=character.GetGroundState()==JPH::CharacterVirtual::EGroundState::OnGround &&
           Surface(character.GetGroundBodyID())!=0;
       const auto ground=supported ? character.GetGroundVelocity() : JPH::Vec3::sZero();
-      auto horizontal=JPH::Vec3(velocity.GetX(),0,velocity.GetZ());
-      auto change=desired+JPH::Vec3(ground.GetX(),0,ground.GetZ())-horizontal;
+      // Jolt's average normal can include a neighbouring unit. Only the
+      // supporting level face defines a walking surface.
+      const auto* support=supported ? physics.GetBodyLockInterfaceNoLock().TryGetBody(character.GetGroundBodyID()) : nullptr;
+      const auto normal=support ? support->GetWorldSpaceSurfaceNormal(character.GetGroundSubShapeID(),character.GetGroundPosition()) :
+          JPH::Vec3::sAxisY();
+      auto relative=velocity-ground;
+      // Vertical momentum above the support velocity can come from a jump.
+      // The motor's own change in elevation is consumed in this substep.
+      const bool walking=support && normal.GetY()>0 && !character.IsSlopeTooSteep(normal) && relative.GetY()<.1f;
+      droveOnSupport=walking;
+      if (walking) {
+        // Keep the requested compass direction on a banked road. Walking
+        // speed is measured along the surface, including its rise or fall.
+        const auto rise=[&](JPH::Vec3Arg v) {
+          return -(v.GetX()*normal.GetX()+v.GetZ()*normal.GetZ())/normal.GetY();
+        };
+        const float pace=desired.Length();
+        desired.SetY(rise(desired));
+        desired=pace*desired.NormalizedOr(JPH::Vec3::sZero());
+        relative.SetY(rise(relative));
+      } else relative.SetY(0);
+      auto change=desired-relative;
       const auto maximumChange=float(profile.acceleration)*kSubstep;
       if (change.LengthSq()>maximumChange*maximumChange) change=change.Normalized()*maximumChange;
-      horizontal+=change;
-      // A supported character is already balanced by its contact. Driving
-      // downward into a resting floor makes the virtual solver stop at a
-      // zero-distance constraint before an approaching wall's time of impact.
-      const float vertical=supported && velocity.GetY()-ground.GetY()<0.1f ? ground.GetY() : velocity.GetY()-9.81f*kSubstep;
-      character.SetLinearVelocity(horizontal+JPH::Vec3(0,vertical,0));
+      auto next=ground+relative+change;
+      if (!walking) next.SetY(velocity.GetY()-9.81f*kSubstep);
+      character.SetLinearVelocity(next);
       update.mWalkStairsStepUp=JPH::Vec3(0,float(profile.stepUp),0);
       update.mStickToFloorStepDown=JPH::Vec3(0,-float(profile.stepDown),0);
     }
@@ -832,7 +850,10 @@ struct PhysicsWorld::Impl {
     const float maximumSquared=JPH::Vec3(resolved.GetX(),0,resolved.GetZ()).LengthSq();
     if (horizontal.LengthSq()>maximumSquared)
       horizontal=maximumSquared>0 ? horizontal.Normalized()*std::sqrt(maximumSquared) : JPH::Vec3::sZero();
-    character.SetLinearVelocity(horizontal+JPH::Vec3(0,resolved.GetY(),0));
+    // A step up changes the published position. The motor's climb velocity
+    // belongs to that support and must not become a jump at the next tread.
+    const float vertical=droveOnSupport ? character.GetGroundVelocity().GetY() : resolved.GetY();
+    character.SetLinearVelocity(horizontal+JPH::Vec3(0,vertical,0));
     return true;
   }
   void StepCharacters() {
