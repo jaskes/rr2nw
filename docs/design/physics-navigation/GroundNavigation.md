@@ -90,6 +90,28 @@ present at the end. The source geometry can be inspected with
 `rr2nw_scene_geometry_admission <level> --source-columns`. For marker 5
 pass `1503.2 -2405.6 0 200` on stdin (X, Z, minimum Y, maximum Y).
 
+## Reaching both issued jeeps on 03N
+
+The S25 boarding check walks from the original player start to each issued
+jeep in a separate attempt from the same checkpoint. For the jeep on the
+upper platform, the first 165-tile rectangle cut off the approach from the
+street. A partial path that reaches an unloaded edge triggers one wider
+search even when the initial rectangle fits the tile budget. It keeps the
+fine grid if it fits. Otherwise a 0.25 m grid is available to pedestrians
+whose diameter still spans at least four cells. On 03N the wider search
+used 120 tiles. Destinations and arrival checks come from the same live
+vehicles in both searches.
+
+In `ea0381fb` the player reached the upper platform with 44 m left when
+the boarding check ended at tick 2400. The check now allows travel time
+from the length of the planned path and the pedestrian's speed, as in the
+recruitment walk. With `eda70862`, both boarding attempts passed in the
+Win32 client with new movement and placement pack 1.12.0. The shorter of
+the two forward drives covered 10.216 m in 80 ticks. Both checkpoint
+restores reproduced the captured bytes. Run `--mission-smoke --mission-center
+Marauders.Recruit.0` on Level.03N and inspect `mission_smoke_vehicle_target`
+and `mission_smoke_vehicle_drive`.
+
 ## A physical walk from the medieval portal
 
 The Win32 campaign driver starts the pedestrian at the original portal,
