@@ -1531,6 +1531,9 @@ void LegacyPeopleMovement::Update() {
           (!point.requiredSurface || point.requiredSurface==contact.surface) &&
           (!point.terrainOnly || world.IsTerrainSurface(contact.surface))) {
         advance();
+        if (r.trace && r.finished && r.pointOrder)
+          echo("Movement walking order %s arrived at %.3f %.3f %.3f error_m %.3f radius %.3f surface %u",
+              r.source.name.c_str(),p.x,p.y,p.z,d,point.radius,contact.surface);
         r.bestDistance=std::numeric_limits<double>::infinity();
         r.progressTick=world.TickNumber();
       } else if (d+.05<r.bestDistance) {
