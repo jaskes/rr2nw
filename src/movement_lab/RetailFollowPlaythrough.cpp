@@ -4,6 +4,8 @@
 #include "RecoveredLegacyScriptHost.h"
 #include "RecoveredLegacyScriptRunner.h"
 #include "kernel/h/context.h"
+#include "kernel/h/Session.h"
+#include "message/peopmsg.h"
 #include "storage/h/subject.h"
 #include <algorithm>
 #include <cmath>
@@ -47,6 +49,41 @@ void IssuePointRoutine(SimulationContext& context,const KR_ObjectID& recipient,c
       <<"s_WriteInt(ev,"<<sequence<<"); s_WriteFloat(ev,"<<goal.x<<"); s_WriteFloat(ev,"<<goal.y
       <<"); s_WriteFloat(ev,"<<goal.z<<"); s_WriteFloat(ev,"<<radius<<");\n";
   IssueUnitRoutine(context,recipient,label,order.str(),when);
+}
+
+void PlayMissionPointOrder(SimulationContext& context,const std::string& actor,const CFVector3& goal,double radius,
+    const std::function<void()>& advance,std::ostream& report) {
+  auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+  auto id=context.searchObject(actor.c_str());
+  BodyHandle body;
+  BodyState state;
+  for (unsigned n=0;n<80 && !movement.Owns(id);++n) {
+    advance();
+    id=context.searchObject(actor.c_str());
+  }
+  if (!movement.ReadBody(id,body,state)) throw std::runtime_error("mission actor unavailable: "+actor);
+  const auto start=state.pose.position;
+  KR_Event pending;
+  const bool delayed=context.copyEvents(pe_EV_STARTMOVE,id,&pending,1)==1;
+  const double departure=delayed ? pending.timeStamp : 0.;
+  report<<"point order actor="<<actor<<" from="<<start.x<<','<<start.y<<','<<start.z
+        <<" to="<<goal.x<<','<<goal.y<<','<<goal.z<<" radius="<<radius<<" patrol_departure="<<departure<<std::endl;
+  IssuePointRoutine(context,id,"unit_EV_MOVE_TO",1,goal,radius);
+  unsigned arrived=0;
+  for (unsigned tick=1;tick<=24000;++tick) {
+    advance();
+    const auto status=movement.ReadPointOrder(id,1);
+    if (status==PointMotion::Moving || status==PointMotion::Waiting) continue;
+    if (status!=PointMotion::Arrived || !movement.ReadBody(id,body,state))
+      throw std::runtime_error(actor+" point order status "+std::to_string(int(status))+" at tick "+std::to_string(tick));
+    if (!arrived) arrived=tick;
+    if (tick-arrived<40 || Session::m_viewTime<departure+PhysicsWorld::TickSeconds) continue;
+    const auto p=state.pose.position;
+    report<<"point order arrived actor="<<actor<<" arrival_tick="<<arrived<<" observed_ticks="<<tick
+          <<" center="<<p.x<<','<<p.y<<','<<p.z<<" horizontal_error_m="<<std::hypot(goal.x-p.x,goal.z-p.z)<<std::endl;
+    return;
+  }
+  throw std::runtime_error(actor+" did not complete its point order within 24000 ticks");
 }
 
 void PlayUnitFollowing(SimulationContext& context,const KR_ObjectID& leader,const CFVector3& post,double radius,

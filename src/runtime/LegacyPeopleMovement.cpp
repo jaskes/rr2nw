@@ -251,6 +251,27 @@ bool LegacyPeopleMovement::Route::Guide::CanAdvance(const PhysicsWorld& world,Bo
   return status==GuideStatus::Leading;
 }
 
+// A finished unit displaced from its goal needs a fresh approach if the
+// caller repeats the order. Observation alone must never restart it.
+std::optional<PointMotion> LegacyPeopleMovement::Route::PointStatus(const PhysicsWorld& world,BodyHandle handle) const {
+  if (!finished) {
+    if (blocked) return passing || !blockedBy.empty() || !waitingObstacles.empty() ? PointMotion::Waiting : pointFailure;
+    if (motion==MotionKind::Hover && hover.Waiting(world.TickNumber())) return PointMotion::Waiting;
+    return PointMotion::Moving;
+  }
+  BodyState actual;
+  if (!world.Read(handle,actual)) return PointMotion::Rejected;
+  if (AtPoint(world,handle,actual.pose.position)) return PointMotion::Arrived;
+  return {};
+}
+
+PointMotion LegacyPeopleMovement::ReadPointOrder(UnitId unit,std::uint64_t sequence) const {
+  const auto it=routes_.find(unit);
+  if (!sequence || it==routes_.end() || it->second.pointOrder!=sequence || it->second.follow) return PointMotion::Rejected;
+  const auto& world=session_.World();
+  return it->second.PointStatus(world,world.Find(unit)).value_or(PointMotion::Blocked);
+}
+
 bool LegacyPeopleMovement::LeadAlongRoute(const KR_ObjectID& id,const KR_ObjectID& companion,GuideSpacing spacing) {
   const auto* actor=session_.Binding(id.id);
   const auto* partner=session_.Binding(companion.id);
@@ -296,16 +317,7 @@ PointMotion LegacyPeopleMovement::MoveTo(const KR_ObjectID& id,std::uint64_t seq
     if (r.follow || r.pointOrder!=sequence || r.duty!=duty || !SameOrderNumber(r.arrivalRadius,radius) ||
         !SameOrderNumber(goal.x,destination.x) || !SameOrderNumber(goal.y,destination.y) || !SameOrderNumber(goal.z,destination.z))
       return PointMotion::Rejected;
-    if (!r.finished) {
-      if (r.blocked) return r.passing || !r.blockedBy.empty() || !r.waitingObstacles.empty() ? PointMotion::Waiting : r.pointFailure;
-      if (r.motion==MotionKind::Hover && r.hover.Waiting(world.TickNumber())) return PointMotion::Waiting;
-      return PointMotion::Moving;
-    }
-    BodyState actual;
-    if (!world.Read(handle,actual)) return PointMotion::Rejected;
-    if (r.AtPoint(world,handle,actual.pose.position)) return PointMotion::Arrived;
-    // An external impulse or a moving platform carried a stopped body out of
-    // the goal between ticks. Reissue the same physical order from this pose.
+    if (const auto status=r.PointStatus(world,handle)) return *status;
   }
   return InstallPointOrder(id,*binding,sequence,destination,radius,duty,std::nullopt);
 }

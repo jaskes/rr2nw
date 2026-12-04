@@ -310,6 +310,9 @@ PointMotion LegacyLevelMovement::MoveTo(const KR_ObjectID& unit,std::uint64_t se
 bool LegacyLevelMovement::LeadAlongRoute(const KR_ObjectID& guide,const KR_ObjectID& companion,GuideSpacing spacing) {
   return impl_->people.LeadAlongRoute(guide,companion,spacing);
 }
+PointMotion LegacyLevelMovement::ReadPointOrder(const KR_ObjectID& actor,std::uint64_t sequence) const {
+  return impl_->people.ReadPointOrder(PhysicalUnitId(actor),sequence);
+}
 bool LegacyLevelMovement::FollowUnit(const KR_ObjectID& unit,std::uint64_t sequence,const KR_ObjectID& leader,double clearance) {
   return impl_->people.FollowUnit(unit,sequence,leader,clearance);
 }

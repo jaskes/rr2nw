@@ -9,7 +9,7 @@ class KR_ObjectID;
 namespace rr2nw {
 enum class S22Encounter { Open,Lethal,Guard,Covered,Entry,Exit,Sortie };
 std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string& centre,const std::string& rotor,bool land,
-    const std::function<bool()>& runFrame,std::ostream& report);
+    const std::string& unitOrder,const std::function<bool()>& runFrame,std::ostream& report);
 std::string RunS22EncounterSmoke(SimulationContext& context,S22Encounter scenario,const std::function<bool()>& runFrame,
     bool loaded,const std::function<void()>& save,std::ostream& report);
 void RunFollowUnitSmoke(SimulationContext& context,const std::function<bool()>& runFrame,std::ostream& report);

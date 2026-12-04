@@ -12,6 +12,8 @@ namespace physics { struct BodyHandle; struct Point3; }
 void IssueUnitRoutine(SimulationContext& context,const KR_ObjectID& recipient,const char* label,const std::string& payload,double when=0);
 void IssuePointRoutine(SimulationContext& context,const KR_ObjectID& recipient,const char* label,int sequence,
     const CFVector3& goal,double radius,double when=0);
+void PlayMissionPointOrder(SimulationContext& context,const std::string& actor,const CFVector3& goal,double radius,
+    const std::function<void()>& advance,std::ostream& report);
 void PlayUnitFollowing(SimulationContext& context,const KR_ObjectID& leader,const CFVector3& post,double radius,
     const std::function<void()>& advance,const std::function<void()>& checkpoint,std::ostream& report);
 // The caller advances one ordinary game tick and owns the presentation loop.

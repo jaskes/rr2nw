@@ -37,6 +37,7 @@ public:
   bool FollowUnit(const KR_ObjectID& unit,std::uint64_t sequence,const KR_ObjectID& leader,double clearance);
   std::optional<Point3> OrderedDestination(UnitId unit) const;
   bool HasIndividualOrder(UnitId unit) const;
+  PointMotion ReadPointOrder(UnitId unit,std::uint64_t sequence) const;
   bool HasOrder(UnitId unit) const { return routes_.count(unit)!=0; }
   void Stop(std::int32_t owner);
   void AimWithoutRoute(std::int32_t owner,const CFVector3* target);
@@ -69,6 +70,7 @@ private:
     bool Patrol() const { return actor && !pointOrder; }
     UnitRoutine Routine() const;
     bool AtPoint(const PhysicsWorld& world,BodyHandle handle,Point3 position) const;
+    std::optional<PointMotion> PointStatus(const PhysicsWorld& world,BodyHandle handle) const;
     double arrivalRadius=1.;
     KR_ObjectID Owner() const;
     int Previous() const;

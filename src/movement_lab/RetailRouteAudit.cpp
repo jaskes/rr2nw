@@ -165,7 +165,7 @@ void CheckRetailPointOrder(SimulationContext& context,const std::string& name,co
   for (unsigned tick=0;tick<24000;++tick) {
     if (!world.Read(handle,live) || (person && (previous!=person->m_previousRouteNode || next!=person->m_curNode)))
       throw std::runtime_error("point order lost its actor or advanced an authored patrol marker");
-    const auto status=submit();
+    const auto status=movement.ReadPointOrder(id,2);
     const auto p=live.pose.position;
     const double horizontal=std::hypot(goal.x-p.x,goal.z-p.z);
     const double error=body.motion==MotionKind::Hover ? std::hypot(horizontal,goal.y-p.y) : horizontal;
