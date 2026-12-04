@@ -10,6 +10,7 @@
 #include "obase/people/PeopleActiveWorldState.h"
 #include "obase/smoke/SmokeActiveWorldState.h"
 #include "obase/portal/PortalActiveWorldState.h"
+#include "obase/vehicle/VehicleActiveWorldState.h"
 #include "obase/group/TankGroupState.h"
 #include <exception>
 #include <cmath>
@@ -179,6 +180,7 @@ bool NormalizeCompatibleSectionMigrations(
   bool howitzerMigrated = false;
   bool smokeMigrated = false;
   bool portalMigrated = false;
+  bool vehicleMigrated = false;
   for (std::size_t index = 0; index < source.sections.size(); ++index) {
     const SActiveWorldSection& expected = source.sections[index];
     SActiveWorldSection& actual = normalized.sections[index];
@@ -193,6 +195,12 @@ bool NormalizeCompatibleSectionMigrations(
       // Older PEO1 payloads omit state admitted by newer versions (v1 has no
       // route-geometry identity; v1/v2 have no explicit previous route node).
       peopleMigrated = true;
+    } else if (expected.kind == EActiveWorldSectionKind::Vehicle &&
+               !vehicleMigrated &&
+               VehicleActiveWorldState_MatchesStable(context, expected.payload)) {
+      // An aimed VEH1 v1 gun recovers its angle from its saved frames;
+      // the next capture stores that exact angle in version 2.
+      vehicleMigrated = true;
     } else if (expected.kind == EActiveWorldSectionKind::Mission &&
                !missionMigrated &&
                MissionActiveWorldState_MatchesStable(
@@ -231,7 +239,7 @@ bool NormalizeCompatibleSectionMigrations(
     // to prove every other boundary remained identical.
     actual.payload = expected.payload;
   }
-  if (!peopleMigrated && !missionMigrated && !howitzerMigrated && !smokeMigrated && !portalMigrated && !groupMigrated) return false;
+  if (!peopleMigrated && !missionMigrated && !howitzerMigrated && !smokeMigrated && !portalMigrated && !groupMigrated && !vehicleMigrated) return false;
   *normalizedFingerprint =
       ActiveWorldSave_ComputeWorldFingerprint(normalized);
   return true;

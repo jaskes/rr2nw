@@ -118,6 +118,19 @@ $level = 'E:/Games/The Next Worlds/Level.03N'
 & $lab $level '--movement-archive-read=build/physics-admission/s22-branch.bin' --mod-dir $pack
 ```
 
+### Wheel controls and turret motion
+
+The vehicle section (`VEH1`) owns the player's turret yaw relative to the
+hull, its angular velocity, the steering and lateral input values, and the
+strafe-mode switch. Version 1 already saves the hull and gun frames. At rest
+their right axes determine the relative yaw even on a banked chassis with
+an elevated gun. With a centred turret, matching right axes and neutral
+controls, the writer keeps the original version 1 bytes.
+Otherwise it appends the five control fields to the wheel record and writes
+version 2. On loading an old native vessel snapshot or version 1 record,
+the angle comes from the two frames and the missing motion and inputs start
+at zero. New snapshots resume braking or acceleration from the saved rate.
+
 ## Capture boundary
 
 Production capture differs from the admission probe:

@@ -761,7 +761,7 @@ bool NeedsWheelControls(const StableVehicleRecord& record)
     const auto& w = record.vessel.wheels;
     return record.vessel.kind == RECOVERED_VEHICLE_VESSEL_WHEELS &&
         (w.turretSpeed != 0. || w.strafe != 0. || w.turnRequest != 0. || w.strafeMode ||
-         w.turretYaw != w.TurretYawFromFrames());
+             w.turretYaw != 0. || !w.TurretFacesForward());
 }
 
 bool EncodeRecords(const std::vector<StableVehicleRecord> &records,
@@ -769,8 +769,8 @@ bool EncodeRecords(const std::vector<StableVehicleRecord> &records,
 {
     if (bytes == NULL || records.size() > kMaximumVehicles)
         return false;
-    // Preserve the original bytes (and replay hash) whenever its two saved
-    // frames describe the exact angle and there are no outstanding controls.
+    // A centred, stationary turret with neutral inputs retains its original
+    // bytes and replay hash. Store every other angle exactly as simulated.
     const bool wheelControls = std::any_of(records.begin(),records.end(),NeedsWheelControls);
     bytes->clear();
     PutU32(bytes, kVehicleMagic);
@@ -994,10 +994,11 @@ bool VehicleActiveWorldState_ValidateStable(
 bool VehicleActiveWorldState_MatchesStable(
     SimulationContext *context, const std::vector<unsigned char> &bytes)
 {
-    std::vector<unsigned char> current;
-    return VehicleActiveWorldState_ValidateStable(bytes) &&
+    std::vector<StableVehicleRecord> records;
+    std::vector<unsigned char> expected,current;
+    return DecodeRecords(bytes,&records) && EncodeRecords(records,&expected) &&
            VehicleActiveWorldState_CaptureStable(context, &current) &&
-           current == bytes;
+           current == expected;
 }
 
 bool VehicleActiveWorldState_CreateStableOwners(

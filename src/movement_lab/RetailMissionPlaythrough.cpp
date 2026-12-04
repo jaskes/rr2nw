@@ -9,6 +9,7 @@
 #include "obase/bullet/BulletSubjectState.h"
 #include "obase/people/People.h"
 #include "obase/vehicle/VehicleRuntimeState.h"
+#include "obase/vehicle/VehicleActiveWorldState.h"
 #include "obase/Taxi/TaxiSubjectState.h"
 #include "obase/Artefact/ArtefactActiveWorldState.h"
 #include "hardware.h"
@@ -173,6 +174,22 @@ void TurnIssuedTurret(SimulationContext& context,const std::vector<KR_ObjectID>&
   report<<"turret taxi="<<taxi<<" unit="<<ride.body.unit<<" walk_ticks="<<ride.approachTicks
         <<" initial_rad="<<initial<<" right_rad="<<right<<std::endl;
   Check(right-initial>.1,"right input did not turn the gun right relative to the chassis");
+
+  // Reconstruct the original one-vehicle wire layout from this real aimed
+  // jeep. Its unextended record ends before the four doubles and mode flag.
+  std::vector<unsigned char> legacy;
+  const std::array<unsigned char,12> header{'V','E','H','1',2,0,0,0,1,0,0,0};
+  constexpr std::size_t controls=4*sizeof(double)+sizeof(std::uint32_t);
+  Check(VehicleActiveWorldState_CaptureStable(&context,&legacy) && legacy.size()>header.size()+controls &&
+      std::equal(header.begin(),header.end(),legacy.begin()),"expected an aimed version 2 vehicle record");
+  legacy[4]=1;
+  legacy.resize(legacy.size()-controls);
+  Check(VehicleActiveWorldState_ApplyStableReferences(&context,legacy) &&
+      VehicleActiveWorldState_MatchesStable(&context,legacy),"could not migrate an aimed version 1 jeep");
+  advance();
+  const double legacyError=std::abs(aim()-right);
+  report<<"turret legacy_vehicle_error_rad="<<legacyError<<std::endl;
+  Check(legacyError<1.e-7,"legacy jeep lost its aim on the next physics tick");
 
   BulletRuntimeTelemetry before{},after{};
   Check(BulletSubjectState_OwnerRuntimeTelemetry(&context,"Vehicle.Default",&before),"missing player shot counters");
