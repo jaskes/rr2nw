@@ -153,9 +153,11 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
       wheel->mRadius=float(geometry.radius); wheel->mWidth=float(geometry.width);
       wheel->mSuspensionMinLength=float(p.suspensionMinimum); wheel->mSuspensionMaxLength=float(p.suspensionMaximum);
       wheel->mSuspensionSpring=JPH::SpringSettings(JPH::ESpringMode::StiffnessAndDamping,stiffness,damping);
+      if (p.uprightOnFeet) legSprings_.push_back(wheel);
       if (tracked) {
         // A skid-steered chassis must be able to slide sideways while turning.
-        static_cast<JPH::WheelSettingsTV*>(wheel)->mLateralFriction=float(p.trackLateralFriction);
+        auto* trackWheel=static_cast<JPH::WheelSettingsTV*>(wheel);
+        trackWheel->mLateralFriction=p.uprightOnFeet ? trackWheel->mLongitudinalFriction : float(p.trackLateralFriction);
         tv->mTracks[side].mWheels.push_back(static_cast<JPH::uint>(settings.mWheels.size()));
       }
       else {
@@ -199,6 +201,10 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
     if (!lock.Succeeded()) throw std::runtime_error("chassis body unavailable");
     vehicle=new JPH::VehicleConstraint(lock.GetBody(),settings);
   }
+  if (p.uprightOnFeet && p.axles.size()==2 && !p.axles.front().single && !p.axles.back().single &&
+      p.axles.front().attachment.y==p.axles.back().attachment.y) {
+    vehicle->SetPostCollideCallback([this](auto&,const auto&){DistributeLegLoad();});
+  }
   if (p.articulatedPads) {
     // These contact stations supply suspension. DrivePads owns their
     // tangential traction, including motion across the long body in a turn.
@@ -229,26 +235,27 @@ void ChassisMotion::ReadWheels(std::vector<WheelState>& output,bool beforeFirstT
     const auto* settings=wheel->GetSettings();
     float length=wheel->GetSuspensionLength();
     bool contact=wheel->HasContact();
-    auto support=wheel->GetContactBodyID();
+    auto supportBody=wheel->GetContactBodyID();
     auto point=contact ? wheel->GetContactPosition() : JPH::RVec3::sZero();
+    auto normal=contact ? wheel->GetContactNormal() : JPH::Vec3::sZero();
     if (beforeFirstTick) {
       // The native constraint fills contacts at the first solver step. The
       // first render uses the same collision tester without advancing time.
       JPH::Body* ground=nullptr;
       JPH::SubShapeID subshape;
       JPH::RVec3 position;
-      JPH::Vec3 normal;
       contact=vehicle->GetVehicleCollisionTester()->Collide(physics,*vehicle,index,
           transform*settings->mPosition,transform.Multiply3x3(settings->mSuspensionDirection),
           body->GetID(),ground,subshape,position,normal,length);
-      support=contact && ground ? ground->GetID() : JPH::BodyID();
+      supportBody=contact && ground ? ground->GetID() : JPH::BodyID();
       if (contact) point=position;
+      else normal=JPH::Vec3::sZero();
     }
     const auto arm=transform.Multiply3x3(settings->mSuspensionForcePoint);
     const bool loaded=contact && (beforeFirstTick ? length<settings->mSuspensionMaxLength : wheel->GetSuspensionLambda()>0);
     output.push_back({wheel->GetRotationAngle(),wheel->GetAngularVelocity(),wheel->GetSteerAngle(),length,
-        contact,RegisteredSurface(surfaces,support),loaded,{arm.GetX(),arm.GetY(),arm.GetZ()},
-        {point.GetX(),point.GetY(),point.GetZ()}});
+        contact,RegisteredSurface(surfaces,supportBody),loaded,{arm.GetX(),arm.GetY(),arm.GetZ()},
+        {point.GetX(),point.GetY(),point.GetZ()},{normal.GetX(),normal.GetY(),normal.GetZ()}});
   }
 }
 
@@ -356,23 +363,99 @@ bool ChassisMotion::PivotClear(float longitudinalOffset,JPH::BodyID only) const 
   return !hits.HadHit();
 }
 
+void ChassisMotion::DistributeLegLoad() {
+  const float stiffness=float(profile.mass*profile.chassis.gravity/(4*profile.chassis.restCompression));
+  for (auto* spring:legSprings_) {
+    spring->mSuspensionPreloadLength=0;
+    spring->mSuspensionSpring.mStiffness=stiffness;
+  }
+  const auto rotation=vehicle->GetVehicleBody()->GetRotation();
+  const auto bodyUp=rotation*JPH::Vec3::sAxisY();
+  const auto reaction=rotation.Conjugated()*(JPH::Vec3::sAxisY()*float(profile.chassis.gravity)+stanceAcceleration_);
+  if (bodyUp.GetY()<=0 || reaction.GetY()<1.e-4f) return;
+  const auto& feet=vehicle->GetWheels();
+  float compression[4]{},vertical[4]{},total=0;
+  unsigned ids[4]{},count=0;
+  const float minimumUp=float(std::cos(profile.chassis.slopeRadians));
+  for (unsigned i=0;i<4;++i) {
+    const auto* foot=feet[i];
+    if (!foot->HasContact()) continue;
+    const auto normal=foot->GetContactNormal();
+    if (normal.GetY()<minimumUp) return;
+    ids[count++]=i;
+    vertical[i]=normal.GetY()*std::max(.1f,normal.Dot(bodyUp));
+    compression[i]=std::max(0.f,legSprings_[i]->mSuspensionMaxLength-foot->GetSuspensionLength());
+    total+=compression[i]/vertical[i];
+  }
+  if (count<3) return;
+  const auto rear=legSprings_[0]->mSuspensionForcePoint,front=legSprings_[2]->mSuspensionForcePoint;
+  // Intersect the required reaction through the COM with the plane of the
+  // soles. Supporting stations share the load around this pressure centre.
+  const auto target=reaction*(rear.GetY()/reaction.GetY());
+  const float along=std::clamp((target.GetZ()-rear.GetZ())/(front.GetZ()-rear.GetZ()),0.f,1.f);
+  const float halfWidth=(1-along)*rear.GetX()+along*front.GetX();
+  if (halfWidth<=0) return;
+  const float right=std::clamp(.5f*(1+target.GetX()/halfWidth),0.f,1.f);
+  float shares[4]={(1-along)*right,(1-along)*(1-right),along*right,along*(1-right)};
+  if (count==3) {
+    const auto a=legSprings_[ids[0]]->mSuspensionForcePoint;
+    const auto b=legSprings_[ids[1]]->mSuspensionForcePoint-a;
+    const auto c=legSprings_[ids[2]]->mSuspensionForcePoint-a;
+    const auto q=target-a;
+    const float area=b.Cross(c).GetY();
+    if (std::abs(area)<1.e-6f) return;
+    const float u=q.Cross(c).GetY()/area,v=b.Cross(q).GetY()/area;
+    const float weights[3]={std::max(0.f,1-u-v),std::max(0.f,u),std::max(0.f,v)};
+    const float sum=weights[0]+weights[1]+weights[2];
+    for (unsigned j=0;j<3;++j) shares[ids[j]]=weights[j]/sum;
+  }
+  // Keep the whole stance's vertical spring response. Unload a short
+  // uphill leg through stiffness and preload a longer loaded leg within
+  // its measured stroke. The cast range and collision geometry stay fixed.
+  for (unsigned j=0;j<count;++j) {
+    const unsigned i=ids[j];
+    const float desired=shares[i]*total*vertical[i];
+    auto* spring=legSprings_[i];
+    if (desired<compression[i]) spring->mSuspensionSpring.mStiffness=stiffness*desired/compression[i];
+    else spring->mSuspensionPreloadLength=desired-compression[i];
+  }
+}
+
 void ChassisMotion::UpdateFootBalance() {
   JPH::Vec3 normal=JPH::Vec3::sZero();
   const auto rotation=vehicle->GetVehicleBody()->GetRotation();
-  contactFeet_.clear();
+  FootStance stance;
+  const float minimumUp=profile.chassis.uprightOnFeet ? float(std::cos(profile.chassis.slopeRadians)) : 0.f;
   for (const auto* foot:vehicle->GetWheels()) {
-    if (!foot->HasContact() || foot->GetContactNormal().GetY()<=0) continue;
+    if (!foot->HasContact() || foot->GetContactNormal().GetY()<=0 || foot->GetContactNormal().GetY()<minimumUp) continue;
     normal+=foot->GetSuspensionLambda()*foot->GetContactNormal();
     // A damped leg can momentarily unload while its sole is still touching
     // the slope within its stroke. It remains available for the next solve.
     if (profile.chassis.uprightOnFeet && foot->GetSuspensionLength()<foot->GetSettings()->mSuspensionMaxLength) {
-      const auto arm=rotation*foot->GetSettings()->mSuspensionForcePoint;
-      contactFeet_.push_back({arm.GetX(),arm.GetY(),arm.GetZ()});
+      const auto arm=foot->GetSettings()->mSuspensionForcePoint;
+      stance.Include(arm.GetX(),arm.GetZ());
     }
   }
   float limit=JPH::JPH_PI;
   if (profile.chassis.uprightOnFeet) {
-    if (normal.GetY()>0 && SupportsProjectedCenter(contactFeet_,supportPolygon_)) limit=0;
+    if (normal.GetY()>0 && stance.SpansBody()) {
+      const auto up=rotation*JPH::Vec3::sAxisY();
+      const auto lean=JPH::Vec3(up.GetX(),0,up.GetZ()).NormalizedOr(JPH::Vec3::sZero());
+      const auto facing=rotation*JPH::Vec3::sAxisZ();
+      const auto forward=JPH::Vec3(facing.GetX(),0,facing.GetZ()).NormalizedOr(JPH::Vec3::sAxisZ());
+      const auto right=JPH::Vec3::sAxisY().Cross(forward);
+      const float side=lean.Dot(right),ahead=lean.Dot(forward);
+      float lo=0,hi=0;
+      for (const auto* foot:vehicle->GetWheels()) {
+        const auto site=foot->GetSettings()->mPosition;
+        const float projection=side*site.GetX()+ahead*site.GetZ();
+        lo=std::min(lo,projection);
+        hi=std::max(hi,projection);
+      }
+      const float grade=std::atan2(std::max(0.f,normal.Dot(lean)),normal.GetY());
+      const float travel=float(profile.chassis.restCompression);
+      limit=std::max(0.f,grade-std::atan2(travel,hi-lo));
+    }
   } else if (normal.GetY()>0) {
     const auto up=rotation*JPH::Vec3::sAxisY();
     const auto lean=JPH::Vec3(up.GetX(),0,up.GetZ()).NormalizedOr(JPH::Vec3::sZero());
@@ -438,6 +521,8 @@ void ChassisMotion::DrivePads(float target,float yawRate,float seconds,std::opti
   if (load<=0) return;
   const auto transform=body->GetWorldTransform();
   const auto right=heading ? JPH::Vec3(float(std::cos(*heading)),0,-float(std::sin(*heading))) : JPH::Vec3::sZero();
+  const bool braking=profile.chassis.uprightOnFeet && target==0 && sideSpeed==0 && yawRate==0;
+  const float maxAcceleration=float(braking ? profile.chassis.brakeAcceleration : profile.chassis.PadDriveAcceleration());
   for (const auto* foot:feet) {
     if (!foot->HasContact() || foot->GetSuspensionLambda()<=0) continue;
     const auto* ground=physics.GetBodyLockInterfaceNoLock().TryGetBody(foot->GetContactBodyID());
@@ -457,8 +542,8 @@ void ChassisMotion::DrivePads(float target,float yawRate,float seconds,std::opti
     const auto slip=tangent(body->GetPointVelocity(site)-ground->GetPointVelocity(site));
     const float share=foot->GetSuspensionLambda()/load;
     const float mass=float(profile.mass)*share;
-    const auto error=4.f*(desired-slip);
-    const auto correction=error/std::max(1.f,error.Length()/float(profile.chassis.acceleration));
+    const auto error=(desired-slip)/ChassisProfile::PadVelocityResponseSeconds;
+    const auto correction=error/std::max(1.f,error.Length()/maxAcceleration);
     const auto force=mass*(correction-tangent(JPH::Vec3(0,-float(profile.chassis.gravity),0)));
     const auto* pad=static_cast<const JPH::WheelTV*>(foot)->GetSettings();
     const float loadForce=foot->GetSuspensionLambda()/seconds;
@@ -467,6 +552,7 @@ void ChassisMotion::DrivePads(float target,float yawRate,float seconds,std::opti
     if (longitudinal>0 && lateral>0) {
       const float demand=std::hypot(force.Dot(forward)/longitudinal,force.Dot(sideways)/lateral);
       body->AddForce(force/std::max(1.f,demand),site);
+      stanceAcceleration_+=share*correction/std::max(1.f,demand);
     }
   }
 }
@@ -568,6 +654,7 @@ void ChassisMotion::RestoreWheelSteering() {
 }
 
 void ChassisMotion::PrepareStep(bool groundDrive,float seconds,std::optional<double>& straightHeading) {
+  stanceAcceleration_=JPH::Vec3::sZero();
   const auto& p=profile.chassis;
   const auto* body=vehicle->GetVehicleBody();
   if (p.stanceLeanRadians || p.uprightOnFeet) UpdateFootBalance();
@@ -592,9 +679,10 @@ void ChassisMotion::PrepareStep(bool groundDrive,float seconds,std::optional<dou
   const bool clear=TravelClear();
   const auto target=clear ? speed : 0.;
   const double turn=tracked ? TrackSteering(target,straightHeading) : steering;
-  if (p.stanceLeanRadians && speed==0 && sideSpeed==0 && steering==0) BrakeStanceTilt();
+  if (p.uprightOnFeet || (p.stanceLeanRadians && speed==0 && sideSpeed==0 && steering==0)) BrakeStanceTilt();
   if (p.articulatedPads) {
-    padTraction_=clear && (target!=0 || sideSpeed!=0 || pivot);
+    const bool standing=p.uprightOnFeet && speed==0 && sideSpeed==0 && steering==0;
+    padTraction_=standing || (clear && (target!=0 || sideSpeed!=0 || pivot));
     auto* controller=static_cast<JPH::TrackedVehicleController*>(vehicle->GetController());
     controller->SetDriverInput(0,1,1,padTraction_ ? 0.f : 1.f);
     if (padTraction_) DrivePads(float(target),float(turn*p.pivotTurnRate),seconds,straightHeading);

@@ -305,15 +305,17 @@ void CheckRetailChassisOrder(SimulationContext& context,const std::shared_ptr<co
   Point3 target;
   int budget=0;
   auto& start=request.pose.position;
-  std::string input,extra;
+  std::string input,option,extra;
   std::getline(std::cin,input);
   std::istringstream fields(input);
   const auto finite=[](Point3 p){ return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); };
   if (!(fields>>start.x>>start.y>>start.z>>yaw>>low>>high>>target.x>>target.y>>target.z>>speed>>budget) ||
-      fields>>extra || !finite(start) || !finite(target) || !std::isfinite(yaw) ||
+      !finite(start) || !finite(target) || !std::isfinite(yaw) ||
       !std::isfinite(low) || !std::isfinite(high) || low>high ||
       !std::isfinite(speed) || speed<=0 || budget<=0)
     throw std::runtime_error("expected start XYZ, yaw radians, support min/max Y, target XYZ, cruise m/s and positive tick limit");
+  if (fields>>option && (option!="hold" || fields>>extra))
+    throw std::runtime_error("expected optional 'hold' after the chassis tick limit");
   request.body=ChassisFromLevel(context,attribute);
   request.body.unit=1;
   request.pose.rotation={0,std::sin(yaw/2),0,std::cos(yaw/2)};
@@ -344,11 +346,37 @@ void CheckRetailChassisOrder(SimulationContext& context,const std::shared_ptr<co
   const char* result=status==VehicleFollowStatus::Arrived ? "arrived" : status==VehicleFollowStatus::Stalled ? "stalled" :
       status==VehicleFollowStatus::Driving ? "timeout" : "invalid";
   const double miss=std::hypot(p.x-target.x,p.z-target.z);
+  std::vector<Point3> loaded,contacts;
+  world.ReadWheels(created.body,wheels);
+  for (const auto& wheel:wheels) {
+    if (wheel.bearing) loaded.push_back(wheel.forceArm);
+    if (wheel.contact) contacts.push_back(wheel.forceArm);
+  }
+  BodyContacts hullContacts;
+  world.ReadContacts(created.body,hullContacts);
+  std::cout<<"chassis-stance up="<<RotateVector(state.pose.rotation,{0,1,0}).y<<" hull_surfaces="<<hullContacts.surfaces.size()
+      <<" available_polygon="<<SupportsProjectedCenter(contacts)<<" stations=";
+  for (const auto& wheel:wheels) std::cout<<(wheel.bearing ? 'B' : wheel.contact ? 'C' : '-');
+  std::cout<<'\n';
   std::cout<<"chassis-order attribute="<<attribute<<" result="<<result<<" ticks="<<ticks
       <<" at="<<p.x<<','<<p.y<<','<<p.z<<" miss_m="<<miss<<" height_error_m="<<std::abs(p.y-target.y)
-      <<" min_up="<<minUp<<" unsupported_ticks="<<unsupported<<std::endl;
+      <<" min_up="<<minUp<<" unsupported_ticks="<<unsupported<<" loaded_stations="<<loaded.size()
+      <<" projected_support="<<SupportsProjectedCenter(loaded)<<" final_speed="<<std::hypot(state.linearVelocity.x,state.linearVelocity.z)<<std::endl;
   if (status!=VehicleFollowStatus::Arrived || miss>goal.radius || std::abs(p.y-target.y)>goal.verticalTolerance)
     throw std::runtime_error("chassis did not arrive inside the requested position tolerance");
+  if (option=="hold") {
+    double maxMiss=miss;
+    unsigned supported=0;
+    for (unsigned i=0;i<160;++i) {
+      world.Tick();
+      if (!world.Read(created.body,state)) throw std::runtime_error("lost the parked chassis");
+      const auto pos=state.pose.position;
+      maxMiss=std::max(maxMiss,std::hypot(pos.x-target.x,pos.z-target.z));
+      if (driver.AtDestination()) ++supported;
+    }
+    std::cout<<"chassis-hold ticks=160 at_destination_ticks="<<supported<<" max_miss_m="<<maxMiss<<std::endl;
+    if (supported!=160) throw std::runtime_error("chassis did not hold the supported destination");
+  }
 }
 
 void CheckRetailCrestStance(SimulationContext& context,const std::string& attribute) {

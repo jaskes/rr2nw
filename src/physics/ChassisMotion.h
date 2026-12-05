@@ -32,7 +32,11 @@ class ChassisMotion {
  private:
   JPH::RefConst<JPH::Shape> hull_;
   bool padTraction_=false;
-  std::vector<Point3> contactFeet_,supportPolygon_;
+  // Each native wheel owns its settings. A paired heel/toe chassis can
+  // adjust its four spring forces after Jolt measures the contact lengths.
+  std::vector<JPH::WheelSettings*> legSprings_;
+  JPH::Vec3 stanceAcceleration_=JPH::Vec3::sZero();
+  void DistributeLegLoad();
   bool TravelClear() const;
   void UpdateFootBalance();
   void BrakeStanceTilt();

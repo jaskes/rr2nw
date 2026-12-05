@@ -461,13 +461,14 @@ bool Balance(const Fit& fit,const double seed[3],double lift,Evaluation& state,d
 // The grounded torso constraint supplies pitch and roll reactions. Solve the
 // remaining vertical equilibrium, then require an actual support polygon and
 // the same wheel and hull checks used for a passive suspension.
-bool BalanceUpright(const Fit& fit,double height,Evaluation& state) {
+bool BalanceOnFeet(const Fit& fit,const double seed[3],double incline,Evaluation& state) {
+  const double height=seed[0];
   const auto& chassis=fit.request.body.chassis;
   const double reach=std::hypot(fit.halfTrack,fit.halfBase)*std::tan(fit.request.maximumSlopeRadians)+chassis.suspensionMaximum;
   double upper=height+reach;
   for (unsigned i=1;i<=32;++i) {
     double lower=height+reach*(1-i/16.);
-    double pose[3]={lower,0,0};
+    double pose[3]={lower,seed[1]*incline,seed[2]*incline};
     if (!fit.Evaluate(pose,state)) return false;
     if (state.residual[0]<0) { upper=lower; continue; }
     for (unsigned j=0;j<32 && std::abs(state.residual[0])>1.e-5;++j) {
@@ -660,7 +661,13 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
   if (!fit.Seed(seed)) return result;
   if (request.body.chassis.uprightOnFeet) {
     Evaluation state;
-    return BalanceUpright(fit,seed[0],state) ? ValidatePose(fit,state,bounds,ignoredUnit,occupancy) : result;
+    for (int step=0;step<=16;++step) {
+      if (BalanceOnFeet(fit,seed,step/16.,state)) {
+        auto stance=ValidatePose(fit,state,bounds,ignoredUnit,occupancy);
+        if (stance.status!=SpawnStatus::NoSupport) return stance;
+      }
+    }
+    return result;
   }
   std::array<double,3> wheelSeed{seed[0],seed[1],seed[2]};
   const auto solve=[&](std::optional<Evaluation>* blocked=nullptr) {

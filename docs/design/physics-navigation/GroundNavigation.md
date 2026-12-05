@@ -1399,3 +1399,62 @@ It checks malformed text, a stationary archive replacement, valid replacement,
 a single available node from a truncated file, and reclamation on teardown.
 This covers the route service used by actors. Scripted train sections still
 need their own motion, coupling and event handling.
+
+## Standing and walking across a bank
+
+The medium city walker uses the same four contact stations for parking,
+player control and AI orders. The two ends of each shoe come from the model
+mesh. The original `Vehicle.Attr.MRobot` / `TankGenn3` profile supplies a
+1 m step, a 60° climbing limit and lateral movement. A foot can extend or
+retract by one step from its rest position. The four casts and the hull
+collide with the level at the authored X/Z.
+
+For a standing spawn, the solver tries a level torso first. If the far
+foot cannot reach, it tests inclinations toward the plane measured at the
+feet. At each inclination it solves vertical equilibrium and checks the
+pressure points around the centre of mass, the suspension limits, the
+hull and the tyre volumes. A footprint over empty space can still fail.
+
+With two paired heel/toe stations, Jolt's wheel collision callback supplies
+the leg lengths for this substep. The required ground reaction passes through
+the centre of mass in the direction of gravity compensation and commanded
+acceleration. Its intersection with the sole plane determines how much of
+the existing vertical spring load each station carries. Four contacts share
+it over the two shoes. Three use the available triangle. A compressed uphill
+leg can unload while the longer downhill leg takes pressure. The controller
+recomputes these settings from measured contacts at every step. On a ledge
+with only one side or only the heels in contact, the torso can tip.
+
+The pads apply traction at loaded feet. The standing command continues to
+counter downhill slip. A walker with lateral controls can step toward its
+destination while changing facing. Route arrival checks the support layer,
+body height and horizontal tolerance. A braced walker also needs load
+across both feet and heel/toe reach on walkable faces.
+
+For a terrain patrol marker, the nominal ride height measures the distance
+from the centre of mass down to the standing sole. On a bank, the follower
+projects that distance along the torso's actual down axis and samples the
+terrain at the sole's X/Z. On Robot_01 the previous vertical check rejected
+a walker 0.922 m from its goal (1 m arrival radius) with all four stations
+on the terrain. In the 2,400-tick route audit the corrected follower passed
+three markers. Explicit
+body-centre orders retain their requested altitude and tolerance.
+
+For the isolated retail order, open `Level.01D` with
+`--chassis-order=Parade.Attr.Robot.Medium` and send this line on standard
+input. Repeat with starting yaws 0, 0.12965 and ±1.5707963 radians.
+
+```text
+4127.29 150.7 -3783.11 0 140 152 4127.29 147 -3767.11 4 1600 hold
+```
+
+The destination is a world-space **body centre** with a 0.5 m horizontal
+radius and a 0.8 m height tolerance. The optional `hold` checks physical
+support and position for another 160 ticks after arrival. Braking starts on
+entry. Before releasing a terminal order, the follower checks whether the
+distance to the edge covers the remaining motion of its sole velocity
+controller (horizontal speed times the 0.25 s response time). All four
+starting headings stayed within tolerance on all 160 ticks. The independent
+physics-world test crosses a 48.4° plane in both directions with each sign
+of slope, restores a moving snapshot and checks the replay. The one-foot
+and heel-only ledge drops exercise loss of support.

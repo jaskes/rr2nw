@@ -1467,7 +1467,7 @@ int main(int argc,char** argv) {
               << "  --fleet-mobility=<seed> drives the level's mobile ground and water profiles on shared surveyed courses\n"
               << "  --fleet-reference[=radius_m] drives the level's ground profiles on an empty deck, ramp and two turns\n"
               << "  --crest-stance=attribute checks grounded placement at a chassis's measured parking position\n"
-              << "  --chassis-order=attribute reads start XYZ, yaw radians, support min/max Y, target XYZ, cruise m/s and tick limit\n"
+              << "  --chassis-order=attribute reads start XYZ, yaw radians, support min/max Y, target XYZ, cruise m/s, tick limit and optional 'hold'\n"
               << "  --rotor-reference compares parked and flown landings with original aircraft on generated slopes\n"
               << "  --mission-catalog [--mod-dir path] lists projects and eligibility at each loaded recruitment centre\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path] [--mission center project]\n"

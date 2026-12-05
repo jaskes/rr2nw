@@ -523,6 +523,68 @@ void UprightBipedCrossSlope() {
     minimumUp=std::min(minimumUp,Rotate(Read(drop).pose.rotation,{0,1,0}).y);
   }
   Require(minimumUp<.85,"upright biped balanced over empty space with only one foot on the ledge");
+
+  auto heelLedge=Scene(-4);
+  Quad(*heelLedge,Local(-2,0,-1),Local(-2,0,-.45),Local(2,0,-.45),Local(2,0,-1));
+  PhysicsWorld heels(heelLedge);
+  Require(heels.Spawn(request).status==SpawnStatus::Created,"heel-only landing setup intersects the ledge");
+  minimumUp=1;
+  for (unsigned tick=0;tick<60;++tick) {
+    heels.Tick();
+    minimumUp=std::min(minimumUp,Rotate(Read(heels).pose.rotation,{0,1,0}).y);
+  }
+  Require(minimumUp<.85,"biped balanced over empty space with only its heels on the ledge");
+}
+
+void BipedTraverseBank(double grade,double yaw) {
+  auto scene=Scene(-9);
+  Quad(*scene,Local(-6,-6*grade,-18),Local(-6,-6*grade,18),
+      Local(6,6*grade,18),Local(6,6*grade,-18));
+  PhysicsWorld world(scene);
+  auto request=Chassis(MotionKind::Tracked,yaw);
+  auto& chassis=request.body.chassis;
+  chassis.articulatedPads=true;
+  chassis.uprightOnFeet=true;
+  chassis.holdStraightHeading=true;
+  chassis.axles={{{2,-1.65,-.55},.2,.65},{{2,-1.65,.55},.2,.65}};
+  chassis.suspensionMaximum=2.15;
+  chassis.restCompression=1.;
+  request.maximumSlopeRadians=chassis.slopeRadians=1.0471975511965977;
+  request.supportMinimumY=-7; request.supportMaximumY=7;
+  Require(world.Spawn(request).status==SpawnStatus::Created,"biped could not plant on cross-slope");
+  const auto start=Read(world).pose.position;
+  double slide=0,lateral=0,minimumUp=1;
+  for (unsigned i=0;i<80;++i) {
+    world.Tick();
+    const auto p=Read(world).pose.position;
+    slide=std::max(slide,std::hypot(p.x-start.x,p.z-start.z));
+  }
+  const auto parked=Read(world).pose.position;
+  Require(world.Drive(world.Find(1),3,0),"biped refused cross-slope drive");
+  std::vector<WheelState> feet;
+  const auto advance=[&] {
+    for (unsigned i=0;i<60;++i) {
+      world.Tick();
+      const auto pose=Read(world).pose;
+      lateral=std::max(lateral,std::abs(pose.position.x-parked.x));
+      minimumUp=std::min(minimumUp,Rotate(pose.rotation,{0,1,0}).y);
+      Require(world.ReadWheels(world.Find(1),feet) &&
+          std::any_of(feet.begin(),feet.end(),[](const auto& foot){return foot.bearing;}),
+          "biped lost all leg support during traverse");
+    }
+  };
+  advance();
+  const auto moving=world.Capture();
+  advance();
+  const auto arrived=world.Capture();
+  Require(world.Restore(moving),"could not restore a moving biped on the bank");
+  advance();
+  Require(world.SamePhysicalState(arrived),"biped load transfer diverged after restore");
+  const auto end=Read(world).pose.position;
+  std::cout<<"biped bank idle_drift="<<slide<<" max_cross_track="<<lateral<<" min_up="<<minimumUp
+      <<" advance="<<end.z-parked.z<<'\n';
+  Require(slide<.25 && lateral<.5 && minimumUp>std::cos(request.maximumSlopeRadians) && (end.z-parked.z)*std::cos(yaw)>4.,
+      "biped slid down the bank or failed to traverse it");
 }
 }
 
@@ -551,5 +613,7 @@ void CheckChassisGroundFit() {
   ParkOnTyreEdge();
   for (double offset:{-.15,0.,.15}) ParkOnContactPatch(offset);
   UprightBipedCrossSlope();
+  for (const auto grade:{1.125,-1.125}) for (const auto yaw:{0.,3.141592653589793})
+    BipedTraverseBank(grade,yaw);
   std::cout << "ground-fit independent wheel-support pure-query stability exact-replay drive-rise PASS\n";
 }

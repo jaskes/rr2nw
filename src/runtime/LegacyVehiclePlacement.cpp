@@ -864,6 +864,18 @@ LegacyMovementProfile PrepareLegacyHighwayGroundPlacement(SimulationContext& con
     c.brakeAcceleration=c.speed/LegacySourceValue(source,"vessel.fStopTime");
     c.slopeRadians=LegacySourceValue(source,"vessel.fMaxClimbAngle")*3.14159265358979323846/180;
   }
+  if (robot) {
+    // Relative to the rest stance a leg can retract or extend by one step.
+    LegacyUnitProfile driving;
+    if (!taxi) legacy_profiles::VehicleAttribute(driving,context,"Vehicle.Attr.MRobot");
+    const auto& vessel=taxi ? source : driving;
+    const double step=LegacySourceValue(vessel,"vessel.fStepUp");
+    c.suspensionMaximum=c.suspensionMinimum+2*step;
+    c.restCompression=step;
+    c.slopeRadians=LegacySourceValue(vessel,"vessel.fMaxClimbAngle")*3.14159265358979323846/180;
+    if (LegacySourceValue(vessel,"vessel.bAllowStrafe"))
+      c.strafeSpeed=LegacySourceValue(vessel,"vessel.fMaxStrafeSpeed");
+  }
   if (tank) {
     // The city's Tank1 chassis has a half-metre normal spring travel and
     // two metres of total travel on its long lower runs.
@@ -912,7 +924,7 @@ LegacyMovementProfile PrepareLegacyHighwayGroundPlacement(SimulationContext& con
     body.vehicleHull=PrepareFootedHull(hulls,{7,19,29,30,31,32});
     c.articulatedPads=true;
     c.holdStraightHeading=true;
-    c.stanceLeanRadians=std::atan2(.5*(front-back-2*radius),com.y);
+    c.uprightOnFeet=true;
   } else body.vehicleHull=dozer ? PrepareChassisHull(hulls,15) : PrepareVehicleHull(hulls);
   return result;
 }

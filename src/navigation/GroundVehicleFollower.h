@@ -20,7 +20,8 @@ struct VehiclePathPoint {
   std::optional<SteeringArc> arc; // Fitted reference for the fixed axle in the selected gear.
   physics::Point3 CenterAt(physics::Quaternion orientation) const;
   std::optional<double> ArrivalHeight(const physics::LegacyTerrain& terrain,physics::Point3 target) const;
-  bool FitsArrivalHeight(const physics::LegacyTerrain& terrain,physics::Point3 parked,double targetHeight) const;
+  bool FitsArrivalHeight(const physics::LegacyTerrain& terrain,physics::Point3 parked,double targetHeight,
+      physics::Point3 stanceUp={0,1,0}) const;
 };
 struct VehicleObstruction {
   physics::UnitId unit=0;
@@ -111,7 +112,7 @@ class GroundVehicleFollower {
   bool CheckDepartureRoad(const physics::BodyState& state,const VehiclePathPoint& point);
   double SupportedStepDistance(const physics::BodyState& state,physics::Point3 tangent,double distance);
   VehicleFollowStatus Drive(const physics::BodyState& state,double target,double steering,double speed,double sideTarget=0);
-  bool Supported(const VehiclePathPoint& point,const physics::BodyState& state);
+  bool Supported(const VehiclePathPoint& point,const physics::BodyState& state,double targetHeight);
   bool BeginPivotDeparture(const physics::BodyState& state,physics::Point3 goal);
   double PivotDepartureSpeed(const physics::BodyState& state);
 };

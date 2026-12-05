@@ -88,6 +88,7 @@ struct ChassisAxle {
   double WheelX(bool positive) const { return single || positive ? attachment.x : -attachment.x; }
 };
 struct ChassisProfile {
+  static constexpr float PadVelocityResponseSeconds=.25f;
   // Two to six distinct axles, rear to front. Individual height/radius/width;
   // wheels may extend beyond the hull. Placement proves effective COM support.
   std::vector<ChassisAxle> axles;
@@ -97,6 +98,7 @@ struct ChassisProfile {
     return axles.back().attachment.z-axles.at(trailingSupportAxles).attachment.z;
   }
   double AxleSteerAngle(std::size_t index) const;
+  double PadDriveAcceleration() const;
   double suspensionMinimum=0.15, suspensionMaximum=0.45, restCompression=0.15;
   double speed=8, reverseSpeed=5, acceleration=8, brakeAcceleration=20;
   double gravity=9.81;
@@ -230,6 +232,13 @@ struct CharacterSupport {
   SurfaceId surface=0;
   Point3 point{0,0,0},normal{0,0,0},velocity{0,0,0};
 };
+struct FootStance {
+  bool left=false,right=false,heel=false,toe=false;
+  void Include(double x,double z) {
+    left|=x<0; right|=x>0; heel|=z<0; toe|=z>0;
+  }
+  bool SpansBody() const { return left && right && heel && toe; }
+};
 struct WheelState {
   double rotation, angularVelocity, steering, suspensionLength;
   bool contact;
@@ -237,6 +246,7 @@ struct WheelState {
   bool bearing=false;
   Point3 forceArm{}; // World-space lever arm of the native suspension force.
   Point3 contactPoint{}; // World-space tyre or foot contact, valid when contact is true.
+  Point3 contactNormal{}; // World-space normal at that contact.
 };
 // Registered traction contacts in the last native substep. Both IDs are
 // zero if this drum has no drive contact. The chassis can still be resting

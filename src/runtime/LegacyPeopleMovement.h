@@ -26,6 +26,7 @@ struct LegacyRouteObservation {
   bool finished,blocked,yielding;
   UnitRoutine routine;
   GuideStatus guideStatus;
+  Quaternion rotation;
 };
 class LegacyPeopleMovement {
 public:

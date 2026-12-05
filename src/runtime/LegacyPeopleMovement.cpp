@@ -495,7 +495,7 @@ std::vector<LegacyRouteObservation> LegacyPeopleMovement::ObserveRoutes() const 
     if (!world.Read(world.Find(unit),state)) throw std::runtime_error("route observation lost its physical body");
     observed.push_back({r.Owner(),unit,r.blocker.unit,r.bumper.surface,r.source.name,
         r.Previous(),r.Next(),state.pose.position,r.finished,r.blocked,bool(r.passing),r.Routine(),
-        r.guide ? r.guide->status : GuideStatus::Leading});
+        r.guide ? r.guide->status : GuideStatus::Leading,state.pose.rotation});
   }
   return observed;
 }
@@ -921,11 +921,15 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
         std::vector<WheelState> wheels;
         if (world.ReadWheels(handle,wheels)) {
           std::ostringstream contact;
-          for (const auto& wheel:wheels) if (wheel.bearing)
-            contact<<" ["<<wheel.surface<<' '<<wheel.forceArm.x<<' '<<wheel.forceArm.z<<']';
           const auto q=state.pose.rotation;
           const auto& goal=route.path[route.vehicle->Next()];
           const auto center=goal.CenterAt(q);
+          const auto targetHeight=goal.ArrivalHeight(level_->terrain,center);
+          for (const auto& wheel:wheels) if (wheel.bearing) {
+            const auto arm=RotateVector({-q.x,-q.y,-q.z,q.w},wheel.forceArm);
+            contact<<" ["<<wheel.surface<<' '<<world.IsTerrainSurface(wheel.surface)<<' '
+                   <<arm.x<<' '<<arm.z<<' '<<wheel.contactNormal.y<<']';
+          }
           const auto axis=RotateVector(q,{0,0,1});
           const double heading=std::atan2(axis.x,axis.z),targetHeading=std::atan2(center.x-p.x,center.z-p.z);
           BodyContacts collision;
@@ -936,9 +940,12 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
                 route.source.name.c_str(),std::remainder(targetHeading-heading,6.283185307179586)*57.295779513,
                 state.angularVelocity.y,surfaces.str().c_str());
           }
-          echo("Movement route trace %s body_up_y %.3f goal_dxz %.3f goal_dy %.3f radius %.2f surface %u terrain %d loaded supports [surface x z]%s",
+          const auto up=body.chassis.uprightOnFeet ? RotateVector(q,{0,1,0}) : Point3{0,1,0};
+          echo("Movement route trace %s body_up_y %.3f goal_dxz %.3f goal_dy %.3f radius %.2f surface %u terrain %d height_ok %d minimum_up %.3f loaded supports [surface terrain local_x local_z normal_y]%s",
               route.source.name.c_str(),1-2*(q.x*q.x+q.z*q.z),std::hypot(center.x-p.x,center.z-p.z),
-              center.y-p.y,goal.radius,goal.requiredSurface,int(goal.terrainOnly),contact.str().c_str());
+              center.y-p.y,goal.radius,goal.requiredSurface,int(goal.terrainOnly),
+              int(targetHeight && goal.FitsArrivalHeight(level_->terrain,p,*targetHeight,up)),
+              std::cos(body.chassis.slopeRadians),contact.str().c_str());
         }
       }
     }

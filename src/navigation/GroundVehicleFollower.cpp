@@ -218,13 +218,18 @@ std::optional<double> VehiclePathPoint::ArrivalHeight(const LegacyTerrain& terra
       !SampleTerrainHeight(terrain,target.x,target.z,arrivalFloor)) return {};
   return center.y+arrivalFloor-plannedFloor;
 }
-bool VehiclePathPoint::FitsArrivalHeight(const LegacyTerrain& terrain,Point3 parked,double targetHeight) const {
+bool VehiclePathPoint::FitsArrivalHeight(const LegacyTerrain& terrain,Point3 parked,double targetHeight,Point3 stanceUp) const {
   if (std::abs(parked.y-targetHeight)<=verticalTolerance) return true;
   if (!terrainOnly || !marker) return false;
   // The authored height window remains valid across the disc. On a slope
   // the same ride height above the ground at the parked position also fits.
-  const auto local=ArrivalHeight(terrain,parked);
-  return local && std::abs(parked.y-*local)<=verticalTolerance;
+  double floor=0;
+  if (!SampleTerrainHeight(terrain,center.x,center.z,floor)) return false;
+  const double ride=center.y-floor;
+  // A leaning walker's neutral sole is below the body along its own up axis.
+  // Compare that sole to the terrain beneath it, including its horizontal offset.
+  return SampleTerrainHeight(terrain,parked.x-ride*stanceUp.x,parked.z-ride*stanceUp.z,floor) &&
+      std::abs(parked.y-ride*stanceUp.y-floor)<=verticalTolerance;
 }
 std::optional<VehiclePathPoint> FindVehicleRetreat(const PhysicsWorld& world,BodyHandle handle,const BodyDefinition& body,
     const BodyState& state,VehicleObstruction blocker,bool terrainOnly) {
@@ -314,6 +319,7 @@ bool GroundVehicleFollower::Configure(const BodyDefinition& profile) {
   }
   slopeRadians_=motion_==MotionKind::Drum ? profile.drum.slopeRadians : chassis_.slopeRadians;
   brakeAcceleration_=chassis_.brakeAcceleration;
+  if (chassis_.uprightOnFeet) brakeAcceleration_=std::min(brakeAcceleration_,chassis_.PadDriveAcceleration());
   if (motion_==MotionKind::Wheeled)
     PlanSpeeds(*path_,start_,traversal,chassis_,cruise_,cornerSpeedSquared_,repeatSpeedSquared_);
   else if (motion_==MotionKind::Drum) {
@@ -548,7 +554,9 @@ bool GroundVehicleFollower::Restore(const Checkpoint& saved) {
   cursor_=saved.cursor_;
   return true;
 }
-bool GroundVehicleFollower::Supported(const VehiclePathPoint& point,const BodyState& state) {
+bool GroundVehicleFollower::Supported(const VehiclePathPoint& point,const BodyState& state,double targetHeight) {
+  const auto up=chassis_.uprightOnFeet ? RotateVector(state.pose.rotation,{0,1,0}) : Point3{0,1,0};
+  if (!point.FitsArrivalHeight(world_.Definition()->terrain,state.pose.position,targetHeight,up)) return false;
   const auto allowed=[&](SurfaceId id) {
     return id && (!point.requiredSurface || id==point.requiredSurface) &&
         (!point.terrainOnly || world_.IsTerrainSurface(id));
@@ -585,6 +593,16 @@ bool GroundVehicleFollower::Supported(const VehiclePathPoint& point,const BodySt
     const auto p=state.pose.position;
     if (!world_.SampleDriveSurface(p.x,p.z,lowest-.02,highest+.02,height,&center) || !allowed(center)) return false;
   }
+  if (chassis_.uprightOnFeet) {
+    const auto q=state.pose.rotation;
+    FootStance stance;
+    const double minimumUp=std::cos(slopeRadians_);
+    for (const auto& foot:wheels_) if (foot.bearing && foot.contactNormal.y>=minimumUp) {
+      const auto local=RotateVector({-q.x,-q.y,-q.z,q.w},foot.forceArm);
+      stance.Include(local.x,local.z);
+    }
+    return stance.SpansBody() && 1-2*(q.x*q.x+q.z*q.z)>=minimumUp;
+  }
   if (chassis_.stanceLeanRadians) {
     // The native balance constraint can brace a walker on two feet across
     // a crest. Static placement still requires a support polygon.
@@ -602,7 +620,7 @@ bool GroundVehicleFollower::AtDestination() {
   const auto goal=point.CenterAt(state.pose.rotation),p=state.pose.position;
   const auto y=point.ArrivalHeight(world_.Definition()->terrain,goal);
   return y && std::hypot(p.x-goal.x,p.z-goal.z)<=point.radius &&
-      point.FitsArrivalHeight(world_.Definition()->terrain,p,*y) && Supported(point,state);
+      Supported(point,state,*y);
 }
 bool GroundVehicleFollower::BeginPivotDeparture(const BodyState& state,Point3 goal) {
   if (motion_!=MotionKind::Tracked || chassis_.articulatedPads || !cursor_.chooseGear ||
@@ -697,12 +715,16 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   if (distance<=point.radius || passedTurn) {
     const auto targetY=point.ArrivalHeight(world_.Definition()->terrain,goal);
     if (!targetY) return Stop(VehicleFollowStatus::Invalid);
-    const bool atHeight=point.FitsArrivalHeight(world_.Definition()->terrain,p,*targetY);
-    if (atHeight && Supported(point,state)) {
+    if (Supported(point,state,*targetY)) {
       const bool changeGear=!last && ((point.use==VehiclePathUse::ForwardArc && (*path_)[cursor_.next+1].use==VehiclePathUse::ReverseArc) ||
           (point.use==VehiclePathUse::ReverseArc && (*path_)[cursor_.next+1].use==VehiclePathUse::ForwardArc));
-      if ((point.use==VehiclePathUse::Retreat || point.use==VehiclePathUse::PullForward || plannedStep ||
-          changeGear || (last && !traversal_.repeatFrom)) && speed>.15) {
+      const bool terminal=last && !traversal_.repeatFrom;
+      // Start braking on entering the disc. Keep the order until the remaining
+      // velocity response fits inside it, so a settling foot can be corrected.
+      const bool settling=terminal && chassis_.uprightOnFeet &&
+          speed*ChassisProfile::PadVelocityResponseSeconds>point.radius-distance;
+      if (settling || ((point.use==VehiclePathUse::Retreat || point.use==VehiclePathUse::PullForward ||
+          plannedStep || changeGear || terminal) && speed>.15)) {
         world_.Drive(vehicle_,0,0);
         return cursor_.status;
       }
@@ -810,6 +832,11 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     }
     const double steer=std::clamp(2*angle/turnRate_,-1.,1.);
     const double limit=std::sqrt(2*std::min(approachDeceleration,brakeAcceleration_)*(distance-.5*point.radius));
+    if (chassis_.uprightOnFeet && chassis_.strafeSpeed) {
+      const double gain=std::min({cruise_,limit,distance})/distance;
+      const double turn=distance>turnClearance_+point.radius ? steer : 0.;
+      return Drive(state,gain*ahead,turn,speed,gain*side);
+    }
     double target=pivot ? 0. : std::min(cruise_,limit)*std::cos(angle);
     if (!target && std::abs(angle)+.04<cursor_.bestPivotError) {
       cursor_.bestPivotError=std::abs(angle);

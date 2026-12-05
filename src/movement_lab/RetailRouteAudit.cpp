@@ -18,6 +18,8 @@ using namespace rr2nw::physics;
 struct Patrol {
   std::string actor;
   Point3 lastCenter{};
+  Point3 start{},end{};
+  double minimumUp=1;
   unsigned lastSeen=0,lastMotion=0,lastMarker=0,markerChanges=0;
   int previous=-1,next=-1;
   bool finished=false,blocked=false,yielding=false;
@@ -60,6 +62,9 @@ void AuditRetailRoutes(SimulationContext& context,unsigned ticks) {
     for (const auto& r:movement.ObserveRoutes()) {
       auto& patrol=patrols[{r.unit,r.name}];
       const auto p=r.center,q=patrol.lastCenter;
+      if (!patrol.lastSeen) patrol.start=p;
+      patrol.end=p;
+      patrol.minimumUp=(std::min)(patrol.minimumUp,RotateVector(r.rotation,{0,1,0}).y);
       const bool continuous=patrol.lastSeen && tick-patrol.lastSeen<=interval;
       if (!continuous) {
         const auto* name=context.searchObject(r.owner);
@@ -84,7 +89,9 @@ void AuditRetailRoutes(SimulationContext& context,unsigned ticks) {
         <<" state="<<(p.lastSeen!=ticks ? "released" : p.finished ? "finished" : p.yielding ? "yielding" : p.blocked ? "blocked" : "active")
         <<" previous="<<p.previous<<" next="<<p.next<<" marker_changes="<<p.markerChanges
         <<" since_marker_ticks="<<p.lastSeen-p.lastMarker<<" stationary_ticks="<<p.lastSeen-p.lastMotion
-        <<" last_seen="<<p.lastSeen<<" blocker="<<p.blocker<<" surface="<<p.surface<<'\n';
+        <<" last_seen="<<p.lastSeen<<" blocker="<<p.blocker<<" surface="<<p.surface
+        <<" first_center="<<p.start.x<<','<<p.start.y<<','<<p.start.z
+        <<" last_center="<<p.end.x<<','<<p.end.y<<','<<p.end.z<<" sampled_min_up="<<p.minimumUp<<'\n';
   }
   timings.Report(std::cout,"route-audit");
   std::cout<<"route-audit observed="<<patrols.size()<<" ticks="<<ticks<<" sample_ticks="<<interval<<std::endl;

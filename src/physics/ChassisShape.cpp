@@ -16,6 +16,15 @@ double SweptExtent(double a,double b,double angle) {
   return a*std::cos(at)+b*std::sin(at);
 }
 }
+double ChassisProfile::PadDriveAcceleration() const {
+  if (!uprightOnFeet || axles.size()<2) return acceleration;
+  const double height=suspensionMaximum-restCompression-axles.front().attachment.y;
+  const double lever=std::min(-axles.front().attachment.z,axles.back().attachment.z);
+  if (height<=0 || lever<=0) return acceleration;
+  // A fore/aft push at the soles transfers weight between heel and toe.
+  // At a/g = lever/height the opposite end can no longer carry load.
+  return std::min(acceleration,gravity*lever/height);
+}
 double ChassisProfile::AxleSteerAngle(std::size_t index) const {
   if (index+1==axles.size()) return steeringRadians;
   // Each station rolls tangent to the turn about the same fixed axle.

@@ -1074,6 +1074,20 @@ void WalkerTurnNearWall() {
   std::cout<<"PASS walker turned and reached confined marker\n";
 }
 
+void StandingMarkerOnGrade() {
+  LegacyTerrain terrain{8,4,4,.25,{}};
+  for (unsigned row=0;row<terrain.height;++row)
+    for (unsigned x=0;x<terrain.width;++x) terrain.samples.push_back(static_cast<unsigned char>(4*x));
+  // Terrain y=x. The 4 m walker leans downhill, placing its sole at (18.4,18.4).
+  const Point3 up{-.6,.8,0},parked{16,21.6,-8};
+  VehiclePathPoint point{{16,20,-8},1,.2,0,true};
+  point.marker=VehicleRouteMarker{point.center,{}};
+  Require(!point.FitsArrivalHeight(terrain,parked,20),"vertical stance admitted a floating sole");
+  Require(point.FitsArrivalHeight(terrain,parked,20,up),"leaning stance rejected a sole on the terrain");
+  Require(!point.FitsArrivalHeight(terrain,{16,22,-8},20,up),"leaning stance ignored the sole height tolerance");
+  point.marker.reset();
+  Require(!point.FitsArrivalHeight(terrain,parked,20,up),"stance moved a body-centre destination");
+}
 void ReversedMarkerOnGrade() {
   auto scene=Scene("reversed-marker-on-grade");
   scene->scene.placements.clear();
@@ -2425,7 +2439,7 @@ int main(int argc,char** argv) {
     WalkerCrossesNarrowPassage(VehiclePathUse::Destination);
     WalkerTurnNearWall();
     WalkerTurnPastPost();
-    ReversedMarkerOnGrade();
+    StandingMarkerOnGrade(); ReversedMarkerOnGrade();
     WheeledNoseMarker();
     WheelLaneKerb();
     DriveOverPavingBevel(.15,true);
