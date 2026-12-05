@@ -1,4 +1,5 @@
 #include "ActiveWorldSave.h"
+#include "ActiveWorldWire.h"
 
 #include <windows.h>
 
@@ -86,7 +87,7 @@ bool IsKnownKind(EActiveWorldSectionKind kind) {
   return value >= static_cast<std::uint32_t>(
                       EActiveWorldSectionKind::Commander) &&
          value <= static_cast<std::uint32_t>(
-                      EActiveWorldSectionKind::Portal);
+                      EActiveWorldSectionKind::LevelSmoker);
 }
 
 bool ValidString(const std::string& value, bool allowEmpty) {
@@ -185,89 +186,23 @@ bool ValidateSnapshot(const SActiveWorldSnapshot& snapshot,
   return true;
 }
 
-class Writer {
+class Writer : public active_world_wire::Writer {
  public:
-  explicit Writer(std::vector<std::uint8_t>* bytes) : bytes_(bytes) {}
-
-  void PutU32(std::uint32_t value) {
-    for (int shift = 0; shift < 32; shift += 8)
-      bytes_->push_back(static_cast<std::uint8_t>(value >> shift));
-  }
-
-  void PutU64(std::uint64_t value) {
-    for (int shift = 0; shift < 64; shift += 8)
-      bytes_->push_back(static_cast<std::uint8_t>(value >> shift));
-  }
-
-  void PutDouble(double value) {
-    std::uint64_t bits = 0;
-    static_assert(sizeof(bits) == sizeof(value), "double must be 64-bit");
-    std::memcpy(&bits, &value, sizeof(bits));
-    PutU64(bits);
-  }
-
-  void PutString(const std::string& value) {
-    PutU32(static_cast<std::uint32_t>(value.size()));
-    PutData(reinterpret_cast<const std::uint8_t*>(value.data()), value.size());
-  }
-
+  using active_world_wire::Writer::Writer;
   void PutPayload(const std::vector<std::uint8_t>& value) {
     PutU32(static_cast<std::uint32_t>(value.size()));
     PutU64(HashBytes(value.data(), value.size()));
     PutData(value.data(), value.size());
   }
 
-  void PutData(const std::uint8_t* data, std::size_t size) {
-    if (size != 0) bytes_->insert(bytes_->end(), data, data + size);
-  }
-
- private:
-  std::vector<std::uint8_t>* bytes_;
 };
 
-class Reader {
+class Reader : public active_world_wire::Reader {
  public:
-  Reader(const std::vector<std::uint8_t>& bytes, std::size_t limit)
-      : bytes_(bytes), limit_(limit), offset_(0) {}
-
-  std::size_t offset() const { return offset_; }
-
-  bool GetU32(std::uint32_t* value) {
-    if (value == nullptr || Remaining() < 4) return false;
-    *value = 0;
-    for (int shift = 0; shift < 32; shift += 8)
-      *value |= static_cast<std::uint32_t>(bytes_[offset_++]) << shift;
-    return true;
-  }
-
-  bool GetU64(std::uint64_t* value) {
-    if (value == nullptr || Remaining() < 8) return false;
-    *value = 0;
-    for (int shift = 0; shift < 64; shift += 8)
-      *value |= static_cast<std::uint64_t>(bytes_[offset_++]) << shift;
-    return true;
-  }
-
-  bool GetDouble(double* value) {
-    std::uint64_t bits = 0;
-    if (value == nullptr || !GetU64(&bits)) return false;
-    std::memcpy(value, &bits, sizeof(bits));
-    return true;
-  }
-
+  using active_world_wire::Reader::Reader;
   bool GetString(std::string* value, bool allowEmpty) {
-    std::uint32_t size = 0;
-    if (value == nullptr || !GetU32(&size) || size > kMaximumStringBytes ||
-        Remaining() < size)
-      return false;
-    if (size == 0)
-      value->clear();
-    else
-      value->assign(reinterpret_cast<const char*>(&bytes_[offset_]), size);
-    offset_ += size;
-    return ValidString(*value, allowEmpty);
+    return active_world_wire::Reader::GetString(value, allowEmpty, kMaximumStringBytes);
   }
-
   bool GetPayload(std::vector<std::uint8_t>* value) {
     std::uint32_t size = 0;
     std::uint64_t expected = 0;
@@ -288,16 +223,6 @@ class Reader {
     return matches;
   }
 
-  bool AtEnd() const { return offset_ == limit_; }
-
- private:
-  std::size_t Remaining() const {
-    return offset_ <= limit_ ? limit_ - offset_ : 0;
-  }
-
-  const std::vector<std::uint8_t>& bytes_;
-  std::size_t limit_;
-  std::size_t offset_;
 };
 
 std::string WindowsError(const char* operation, DWORD code) {

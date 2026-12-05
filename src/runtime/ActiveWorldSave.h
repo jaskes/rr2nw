@@ -24,10 +24,12 @@ enum class EActiveWorldSectionKind : std::uint32_t {
   Orphan = 15,
   Howitzer = 16,
   Artefact = 17,
-  Portal = 18
+  Portal = 18,
+  Train = 19,
+  LevelSmoker = 20
 };
 
-constexpr int kActiveWorldOwnerSectionCount = 17;
+constexpr int kActiveWorldOwnerSectionCount = 19;
 
 enum class EActiveWorldSaveError : std::uint32_t {
   None = 0,

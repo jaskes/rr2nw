@@ -44,6 +44,8 @@ class RecoveredLegacyScriptHost {
   const char* LastError() const;
 
   int OpenEventData(s_EventDataOpen style);
+  void AttachSceneObjects(int table, const char* modelName, KR_ObjectID attribute,
+                          const char* name, double x, double y, double z, int eventLabel);
   void CloseEventData(int eventIndex);
   void DescendEventData(int eventIndex, int tag, int index);
   void AscendEventData(int eventIndex);

@@ -3,6 +3,7 @@
 #include "ActiveWorldRuntimeProbe.h"
 #include "ActiveWorldSave.h"
 #include "MissionActiveWorldState.h"
+#include "obase/train/TrainState.h"
 
 #include "kernel/h/context.h"
 #include "message/unitmsg.h"
@@ -170,10 +171,21 @@ bool NormalizeCompatibleSectionMigrations(
     SimulationContext* context, const SActiveWorldSnapshot& source,
     const SActiveWorldSnapshot& restored,
     std::uint64_t* normalizedFingerprint) {
-  if (context == nullptr || normalizedFingerprint == nullptr ||
-      source.sections.size() != restored.sections.size())
-    return false;
+  if (context == nullptr || normalizedFingerprint == nullptr) return false;
   SActiveWorldSnapshot normalized = restored;
+  bool legacyTrain = false;
+  if (source.sections.size() + 2 == normalized.sections.size() &&
+      normalized.sections.back().kind == EActiveWorldSectionKind::LevelSmoker) {
+    std::vector<SmokerCheckpoint> emitters;
+    if (!DecodeLevelSmokers(normalized.sections.back().payload,emitters) || !emitters.empty()) return false;
+    normalized.sections.pop_back();
+    if (normalized.sections.back().kind != EActiveWorldSectionKind::Train) return false;
+    std::vector<TrainSectionState> rows;
+    if (!DecodeTrainState(normalized.sections.back().payload,rows) || !rows.empty()) return false;
+    normalized.sections.pop_back();
+    legacyTrain = true;
+  }
+  if (source.sections.size() != normalized.sections.size()) return false;
   bool peopleMigrated = false;
   bool groupMigrated = false;
   bool missionMigrated = false;
@@ -239,7 +251,7 @@ bool NormalizeCompatibleSectionMigrations(
     // to prove every other boundary remained identical.
     actual.payload = expected.payload;
   }
-  if (!peopleMigrated && !missionMigrated && !howitzerMigrated && !smokeMigrated && !portalMigrated && !groupMigrated && !vehicleMigrated) return false;
+  if (!legacyTrain && !peopleMigrated && !missionMigrated && !howitzerMigrated && !smokeMigrated && !portalMigrated && !groupMigrated && !vehicleMigrated) return false;
   *normalizedFingerprint =
       ActiveWorldSave_ComputeWorldFingerprint(normalized);
   return true;
@@ -600,9 +612,8 @@ bool LevelContinuation_RestoreWorld(
                           sourceWorld.worldFingerprint;
   summary->ready = restoreSummary.ready && summary->boundaryMatches &&
                    summary->worldMatches &&
-                   summary->ownerPhases == kActiveWorldOwnerSectionCount &&
-                   summary->referencePhases ==
-                       kActiveWorldOwnerSectionCount &&
+                   summary->ownerPhases == summary->sections &&
+                   summary->referencePhases == summary->sections &&
                    summary->eventPhases == summary->events;
   if (!summary->ready) {
     SetFailure(failure, "fresh Level recapture diverged from LCN1");

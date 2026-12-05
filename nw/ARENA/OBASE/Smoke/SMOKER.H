@@ -23,6 +23,7 @@ class Smoker : public ct_Subject
     double             m_brightness;
     s_ViewDynamicCorona m_corona;
     bool               m_dynamicPublished;
+    bool               m_trainOwned;
 
     virtual void       onView( double ts );
              Smoker();

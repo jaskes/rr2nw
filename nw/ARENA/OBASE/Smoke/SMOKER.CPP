@@ -173,6 +173,7 @@ void Smoker::resetState()
     m_startTime = 0;
     m_sendedMove = false;
     m_brightness = 0;
+    m_trainOwned = false;
     m_dynamicPublished = false;
     m_isVisible = false;
 }

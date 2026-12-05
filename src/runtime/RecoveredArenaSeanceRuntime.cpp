@@ -24,6 +24,7 @@ class CGRPanel;
 #include "obase/bullet/BulletSubjectState.h"
 #include "obase/corpse/CorpseAttributeState.h"
 #include "obase/train/TrainAttribute.h"
+#include "obase/train/TrainSubject.h"
 #include "obase/corpse/CorpseActiveWorldState.h"
 #include "obase/corpse/CorpseSubjectState.h"
 #include "obase/explosion/ExplosionAttributeState.h"
@@ -2459,7 +2460,7 @@ bool RunRetailAttributeBootstrap(SimulationContext* context,
   return true;
 }
 
-bool RunTrainAttributeBootstrap(SimulationContext* context, double startTime) {
+bool RunTrainBootstrap(SimulationContext* context, double startTime) {
   constexpr char path[] = "SCINC\\train.sci";
   std::string source;
   if (!ReadBoundedRetailAttributeSource(path, &source, true)) {
@@ -2468,18 +2469,41 @@ bool RunTrainAttributeBootstrap(SimulationContext* context, double startTime) {
   }
   if (source.empty()) return true;  // Source-only levels predate this include.
   std::map<std::string, ScriptFunctionDefinition> definitions;
-  ParseScriptFunctions(source, &definitions, true);
-  std::string program = kRetailAttributeBootstrapPrefix;
-  std::set<std::string> emitted, visiting;
-  if (!AppendScriptFunctionClosure("main_CreateTrainAttr", definitions, {},
-                                   &emitted, &visiting, &program)) {
-    Report(RECOVERED_ARENA_SEANCE_SCRIPT_PROCESS_FAILURE, "cannot resolve main_CreateTrainAttr in train.sci");
+  std::string smokerSource, helperSource, defines;
+  if (!ReadBoundedRetailAttributeSource("SCINC\\set_smoker.sci", &smokerSource) ||
+      !ReadBoundedRetailAttributeSource("..\\SMOKE.SCI", &helperSource) ||
+      !ReadBoundedRetailAttributeSource("..\\DEFINES.SCI", &defines)) {
+    Report(RECOVERED_ARENA_SEANCE_SCRIPT_PROCESS_FAILURE, "cannot read the level smoker script or its helpers");
     return false;
   }
-  program += "\nfunc void main() { main_CreateTrainAttr(); }\n";
+  ParseScriptFunctions(defines, &definitions, true);
+  ParseScriptFunctions(helperSource, &definitions, true);
+  ParseScriptFunctions(smokerSource, &definitions, true);
+  ParseScriptFunctions(source, &definitions, true);
+  std::string program = kRetailAttributeBootstrapPrefix;
+  program += R"(
+func void s_AttachObject(int table, str model, int attrID, int cache, str name, vector offset, int label) extern;
+const int train_EV_ATTACH extern;
+const int train_EV_ATTACH_SMOKER extern;
+const int train_EV_SETPAUSE extern;
+const int train_EV_ADDCANNON extern;
+func void s_Descend(int event, int tag, int index) extern;
+func void s_Ascend(int event) extern;
+)";
+  std::map<std::string, ScriptFunctionDefinition> builtins;
+  ParseScriptFunctions(program, &builtins, true);
+  std::set<std::string> defined, emitted, visiting;
+  for (const auto& item : builtins) defined.insert(item.first);
+  if (!AppendScriptFunctionClosure("main_CreateSmoker", definitions, defined, &emitted, &visiting, &program) ||
+      !AppendScriptFunctionClosure("main_CreateTrainAttr", definitions, defined, &emitted, &visiting, &program) ||
+      !AppendScriptFunctionClosure("main_CreateTrain", definitions, defined, &emitted, &visiting, &program)) {
+    Report(RECOVERED_ARENA_SEANCE_SCRIPT_PROCESS_FAILURE, "cannot resolve train and smoker script functions");
+    return false;
+  }
+  program += "\nfunc void main() { main_CreateTrainAttr(); main_CreateSmoker(); main_CreateTrain(); }\n";
   RecoveredLegacyScriptHost host(&g_arena);
   SRecoveredLegacyScriptRunResult result = {};
-  if (RecoveredLegacyScript_RunMemory(program.c_str(), "retail_train_attributes",
+  if (RecoveredLegacyScript_RunMemory(program.c_str(), "retail_trains_and_smokers",
       RecoveredLegacyScript_RetailFragmentProfile(), context, startTime, &host, &result)) return true;
   Report(IssueForScriptStatus(result.status), result.error);
   return false;
@@ -6531,6 +6555,7 @@ int RecoveredArenaSeance_Initialize(SimulationContext* context,
   CorpseSubjectState_Link();
   SmokerAttributeState_Link();
   TrainAttributes();
+  TrainSubjects();
   SmokerSubjectState_Link();
   WAVResourceState_Link();
   SoundObjectState_Link();
@@ -6817,7 +6842,7 @@ int RecoveredArenaSeance_Initialize(SimulationContext* context,
       }
     }
     if (!PublishPeopleSubject(context, startTime, peopleScript) ||
-        !RunTrainAttributeBootstrap(context, startTime)) {
+        !RunTrainBootstrap(context, startTime)) {
       RecoveredArenaSeance_Release();
       return FALSE;
     }

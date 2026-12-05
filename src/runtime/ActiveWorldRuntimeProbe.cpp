@@ -24,7 +24,9 @@
 #include "obase/tank/TankActiveWorldState.h"
 #include "obase/taxi/TaxiActiveWorldState.h"
 #include "obase/vehicle/VehicleActiveWorldState.h"
+#include "obase/train/TrainState.h"
 #include "i/route.i"
+#include <set>
 #include "message/recrcenmsg.h"
 #include "storage/h/subject.h"
 
@@ -353,6 +355,30 @@ bool RestoreMissingMissionRoutes(
   return RestoreMissingRoutes(context, requirements, created, failure);
 }
 
+bool PrepareTrainRoutes(SimulationContext* context, const std::vector<TrainSectionState>& rows,
+                        std::vector<KR_ObjectID>* created, std::string* failure) {
+  std::vector<RouteRestoreRequirement> requirements;
+  std::map<std::string,std::uint64_t> routes;
+  for (const auto& row : rows) {
+    auto result = routes.emplace(row.route,row.geometry);
+    if (result.second) requirements.push_back({row.route,row.geometry,"Train",{}});
+    else if (result.first->second != row.geometry) return false;
+  }
+  return RestoreMissingRoutes(context,requirements,created,failure);
+}
+
+bool CompleteOwnerRoster(const std::vector<SActiveWorldSection>& sections) {
+  // Earlier v5 archives end at Portal. The two later rosters were both empty in that engine.
+  const bool legacy = sections.size() == kActiveWorldOwnerSectionCount-2;
+  if (!legacy && sections.size() != kActiveWorldOwnerSectionCount) return false;
+  unsigned expected = 1;
+  for (const auto& section : sections) {
+    if (expected == static_cast<unsigned>(EActiveWorldSectionKind::Cannon)) ++expected;
+    if (static_cast<unsigned>(section.kind) != expected++) return false;
+  }
+  return true;
+}
+
 bool CaptureOwnerSections(SimulationContext* context,
                           std::vector<SActiveWorldSection>* sections,
                           std::string* failure) {
@@ -536,6 +562,19 @@ bool CaptureOwnerSections(SimulationContext* context,
   }
   sections->push_back(std::move(portals));
 
+  SActiveWorldSection trains{EActiveWorldSectionKind::Train,1,"Train",{}};
+  if (!CaptureTrainState(context,trains.payload)) {
+    SetFailure(failure,"Train stable capture failed");
+    return false;
+  }
+  sections->push_back(std::move(trains));
+  SActiveWorldSection levelSmoke{EActiveWorldSectionKind::LevelSmoker,1,"LevelSmoker",{}};
+  if (!CaptureLevelSmokers(context,levelSmoke.payload)) {
+    SetFailure(failure,"level Smoker capture failed");
+    return false;
+  }
+  sections->push_back(std::move(levelSmoke));
+
   return true;
 }
 
@@ -593,6 +632,14 @@ bool ValidateOwnerCodec(const SActiveWorldSection& section) {
     case EActiveWorldSectionKind::Portal:
       return section.owner == "Portal" &&
              PortalActiveWorldState_ValidateStable(section.payload);
+    case EActiveWorldSectionKind::Train: {
+      std::vector<TrainSectionState> rows;
+      return section.owner == "Train" && DecodeTrainState(section.payload,rows);
+    }
+    case EActiveWorldSectionKind::LevelSmoker: {
+      std::vector<SmokerCheckpoint> rows;
+      return section.owner == "LevelSmoker" && DecodeLevelSmokers(section.payload,rows);
+    }
     default:
       return false;
   }
@@ -642,6 +689,14 @@ bool OwnerMatchesWorld(SimulationContext* context,
     case EActiveWorldSectionKind::Portal:
       return PortalActiveWorldState_MatchesStable(context,
                                                    section.payload);
+    case EActiveWorldSectionKind::Train: {
+      std::vector<std::uint8_t> live;
+      return CaptureTrainState(context,live) && live == section.payload;
+    }
+    case EActiveWorldSectionKind::LevelSmoker: {
+      std::vector<std::uint8_t> live;
+      return CaptureLevelSmokers(context,live) && live == section.payload;
+    }
     default:
       return false;
   }
@@ -664,6 +719,12 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
     snapshot_ = &snapshot;
     began_ = true;
     staged_.clear();
+    levelSmokerBackup_.clear();
+    levelSmokerBackupRows_.clear();
+    trainBackup_.clear();
+    trainBackupRows_.clear();
+    createdTrainRoutes_.clear();
+    createdTrainAndSmokerOwners_ = 0;
     commanderBackup_.clear();
     tankGroupBackup_.clear();
     vehicleBackup_.clear();
@@ -713,7 +774,15 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
         began_ = false;
         return false;
       }
-    if (!CommanderState_CaptureStable(context_, &commanderBackup_) ||
+    if (!CompleteOwnerRoster(snapshot.sections)) {
+      SetFailure(failure,"incomplete active-world owner roster");
+      began_ = false;
+      return false;
+    }
+    if (!CaptureLevelSmokers(context_,levelSmokerBackup_) ||
+        !DecodeLevelSmokers(levelSmokerBackup_,levelSmokerBackupRows_) ||
+        !CaptureTrainState(context_,trainBackup_) || !DecodeTrainState(trainBackup_,trainBackupRows_) ||
+        !CommanderState_CaptureStable(context_, &commanderBackup_) ||
         !TankGroupState_CaptureStable(context_, &tankGroupBackup_) ||
         !VehicleActiveWorldState_CaptureStable(context_, &vehicleBackup_) ||
         !MissionActiveWorldState_CaptureStable(context_, &missionBackup_) ||
@@ -782,6 +851,20 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
       began_ = false;
       return false;
     }
+    std::set<std::string> heldTrainRoutes;
+    for (const auto& row : trainBackupRows_) {
+      if (!heldTrainRoutes.insert(row.route).second) continue;
+      const auto id = context_->searchObject(row.route.c_str());
+      auto* route = static_cast<IRouteObject*>(context_->queryInterface(id,IRouteObjectIID));
+      if (!route) {
+        PeopleActiveWorldState_ReleaseRouteReferences(context_, &heldPeopleRoutes_);
+        SetFailure(failure,"missing live Train route " + row.route);
+        began_ = false;
+        return false;
+      }
+      route->AddRef();
+      heldPeopleRoutes_.push_back(id);
+    }
     const SActiveWorldSection* targetClock = nullptr;
     const SActiveWorldSection* targetGroups = nullptr;
     for (const SActiveWorldSection& section : snapshot.sections) {
@@ -840,6 +923,8 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
     // People-only paths until either the target or backup roster owns them.
     // Rollback reconstructs these exact backup payloads before applying refs.
     replacedReplaceableOwners_ = true;
+    ClearLevelSmokers(context_);
+    ClearTrainSections(context_);
     // Detach carried artefacts before reconstructing their carrier owners.
     ArtefactActiveWorldState_RemoveStableOwners(context_, &liveArtefacts);
     // A save from before accepting a mission omits the groups it created.
@@ -942,12 +1027,30 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
         created = PortalActiveWorldState_PrepareStableOwners(
             context_, section.payload);
         break;
+      case EActiveWorldSectionKind::LevelSmoker: {
+        std::vector<SmokerCheckpoint> rows;
+        created = DecodeLevelSmokers(section.payload,rows) && RestoreLevelSmokers(context_,rows);
+        if (created) createdTrainAndSmokerOwners_ += rows.size();
+        break;
+      }
+      case EActiveWorldSectionKind::Train: {
+        std::vector<TrainSectionState> rows;
+        created = DecodeTrainState(section.payload,rows) &&
+            PrepareTrainRoutes(context_,rows,&createdTrainRoutes_,failure) &&
+            CreateTrainSections(context_,rows) && ApplyTrainSections(context_,rows);
+        if (created) {
+          createdTrainAndSmokerOwners_ += rows.size();
+          for (const auto& row : rows) createdTrainAndSmokerOwners_ += row.emitters.size();
+        }
+        break;
+      }
       default:
         break;
     }
     if (!created) {
       if ((section.kind == EActiveWorldSectionKind::Mission ||
-           section.kind == EActiveWorldSectionKind::People) &&
+           section.kind == EActiveWorldSectionKind::People ||
+           section.kind == EActiveWorldSectionKind::Train) &&
           failure != nullptr &&
           !failure->empty()) {
         // RestoreMissingRoutes already names the missing or malformed authored
@@ -1109,6 +1212,11 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
           resolved = PortalActiveWorldState_ApplyStableReferences(
               context_, section.payload);
           break;
+        case EActiveWorldSectionKind::LevelSmoker:
+        case EActiveWorldSectionKind::Train:
+          // Bind the graph during allocation so Mission can resolve its IUnit references.
+          resolved = true;
+          break;
         default:
           break;
       }
@@ -1203,7 +1311,7 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
               section.payload, snapshot_->simulationTick,
               snapshot_->simulationTime);
     if (!began_ || snapshot_ == nullptr ||
-        staged_.size() != kActiveWorldOwnerSectionCount ||
+        !CompleteOwnerRoster(staged_) ||
         ActiveWorldSave_ComputeWorldFingerprint(*snapshot_) !=
             expectedWorldFingerprint ||
         !clockMetadataMatches ||
@@ -1248,6 +1356,12 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
       // to decode and would prevent the queue from rolling back atomically.
       clean = ActiveWorldSemanticEvents_Clear(context_, nullptr) && clean;
       createdSemanticOwners_.clear();
+      if (replacedReplaceableOwners_) {
+        ClearLevelSmokers(context_);
+        ClearTrainSections(context_);
+      }
+      MissionActiveWorldState_RemoveStableOwners(context_, &createdTrainRoutes_);
+      createdTrainAndSmokerOwners_ = 0;
       ArtefactActiveWorldState_RemoveStableOwners(context_,
                                                    &createdArtefacts_);
       OrphanActiveWorldState_RemoveStableOwners(context_, &createdOrphans_);
@@ -1276,6 +1390,8 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
       clean = ClockActiveWorldState_ApplyStableReferences(
                   clockBackup_) && clean;
       if (replacedReplaceableOwners_) {
+        clean = RestoreLevelSmokers(context_,levelSmokerBackupRows_) && clean;
+        clean = CreateTrainSections(context_,trainBackupRows_) && clean;
         std::vector<KR_ObjectID> restoredGroups;
         clean = TankGroupState_CreateStableOwners(context_, tankGroupBackup_, &restoredGroups) && clean;
         std::vector<KR_ObjectID> restoredBullets;
@@ -1339,6 +1455,8 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
         if (route && !route->GetRefCount()) context_->removeObject(id);
       }
       createdCommanderRoutes_.clear();
+      if (replacedReplaceableOwners_)
+        clean = ApplyTrainSections(context_,trainBackupRows_) && clean;
       clean = TankGroupState_ApplyStableReferences(
                   context_, tankGroupBackup_) && clean;
       clean = VehicleActiveWorldState_ApplyStableReferences(
@@ -1395,7 +1513,10 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
       if (!howitzersMatch && rollbackFailure_.empty())
         rollbackFailure_ = std::string("Howitzer match: ") +
             HowitzerActiveWorldState_LastFailure();
-      clean = CommanderState_MatchesStable(context_, commanderBackup_) &&
+      std::vector<std::uint8_t> liveTrains, liveLevelSmokers;
+      clean = CaptureLevelSmokers(context_,liveLevelSmokers) && liveLevelSmokers == levelSmokerBackup_ &&
+              CaptureTrainState(context_,liveTrains) && liveTrains == trainBackup_ &&
+              CommanderState_MatchesStable(context_, commanderBackup_) &&
               TankGroupState_MatchesStable(context_, tankGroupBackup_) &&
               VehicleActiveWorldState_MatchesStable(context_, vehicleBackup_) &&
               TaxiActiveWorldState_MatchesStable(context_, taxiBackup_) &&
@@ -1489,7 +1610,7 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
 
   bool Successful() const {
     return began_ && committed_ && !rolledBack_ &&
-           staged_.size() == kActiveWorldOwnerSectionCount &&
+           CompleteOwnerRoster(staged_) &&
            snapshot_ != nullptr && stagedEvents_.size() ==
                snapshot_->events.size() &&
            ActiveWorldSemanticEvents_Matches(context_, stagedEvents_) &&
@@ -1498,7 +1619,7 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
   }
   bool RolledBackCleanly() const {
     return began_ && !committed_ && rolledBack_ && staged_.empty() &&
-           rollbackClean_ && createdCommanders_.empty() &&
+           rollbackClean_ && createdTrainAndSmokerOwners_ == 0 && createdTrainRoutes_.empty() && createdCommanders_.empty() &&
            createdTankGroups_.empty() && createdVehicles_.empty() &&
             createdMissionRoutes_.empty() && createdPeopleRoutes_.empty() && createdCommanderRoutes_.empty() &&
            createdPeople_.empty() && createdTanks_.empty() &&
@@ -1516,7 +1637,7 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
   int referencePhases() const { return referencePhases_; }
   int eventPhases() const { return eventPhases_; }
   int createdOwners() const {
-    return static_cast<int>(createdCommanders_.size() +
+    return static_cast<int>(createdTrainAndSmokerOwners_ + createdTrainRoutes_.size() + createdCommanders_.size() +
                             createdTankGroups_.size() +
                             createdVehicles_.size() +
                             createdMissionRoutes_.size() +
@@ -1548,6 +1669,12 @@ class RuntimeRestoreTarget final : public IActiveWorldRestoreTarget {
   bool rollbackClean_;
   bool replacedReplaceableOwners_;
   std::vector<SActiveWorldSection> staged_;
+  std::vector<std::uint8_t> trainBackup_;
+  std::vector<TrainSectionState> trainBackupRows_;
+  std::vector<std::uint8_t> levelSmokerBackup_;
+  std::vector<SmokerCheckpoint> levelSmokerBackupRows_;
+  std::vector<KR_ObjectID> createdTrainRoutes_;
+  std::size_t createdTrainAndSmokerOwners_ = 0;
   std::vector<std::uint8_t> commanderBackup_;
   std::vector<std::uint8_t> tankGroupBackup_;
   std::vector<std::uint8_t> vehicleBackup_;

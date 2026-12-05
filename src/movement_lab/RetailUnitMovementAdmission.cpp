@@ -41,6 +41,7 @@
 
 #include "obase/people/People.h"
 #include "obase/train/TrainAttribute.h"
+#include "obase/train/TrainSubject.h"
 #include "h/super.h"
 #include "obase/Recrcen/RecruitCenterSubjectState.h"
 #include "suavik.h"
@@ -170,14 +171,8 @@ void SaveFramePreview(const std::filesystem::path& file) {
 }
 
 // The observer uses the same view for Arena's dynamic-object cull and drawing.
-void CaptureGuideView(const LegacyUnitProfile& guide,const std::filesystem::path& file,bool atWall=false,
-    const LegacyTerrain* terrain=nullptr) {
-  const auto center=guide.bounds.center;
-  const auto offset=Add(Scale(guide.modelRight,center.x),Add(Scale(guide.modelUp,center.y),Scale(guide.modelBack,center.z)));
-  const auto focus=Add(guide.modelOrigin,atWall ? Point3{0,1.2,0} : offset);
-  const auto distance=(std::max)(1.,guide.bounds.radius/6.);
-  auto eye=atWall ? Add(focus,{-6,3,8}) :
-      Add(focus,Scale(Add(Scale(guide.modelRight,14),Add(Scale(guide.forward,7),{0,4,0})),distance));
+void CaptureWorldView(Point3 focus, Point3 eye, const std::filesystem::path& file,
+                      const LegacyTerrain* terrain=nullptr) {
   if (terrain) {
     const auto ray=Sub(eye,focus);
     double lift=0;
@@ -209,6 +204,18 @@ void CaptureGuideView(const LegacyUnitProfile& guide,const std::filesystem::path
   CViewObject::SetViewPoint(oldView,scale);
   SaveFramePreview(file);
 }
+
+void CaptureGuideView(const LegacyUnitProfile& guide,const std::filesystem::path& file,bool atWall=false,
+    const LegacyTerrain* terrain=nullptr) {
+  const auto center=guide.bounds.center;
+  const auto offset=Add(Scale(guide.modelRight,center.x),Add(Scale(guide.modelUp,center.y),Scale(guide.modelBack,center.z)));
+  const auto focus=Add(guide.modelOrigin,atWall ? Point3{0,1.2,0} : offset);
+  const auto distance=(std::max)(1.,guide.bounds.radius/6.);
+  auto eye=atWall ? Add(focus,{-6,3,8}) :
+      Add(focus,Scale(Add(Scale(guide.modelRight,14),Add(Scale(guide.forward,7),{0,4,0})),distance));
+  CaptureWorldView(focus,eye,file,terrain);
+}
+
 void StageMission(const char* center,const char* project,bool briefing=false) {
   RecruitCenterMissionProbeSummary mission{};
   bool staged=false;
@@ -1445,11 +1452,13 @@ int main(int argc,char** argv) {
   const std::string pointPrefix="--runtime-point-order=";
   const bool pointOrder=mode.rfind(pointPrefix,0)==0 && mode.size()>pointPrefix.size();
   // Keep the existing map, overlay and recording arguments usable together.
-  const bool requestedMission=(routeAudit || pointOrder) && argc>=6 && std::string_view(argv[argc-3])=="--mission";
+  const std::string trainPrefix="--runtime-train=";
+  const bool trainTrace=mode.rfind(trainPrefix,0)==0 && mode.size()>trainPrefix.size();
+  const bool requestedMission=(routeAudit || pointOrder || trainTrace || (saveMovement && !readMovement)) && argc>=6 && std::string_view(argv[argc-3])=="--mission";
   const std::string requestedCenter=requestedMission ? argv[argc-2] : "";
   const std::string requestedProject=requestedMission ? argv[argc-1] : "";
   if (requestedMission) argc-=3;
-  const bool runtime=physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || occupiedFit || walkToCentre || pointOrder || arenaApproach;
+  const bool runtime=trainTrace || physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || occupiedFit || walkToCentre || pointOrder || arenaApproach;
   const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--tank-templates" || mode=="--ground-templates" || mode=="--train-profiles";
   const bool missionFooting=mode=="--mission-footing";
   const std::string fitPrefix="--walker-route-fit=";
@@ -1471,6 +1480,7 @@ int main(int argc,char** argv) {
               << "  --chassis-order=attribute reads start XYZ, yaw radians, support min/max Y, target XYZ, cruise m/s, tick limit and optional 'hold'\n"
               << "  --rotor-reference compares parked and flown landings with original aircraft on generated slopes\n"
               << "  --mission-catalog [--mod-dir path] lists projects and eligibility at each loaded recruitment centre\n"
+              << "  --runtime-train=<actor> [--mod-dir path] [--mission center project] samples the live section at fixed ticks from stdin\n"
               << "  --train-profiles [--mod-dir path] lists train attributes loaded by the level script\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path] [--mission center project]\n"
               << "  --runtime-point-order=<actor> [--mod-dir path] [--record file] [--mission center project] reads world X Y Z radius from stdin\n"
@@ -1488,7 +1498,7 @@ int main(int argc,char** argv) {
               << "  --movement-only-<patrol> runs the physical population after the first marker, e.g. --movement-only-actek-escort\n"
               << "  --raw-parking-refusal, --player-start, --{walker,robot-third,crawler,jeep,taxi,aircraft,water,road,armour,amphibian,dozer,city-walker,city-traffic,city-tank,mount,cart,infantry}-footing, --mount-shore, --guideway-{placement,course,course-from,trace-from,leg,sweep,overlaps,drive,bake,bake-leg,cook-poses,plan-leg}, --mission-spawn, --roller-drive, --roller-patrol, --roller-road-edge, --roller-station-brake, --jeep-spawn, --jeep-route, --jeep-patrol\n"
               << "  --physics-archive-{write,read}=file, --owner-archive-{write,read}=file, --{driver,s22}-archive-write=file [--mod-dir path]\n"
-              << "  --movement-archive-{write,read}=file, --movement-{s22,s25}-archive-write=file [--mod-dir path] [--at-tick N for writers]\n"
+              << "  --movement-archive-{write,read}=file, --movement-{s22,s25}-archive-write=file [--mod-dir path] [--at-tick N for writers] [--mission center project for writers]\n"
               << "  --movement-actek-archive-write=file [--mod-dir path] records after the original G0 briefing and boarding\n"
               << "  --people-templates, --taxi-templates, --tank-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,actek-submarine,lorry,river-road,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-{robot-third,rubble,biped-slope}-patrol, --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-s25-approach, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat,plane,rotor,rotor-pad},\n"
@@ -1593,6 +1603,49 @@ int main(int argc,char** argv) {
         throw std::runtime_error(std::string("mission exit failed: ")+RecruitCenterSubjectState_LastError());
       std::cout<<"mission-start center="<<requestedCenter<<" project="<<requestedProject
                <<" created_objects="<<mission.createdMissionObjects<<std::endl;
+    }
+    if (trainTrace) {
+      auto& context=*g_super.m_context;
+      const auto name=mode.substr(trainPrefix.size());
+      std::vector<KR_ObjectID> trains;
+      auto& table=TrainSubjects();
+      for (auto* item=table.findFirstSubject(); item; item=table.findNextSubject(item)) {
+        const auto id=item->getObjectID();
+        if (name=="*" || name==context.searchObject(id)) trains.push_back(id);
+      }
+      Require(!trains.empty() && (name=="*" || trains.size()==1),"missing or ambiguous train "+name);
+      unsigned previous=0, tick=0, samples=0;
+      while (std::cin>>tick) {
+        Require(tick>=previous && tick<=360000,"sample ticks must be ascending and within 360000 ticks");
+        AdvanceRetailTicks(tick-previous);
+        for (const auto id:trains) {
+          auto* actor=static_cast<IDynamicObject*>(context.queryInterface(id,IDynamicObjectIID));
+          auto* unit=static_cast<IUnit*>(context.queryInterface(id,IUnitIID));
+          Require(actor && unit,"train no longer has a live body: "+name);
+          const auto position=actor->GetDir().Offset();
+          const auto direction=actor->getMoveDir();
+          std::cout<<"train-sample name="<<context.searchObject(id)<<" tick="<<tick<<" seconds="<<tick*kTick
+              <<" origin="<<position.x<<','<<position.y<<','<<position.z
+              <<" direction="<<direction.x<<','<<direction.y<<','<<direction.z
+              <<" radius="<<actor->getRadius()<<" speed="<<actor->getMoveSpeed()
+              <<" health="<<unit->getDamage()<<std::endl;
+        }
+        previous=tick;
+        ++samples;
+      }
+      Require(std::cin.eof() && samples>0,"expected fixed sample ticks on stdin");
+      if (preview) {
+        Require(trains.size()==1,"select one train for a frame preview");
+        auto* actor=static_cast<IDynamicObject*>(context.queryInterface(trains.front(),IDynamicObjectIID));
+        const auto p=actor->getPos();
+        const Point3 focus{p.x,p.y,p.z};
+        const auto f=actor->getMoveDir();
+        const double radius=actor->getRadius();
+        const CFVector3 side=actor->GetDir().Column(0);
+        const Point3 eye=Add(focus,Scale({2.7*side.x+.65*f.x,.85,2.7*side.z+.65*f.z},radius));
+        CaptureWorldView(focus,eye,previewFile);
+      }
+      return 0;
     }
     if (physicsArchive || saveOwners) {
       auto& context=*g_super.m_context;

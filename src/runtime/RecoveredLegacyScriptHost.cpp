@@ -1,4 +1,7 @@
+#define LAST_H__SCENE
+#include "game.h"
 #include "RecoveredLegacyScriptHost.h"
+#include "obase/train/TrainSubject.h"
 
 #include "HowitzerActiveWorldState.h"
 #include "HowitzerSubjectState.h"
@@ -249,13 +252,9 @@ void ScriptUpdateAttributes(TProcessContext* pc, void* userData) {
 }
 
 void ScriptAttachObject(TProcessContext* pc, void* userData) {
-  (void)pc;
-  RecoveredLegacyScriptHost* host = Host(userData);
-  // The declaration is part of every retail DEFINES.SCI include, so the
-  // legacy linker requires a symbol even when a mission never calls it.
-  // Fail closed if a mission does call it until scene-reference attachment
-  // participates in the same object transaction as NewObject/LoadRoute.
-  if (host != nullptr) host->Unsupported("s_AttachObject");
+  if (auto* host = Host(userData))
+    host->AttachSceneObjects(SC_PARI(8), SC_PARS(7), KR_ObjectID(SC_PARI(6), SC_PARI(5)),
+                             SC_PARS(4), SC_PARF(3), SC_PARF(2), SC_PARF(1), SC_PARI(0));
 }
 
 void ScriptSetDamage(TProcessContext* pc, void* userData) {
@@ -447,6 +446,8 @@ void ConstArtefactMoveTo(TStackCell* cell) {
   cell->i = ARTEFACT_MOVETO;
 }
 
+template<int Value> void ConstTrainEvent(TStackCell* cell) { cell->i = Value; }
+
 void ConstUnsupported(TStackCell* cell) { cell->i = -1; }
 
 void ConstUnitSetAttributePosition(TStackCell* cell) {
@@ -549,10 +550,10 @@ TLinkConstExtern g_constants[] = {
     {"EV_VEHICLE_PRINTMESSAGE", ConstUnsupported, 0},
     {"EV_VEHICLE_SOUNDEVENT", ConstUnsupported, 0},
     {"EV_VEHICLE_PANELEVENT", ConstUnsupported, 0},
-    {"train_EV_SETPAUSE", ConstUnsupported, 0},
-    {"train_EV_ATTACH", ConstUnsupported, 0},
-    {"train_EV_ATTACH_SMOKER", ConstUnsupported, 0},
-    {"train_EV_ADDCANNON", ConstUnsupported, 0},
+    {"train_EV_SETPAUSE", ConstTrainEvent<train_EV_SETPAUSE>, 0},
+    {"train_EV_ATTACH", ConstTrainEvent<train_EV_ATTACH>, 0},
+    {"train_EV_ATTACH_SMOKER", ConstTrainEvent<train_EV_ATTACH_SMOKER>, 0},
+    {"train_EV_ADDCANNON", ConstTrainEvent<train_EV_ADDCANNON>, 0},
     {"t_EV_SET_ATTR_POS", ConstUnitSetAttributePosition, 0},
     {"rc_SET_EJECT", ConstRecruitCenterSetEject, 0},
     {"rc_SET_VIDEO", ConstRecruitCenterSetVideo, 0},
@@ -954,6 +955,29 @@ KR_ObjectID RecoveredLegacyScriptHost::NewObject(const char* className,
   if (!object.isNUL() && m_objectTransactionActive)
     m_transactionCreatedObjects.push_back(object);
   return object;
+}
+
+void RecoveredLegacyScriptHost::AttachSceneObjects(int table, const char* modelName,
+    KR_ObjectID attribute, const char* name, double x, double y, double z, int eventLabel) {
+  if (!ArenaReady("attach scene objects")) return;
+  CViewScene* scene = CViewScene::Current();
+  if (!scene || !modelName || !name || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
+    Report(RECOVERED_LEGACY_SCRIPT_HOST_OBJECT_CREATION_FAILURE, "invalid scene attachment");
+    return;
+  }
+  auto* refs = scene->ObjRefNames().Lookup(modelName);
+  if (!refs) return; // A shared script can refer to a model absent on this map.
+  for (int i = 0; i < refs->Count(); ++i) {
+    auto* ref = static_cast<CViewObjectRef*>((*refs)[i]);
+    const auto position = ref->GetDir() * CFVector3(x,y,z);
+    const auto object = NewObject(table, name);
+    if (!m_arena->getContext()->isExist(object)) return;
+    KR_Event start;
+    start.init(eventLabel, Session::m_moment, m_arena->getObjectID(), object);
+    start.data.open(EDO_WRITE).putObjectID(attribute).putDouble(position.x)
+        .putDouble(position.y).putDouble(position.z).close();
+    m_arena->getContext()->sendEventNow(start);
+  }
 }
 
 KR_ObjectID RecoveredLegacyScriptHost::LoadRoute(
