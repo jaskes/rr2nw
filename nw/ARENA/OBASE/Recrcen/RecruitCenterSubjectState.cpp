@@ -4392,6 +4392,38 @@ bool RecruitCenterSubjectState_StageMissionExecutionProbeForProject(
                                  projectName, staged, summary);
 }
 
+bool RecruitCenterSubjectState_ListProjects(
+    SimulationContext *context, std::vector<RecruitCenterProject>& projects)
+{
+    if (!context || !g_vehicle || g_vehicle->getContext() != context) return false;
+    Player &player = static_cast<Player &>(g_vehicle->player());
+    std::vector<KR_ObjectID> ids;
+    projectTable.userFind([](KR_ObjectID id, void *state) {
+        static_cast<std::vector<KR_ObjectID> *>(state)->push_back(id);
+        return true;
+    }, &ids);
+    std::vector<RecruitCenterProject> result;
+    for (ct_Subject *subject = g_recruitCenterTable.findFirstSubject(); subject;
+         subject = g_recruitCenterTable.findNextSubject(subject)) {
+        const auto *center = static_cast<const RecruitCenter *>(subject);
+        if (!center->configured()) continue;
+        const char *name = context->searchObject(center->getObjectID());
+        if (!name) return false;
+        for (const auto id : ids) {
+            bool matches, eligible;
+            int required;
+            if (!ProjectMetadata(id, center->commander(), player.m_total_misCount,
+                                 &matches, &eligible, &required)) return false;
+            if (!matches) continue;
+            const char *project = context->searchObject(id);
+            if (!project) return false;
+            result.push_back({name, project, required, eligible && !HasMission(player, id)});
+        }
+    }
+    projects.swap(result);
+    return true;
+}
+
 bool RecruitCenterSubjectState_ReadEjectionPosition(
     SimulationContext *context, const char *centerName, CFVector3 &position)
 {

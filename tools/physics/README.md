@@ -125,6 +125,27 @@ route and mission checks for traffic interactions.
 
 ## Ordinary startup without destructive self-tests
 
+### Survey the campaign opening on every installed map
+
+Run from the checkout with the placement pack used by the game. Each
+catalog comes from the level's live recruitment centres and project table.
+Each eligible centre/project pair gets a fresh process, original mission
+script, and the requested number of fixed simulation ticks. The runner
+uses the shared offscreen guard on Windows.
+
+```powershell
+$lab = 'build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
+python tools/physics/check_campaign_routes.py 'E:/Games/The Next Worlds' <placement-pack-directory> $lab build/physics-admission/campaign-routes --ticks 120
+```
+
+`summary.csv` records the first failure and the individual log for each
+entry. A locked row records the mission count required by the commander.
+A successful row covers the specified opening interval (120 ticks = 3 s).
+The runner exits with status 1 when a mission fails. An incomplete catalog
+or interrupted process raises an error and leaves the collected rows on disk.
+
+### Verify the unmodified start on one map
+
 `rr2nw_startup_admission.exe "E:\Games\The Next Worlds\Level.03N"` runs the
 production initialization path, verifies the original bootstrap Vehicle ID,
 absence of the Taxi probe replacement, unexecuted diagnostic counters, unchanged

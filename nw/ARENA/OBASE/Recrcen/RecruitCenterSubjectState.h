@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <vector>
 
 class SimulationContext;
@@ -279,6 +280,13 @@ bool RecruitCenterSubjectState_StageMissionExecutionProbeForProject(
     RecruitCenterMissionProbeSummary *summary);
 bool RecruitCenterSubjectState_EjectPlayerForCenter(
     SimulationContext *context, double timeStamp, const char *centerName);
+struct RecruitCenterProject {
+    std::string center, project;
+    int requiredMissionCount;
+    bool available;
+};
+bool RecruitCenterSubjectState_ListProjects(
+    SimulationContext *context, std::vector<RecruitCenterProject>& projects);
 bool RecruitCenterSubjectState_ReadEjectionPosition(
     SimulationContext *context, const char *centerName, CFVector3 &position);
 bool RecruitCenterSubjectState_StageMissionPresentationProbe(

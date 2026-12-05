@@ -1397,6 +1397,7 @@ int main(int argc,char** argv) {
   const bool levelStart=mode=="--runtime-level-start";
   const std::string auditPrefix="--runtime-route-audit";
   const bool routeAudit=mode==auditPrefix || mode.rfind(auditPrefix+"=",0)==0;
+  const bool missionCatalog=mode=="--mission-catalog";
   const bool sharedStart=mode=="--runtime-shared-start";
   const std::string motionPrefix="--movement-only-";
   const bool movementOnly=mode.rfind(motionPrefix,0)==0;
@@ -1455,7 +1456,7 @@ int main(int argc,char** argv) {
   const std::string groundFitPrefix="--ground-route-fit=";
   const bool groundRouteFit=mode.rfind(groundFitPrefix,0)==0 && mode.size()>groundFitPrefix.size();
   const bool columns=mode=="--ground-columns";
-  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || templates || missionFooting || walkerRouteFit || groundRouteFit || columns || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) && std::string(argv[3])=="--mod-dir";
+  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || templates || missionFooting || missionCatalog || walkerRouteFit || groundRouteFit || columns || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) && std::string(argv[3])=="--mod-dir";
   const int previewArg=withPack ? 5 : 3;
   const bool recordPoint=pointOrder && argc==previewArg+2 && std::string(argv[previewArg])=="--record";
   const bool patrolOwner=namedPatrol && argc==previewArg+2 && std::string(argv[previewArg])=="--patrol-owner";
@@ -1468,6 +1469,7 @@ int main(int argc,char** argv) {
               << "  --crest-stance=attribute checks grounded placement at a chassis's measured parking position\n"
               << "  --chassis-order=attribute reads start XYZ, yaw radians, support min/max Y, target XYZ, cruise m/s and tick limit\n"
               << "  --rotor-reference compares parked and flown landings with original aircraft on generated slopes\n"
+              << "  --mission-catalog [--mod-dir path] lists projects and eligibility at each loaded recruitment centre\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path] [--mission center project]\n"
               << "  --runtime-point-order=<actor> [--mod-dir path] [--record file] [--mission center project] reads world X Y Z radius from stdin\n"
               << "  --runtime-walk-to-centre=<name> walks from the level start and verifies admission at the named centre\n"
@@ -1548,6 +1550,15 @@ int main(int argc,char** argv) {
     PIN_InitEverything(); SUA_InitEverything(); ZAV_BeginLoop();
     Require(RecoveredGameServices_IsReady() && g_super.m_context,
         std::string("services not ready: ")+RecoveredGameServices_LastFrameFailure());
+    if (missionCatalog) {
+      std::vector<RecruitCenterProject> projects;
+      Require(RecruitCenterSubjectState_ListProjects(g_super.m_context,projects),"could not read recruitment projects");
+      for (const auto& entry:projects)
+        std::cout<<"mission-entry center="<<std::quoted(entry.center)<<" project="<<std::quoted(entry.project)
+                 <<" required="<<entry.requiredMissionCount<<" available="<<entry.available<<'\n';
+      std::cout<<"mission-catalog entries="<<projects.size()<<std::endl;
+      return 0;
+    }
     if (requestedMission) {
       const auto name=pointOrder ? mode.substr(pointPrefix.size()) : "";
       Require(name.rfind("s22:",0)!=0 && name.rfind("s25:",0)!=0 && name.rfind("g0:",0)!=0,
