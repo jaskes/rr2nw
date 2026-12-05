@@ -1404,6 +1404,21 @@ drivable floors on one collision body, and departures on a 4 m deck from
 both initial headings. The deck test issues both a marker and a body-centre
 order, checks the first drive command and verifies physical arrival.
 
+To reproduce the city comparison, set `$lab` to the retail movement
+admission executable and `$pack` to the campaign placement pack 1.12.0.
+Run from the repository root with the original game installed on E:.
+
+```powershell
+& ./tools/physics/Invoke-GameCheck.ps1 -Game $lab -GameArguments @(
+    'E:/Games/The Next Worlds/Level.01D', '--runtime-route-audit=2400',
+    '--mod-dir', $pack, '--mission', 'Recruit.Robots', 'Robot_01'
+)
+```
+
+Compare each `route-audit actor=` record by actor name. Several actors
+share the same route name. Unit IDs can differ between a mission launched
+from the lab and one issued after walking to the recruitment centre.
+
 ## Loading and replacing an authored route
 
 Both a legacy `IRouteObject::Load` call and the `ROUTE_LOAD` script event
