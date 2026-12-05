@@ -114,6 +114,17 @@ void UnsupportedMiddle(MotionKind kind) {
   auto request=Chassis(kind,0,true); request.supportMaximumY=.1;
   IdleAndReplay(world,request,5,true,"ground-fit unsupported-middle kind="+std::to_string(static_cast<int>(kind)));
 }
+void DeckEdgeAboveGround(MotionKind kind) {
+  auto scene=Scene(-3);
+  // The right rear wheel overhangs the diagonal edge. Its ray reaches the
+  // lower floor, but its suspension cannot. The other five carry the body.
+  Quad(*scene,Local(-5,0,-5.4),Local(-5,0,8),Local(5,0,8),Local(5,0,2.6));
+  PhysicsWorld world(scene);
+  auto request=Chassis(kind,0,true);
+  request.supportMinimumY=-3.1;
+  request.centerSupportY=0;
+  IdleAndReplay(world,request,5,true,"five wheels on deck above lower floor");
+}
 void ParkOnTyreEdge() {
   auto scene=Scene();
   auto& road=scene->scene.models.front().mesh;
@@ -524,6 +535,7 @@ void CheckChassisGroundFit() {
     Uneven(kind,.7,true);
     Uneven(kind,0,false,true);
     UnsupportedMiddle(kind);
+    DeckEdgeAboveGround(kind);
     TerrainBelowBridge(kind);
     RoadUnderCrossbeam(kind);
     ParkOverCrest(kind,false);

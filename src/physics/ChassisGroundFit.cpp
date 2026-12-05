@@ -126,9 +126,9 @@ struct Fit {
       halfBase=(std::max)(halfBase,std::abs(point.z));
     }
   }
-  bool Seed(double parameters[3]) const {
+  bool Seed(double parameters[3],JPH::BodyID seedSurface={}) const {
     double matrix[3][3]={},rhs[3]={};
-    unsigned contacts=0;
+    unsigned contacts=0,otherSurfaces=0;
     double geometryOffset=0;
     for (unsigned i=0; i<count; ++i) {
       const auto site=R(request.pose.position)+heading*attachments[i];
@@ -146,6 +146,7 @@ struct Fit {
           JPH::Vec3(0,float(request.supportMinimumY-top),0));
       JPH::RayCastResult hit;
       if (!physics.GetNarrowPhaseQuery().CastRay(ray,hit,{},StaticOnly{},filter)) continue;
+      if (!seedSurface.IsInvalid() && hit.mBodyID!=seedSurface) { ++otherSurfaces; continue; }
       const double row[3]={1,attachments[i].GetX(),attachments[i].GetZ()};
       const auto& axle=*axles[i];
       const double offset=axle.radius-axle.attachment.y;
@@ -158,7 +159,7 @@ struct Fit {
       ++contacts;
     }
     double plane[3];
-    if (contacts<3 || !Solve(matrix,rhs,plane)) return false;
+    if ((!seedSurface.IsInvalid() && !otherSurfaces) || contacts<3 || !Solve(matrix,rhs,plane)) return false;
     // Centre rays can straddle a ridge steeper than the plane supported by
     // the finite tyres. Start the search inside the admissible attitude cone.
     const double gradient=std::hypot(plane[1],plane[2]);
@@ -685,6 +686,26 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
   };
   std::optional<Evaluation> initial;
   result=solve(&initial);
+  // At a deck edge, rays under overhanging wheels can reach a lower floor.
+  // Try an attitude seeded only from the deck under the centre. The actual
+  // spring, support polygon, clearance and occupancy checks still see both.
+  if (result.status==SpawnStatus::NoSupport && request.centerSupportY && !request.requiredSurface) {
+    const auto p=request.pose.position;
+    const double floor=*request.centerSupportY;
+    constexpr double skin=PhysicsWorld::ContactSkin;
+    const JPH::RRayCast ray({p.x,floor+skin,p.z},JPH::Vec3(0,float(-2*skin),0));
+    JPH::RayCastResult center;
+    double deck[3];
+    if (physics.GetNarrowPhaseQuery().CastRay(ray,center,{},StaticOnly{},supportFilter) &&
+        fit.Seed(deck,center.mBodyID)) {
+      Evaluation state;
+      double fitted[3];
+      if (Balance(fit,deck,0,state,fitted)) {
+        const auto candidate=ValidatePose(fit,state,bounds,ignoredUnit,occupancy);
+        if (candidate.status==SpawnStatus::Created) return candidate;
+      }
+    }
+  }
   const auto solveStops=[&](ChassisGroundResult candidate,std::optional<Evaluation>& blocked) {
     while (candidate.status==SpawnStatus::NoSupport && blocked && fit.hardCount<fit.hardContacts.size()) {
       const int bottomed=fit.MostCompressedWheel(*blocked);
