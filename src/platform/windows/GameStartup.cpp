@@ -39,6 +39,7 @@
 #include "obase/recrcen/RecruitCenterSubjectState.h"
 #include "obase/taxi/TaxiSubjectState.h"
 #include "obase/taxi/TaxiActiveWorldState.h"
+#include "obase/vehicle/VehicleRuntimeState.h"
 #include "sound.h"
 #include "suavik.h"
 
@@ -4877,6 +4878,15 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
         log.Line(std::string("mission_natural_ejection_error=") +
                  RecruitCenterSubjectState_LastError());
       loopFailed = !missionEjectionReady || !runCompleteFrame();
+      if (!loopFailed && options.newMovement) {
+        SRecoveredVehicleRuntimeState exitState{};
+        const auto player = g_super.m_context->searchObject("Vehicle.Default");
+        const bool grounded = VehicleRuntimeState_Inspect(g_super.m_context, player, &exitState) &&
+            exitState.attribute == g_super.m_context->searchObject("Vehicle.Attr.default") &&
+            exitState.active && !exitState.dead && exitState.touchingGround;
+        log.Line(std::string("mission_natural_exit_grounded=") + (grounded ? "1" : "0"));
+        loopFailed = !grounded;
+      }
     }
     log.Line("mission_smoke_howitzers=" + std::to_string(
                  RecoveredArenaSeance_HowitzerLiveCount()) + "/" +

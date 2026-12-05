@@ -4429,15 +4429,24 @@ bool RecruitCenterSubjectState_EjectPlayerForCenter(
         const CFVector3 target = center->ejectPosition();
         const CFVector3 vessel = g_vehicle->Pos();
         const CFVector3 subjectPosition = g_vehicle->getPosition();
+        CFVector3 exit = target;
+        // A physical pedestrian exits on the supporting surface at the
+        // authored X/Z. The script specifies a viewpoint before ground fit.
+        if (context->movement && g_vehicle->OnFoot() && context->movement->Owns(g_vehicle->getObjectID()))
+            exit.y = vessel.y;
         const bool exact = FiniteVector(target) && FiniteVector(vessel) &&
-            FiniteVector(subjectPosition) &&
-            Abs2(vessel - target) <= 1.0e-8 &&
-            Abs2(subjectPosition - target) <= 1.0e-8;
+            FiniteVector(subjectPosition) && Abs2(vessel - exit) <= 1.0e-8 &&
+            Abs2(subjectPosition - exit) <= 1.0e-8;
         if (center->admissions() != admissions + 1 ||
             center->existingMissionVisits() != existing + 1 ||
             center->ejections() != ejections + 1 || !exact)
         {
-            SetError("RecruitCenter ejection did not reach its authored point");
+            std::snprintf(g_lastError, sizeof(g_lastError),
+                "RecruitCenter %s ejection visits=%d existing=%d exits=%d target=(%.3f,%.3f,%.3f) "
+                "vessel=(%.3f,%.3f,%.3f) subject=(%.3f,%.3f,%.3f)", centerName,
+                center->admissions()-admissions, center->existingMissionVisits()-existing,
+                center->ejections()-ejections, target.x,target.y,target.z,
+                vessel.x,vessel.y,vessel.z, subjectPosition.x,subjectPosition.y,subjectPosition.z);
             return false;
         }
         return true;
