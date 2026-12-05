@@ -2,6 +2,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <float.h>
+#include <memory>
+#include <vector>
 
 #include "route.h"
 #include "kernel/h/s_debug.h"
@@ -150,16 +152,27 @@ void Route::removeNotify()
 }
 
 //============================================================================
+static double PathLength(const CFVector3 *nodes, int count)
+{
+	double length = 0;
+	for (int i = 1; i < count; ++i)
+		length += Abs(nodes[i] - nodes[i-1]);
+	return length;
+}
+
 void Route::EvaluateLenght()
 {
-	int i;
-
-	m_totalLenght = 0;
-	if(  m_nodeQnty <= 1  )
+	if (m_nodeQnty < 2) {
+		m_totalLenght = 0;
 		return;
+	}
+	m_totalLenght = PathLength(m_node + m_base, m_nodeQnty);
+	UpdateSegments();
+}
 
-	for( i= m_base ; i < m_base+m_nodeQnty-1 ; i++ )
-		m_totalLenght += Abs( m_node[i] - m_node[i+1] );
+void Route::UpdateSegments()
+{
+	int i;
 
 	if(  m_totalLenght <= 1e-12  )
 	{
@@ -181,6 +194,21 @@ void Route::EvaluateLenght()
 	}
 }
 
+bool Route::ReplaceNodes(const CFVector3 *nodes, int count, bool requireMovement)
+{
+    const double length = PathLength(nodes, count);
+    if (!IsFinite(length) || (requireMovement && length <= 0))
+        return false;
+    Delete();
+    m_base = m_totalNodePos;
+    m_nodeQnty = count;
+    for (int i = 0; i < count; ++i)
+        m_node[m_totalNodePos++] = nodes[i];
+    m_totalLenght = length;
+    UpdateSegments();
+    return true;
+}
+
 //============================================================================
 bool Route::RestoreGeometry(const double *coordinates, int coordinateCount)
 {
@@ -195,36 +223,27 @@ bool Route::RestoreGeometry(const double *coordinates, int coordinateCount)
         if( !IsFinite(coordinates[index]) )
             return false;
 
-    if( m_nodeQnty > 0 )
-        Delete();
-    m_base = m_totalNodePos;
-    m_nodeQnty = nodeCount;
+    std::vector<CFVector3> nodes;
+    nodes.reserve(nodeCount);
     for( int index = 0; index < nodeCount; ++index )
-        m_node[m_base + index] = CFVector3(
+        nodes.emplace_back(
             coordinates[index * 3], coordinates[index * 3 + 1],
             coordinates[index * 3 + 2]);
-    m_totalNodePos += nodeCount;
-    EvaluateLenght();
-    return m_totalLenght > 0.0;
+    return ReplaceNodes(nodes.data(), nodeCount, true);
 }
 
 //============================================================================
 void Route::LoadRoute(const char *fName)
  {
-    m_nodeQnty = 0;
-    m_totalLenght = 0;
-    m_base = m_totalNodePos;
-
-    FILE *f = RecoveredModRuntime_OpenRead(fName, NULL);
+    std::unique_ptr<FILE, decltype(&fclose)> f(RecoveredModRuntime_OpenRead(fName, NULL), &fclose);
     char buff[256];
 
-    if(f == NULL){
+    if(!f){
          echo("Route::load: File %s not found\n", fName);
          return;
     }
-    if( ReadStr(f, buff, sizeof(buff)) != READ_STR_OK ){
+    if( ReadStr(f.get(), buff, sizeof(buff)) != READ_STR_OK ){
          echo("Route::load: Bad route name %s\n", fName);
-         fclose(f);
          return;
     }
     const char *routeName = context->searchObject(getObjectID());
@@ -232,63 +251,56 @@ void Route::LoadRoute(const char *fName)
          echo("Route::load: Suacript_RouteName != file_RouteName\n");
 
     int declaredNodeQnty = 0;
-    if( ReadStr(f, buff, sizeof(buff)) != READ_STR_OK ||
+    if( ReadStr(f.get(), buff, sizeof(buff)) != READ_STR_OK ||
         sscanf(buff, "%i", &declaredNodeQnty) != 1 ){
          echo("Route::load: Bad node count %s\n", fName);
-         fclose(f);
          return;
     }
 
     if(  declaredNodeQnty <= 0  )
     {
          echo("Route::load: Empty route %s\n", fName);
-         fclose(f);
          return;
     }
-    if(  m_totalNodePos + declaredNodeQnty >= ROUTE_MAX_NODE_NUM  )
+    if( declaredNodeQnty > ROUTE_MAX_NODE_NUM - (m_totalNodePos - m_nodeQnty) )
     {
          echo("Route::load: Route overflow %s\n", fName);
-         fclose(f);
          return;
     }
 
+    std::vector<CFVector3> nodes;
+    nodes.reserve(declaredNodeQnty);
     int loadedNodeQnty = 0;
     for( ; loadedNodeQnty < declaredNodeQnty; ++loadedNodeQnty ){
          double x = 0;
          double y = 0;
          double z = 0;
-         const int readResult = ReadStr(f,buff,sizeof(buff));
+         const int readResult = ReadStr(f.get(),buff,sizeof(buff));
          if( readResult != READ_STR_OK ){
               if( readResult == READ_STR_EOF && loadedNodeQnty > 0 )
                    echo("Route::load: Truncated route %s (%i/%i nodes)\n",
                         fName, loadedNodeQnty, declaredNodeQnty);
               if( readResult == READ_STR_EOF )
                    break;
-              echo("Route::load: Bad coord[%i]\n",m_base+loadedNodeQnty);
-              fclose(f);
+              echo("Route::load: Bad coord[%i]\n",loadedNodeQnty);
               return;
          }
          const int parsed = sscanf(buff,"[ %lf , %lf , %lf ]",&x,&y,&z);
 
          if( parsed != 3 || !IsFinite(x) || !IsFinite(y) || !IsFinite(z) ){
-              echo("Route::load: Bad coord[%i]\n",m_base+loadedNodeQnty);
-              fclose(f);
+              echo("Route::load: Bad coord[%i]\n",loadedNodeQnty);
               return;
          }
-         m_node[m_base+loadedNodeQnty].x = x;
-         m_node[m_base+loadedNodeQnty].y = y;
-         m_node[m_base+loadedNodeQnty].z = z;
+         nodes.emplace_back(x, y, z);
     }
 
     if( loadedNodeQnty <= 0 ){
          echo("Route::load: Empty route %s\n", fName);
-         fclose(f);
          return;
     }
 
-    m_nodeQnty = loadedNodeQnty;
-    m_totalNodePos += m_nodeQnty;
-    fclose(f);
+    if (!ReplaceNodes(nodes.data(), loadedNodeQnty, false))
+        echo("Route::load: Invalid route length %s\n", fName);
 }
 //============================================================================
 int Route::receiveEvent(KR_Event &event){
@@ -304,7 +316,6 @@ int Route::receiveEvent(KR_Event &event){
 							.getStr( msg , sizeof(msg) )
 						  .close();
 				Load(msg);
-				EvaluateLenght();
 				break;
 
   		case ro_EV_GET_NODE_CNT:

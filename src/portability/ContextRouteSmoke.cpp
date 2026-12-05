@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 
 #define WIN32_LEAN_AND_MEAN
@@ -257,6 +258,50 @@ bool ExerciseRouteSave(const char* path) {
          NearlyEqual(Route::m_length[0], 0.625);
 }
 
+bool WriteRoute(const char* path, const char* content) {
+  std::ofstream output(path);
+  output << content;
+  output.close();
+  return output.good();
+}
+
+bool ExerciseRouteReload(const char* path) {
+  SimulationContext context(16, 16);
+  ct_Arena arena;
+  arena.openSeance(&context, 128.0, 128.0);
+  const auto table = arena.addClassTable("Route", 2);
+  const auto first = arena.newObject(table, "route.first");
+  const auto next = arena.newObject(table, "route.next");
+  auto* route = static_cast<IRouteObject*>(context.queryInterface(first, IRouteObjectIID));
+  auto* neighbour = static_cast<IRouteObject*>(context.queryInterface(next, IRouteObjectIID));
+  const double adjacent[] = {30, 0, 0, 40, 0, 0};
+  const double coincident[] = {5, 5, 5, 5, 5, 5};
+  const int before = Route::m_totalNodePos;
+  const bool ok = [&]() {
+    if (!route || !neighbour || !WriteRoute(path, "route.first\n3\n[0,0,0]\n[0,0,3]\n[4,0,3]\n"))
+      return false;
+    route->Load(path);
+    if (route->GetLen() != 7 || !NearlyEqual(route->GetPos(.5).x, .5) ||
+        !neighbour->RestoreGeometry(adjacent, 6)) return false;
+    if (!WriteRoute(path, "route.first\n2\n[1,0,0]\ninvalid\n")) return false;
+    route->Load(path);
+    if (route->GetLen() != 7 || route->RestoreGeometry(coincident, 6) ||
+        route->GetLen() != 7 || Route::m_totalNodePos != before + 5) return false;
+    if (!WriteRoute(path, "route.first\n2\n[5,0,0]\n[5,0,10]\n")) return false;
+    route->Load(path);
+    if (route->GetLen() != 10 || !NearlyEqual(route->GetPos(.25).z, 2.5) ||
+        !NearlyEqual(neighbour->GetPos(.5).x, 35) || Route::m_totalNodePos != before + 4)
+      return false;
+    if (!WriteRoute(path, "route.first\n2\n[7,0,1]\n")) return false;
+    route->Load(path);
+    return route->GetNodeCnt() == 1 && route->GetLen() == 0 &&
+           NearlyEqual(route->GetPos(1).x, 7) && Route::m_totalNodePos == before + 3;
+  }();
+  arena.closeSeance();
+  context.clearObjects();
+  return ok && Route::m_totalNodePos == before;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -271,6 +316,9 @@ int main(int argc, char** argv) {
   }
   if (!ExerciseClassTableEviction()) {
     return Fail("class-table eviction left stale context ownership");
+  }
+  if (!ExerciseRouteReload(argv[1])) {
+    return Fail("loading or replacing a route changed its length, neighbours or node count");
   }
   if (!ExerciseRouteGeometry()) {
     return Fail("route geometry or interface contract diverged");

@@ -85,6 +85,9 @@ public:
 	virtual bool	dump(PIN_SaveFile & sf);
 	virtual bool	load(PIN_SaveFile & );
 	virtual void	loadNotify();  
+private:
+    bool ReplaceNodes(const CFVector3 *nodes, int count, bool requireMovement);
+    void UpdateSegments();
 };
 
 class RouteTable: public ct_ClassTable{
