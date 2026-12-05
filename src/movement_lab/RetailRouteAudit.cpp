@@ -3,7 +3,6 @@
 #include "LegacyLevelMovement.h"
 #include "LegacyPeopleMovement.h"
 #include "RetailMissionPlaythrough.h"
-#include "RecoveredGameServicesRuntime.h"
 #include "kernel/h/context.h"
 #include "obase/people/People.h"
 #include <algorithm>
@@ -53,10 +52,10 @@ void AuditRetailRoutes(SimulationContext& context,unsigned ticks) {
   rr2nw::MovementTickTiming timings;
   constexpr unsigned interval=10;
   for (unsigned tick=1;tick<=ticks;++tick) {
-    timings.Measure(movement,[]{
-      if (!RecoveredGameServices_RunScheduledPresentation(PhysicsWorld::TickSeconds))
-        throw std::runtime_error(RecoveredGameServices_LastFrameFailure());
-    });
+    try { timings.Measure(movement,[]{AdvanceRetailTicks(1);}); }
+    catch (const std::exception& failure) {
+      throw std::runtime_error("route audit failed at tick "+std::to_string(tick)+": "+failure.what());
+    }
     if (tick!=1 && tick!=ticks && tick%interval) continue;
     for (const auto& r:movement.ObserveRoutes()) {
       auto& patrol=patrols[{r.unit,r.name}];

@@ -1442,6 +1442,11 @@ int main(int argc,char** argv) {
   const bool walkToCentre=mode.rfind(centrePrefix,0)==0 && mode.size()>centrePrefix.size();
   const std::string pointPrefix="--runtime-point-order=";
   const bool pointOrder=mode.rfind(pointPrefix,0)==0 && mode.size()>pointPrefix.size();
+  // Keep the existing map, overlay and recording arguments usable together.
+  const bool requestedMission=(routeAudit || pointOrder) && argc>=6 && std::string_view(argv[argc-3])=="--mission";
+  const std::string requestedCenter=requestedMission ? argv[argc-2] : "";
+  const std::string requestedProject=requestedMission ? argv[argc-1] : "";
+  if (requestedMission) argc-=3;
   const bool runtime=physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || occupiedFit || walkToCentre || pointOrder || arenaApproach;
   const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--tank-templates" || mode=="--ground-templates";
   const bool missionFooting=mode=="--mission-footing";
@@ -1463,8 +1468,8 @@ int main(int argc,char** argv) {
               << "  --crest-stance=attribute checks grounded placement at a chassis's measured parking position\n"
               << "  --chassis-order=attribute reads start XYZ, yaw radians, support min/max Y, target XYZ, cruise m/s and tick limit\n"
               << "  --rotor-reference compares parked and flown landings with original aircraft on generated slopes\n"
-              << "  --runtime-route-audit[=ticks] [--mod-dir path]\n"
-              << "  --runtime-point-order=<actor> [--mod-dir path] [--record file] reads world X Y Z radius from stdin\n"
+              << "  --runtime-route-audit[=ticks] [--mod-dir path] [--mission center project]\n"
+              << "  --runtime-point-order=<actor> [--mod-dir path] [--record file] [--mission center project] reads world X Y Z radius from stdin\n"
               << "  --runtime-walk-to-centre=<name> walks from the level start and verifies admission at the named centre\n"
               << "  --runtime-{ground,air}-patrol=<route name> [--mod-dir path] [--patrol-owner name | --preview file.png] [--max-ticks N] follows an actor through every marker\n"
               << "  --[runtime-]ground-route-fit=<route name> inspects marker fit on the empty or occupied map\n"
@@ -1543,6 +1548,21 @@ int main(int argc,char** argv) {
     PIN_InitEverything(); SUA_InitEverything(); ZAV_BeginLoop();
     Require(RecoveredGameServices_IsReady() && g_super.m_context,
         std::string("services not ready: ")+RecoveredGameServices_LastFrameFailure());
+    if (requestedMission) {
+      const auto name=pointOrder ? mode.substr(pointPrefix.size()) : "";
+      Require(name.rfind("s22:",0)!=0 && name.rfind("s25:",0)!=0 && name.rfind("g0:",0)!=0,
+          "select a mission with the actor prefix or with --mission, not both");
+      RecruitCenterMissionProbeSummary mission{};
+      bool staged=false;
+      if (!RecruitCenterSubjectState_StageMissionExecutionProbeForProject(g_super.m_context,Session::m_viewTime,
+          requestedCenter.c_str(),requestedProject.c_str(),&staged,&mission) || !staged)
+        throw std::runtime_error(std::string("mission setup failed: ")+RecruitCenterSubjectState_LastError());
+      Require(requestedCenter==mission.centerName && requestedProject==mission.projectName,"unexpected mission selected");
+      if (!RecruitCenterSubjectState_EjectPlayerForCenter(g_super.m_context,Session::m_viewTime,requestedCenter.c_str()))
+        throw std::runtime_error(std::string("mission exit failed: ")+RecruitCenterSubjectState_LastError());
+      std::cout<<"mission-start center="<<requestedCenter<<" project="<<requestedProject
+               <<" created_objects="<<mission.createdMissionObjects<<std::endl;
+    }
     if (physicsArchive || saveOwners) {
       auto& context=*g_super.m_context;
       const auto& movement=dynamic_cast<const LegacyLevelMovement&>(*context.movement);
