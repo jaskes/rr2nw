@@ -2112,6 +2112,32 @@ bool PhysicsWorld::ClearHullMotion(BodyHandle handle,const Pose& from,const Pose
   };
   return segment(segment,from.position,Q(from.rotation).Normalized(),to.position,Q(to.rotation).Normalized(),12);
 }
+// All upright headings must fit while the pilot turns during transit.
+static JPH::CylinderShape HoverTurnEnvelope(const JPH::AABox& bounds) {
+  const auto extent=JPH::Vec3::sMax(bounds.mMin.Abs(),bounds.mMax.Abs());
+  return JPH::CylinderShape(bounds.GetExtent().GetY()+.02f,std::hypot(extent.GetX(),extent.GetZ())+.02f,0);
+}
+
+Point3 PhysicsWorld::FitHoverMarkerAboveTerrain(const BodyDefinition& body,Point3 center,double margin) const {
+  if (body.motion!=MotionKind::Hover || !Valid(body) || !Finite(center) || !Finite(margin) || margin<0)
+    throw std::invalid_argument("invalid hover patrol marker");
+  const auto& terrain=impl_->definition->terrain;
+  if (!terrain.width) return center;
+  const auto bounds=Shape(body)->GetLocalBounds();
+  const auto envelope=HoverTurnEnvelope(bounds);
+  const double top=255*terrain.cellSize*terrain.heightRatio+envelope.GetHalfHeight()+kSkin;
+  const double end=center.y+bounds.GetCenter().GetY()-margin-kSkin;
+  if (end>=top) return center;
+  const auto start=R({center.x,top,center.z});
+  const JPH::RShapeCast down(&envelope,JPH::Vec3::sOne(),RigidTransform(JPH::Quat::sIdentity(),start),
+      JPH::Vec3(0,float(end-top),0));
+  const OnlySurface terrainOnly({},impl_->statics,impl_->firstTerrainSurface);
+  JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hit;
+  impl_->physics.GetNarrowPhaseQuery().CastShape(down,{},start,hit,{},StaticOnly{},terrainOnly);
+  if (hit.HadHit()) center.y+=(top-end)*(1.-hit.mHit.mFraction);
+  return center;
+}
+
 bool PhysicsWorld::ClearHoverLeg(BodyHandle handle,Point3 from,Point3 to,std::optional<double> heading) const {
   if (heading) {
     if (!Finite(*heading)) return false;
@@ -2126,8 +2152,7 @@ bool PhysicsWorld::ClearHoverLeg(BodyHandle handle,Point3 from,Point3 to,std::op
   // The pilot turns during transit. Enclose all upright headings, including
   // wings and an offset nose, for the entire continuous translation.
   const auto bounds=hull->GetLocalBounds();
-  const auto extent=JPH::Vec3::sMax(bounds.mMin.Abs(),bounds.mMax.Abs());
-  const JPH::CylinderShape envelope(bounds.GetExtent().GetY()+.02f,std::hypot(extent.GetX(),extent.GetZ())+.02f,0);
+  const auto envelope=HoverTurnEnvelope(bounds);
   from.y+=bounds.GetCenter().GetY(); to.y+=bounds.GetCenter().GetY();
   if (!impl_->Fits(envelope,{from,{}}) || !impl_->Fits(envelope,{to,{}}) ||
       impl_->Occupied(envelope,{from,{}},handle.unit) || impl_->Occupied(envelope,{to,{}},handle.unit)) return false;

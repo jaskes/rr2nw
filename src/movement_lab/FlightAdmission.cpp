@@ -46,6 +46,29 @@ BodyState Read(PhysicsWorld& world,BodyHandle handle) {
   BodyState state; Require(world.Read(handle,state),"aircraft handle unavailable"); return state;
 }
 void Ticks(PhysicsWorld& world,unsigned count) { while (count--) world.Tick(); }
+void HoverPatrolTerrain() {
+  auto scene=Scene();
+  scene->scene.placements.front().transform[1][3]=25; // Deck over the hillside.
+  auto& t=scene->terrain;
+  t.width=t.height=16; t.cellSize=2; t.heightRatio=.5;
+  for (unsigned row=0; row<t.height; ++row)
+    for (unsigned x=0; x<t.width; ++x) t.samples.push_back(static_cast<std::uint8_t>(4+x));
+  PhysicsWorld world(scene);
+  auto request=Aircraft(1,MotionKind::Hover);
+  const Point3 buried{12,8,-12};
+  const auto fitted=world.FitHoverMarkerAboveTerrain(request.body,buried,.55);
+  // Terrain at the centre is 10 m. The turning wing reaches farther uphill.
+  Require(fitted.x==buried.x && fitted.z==buried.z && fitted.y>12 && fitted.y<13,
+      "air marker did not fit the turning hull below the deck");
+  const auto clear=world.FitHoverMarkerAboveTerrain(request.body,{12,19,-12},.55);
+  Require(clear.y==19,"clear flight altitude changed");
+  request.pose.position=fitted;
+  const auto spawned=world.Spawn(request);
+  Require(spawned.status==SpawnStatus::Created && world.ClearHoverLeg(spawned.body,fitted,clear),
+      "terrain-fitted marker cannot depart");
+  Require(!world.ClearHoverLeg(spawned.body,clear,{12,30,-12}),"flight crossed the overhead deck");
+  std::cout<<"PASS hover patrol sloped terrain wing clearance and overhead deck\n";
+}
 void SkidParking() {
   PhysicsWorld world(Scene());
   std::vector<std::vector<Point3>> rails;
@@ -929,7 +952,7 @@ void Contacts() {
 }
 }
 int main() {
-  try { SkidParking(); ThreeBearingFeet(); Hover(); HoverRoute(); NarrowStationExit(); CornerPost(); OffsetStationMarker(); InclinedPassage(); CookedGuideway();
+  try { HoverPatrolTerrain(); SkidParking(); ThreeBearingFeet(); Hover(); HoverRoute(); NarrowStationExit(); CornerPost(); OffsetStationMarker(); InclinedPassage(); CookedGuideway();
     LiftingRotor(); RotorSupportAtEdge(); RotorSlopeLanding(); RotorOrders(); RotorHoldsStation(); LandOnSlopes(); LandAcrossTriangleSeam();
     Plane(); PlaneTurn(); CoordinatedTurn(); WingPatrol(); TaxiPlane(); CollisionAndRestore(); Contacts(); return 0; }
   catch (const std::exception& e) { std::cerr << "flight FAIL " << e.what() << '\n'; return 1; }

@@ -371,6 +371,9 @@ class PhysicsWorld {
   // With a fixed heading, sweep the actual hull. Otherwise reserve room for
   // all headings, so the pilot can turn in flight.
   bool ClearHoverLeg(BodyHandle handle,Point3 from,Point3 to,std::optional<double> heading={}) const;
+  // Raise a free-flight patrol marker just enough for the turning hull and
+  // its arrival margin above native terrain. Structures still block flight.
+  Point3 FitHoverMarkerAboveTerrain(const BodyDefinition& body,Point3 center,double margin) const;
   // Shortest upright turn about the centre of mass, including intermediate poses.
   bool ClearHoverTurn(BodyHandle handle,Point3 center,double fromHeading,double toHeading) const;
   // Sweep the actual hull at an upright heading between two chart positions.

@@ -86,6 +86,9 @@ private:
     std::optional<navigation::GroundBake> groundBake;
     std::optional<navigation::WheeledApproachSearch> steeringSearch;
     navigation::HoverFollower hover;
+    // Derived from the native heightfield. Archives retain the authored path.
+    std::optional<std::size_t> fittedHoverMarker;
+    double fittedHoverHeight=0;
     navigation::WaterFollower ship;
     BodyHandle blocker;
     navigation::VehicleObstruction bumper;

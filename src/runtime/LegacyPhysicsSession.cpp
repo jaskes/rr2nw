@@ -148,6 +148,8 @@ bool LegacyPhysicsSession::Activate(const LegacyUnitProfile& source,bool waitFor
       request.mode=SpawnMode::Airborne;
       request.body=profile.body;
       request.pose=PhysicsPoseForLegacyModel(source,profile.modelCOM);
+      if (profile.body.motion==MotionKind::Hover && !profile.fixedGuideway)
+        request.pose.position=world_.FitHoverMarkerAboveTerrain(profile.body,request.pose.position,LegacyAirMarkerRadius);
     } else {
       // Ground actors can have markers several metres above their support.
       const auto ground=GroundSpawnAtLegacyMarker(world_,source,profile);

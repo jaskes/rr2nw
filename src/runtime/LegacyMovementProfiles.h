@@ -4,6 +4,7 @@
 #include <optional>
 
 namespace rr2nw::physics {
+inline constexpr double LegacyAirMarkerRadius=.55;
 SpawnRequest LegacyPlayerSpawn(const LegacyUnitProfile& source,UnitId id,const PhysicsWorld& world);
 struct LegacyMovementProfile {
   const char* name;

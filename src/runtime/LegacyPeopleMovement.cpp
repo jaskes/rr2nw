@@ -972,6 +972,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     throw std::runtime_error("route owner lost its physical body");
   r.motion=body.motion;
   r.flight=body.flight;
+  r.fittedHoverMarker.reset();
   r.walkingChassis=body.chassis.articulatedPads;
   if (binding.fixedGuideway) r.hover.SetPassageDirectory(archive_.Directory(),false,LevelGuidewayFiles(level_->identity));
   if (r.actor) r.speed=r.actor->movementSpeed();
@@ -997,7 +998,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     if (IsFlight(body.motion)) {
       const Point3 center=binding.fixedGuideway ? Point3{marker.x,marker.y+binding.subjectToModelY,marker.z} :
           Point3{x,marker.y+binding.subjectToModelY+com.y,z};
-      r.path.push_back({center,.55,.55});
+      r.path.push_back({center,LegacyAirMarkerRadius,LegacyAirMarkerRadius});
     } else if (body.motion==MotionKind::Boat) {
       if (!level_->scene.waterHeight) throw GroundNavigationError(GroundReason::NoSupport,"no water on this level");
       const auto water=*level_->scene.waterHeight;
@@ -1587,10 +1588,20 @@ void LegacyPeopleMovement::Update() {
         if (r.finished) HoldMovement(world,handle,r.motion);
       }
     } else if (r.motion==MotionKind::Hover) {
+      auto goal=r.path[r.target].center;
+      if (r.Patrol() && !binding->fixedGuideway) {
+        if (r.fittedHoverMarker!=r.target) {
+          BodyDefinition body;
+          if (!world.ReadDefinition(handle,body)) throw std::runtime_error("hover patrol lost its flight profile");
+          r.fittedHoverHeight=world.FitHoverMarkerAboveTerrain(body,goal,LegacyAirMarkerRadius).y;
+          r.fittedHoverMarker=r.target;
+        }
+        goal.y=r.fittedHoverHeight;
+      }
       const auto loaded=r.hover.LoadedPassages();
-      const auto status=r.hover.Update(world,handle,r.path[r.target].center,r.speed,binding->fixedGuideway,
+      const auto status=r.hover.Update(world,handle,goal,r.speed,binding->fixedGuideway,
           binding->fixedGuideway && !r.pointOrder ? LegacyModelToPhysicsLocal(binding->modelCOM) : Point3{0,0,0},
-          r.pointOrder ? r.arrivalRadius : .55);
+          r.pointOrder ? r.arrivalRadius : LegacyAirMarkerRadius);
       if (r.hover.LoadedPassages()!=loaded)
         echo("Movement route %s using cooked guideway to node %d",r.source.name.c_str(),r.Next());
       if (status==HoverStatus::Invalid) throw std::runtime_error("invalid airborne route owner");
