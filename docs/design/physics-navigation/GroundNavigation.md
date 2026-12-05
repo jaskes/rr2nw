@@ -1353,3 +1353,31 @@ the physical player exited on the authored X/Z and had ground contact
 after a complete simulation frame. The same probe reproduced the medium
 walker's refusal. On the frozen executable a separate day patrol order for
 `Rbt_Patrol.06` still arrived at tick 218, 1.852 m from the 2 m target.
+
+## Chassis support at the edge of an elevated deck
+
+A wheel can overhang a deck and see a lower floor. A single plane through
+the wheel ray hits then tilts the initial chassis pose toward that floor.
+If the ordinary fit returns `NoSupport`, the placement solver can retry
+from hits on the static body under the selected centre contact. The retry
+requires hits on two different bodies and at least three noncollinear hits
+on the centre body. Every suspension site then participates in equilibrium.
+The support polygon, hull clearance and occupancy checks validate the
+candidate at the original horizontal position and heading.
+
+The independent regression fixture places wheeled and tracked six-site
+chassis across a diagonal deck edge above a floor 3 m below. Five sites
+bear load. The old fit refused the placement. Both variants now settle
+for 80 ticks and reproduce their placement on replay.
+
+In the original `Tank_04` opening on 01D, the eight-site tracked actor
+`T04.Friend.01` spawns on the 111.75 m deck above terrain at 108.75 m.
+With the placement pack and the original mission population, the route
+audit completed 120 ticks and observed 62 route entries. In separate fresh
+runs the tracked actor reached (2320.007, 111.750, -2814.590) in 495 ticks
+at 1.936 m, and small walker `T04.Enemy.04` reached
+(2503.894, 145.641, -3337.563) in 310 ticks at 1.872 m. Both orders
+specified a 2 m radius. Use `--runtime-point-order=<actor> --mod-dir <pack>
+--mission Recruit.Tanks Tank_04` and supply the destination and radius on
+standard input. The Win32 reached-script smoke check passed rollback and
+commit on the frozen build. Full mission playthrough remains open.
