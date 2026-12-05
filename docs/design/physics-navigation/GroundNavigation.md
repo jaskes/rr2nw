@@ -1381,3 +1381,21 @@ specified a 2 m radius. Use `--runtime-point-order=<actor> --mod-dir <pack>
 --mission Recruit.Tanks Tank_04` and supply the destination and radius on
 standard input. The Win32 reached-script smoke check passed rollback and
 commit on the frozen build. Full mission playthrough remains open.
+
+## Loading and replacing an authored route
+
+Both a legacy `IRouteObject::Load` call and the `ROUTE_LOAD` script event
+publish the nodes, route length and interpolation data together. Previously
+only the event calculated the length. Loading the same object again also
+left its former nodes in the level-wide pool. A replacement now parses and
+measures the candidate before reclaiming the old nodes. Other routes keep
+their geometry when the shared storage is compacted. An invalid replacement
+leaves the current route usable. The retail file reader still uses the header
+count and accepts complete nodes preceding an early end of file.
+
+The Win32 `legacy-context-route-smoke` case loads a two-segment 7 m path by
+interface, samples it halfway, and replaces it while a second path is live.
+It checks malformed text, a stationary archive replacement, valid replacement,
+a single available node from a truncated file, and reclamation on teardown.
+This covers the route service used by actors. Scripted train sections still
+need their own motion, coupling and event handling.
