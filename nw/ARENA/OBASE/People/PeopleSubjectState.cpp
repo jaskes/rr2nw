@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #define WIN32_LEAN_AND_MEAN
@@ -146,14 +147,21 @@ bool CollectObject(const KR_ObjectID object, void *user)
     return true;
 }
 
+int CompareRosterKeys(const char *leftName, const KR_ObjectID &left,
+                      const char *rightName, const KR_ObjectID &right)
+{
+    const int comparison = std::strcmp(leftName == NULL ? "" : leftName,
+                                       rightName == NULL ? "" : rightName);
+    if (comparison != 0) return comparison;
+    if (left.id < right.id) return -1;
+    return left.id > right.id ? 1 : 0;
+}
+
 bool ObjectNameLess(const KR_ObjectID &left, const KR_ObjectID &right,
                     SimulationContext *context)
 {
-    const char *leftName = context->searchObject(left);
-    const char *rightName = context->searchObject(right);
-    const int comparison = std::strcmp(leftName == NULL ? "" : leftName,
-                                       rightName == NULL ? "" : rightName);
-    return comparison != 0 ? comparison < 0 : left.id < right.id;
+    return CompareRosterKeys(context->searchObject(left), left,
+                             context->searchObject(right), right) < 0;
 }
 
 bool CollectTable(SimulationContext *context, const char *name,
@@ -374,6 +382,10 @@ bool PeopleSubjectState_SampleLiveCombat(SimulationContext *context)
     g_liveCombatTelemetry.rosterSamples += roster.ids.size();
     std::vector<LivePeopleSample> current;
     current.reserve(roster.ids.size());
+    // CollectTable returns both snapshots in (name, id) order. Walk the
+    // previous snapshot once, including when actors join, leave or are renamed.
+    auto previous = g_livePeopleSamples.cbegin();
+    const auto previousEnd = g_livePeopleSamples.cend();
     for (std::size_t index = 0; index < roster.ids.size(); ++index)
     {
         People *people = ResolvePeople(context, roster.ids[index]);
@@ -395,14 +407,12 @@ bool PeopleSubjectState_SampleLiveCombat(SimulationContext *context)
                                 findEvent, 1) == 1)
             sample.findDeadline = findEvent[0].timeStamp;
 
-        const std::vector<LivePeopleSample>::const_iterator previous =
-            std::find_if(g_livePeopleSamples.begin(),
-                         g_livePeopleSamples.end(),
-                         [&sample](const LivePeopleSample &value) {
-                             return value.id == sample.id &&
-                                    value.name == sample.name;
-                         });
-        if (previous != g_livePeopleSamples.end())
+        while (previous != previousEnd &&
+               CompareRosterKeys(previous->name.c_str(), previous->id,
+                                 sample.name.c_str(), sample.id) < 0)
+            ++previous;
+        if (previous != previousEnd && previous->id == sample.id &&
+            previous->name == sample.name)
         {
             const bool attack = sample.state == pe_STATE_ATTACK;
             if (attack)
@@ -625,8 +635,9 @@ bool PeopleSubjectState_SampleLiveCombat(SimulationContext *context)
                     sizeof(g_liveCombatTelemetry.lastKilledOwner),
                     sample.name.c_str());
             }
+            ++previous;
         }
-        current.push_back(sample);
+        current.push_back(std::move(sample));
     }
 
     const int explosions = ExplosionSubjectState_LiveCount();
