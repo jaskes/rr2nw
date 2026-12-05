@@ -23,6 +23,7 @@ class CGRPanel;
 #include "obase/bullet/BulletActiveWorldState.h"
 #include "obase/bullet/BulletSubjectState.h"
 #include "obase/corpse/CorpseAttributeState.h"
+#include "obase/train/TrainAttribute.h"
 #include "obase/corpse/CorpseActiveWorldState.h"
 #include "obase/corpse/CorpseSubjectState.h"
 #include "obase/explosion/ExplosionAttributeState.h"
@@ -774,11 +775,16 @@ var int event, objectID, cachePos;
 constexpr long kMaximumRetailAttributeSourceBytes = 128 * 1024;
 
 bool ReadBoundedRetailAttributeSource(const char* relativePath,
-                                      std::string* source) {
+                                      std::string* source, bool optional = false) {
   if (relativePath == nullptr || source == nullptr) return false;
 
+  errno = 0;
   FILE* file = RecoveredModRuntime_OpenRead(relativePath, nullptr);
-  if (file == nullptr) return false;
+  if (file == nullptr) {
+    if (!optional || errno != ENOENT) return false;
+    source->clear();
+    return true;
+  }
   if (std::fseek(file, 0, SEEK_END) != 0) {
     std::fclose(file);
     return false;
@@ -2451,6 +2457,32 @@ bool RunRetailAttributeBootstrap(SimulationContext* context,
     return false;
   }
   return true;
+}
+
+bool RunTrainAttributeBootstrap(SimulationContext* context, double startTime) {
+  constexpr char path[] = "SCINC\\train.sci";
+  std::string source;
+  if (!ReadBoundedRetailAttributeSource(path, &source, true)) {
+    Report(RECOVERED_ARENA_SEANCE_SCRIPT_PROCESS_FAILURE, "cannot read train.sci");
+    return false;
+  }
+  if (source.empty()) return true;  // Source-only levels predate this include.
+  std::map<std::string, ScriptFunctionDefinition> definitions;
+  ParseScriptFunctions(source, &definitions, true);
+  std::string program = kRetailAttributeBootstrapPrefix;
+  std::set<std::string> emitted, visiting;
+  if (!AppendScriptFunctionClosure("main_CreateTrainAttr", definitions, {},
+                                   &emitted, &visiting, &program)) {
+    Report(RECOVERED_ARENA_SEANCE_SCRIPT_PROCESS_FAILURE, "cannot resolve main_CreateTrainAttr in train.sci");
+    return false;
+  }
+  program += "\nfunc void main() { main_CreateTrainAttr(); }\n";
+  RecoveredLegacyScriptHost host(&g_arena);
+  SRecoveredLegacyScriptRunResult result = {};
+  if (RecoveredLegacyScript_RunMemory(program.c_str(), "retail_train_attributes",
+      RecoveredLegacyScript_RetailFragmentProfile(), context, startTime, &host, &result)) return true;
+  Report(IssueForScriptStatus(result.status), result.error);
+  return false;
 }
 
 bool RunSmokeAttributeBootstrap(SimulationContext* context,
@@ -6498,6 +6530,7 @@ int RecoveredArenaSeance_Initialize(SimulationContext* context,
   CorpseAttributeState_Link();
   CorpseSubjectState_Link();
   SmokerAttributeState_Link();
+  TrainAttributes();
   SmokerSubjectState_Link();
   WAVResourceState_Link();
   SoundObjectState_Link();
@@ -6783,7 +6816,8 @@ int RecoveredArenaSeance_Initialize(SimulationContext* context,
         return FALSE;
       }
     }
-    if (!PublishPeopleSubject(context, startTime, peopleScript)) {
+    if (!PublishPeopleSubject(context, startTime, peopleScript) ||
+        !RunTrainAttributeBootstrap(context, startTime)) {
       RecoveredArenaSeance_Release();
       return FALSE;
     }

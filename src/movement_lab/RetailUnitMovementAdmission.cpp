@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "obase/people/People.h"
+#include "obase/train/TrainAttribute.h"
 #include "h/super.h"
 #include "obase/Recrcen/RecruitCenterSubjectState.h"
 #include "suavik.h"
@@ -1449,7 +1450,7 @@ int main(int argc,char** argv) {
   const std::string requestedProject=requestedMission ? argv[argc-1] : "";
   if (requestedMission) argc-=3;
   const bool runtime=physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || occupiedFit || walkToCentre || pointOrder || arenaApproach;
-  const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--tank-templates" || mode=="--ground-templates";
+  const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--tank-templates" || mode=="--ground-templates" || mode=="--train-profiles";
   const bool missionFooting=mode=="--mission-footing";
   const std::string fitPrefix="--walker-route-fit=";
   const bool walkerRouteFit=mode.rfind(fitPrefix,0)==0 && mode.size()>fitPrefix.size();
@@ -1470,6 +1471,7 @@ int main(int argc,char** argv) {
               << "  --chassis-order=attribute reads start XYZ, yaw radians, support min/max Y, target XYZ, cruise m/s, tick limit and optional 'hold'\n"
               << "  --rotor-reference compares parked and flown landings with original aircraft on generated slopes\n"
               << "  --mission-catalog [--mod-dir path] lists projects and eligibility at each loaded recruitment centre\n"
+              << "  --train-profiles [--mod-dir path] lists train attributes loaded by the level script\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path] [--mission center project]\n"
               << "  --runtime-point-order=<actor> [--mod-dir path] [--record file] [--mission center project] reads world X Y Z radius from stdin\n"
               << "  --runtime-walk-to-centre=<name> walks from the level start and verifies admission at the named centre\n"
@@ -1550,6 +1552,24 @@ int main(int argc,char** argv) {
     PIN_InitEverything(); SUA_InitEverything(); ZAV_BeginLoop();
     Require(RecoveredGameServices_IsReady() && g_super.m_context,
         std::string("services not ready: ")+RecoveredGameServices_LastFrameFailure());
+    if (mode=="--train-profiles") {
+      std::vector<KR_ObjectID> ids;
+      TrainAttributes().userFind([](KR_ObjectID id,void* out) {
+        static_cast<std::vector<KR_ObjectID>*>(out)->push_back(id);
+        return true;
+      },&ids);
+      for (const auto id:ids) {
+        const auto* profile=FindTrainAttribute(id);
+        const char* name=g_super.m_context->searchObject(id);
+        Require(name && profile && profile->skinName[0] && std::isfinite(profile->speed) && profile->speed>0,
+            "unresolved train profile");
+        std::cout<<"train-profile name="<<name<<" skin="<<profile->skinName<<" speed="<<profile->speed
+            <<" height_offset="<<profile->yOffset<<" pitch="<<profile->rotateVertical
+            <<" damage="<<profile->initialDamage<<" sound="<<profile->soundName<<" corpse="<<profile->corpseAttrName<<'\n';
+      }
+      std::cout<<"train-profiles count="<<ids.size()<<std::endl;
+      return 0;
+    }
     if (missionCatalog) {
       std::vector<RecruitCenterProject> projects;
       Require(RecruitCenterSubjectState_ListProjects(g_super.m_context,projects),"could not read recruitment projects");

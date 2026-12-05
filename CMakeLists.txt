@@ -3770,6 +3770,8 @@ add_library(rr2nw_recovered_game_services_runtime STATIC
   src/runtime/ActiveWorldRuntimeProbe.h
   src/runtime/RecoveredArenaSeanceRuntime.cpp
   src/runtime/RecoveredArenaSeanceRuntime.h
+  nw/ARENA/OBASE/Train/TrainAttribute.cpp
+  nw/ARENA/OBASE/Train/TrainAttribute.h
   src/runtime/RecoveredFramePreview.cpp
   src/runtime/RecoveredFramePreview.h
   src/runtime/RecoveredGameServicesRuntime.cpp
