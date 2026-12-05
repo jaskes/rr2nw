@@ -1339,3 +1339,17 @@ The nine-map survey with seed `20261205` passed 831 of 886 powered runs.
 Six former timeouts changed to passes on the shared daytime and nighttime
 incline. Every other outcome matched the previous build. Four unpowered
 variants were counted separately.
+
+In the Win32 client, walk from the original 01D start to `Recruit.Robots`
+and issue `--check-unit-order "R01.Friend.Robot.02 2858.010 108.750 -3140.711 2"`.
+The player received `Robot_01` at tick 2141. The small parade unit spawned
+and the simulation continued past its previous failure at tick 2184.
+The order was still in progress when a different actor, medium walker
+`Parade.Robot.03`, failed ground placement at tick 2222 on a 48.4° bank.
+The first order's arrival and the mission result are open.
+
+With `--mission-natural-combat-smoke --mission-center Recruit.Robots`,
+the physical player exited on the authored X/Z and had ground contact
+after a complete simulation frame. The same probe reproduced the medium
+walker's refusal. On the frozen executable a separate day patrol order for
+`Rbt_Patrol.06` still arrived at tick 218, 1.852 m from the 2 m target.
