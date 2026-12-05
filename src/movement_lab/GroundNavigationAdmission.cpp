@@ -176,6 +176,40 @@ BodyDefinition Chassis(MotionKind kind) {
   body.chassis.axles={{{.9,-.25,-1},.45,.2},{{.9,-.25,1},.45,.2}};
   return body;
 }
+void VehicleDeckLayers(bool lowerRoad) {
+  auto scene=Scene("vehicle-deck-layers");
+  Floor(*scene,0,32,-16,0,4);
+  // Both roads are navigable. The upper structure also has a downward face
+  // at street level. It owns a lower running face only in the second case.
+  Quad(scene->scene.models[0].mesh,{0,0,-16},{32,0,-16},{32,0,0},{0,0,0});
+  if (lowerRoad) Floor(*scene);
+  else {
+    scene->scene.models.resize(2);
+    Quad(scene->scene.models[1].mesh,{0,0,-16},{0,0,0},{32,0,0},{32,0,-16});
+    auto placement=Identity();
+    placement.model=1;
+    scene->scene.placements.push_back(placement);
+  }
+  const auto body=Chassis(MotionKind::Wheeled);
+  const auto mesh=BakeGroundNavigation(scene,body,{0,0,4,2},Settings(body));
+  PhysicsWorld world(scene);
+  auto request=Request(body,{12,0,-8});
+  request.requiredSurface=world.SurfaceForPlacement(0);
+  auto resolve=[&]() { return ResolveGroundEndpoint(mesh,world,request,1,GroundEndpointUse::SurfaceTransit); };
+  Require(resolve().reason==(lowerRoad ? GroundReason::None : GroundReason::NoPolygon),
+      "vehicle transit confused a ceiling with a running face");
+  request.supportMaximumY=4.5;
+  const auto broad=resolve();
+  if (lowerRoad) Require(broad.reason==GroundReason::AmbiguousLayer,"vehicle transit merged two drivable storeys");
+  else {
+    Require(broad.reason==GroundReason::None && std::abs(broad.point.y-4)<.2,
+        "vehicle transit could not distinguish its deck from the street below");
+    request.requiredSurface=world.SurfaceForPlacement(1);
+    const auto street=resolve();
+    Require(street.reason==GroundReason::None && std::abs(street.point.y)<.2,
+        "vehicle transit lost the street beneath the deck");
+  }
+}
 void ChassisWallDetour(MotionKind kind,bool parkedVehicle=false) {
   auto scene=Scene("chassis-wall-detour");
   scene->bounds={{0,-5,-48},{48,15,0}};
@@ -917,6 +951,32 @@ void WalkerLeavesOccupiedTurningCircle(bool authored) {
         other.pose.position.z-initial.z)<.02,"turning walker displaced its neighbour");
   }
   Require(status==VehicleFollowStatus::Arrived,"walker waited forever for a stationary neighbour behind its shoulder");
+}
+void DepartAlongNarrowDeck(double yaw,bool authored) {
+  auto scene=Scene("track-departure-on-narrow-deck");
+  Floor(*scene,14,18);
+  PhysicsWorld world(scene);
+  const auto body=Chassis(MotionKind::Tracked);
+  auto spawn=Request(body,{16,0,-13});
+  spawn.pose.rotation={0,std::sin(.5*yaw),0,std::cos(.5*yaw)};
+  const auto unit=world.Spawn(spawn);
+  Require(unit.status==SpawnStatus::Created,"tracked deck departure spawn failed");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(unit.body,state),"missing tracked deck departure pose");
+  VehiclePathPoint end{{16,state.pose.position.y,-3},.35,.4,unit.surface};
+  if (authored) end.marker=VehicleRouteMarker{end.center,{}};
+  GroundVehicleFollower driver(world,unit.body,{end},5.);
+  auto status=driver.Update();
+  Point3 command;
+  Require(world.ReadChassisTravel(unit.body,command) && command.z==0,
+      "belts accelerated towards the edge before aligning with the deck");
+  for (unsigned i=0;i<1200 && status==VehicleFollowStatus::Driving;++i) {
+    world.Tick();
+    status=driver.Update();
+  }
+  Require(status==VehicleFollowStatus::Arrived && driver.AtDestination(),
+      "tracked vehicle did not turn and arrive on its original deck");
 }
 void TrackedTurnBesideNeighbour(bool facingOut,bool confined,double yaw=0) {
   auto scene=Scene("tracked turn on a shelf");
@@ -2399,6 +2459,7 @@ int main(int argc,char** argv) {
     SwimOntoSteepBank(); EmptyMemory();
     FailureAndLifetimeCases(); EmptyMemory();
     PhysicalFollowerCases(); EmptyMemory();
+    VehicleDeckLayers(false); VehicleDeckLayers(true); EmptyMemory();
     ChassisWallDetour(MotionKind::Wheeled); ChassisWallDetour(MotionKind::Tracked); EmptyMemory();
     ChassisWallDetour(MotionKind::Wheeled,true); ChassisWallDetour(MotionKind::Tracked,true); EmptyMemory();
     ChassisRouteChoice(MotionKind::Wheeled); ChassisRouteChoice(MotionKind::Tracked); EmptyMemory();
@@ -2431,6 +2492,10 @@ int main(int argc,char** argv) {
     WalkerSideStepAtEdge(false); WalkerSideStepAtEdge(true);
     WalkerLeavesOccupiedTurningCircle(true);
     WalkerLeavesOccupiedTurningCircle(false);
+    for (double yaw:{.38,-.38}) {
+      DepartAlongNarrowDeck(yaw,false);
+      DepartAlongNarrowDeck(yaw,true);
+    }
     TrackedTurnBesideNeighbour(false,false);
     TrackedTurnBesideNeighbour(true,false);
     TrackedTurnBesideNeighbour(false,true);

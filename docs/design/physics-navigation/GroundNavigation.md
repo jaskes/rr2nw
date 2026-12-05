@@ -1382,6 +1382,28 @@ specified a 2 m radius. Use `--runtime-point-order=<actor> --mod-dir <pack>
 standard input. The Win32 reached-script smoke check passed rollback and
 commit on the frozen build. Full mission playthrough remains open.
 
+### Selecting a deck and leaving a bend
+
+A transit endpoint must have a physical running face inside both the
+requested height band and the polygon's raster tolerance. The vehicle's
+maximum grade sets the minimum upward component of its normal. A bridge
+underside can share a collision body with the road above. Two upward
+decks on that same body still yield `AmbiguousLayer` if both match.
+
+On departure, a belt-driven chassis checks the lanes under its loaded
+rollers in its current heading, up to one turning diameter or the edge of
+the goal disc. If those lanes run out and its heading misses the goal,
+the driver can pivot before accelerating. The existing pivot controller
+checks nearby traffic and ends the turn when aligned. This applies to
+authored markers, body-centre orders and transit corners. The check runs
+once per leg after suspension load appears. Each physics step still
+checks braking distance and support.
+
+`ground-navigation-admission` covers a downward face at street level, two
+drivable floors on one collision body, and departures on a 4 m deck from
+both initial headings. The deck test issues both a marker and a body-centre
+order, checks the first drive command and verifies physical arrival.
+
 ## Loading and replacing an authored route
 
 Both a legacy `IRouteObject::Load` call and the `ROUTE_LOAD` script event

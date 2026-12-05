@@ -1107,7 +1107,9 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
       double y=0;
       const double low=std::max(request.supportMinimumY,double(projected[1])-tolerance);
       const double high=std::min(request.supportMaximumY,double(projected[1])+tolerance);
-      if (!world.SampleDriveSurface(projected[0],projected[2],low,high,y,&surface,request.requiredSurface,request.terrainOnly) ||
+      // A road mesh can have a ceiling above a different navigable floor.
+      // Only an upward face within the vehicle's grade limit supports transit.
+      if (!world.SampleDriveSurface(projected[0],projected[2],low,high,y,&surface,request.requiredSurface,request.terrainOnly,std::cos(slope)) ||
           (!request.requiredSurface && !world.IsTerrainSurface(surface))) continue;
     } else if (link && link->swimming) {
       unsigned char area=0;

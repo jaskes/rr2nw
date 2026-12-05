@@ -348,11 +348,25 @@ bool GroundVehicleFollower::CheckDepartureRoad(const BodyState& state,const Vehi
   cursor_.checkDeparture=false;
   const auto p=state.pose.position;
   const auto goal=point.CenterAt(state.pose.rotation);
-  const double grade=std::tan(slopeRadians_),up=std::cos(slopeRadians_);
-  double floor=loaded->contactPoint.y;
-  const double reach=std::hypot(loaded->contactPoint.x-p.x,loaded->contactPoint.z-p.z)*grade+chassis_.suspensionMaximum;
-  if (!world_.SampleDriveSurface(p.x,p.z,floor-reach,floor+reach,floor)) return true;
+  const auto contact=loaded->contactPoint;
   const double dx=goal.x-p.x,dz=goal.z-p.z,distance=std::hypot(dx,dz);
+  if (motion_==MotionKind::Tracked && distance>point.radius) {
+    const auto forward=RotateVector(state.pose.rotation,{0,0,1});
+    const double angle=std::atan2(dx*forward.z-dz*forward.x,dx*forward.x+dz*forward.z);
+    const double reach=std::min(distance-point.radius,2*turnClearance_);
+    // A bend can have a clear centreline while the current track lanes
+    // run off the shoulder. Align on the supported patch before driving.
+    if (std::abs(angle)>std::atan2(point.radius,distance) &&
+        SupportedStepDistance(state,{0,0,1},reach)<reach && world_.CanPivotInTraffic(vehicle_)) {
+      cursor_.shunting=true;
+      cursor_.bestShuntError=0;
+    }
+  }
+  if (!point.marker || point.use!=VehiclePathUse::Destination) return true;
+  const double grade=std::tan(slopeRadians_),up=std::cos(slopeRadians_);
+  double floor=contact.y;
+  const double reach=std::hypot(contact.x-p.x,contact.z-p.z)*grade+chassis_.suspensionMaximum;
+  if (!world_.SampleDriveSurface(p.x,p.z,floor-reach,floor+reach,floor)) return true;
   for (double d=0;d<distance-point.radius;) {
     const double next=std::min(d+1.,distance-point.radius);
     if (!AdvanceRoadSurface(world_,waterline_,false,p.x+dx*next/distance,p.z+dz*next/distance,
@@ -750,8 +764,10 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   if (horizontal<.1) return Stop(VehicleFollowStatus::Stalled);
   const double gx=goal.x-p.x,gz=goal.z-p.z;
   const double side=(gx*fz-gz*fx)/horizontal,ahead=(gx*fx+gz*fz)/horizontal;
+  const bool trackLeg=motion_==MotionKind::Tracked && (point.use==VehiclePathUse::Transit ||
+      point.use==VehiclePathUse::Destination || point.use==VehiclePathUse::PlannedDestination);
   if (cursor_.checkDeparture && IsChassis(motion_) && !chassis_.articulatedPads && !amphibious_ &&
-      point.marker && point.use==VehiclePathUse::Destination && !CheckDepartureRoad(state,point))
+      (trackLeg || (point.marker && point.use==VehiclePathUse::Destination)) && !CheckDepartureRoad(state,point))
     return Stop(VehicleFollowStatus::Stalled);
   if (cursor_.checkDeparture && chassis_.articulatedPads) {
     const auto departure=cursor_.previous ? (*path_)[*cursor_.previous].CenterAt(q) : start_;
