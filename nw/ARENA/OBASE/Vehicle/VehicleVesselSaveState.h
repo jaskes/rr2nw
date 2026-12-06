@@ -73,6 +73,7 @@ struct SVehicleWheelsSaveState
     double strafe;
     double turnRequest;
     bool strafeMode;
+    alignas(double) bool forceage;
 
     // Pitch leaves the gun's right axis unchanged. Older saves include
     // both coordinate frames, so even a pitched or banked turret has a yaw.

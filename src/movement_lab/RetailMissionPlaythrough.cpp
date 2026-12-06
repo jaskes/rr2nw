@@ -176,6 +176,21 @@ BoardedTaxi BoardIssuedTaxi(SimulationContext& context,const std::vector<KR_Obje
   return {toTaxi,occupied};
 }
 }
+void RunToParkedTaxi(SimulationContext& context,const std::string& taxi,const std::function<void()>& advance,std::ostream& report) {
+  ApplyInput(context,FORCEAGE,1);
+  const auto ride=BoardIssuedTaxi(context,{},taxi.c_str(),nullptr,advance);
+  ApplyInput(context,FORCEAGE,0);
+  const auto player=context.searchObject("Vehicle.Default");
+  const auto start=Inspect(context,player).position;
+  ApplyInput(context,MOVE_FORWARD,1);
+  for (unsigned i=0;i<48;++i) advance();
+  ApplyInput(context,MOVE_FORWARD,0);
+  const auto finish=Inspect(context,player).position;
+  const auto distance=std::hypot(finish.x-start.x,finish.z-start.z);
+  Check(distance>1.,"boarded vehicle did not drive away");
+  report<<"taxi-departure taxi="<<taxi<<" approach_ticks="<<ride.approachTicks
+        <<" occupied_unit="<<ride.body.unit<<" driven_m="<<distance<<std::endl;
+}
 void TurnIssuedTurret(SimulationContext& context,const std::vector<KR_ObjectID>& previousTaxis,const std::string& taxi,
     const std::function<void()>& advance,std::ostream& report) {
   const auto ride=BoardIssuedTaxi(context,previousTaxis,taxi.c_str(),nullptr,advance);

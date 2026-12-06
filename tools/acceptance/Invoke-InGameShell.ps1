@@ -168,7 +168,7 @@ foreach ($configurationName in $Configuration) {
         Press-Key $window 0x0D
         Press-Key $window 0x0D
         Press-Key $window 0x5A
-        Press-Down $window 26
+        Press-Down $window 28
         Press-Key $window 0x27
         Press-Key $window 0x28
         Press-Key $window 0x25
@@ -452,7 +452,7 @@ foreach ($configurationName in $Configuration) {
     }
     else {
         $settingsText = Get-Content -LiteralPath $settings -Raw
-        if ($settingsText -notmatch '(?m)^version=6\r?$' -or
+        if ($settingsText -notmatch '(?m)^version=7\r?$' -or
             $settingsText -notmatch '(?m)^window_mode=0\r?$' -or
             $settingsText -notmatch '(?m)^window_scale=1\r?$' -or
             $settingsText -notmatch '(?m)^exclusive_width=\d+\r?$' -or
@@ -467,6 +467,8 @@ foreach ($configurationName in $Configuration) {
             $settingsText -notmatch '(?m)^vehicle_volume=0\.900\r?$' -or
             $settingsText -notmatch '(?m)^cinematic_volume=0\.900\r?$' -or
             $settingsText -notmatch '(?m)^binding_25=34\r?$' -or
+            $settingsText -notmatch '(?m)^binding_26=160\r?$' -or
+            $settingsText -notmatch '(?m)^binding_27=81\r?$' -or
             $settingsText -notmatch '(?m)^binding_0=87\r?$') {
             $issues.Add("settings.cfg did not retain confirmed safe defaults")
         }

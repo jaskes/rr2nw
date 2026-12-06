@@ -1318,7 +1318,7 @@ CFVector3 CVesselWheels::WalkingIntent() const
     CFVector3 desired = (-forward*speed/scale)*m_base.Row(2) +
         (strafe*(swimming ? m_attr->fSwimmingStrafeSpeed : m_attr->fMaxStrafeSpeed)/scale)*m_base.Row(0);
     desired.y = swimming ? DriverVertical()*m_attr->fSwimmingStrafeSpeed : 0.;
-    return desired;
+    return desired*(m_bForceage ? m_attr->fForceageFactor : 1.);
 }
 
 void CVesselWheels::AccumulateControls(double fDeltaT, bool move)
@@ -2144,6 +2144,7 @@ TCvoid *CVesselWheels::SaveGame()
     s.strafe = m_fStrafe;
     s.turnRequest = m_fTurnReq;
     s.strafeMode = m_bStrafe;
+    s.forceage = m_bForceage;
 	return &s;
 }
 
@@ -2153,9 +2154,10 @@ bool CVesselWheels::LoadGame(TCvoid *pSavedGame)
     std::uint32_t size;
     std::memcpy(&size,pSavedGame,sizeof(size));
     SVehicleWheelsSaveState s{};
-    if (size != sizeof(s) && size != offsetof(SVehicleWheelsSaveState,turretYaw)) return false;
+    if (size != sizeof(s) && size != offsetof(SVehicleWheelsSaveState,forceage) &&
+        size != offsetof(SVehicleWheelsSaveState,turretYaw)) return false;
     std::memcpy(&s,pSavedGame,size);
-    if (size != sizeof(s)) s.turretYaw = s.TurretYawFromFrames();
+    if (size == offsetof(SVehicleWheelsSaveState,turretYaw)) s.turretYaw = s.TurretYawFromFrames();
 	// Stop clears transient inputs and seeds the walking pitch target.
 	m_fMouseRaise = s.mouseRaise;
 	Stop();
@@ -2199,6 +2201,7 @@ bool CVesselWheels::LoadGame(TCvoid *pSavedGame)
     m_fStrafe = s.strafe;
     m_fTurnReq = s.turnRequest;
     m_bStrafe = s.strafeMode;
+    m_bForceage = s.forceage;
 
 	return TRUE;
 }

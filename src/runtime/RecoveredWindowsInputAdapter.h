@@ -30,6 +30,8 @@ enum ERecoveredInputBinding : std::size_t {
   RECOVERED_BIND_MAP_PREVIOUS_MISSION,
   RECOVERED_BIND_MAP_TEXT_UP,
   RECOVERED_BIND_MAP_TEXT_DOWN,
+  RECOVERED_BIND_FORCEAGE,
+  RECOVERED_BIND_FORCEAGE_ALTERNATE,
   RECOVERED_BIND_COUNT
 };
 
@@ -41,7 +43,10 @@ SRecoveredInputBindings RecoveredWindowsInput_DefaultBindings();
 bool RecoveredWindowsInput_ValidateBindings(
     const SRecoveredInputBindings& bindings, std::size_t* conflictFirst,
     std::size_t* conflictSecond);
+void RecoveredWindowsInput_AddRunBindings(SRecoveredInputBindings& bindings,
+    std::size_t firstNew = RECOVERED_BIND_FORCEAGE);
 const char* RecoveredWindowsInput_BindingName(std::size_t binding);
+std::uint32_t RecoveredWindowsInput_PhysicalKey(std::uint32_t key, std::intptr_t lParam);
 const char* RecoveredWindowsInput_KeyName(std::uint32_t key);
 
 enum : std::size_t {
@@ -115,6 +120,7 @@ class RecoveredWindowsInputAdapter {
               double sensitivity) const;
   bool BoundDown(ERecoveredInputBinding binding) const;
   bool PrimaryFireDown() const;
+  bool ForceageDown() const;
 
   bool keys_[256] = {};
   bool mouseLeft_ = false;

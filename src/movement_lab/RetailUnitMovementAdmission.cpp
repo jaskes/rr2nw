@@ -1396,7 +1396,8 @@ int main(int argc,char** argv) {
   const bool longPatrol=mode=="--runtime-patrol-s22" || mode=="--runtime-patrol-s25" || parkedDetour;
   const bool soldierDetour=mode=="--runtime-detour-soldier";
   const bool detour=mode=="--runtime-detour-s25" || soldierDetour;
-  const bool walk=mode=="--runtime-walk";
+  const bool runSpeedCheck=mode=="--runtime-run";
+  const bool walk=mode=="--runtime-walk" || runSpeedCheck;
   const bool actek=mode=="--runtime-actek-departure" || mode=="--runtime-actek-support" ||
       mode=="--runtime-actek-tanks" || mode=="--runtime-actek-group-orders" || mode=="--movement-only-actek-group-patrol" ||
       mode=="--movement-only-actek-formation" || mode=="--runtime-actek-bridge" ||
@@ -1448,6 +1449,8 @@ int main(int argc,char** argv) {
       mode=="--runtime-eject-hover" || mode=="--runtime-bail-hover";
   const std::string occupiedFitPrefix="--runtime-ground-route-fit=";
   const bool occupiedFit=mode.rfind(occupiedFitPrefix,0)==0 && mode.size()>occupiedFitPrefix.size();
+  const std::string runTaxiPrefix="--runtime-run-to-taxi=";
+  const bool runToTaxi=mode.rfind(runTaxiPrefix,0)==0 && mode.size()>runTaxiPrefix.size();
   const std::string centrePrefix="--runtime-walk-to-centre=";
   const bool walkToCentre=mode.rfind(centrePrefix,0)==0 && mode.size()>centrePrefix.size();
   const std::string pointPrefix="--runtime-point-order=";
@@ -1455,11 +1458,11 @@ int main(int argc,char** argv) {
   // Keep the existing map, overlay and recording arguments usable together.
   const std::string trainPrefix="--runtime-train=";
   const bool trainTrace=mode.rfind(trainPrefix,0)==0 && mode.size()>trainPrefix.size();
-  const bool requestedMission=(routeAudit || pointOrder || trainTrace || (saveMovement && !readMovement)) && argc>=6 && std::string_view(argv[argc-3])=="--mission";
+  const bool requestedMission=(runToTaxi || routeAudit || pointOrder || trainTrace || (saveMovement && !readMovement)) && argc>=6 && std::string_view(argv[argc-3])=="--mission";
   const std::string requestedCenter=requestedMission ? argv[argc-2] : "";
   const std::string requestedProject=requestedMission ? argv[argc-1] : "";
   if (requestedMission) argc-=3;
-  const bool runtime=trainTrace || physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || occupiedFit || walkToCentre || pointOrder || arenaApproach;
+  const bool runtime=runToTaxi || trainTrace || physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || occupiedFit || walkToCentre || pointOrder || arenaApproach;
   const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--tank-templates" || mode=="--ground-templates" || mode=="--train-profiles";
   const bool missionFooting=mode=="--mission-footing";
   const std::string fitPrefix="--walker-route-fit=";
@@ -1485,6 +1488,7 @@ int main(int argc,char** argv) {
               << "  --train-profiles [--mod-dir path] lists train attributes loaded by the level script\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path] [--mission center project]\n"
               << "  --runtime-point-order=<actor> [--mod-dir path] [--record file] [--mission center project] reads world X Y Z radius from stdin\n"
+              << "  --runtime-run-to-taxi=<attribute> [--mod-dir path] [--mission center project] sprints to a parked taxi and drives away\n"
               << "  --runtime-walk-to-centre=<name> walks from the level start and verifies admission at the named centre\n"
               << "  --save-position-check=<directory> checks slot preservation and recovery after a split player pose\n"
               << "  --runtime-{ground,air}-patrol=<route name> [--mod-dir path] [--patrol-owner name | --preview file.png] [--max-ticks N] follows an actor through every marker\n"
@@ -1502,7 +1506,7 @@ int main(int argc,char** argv) {
               << "  --physics-archive-{write,read}=file, --owner-archive-{write,read}=file, --{driver,s22}-archive-write=file [--mod-dir path]\n"
               << "  --movement-archive-{write,read}=file, --movement-{s22,s25}-archive-write=file [--mod-dir path] [--at-tick N for writers] [--mission center project for writers]\n"
               << "  --movement-actek-archive-write=file [--mod-dir path] records after the original G0 briefing and boarding\n"
-              << "  --people-templates, --taxi-templates, --tank-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,actek-submarine,lorry,river-road,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-death, --runtime-s22, --runtime-s25,\n"
+              << "  --people-templates, --taxi-templates, --tank-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,actek-submarine,lorry,river-road,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-run, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-{robot-third,rubble,biped-slope}-patrol, --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-s25-approach, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat,plane,rotor,rotor-pad},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;
@@ -1727,6 +1731,12 @@ int main(int argc,char** argv) {
       if (mode=="--runtime-actek-support") CheckRetailActekSupport(*g_super.m_context);
       return 0;
     }
+    if (runToTaxi) {
+      AdvanceRetailTicks(4);
+      rr2nw::RunToParkedTaxi(*g_super.m_context,mode.substr(runTaxiPrefix.size()),[]{AdvanceRetailTicks(1);},std::cout);
+      if (preview) SaveFramePreview(previewFile);
+      return 0;
+    }
     if (walkToCentre) {
       AdvanceRetailTicks(40);
       const auto name=mode.substr(centrePrefix.size());
@@ -1880,6 +1890,29 @@ int main(int argc,char** argv) {
         }
       };
       run(10);
+      if (runSpeedCheck) {
+        Require(VehicleRuntimeState_ApplyControl(&context,MOVE_FORWARD,1),"walk input failed");
+        run(12);
+        const auto pace=[&] { const auto v=read().speed; return std::hypot(v.x,v.z); };
+        const double walkSpeed=pace();
+        Require(VehicleRuntimeState_ApplyControl(&context,FORCEAGE,1),"run input failed");
+        run(16);
+        const double runSpeed=pace();
+        SLevelContinuationSummary saved{};
+        std::vector<unsigned char> bytes;
+        Require(RecoveredGameServices_CaptureLevelContinuation(&bytes,&saved) && saved.ready,"could not save while running");
+        Require(VehicleRuntimeState_ApplyControl(&context,FORCEAGE,0),"run release failed");
+        run(12);
+        const double releaseSpeed=pace();
+        Require(RecoveredGameServices_RestoreLevelContinuation(bytes,&saved) && saved.worldMatches,"could not reload running player");
+        run(12);
+        const double restoredSpeed=pace();
+        std::cout<<"game-run walk_mps="<<walkSpeed<<" run_mps="<<runSpeed
+                 <<" released_mps="<<releaseSpeed<<" restored_mps="<<restoredSpeed<<std::endl;
+        Require(std::abs(walkSpeed-10)<.2 && std::abs(runSpeed-20)<.2 &&
+            std::abs(releaseSpeed-10)<.2 && std::abs(restoredSpeed-20)<.2,"walking and running speeds differ from the retail Walk0 profile");
+        return 0;
+      }
       const auto start=read();
       Require(VehicleRuntimeState_ApplyControl(&context,MOVE_FORWARD,1),"forward control failed");
       run(30);

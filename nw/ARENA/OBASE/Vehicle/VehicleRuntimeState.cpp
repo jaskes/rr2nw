@@ -847,6 +847,7 @@ bool VehicleRuntimeState_ApplyControlAt(
     case FIRE_PRIMARY:
     case FIRE_SECONDARY:
     case JUMP:
+    case FORCEAGE:
     case STOP_VEHICLE:
     case CHANGE_VEHICLE:
         break;

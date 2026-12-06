@@ -297,6 +297,7 @@ bool Valid(const BodyDefinition& body) {
   if (!ValidSwim(body)) return false;
   if (body.motion==MotionKind::Character && (body.shape!=ShapeKind::Capsule ||
       !Finite(c.speed) || c.speed<=0 || c.speed>100 || !Finite(c.acceleration) || c.acceleration<=0 || c.acceleration>1000 ||
+      !Finite(c.maximumSpeedFactor) || c.maximumSpeedFactor<1 || c.maximumSpeedFactor*c.speed>100 ||
       !Finite(c.slopeRadians) || c.slopeRadians<0 || c.slopeRadians>1.4 ||
       !Finite(c.stepUp) || c.stepUp<0 || c.stepUp>d.x+d.y || !Finite(c.stepDown) || c.stepDown<0 || c.stepDown>d.x+d.y)) return false;
   const bool sphere=body.shape==ShapeKind::Capsule && d.y==0;
@@ -765,7 +766,7 @@ struct PhysicsWorld::Impl {
     auto velocity=character.GetLinearVelocity();
     auto desired=V(input); desired.SetY(0);
     const auto& swim=unit.definition.swim;
-    const float speed=float(unit.swimming ? swim.speed : profile.speed);
+    const float speed=float((unit.swimming ? swim.speed : profile.speed)*profile.maximumSpeedFactor);
     if (desired.LengthSq()>speed*speed) desired=desired.Normalized()*speed;
     JPH::CharacterVirtual::ExtendedUpdateSettings update;
     bool droveOnSupport=false;
@@ -1749,9 +1750,13 @@ bool PhysicsWorld::MoveCharacter(BodyHandle handle,Point3 desiredVelocity) {
   auto desired=V(desiredVelocity);
   desired.SetY(0);
   const auto& water=record->definition.swim;
-  const auto speed=float((std::max)(record->definition.character.speed,water.enabled ? water.speed : 0));
+  const auto& gait=record->definition.character;
+  const auto speed=float((std::max)(gait.speed,water.enabled ? water.speed : 0)*gait.maximumSpeedFactor);
   if (desired.LengthSq()>speed*speed) desired=desired.Normalized()*speed;
-  if (water.enabled) desired.SetY(float(std::clamp(desiredVelocity.y,-water.verticalSpeed,water.verticalSpeed)));
+  if (water.enabled) {
+    const double vertical=water.verticalSpeed*gait.maximumSpeedFactor;
+    desired.SetY(float(std::clamp(desiredVelocity.y,-vertical,vertical)));
+  }
   impl_->characters.at(handle.unit).desired=P(JPH::RVec3(desired));
   return true;
 }
@@ -2773,7 +2778,7 @@ bool PhysicsWorld::SamePhysicalState(const WorldSnapshot& snapshot) const {
     if (a.profile!=b.profile || a.shape!=b.shape || a.vehicleHull!=b.vehicleHull || a.mass!=b.mass || a.friction!=b.friction || a.motion!=b.motion ||
         a.dimensions.x!=b.dimensions.x || a.dimensions.y!=b.dimensions.y || a.dimensions.z!=b.dimensions.z) return false;
     if (a.motion==MotionKind::Character && (a.character.speed!=b.character.speed || a.character.acceleration!=b.character.acceleration ||
-        a.character.slopeRadians!=b.character.slopeRadians || a.character.stepUp!=b.character.stepUp || a.character.stepDown!=b.character.stepDown)) return false;
+        a.character.maximumSpeedFactor!=b.character.maximumSpeedFactor || a.character.slopeRadians!=b.character.slopeRadians || a.character.stepUp!=b.character.stepUp || a.character.stepDown!=b.character.stepDown)) return false;
     if (IsChassis(a.motion) && !SameChassis(a.chassis,b.chassis)) return false;
     if (a.motion==MotionKind::Drum && (!SameDrum(a.drum,b.drum) || found->second.drumSupports!=expected.drumSupports ||
         found->second.drumRotation!=expected.drumRotation || found->second.drumAngleStep!=expected.drumAngleStep ||

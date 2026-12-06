@@ -24,6 +24,7 @@ namespace
 const std::uint32_t kVehicleMagic = 0x31484556u; // VEH1
 const std::uint32_t kVehicleVersion = 1u;
 const std::uint32_t kWheelControlVersion = 2u;
+const std::uint32_t kForceageVersion = 3u;
 const std::size_t kMaximumVehicles = 1;
 const std::size_t kMaximumPlayerSides = 5;
 
@@ -764,6 +765,16 @@ bool NeedsWheelControls(const StableVehicleRecord& record)
              w.turretYaw != 0. || !w.TurretFacesForward());
 }
 
+std::uint32_t WheelControlVersion(const std::vector<StableVehicleRecord>& records)
+{
+    std::uint32_t version = kVehicleVersion;
+    for (const auto& record : records) {
+        if (record.vessel.kind == RECOVERED_VEHICLE_VESSEL_WHEELS && record.vessel.wheels.forceage) return kForceageVersion;
+        if (NeedsWheelControls(record)) version = kWheelControlVersion;
+    }
+    return version;
+}
+
 bool EncodeRecords(const std::vector<StableVehicleRecord> &records,
                    std::vector<unsigned char> *bytes)
 {
@@ -771,22 +782,23 @@ bool EncodeRecords(const std::vector<StableVehicleRecord> &records,
         return false;
     // A centred, stationary turret with neutral inputs retains its original
     // bytes and replay hash. Store every other angle exactly as simulated.
-    const bool wheelControls = std::any_of(records.begin(),records.end(),NeedsWheelControls);
+    const auto version = WheelControlVersion(records);
     bytes->clear();
     PutU32(bytes, kVehicleMagic);
-    PutU32(bytes, wheelControls ? kWheelControlVersion : kVehicleVersion);
+    PutU32(bytes, version);
     PutU32(bytes, static_cast<std::uint32_t>(records.size()));
     for (std::size_t index = 0; index < records.size(); ++index) {
         if (!ValidateRecord(records[index]) ||
             !PutRecord(bytes, records[index]))
             return false;
-        if (wheelControls && records[index].vessel.kind == RECOVERED_VEHICLE_VESSEL_WHEELS) {
+        if (version >= kWheelControlVersion && records[index].vessel.kind == RECOVERED_VEHICLE_VESSEL_WHEELS) {
             const auto& w = records[index].vessel.wheels;
             PutDouble(bytes,w.turretYaw);
             PutDouble(bytes,w.turretSpeed);
             PutDouble(bytes,w.strafe);
             PutDouble(bytes,w.turnRequest);
             PutU32(bytes,w.strafeMode ? 1u : 0u);
+            if (version >= kForceageVersion) PutU32(bytes,w.forceage ? 1u : 0u);
         }
     }
     return true;
@@ -800,14 +812,14 @@ bool DecodeRecords(const std::vector<unsigned char> &bytes,
     if (records == NULL || !GetU32(bytes, &offset, &magic) ||
         !GetU32(bytes, &offset, &version) ||
         !GetU32(bytes, &offset, &count) || magic != kVehicleMagic ||
-        (version != kVehicleVersion && version != kWheelControlVersion) || count > kMaximumVehicles)
+        (version < kVehicleVersion || version > kForceageVersion) || count > kMaximumVehicles)
         return false;
     records->clear();
     for (std::uint32_t index = 0; index < count; ++index)
     {
         StableVehicleRecord record;
         if (!GetRecord(bytes, &offset, &record)) return false;
-        if (version == kWheelControlVersion && record.vessel.kind == RECOVERED_VEHICLE_VESSEL_WHEELS) {
+        if (version >= kWheelControlVersion && record.vessel.kind == RECOVERED_VEHICLE_VESSEL_WHEELS) {
             int strafeMode;
             auto& w = record.vessel.wheels;
             if (!GetDouble(bytes,&offset,&w.turretYaw) || !GetDouble(bytes,&offset,&w.turretSpeed) ||
@@ -815,14 +827,16 @@ bool DecodeRecords(const std::vector<unsigned char> &bytes,
                 !GetBool(bytes,&offset,&strafeMode))
                 return false;
             w.strafeMode = strafeMode != 0;
+            int forceage = 0;
+            if (version == kForceageVersion && !GetBool(bytes,&offset,&forceage)) return false;
+            w.forceage = forceage != 0;
         }
         if (!ValidateRecord(record) ||
             (index != 0 && records->back().name >= record.name))
             return false;
         records->push_back(record);
     }
-    return offset == bytes.size() && (version == kVehicleVersion ||
-        std::any_of(records->begin(),records->end(),NeedsWheelControls));
+    return offset == bytes.size() && (version == kVehicleVersion || version == WheelControlVersion(*records));
 }
 
 bool ResolveAttribute(SimulationContext *context, const std::string &name,

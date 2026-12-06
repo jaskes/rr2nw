@@ -121,6 +121,14 @@ int main() {
       !SimulationRandom_Matches(SimulationRandom_Algorithm(), randomBefore))
     return Fail("could not restore process-global continuation state");
 
+  held[VehicleControlJournal_HeldActionIndex(FORCEAGE)] = 1.;
+  SVehicleControlJournal sprint;
+  if (!VehicleControlJournal_Begin("Vehicle.Default", true, held, &sprint) ||
+      !VehicleControlJournal_Seal(&sprint, sprint.checkpointTick, sprint.checkpointTime) ||
+      !VehicleControlJournal_Encode(sprint, &encoded) || !VehicleControlJournal_Decode(encoded, &decoded) ||
+      decoded.initialHeldActions[VehicleControlJournal_HeldActionIndex(FORCEAGE)] != 1.)
+    return Fail("held run input was lost at the replay boundary");
+
   std::puts("vehicle-control-journal-smoke: ok");
   return EXIT_SUCCESS;
 }

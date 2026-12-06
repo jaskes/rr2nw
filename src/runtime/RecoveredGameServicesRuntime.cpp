@@ -991,29 +991,11 @@ class RecoveredVehicleControlInput final : public KR_Object {
   }
 
   static int HeldActionIndex(int action) {
-    switch (action) {
-      case MOVE_FORWARD: return 0;
-      case MOVE_BACKWARD: return 1;
-      case STRAFE_LEFT: return 2;
-      case STRAFE_RIGHT: return 3;
-      case STRAFE_UP: return 4;
-      case STRAFE_DOWN: return 5;
-      case TURN_LEFT: return 6;
-      case TURN_RIGHT: return 7;
-      case LOOK_UP: return 8;
-      case LOOK_DOWN: return 9;
-      case FIRE_PRIMARY: return 10;
-      case FIRE_SECONDARY: return 11;
-      default: return -1;
-    }
+    return VehicleControlJournal_HeldActionIndex(action);
   }
 
   static int HeldAction(int index) {
-    static const int actions[kHeldActionCount] = {
-        MOVE_FORWARD, MOVE_BACKWARD, STRAFE_LEFT, STRAFE_RIGHT,
-        STRAFE_UP, STRAFE_DOWN, TURN_LEFT, TURN_RIGHT,
-        LOOK_UP, LOOK_DOWN, FIRE_PRIMARY, FIRE_SECONDARY};
-    return actions[index];
+    return VehicleControlJournal_HeldAction(index);
   }
 
   bool SetSubscribed(bool subscribe) {
@@ -1379,7 +1361,7 @@ std::wstring Utf8ToWide(const std::string& text) {
   return wide;
 }
 
-constexpr unsigned int kInGameSettingsVersion = 6u;
+constexpr unsigned int kInGameSettingsVersion = 7u;
 constexpr ULONGLONG kVideoConfirmationMilliseconds = 15000u;
 constexpr double kDefaultMouseSensitivity = 0.5;
 constexpr double kMinimumMouseSensitivity = 0.01;
@@ -1644,9 +1626,10 @@ bool LoadInGameShellSettings(const std::wstring& path,
       !ValidEffectsVolume(cinematic))
     return false;
   const std::size_t requiredBindings =
-      version >= 2u ? RECOVERED_BIND_COUNT : RECOVERED_BIND_MAP + 1u;
+      version >= 7u ? RECOVERED_BIND_COUNT : version >= 2u ? RECOVERED_BIND_FORCEAGE : RECOVERED_BIND_MAP + 1u;
   for (std::size_t index = 0; index < requiredBindings; ++index)
     if (!haveBinding[index]) return false;
+  if (version < 7u) RecoveredWindowsInput_AddRunBindings(parsed);
   if (!RecoveredWindowsInput_ValidateBindings(parsed, nullptr, nullptr))
     return false;
   *bindings = parsed;
@@ -3016,6 +2999,8 @@ bool ConfigureHardwareControls() {
       !BindHardwareControl(FIRE_SECONDARY, "MouseR") ||
       !BindHardwareControl(STOP_VEHICLE, "X") ||
       !BindHardwareControl(CHANGE_VEHICLE, "F1") ||
+      !BindHardwareControl(FORCEAGE, "LShift") ||
+      !BindHardwareControl(FORCEAGE, "Q") ||
       !BindHardwareControl(EXIT, "Esc")) {
     return false;
   }
@@ -4171,7 +4156,7 @@ bool HandleInGameShellMessage(UINT message, WPARAM wParam,
   }
   if ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN) &&
       (lParam & 0x40000000) == 0)
-    HandleInGameShellKey(static_cast<std::uint32_t>(wParam));
+    HandleInGameShellKey(RecoveredWindowsInput_PhysicalKey(static_cast<std::uint32_t>(wParam), lParam));
   if (g_inGameShellState.captureBinding >= 0 &&
       (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN))
     CaptureShellBinding(message == WM_LBUTTONDOWN ? VK_LBUTTON

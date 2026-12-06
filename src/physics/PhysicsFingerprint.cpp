@@ -66,6 +66,7 @@ std::uint64_t BodyProfileFingerprint(const BodyDefinition& b) {
   for (const auto& axle:c.axles) h.Fields(axle.attachment,axle.radius,axle.width,axle.single);
   const auto& p=b.character;
   h.Fields(p.speed,p.acceleration,p.slopeRadians,p.stepUp,p.stepDown);
+  if (p.maximumSpeedFactor!=1.) h.Field(p.maximumSpeedFactor);
   const auto& f=b.flight;
   h.Fields(f.speed,f.reverseSpeed,f.strafeSpeed,f.climbSpeed,f.acceleration,f.response,f.turnRate,
       f.angularAcceleration,f.gravity,f.minimumFlyingSpeed);

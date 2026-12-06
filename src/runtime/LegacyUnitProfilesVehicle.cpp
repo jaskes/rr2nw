@@ -24,7 +24,7 @@ void Wheels(LegacyUnitProfile& profile, const SWheelsAttrs& p) {
   FIELD(eAccelControl); FIELD(fMass); FIELD(fRadius); FIELD(g); FIELD(fHead);
   FIELD(bAllowStrafe); FIELD(bFollowInclination); FIELD(bAutoStop); FIELD(bJump);
   FIELD(bSwimming); FIELD(bFlyControl); FIELD(fMaxSpeed); FIELD(fMaxBackSpeed);
-  FIELD(fMaxStrafeSpeed); FIELD(fMaxStrafeTime); FIELD(fMaxSpeedTime); FIELD(fStopTime);
+  FIELD(fForceageFactor); FIELD(fMaxStrafeSpeed); FIELD(fMaxStrafeTime); FIELD(fMaxSpeedTime); FIELD(fStopTime);
   FIELD(fMaxTurnSpeed); FIELD(fMaxTurnSpeedTime); FIELD(fTurnStopTime);
   FIELD(fFrictionFactor); FIELD(fSideFrictionFactor); FIELD(fBrakingFrictionFactor);
   FIELD(fSideStopTime); FIELD(fMaxClimbAngle); FIELD(fMinSlideAngle); FIELD(fStepUp);

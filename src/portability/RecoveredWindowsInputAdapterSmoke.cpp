@@ -39,6 +39,26 @@ bool Focus(RecoveredWindowsInputAdapter* input, bool active,
 }  // namespace
 
 int main() {
+  {
+    RecoveredWindowsInputAdapter input;
+    SRecoveredWindowsInputBatch batch{};
+    auto migrated = RecoveredWindowsInput_DefaultBindings();
+    migrated.key[RECOVERED_BIND_JUMP] = VK_SHIFT;
+    migrated.key[RECOVERED_BIND_MOVE_UP] = 'Q';
+    RecoveredWindowsInput_AddRunBindings(migrated);
+    if (!RecoveredWindowsInput_ValidateBindings(migrated, nullptr, nullptr) ||
+        migrated.key[RECOVERED_BIND_JUMP] != VK_SHIFT || migrated.key[RECOVERED_BIND_MOVE_UP] != 'Q') return 1;
+    if (!SendKey(&input, WM_KEYDOWN, VK_SHIFT, 0x002a0000, 1., &batch) || !One(batch, FORCEAGE, 1.) ||
+        !SendKey(&input, WM_KEYDOWN, 'Q', 0, 1., &batch) || batch.count ||
+        !SendKey(&input, WM_KEYUP, VK_SHIFT, 0x002a0000, 1., &batch) || batch.count ||
+        !SendKey(&input, WM_KEYUP, 'Q', 0, 1., &batch) || !One(batch, FORCEAGE, 0.) ||
+        !SendKey(&input, WM_KEYDOWN, VK_SHIFT, 0x00360000, 1., &batch) || batch.count ||
+        !SendKey(&input, WM_KEYUP, VK_SHIFT, 0x00360000, 1., &batch) || batch.count ||
+        !SendKey(&input, WM_KEYDOWN, 'Q', 0, 1., &batch) || !One(batch, FORCEAGE, 1.) ||
+        !Focus(&input, false, &batch) || batch.count != 1 || batch.actions[0].action != FORCEAGE ||
+        batch.actions[0].value != 0. || batch.applicationActive ||
+        !Focus(&input, true, &batch)) return 1;
+  }
   RecoveredWindowsInputAdapter input;
   SRecoveredWindowsInputBatch batch = {};
 

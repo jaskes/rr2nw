@@ -78,6 +78,7 @@ enum class MotionKind { Rigid, Character, Wheeled, Tracked, Hover, Plane, Boat, 
 struct CharacterProfile {
   double speed=3.5, acceleration=14, slopeRadians=0.6981317007977318;
   double stepUp=0.3, stepDown=0.2;
+  double maximumSpeedFactor=1.;
 };
 struct ChassisAxle {
   // For a pair, x is half the lateral spacing. A single wheel uses its signed x.

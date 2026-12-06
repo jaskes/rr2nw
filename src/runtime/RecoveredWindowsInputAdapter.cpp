@@ -19,7 +19,7 @@ const char* const kBindingNames[RECOVERED_BIND_COUNT] = {
     "Secondary fire", "Stop vehicle", "Change vehicle", "Map",
     "Map scroll left", "Map scroll right", "Map scroll up",
     "Map scroll down", "Map follow mode", "Map next mission",
-    "Map previous mission", "Map text up", "Map text down"};
+    "Map previous mission", "Map text up", "Map text down", "Run / boost", "Run / boost (alternate)"};
 
 enum : unsigned int {
   kGameplayBindingDomain = 1u,
@@ -27,10 +27,15 @@ enum : unsigned int {
 };
 
 unsigned int BindingDomain(std::size_t binding) {
-  if (binding < RECOVERED_BIND_MAP) return kGameplayBindingDomain;
+  if (binding < RECOVERED_BIND_MAP || binding >= RECOVERED_BIND_FORCEAGE) return kGameplayBindingDomain;
   if (binding == RECOVERED_BIND_MAP)
     return kGameplayBindingDomain | kMapBindingDomain;
   return kMapBindingDomain;
+}
+
+bool SharedKey(std::uint32_t a, std::uint32_t b) {
+  return a == b || (a == VK_SHIFT && (b == VK_LSHIFT || b == VK_RSHIFT)) ||
+         (b == VK_SHIFT && (a == VK_LSHIFT || a == VK_RSHIFT));
 }
 
 double BoundedSensitivity(double value) {
@@ -52,7 +57,10 @@ bool IsDownMessage(unsigned int message) {
   return message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
 }
 
-std::uint32_t NormalizeVirtualKey(std::uint32_t key, std::intptr_t lParam) {
+}  // namespace
+
+std::uint32_t RecoveredWindowsInput_PhysicalKey(std::uint32_t key, std::intptr_t lParam) {
+  if (key == VK_SHIFT) return ((lParam >> 16) & 0xff) == 0x36 ? VK_RSHIFT : VK_LSHIFT;
   if (key == VK_CONTROL)
     return (lParam & 0x01000000) != 0 ? VK_RCONTROL : VK_LCONTROL;
   if (key == VK_MENU)
@@ -60,6 +68,7 @@ std::uint32_t NormalizeVirtualKey(std::uint32_t key, std::intptr_t lParam) {
   return key;
 }
 
+namespace {
 std::uint32_t LegacyKeyCode(std::uint32_t key, std::intptr_t lParam) {
   // The archived Hardware table distinguishes the navigation cluster from
   // the numeric keypad by adding CTRL_EXTENDED_KEY to the Win32 virtual key.
@@ -100,6 +109,8 @@ SRecoveredInputBindings RecoveredWindowsInput_DefaultBindings() {
   result.key[RECOVERED_BIND_MAP_PREVIOUS_MISSION] = VK_OEM_4;
   result.key[RECOVERED_BIND_MAP_TEXT_UP] = VK_PRIOR;
   result.key[RECOVERED_BIND_MAP_TEXT_DOWN] = VK_NEXT;
+  result.key[RECOVERED_BIND_FORCEAGE] = VK_LSHIFT;
+  result.key[RECOVERED_BIND_FORCEAGE_ALTERNATE] = 'Q';
   return result;
 }
 
@@ -116,7 +127,7 @@ bool RecoveredWindowsInput_ValidateBindings(
       return false;
     }
     for (std::size_t previous = 0; previous < index; ++previous) {
-      if (bindings.key[previous] != key ||
+      if (!SharedKey(bindings.key[previous], key) ||
           (BindingDomain(previous) & BindingDomain(index)) == 0u)
         continue;
       if (conflictFirst != nullptr) *conflictFirst = previous;
@@ -125,6 +136,21 @@ bool RecoveredWindowsInput_ValidateBindings(
     }
   }
   return true;
+}
+
+void RecoveredWindowsInput_AddRunBindings(SRecoveredInputBindings& bindings, std::size_t firstNew) {
+  // Preserve keys chosen in an older settings file.
+  for (std::size_t i = firstNew; i < RECOVERED_BIND_COUNT; ++i) {
+    const auto used = [&](std::uint32_t key) {
+      for (std::size_t j = 0; j < i; ++j)
+        if ((BindingDomain(j) & kGameplayBindingDomain) && SharedKey(bindings.key[j], key)) return true;
+      return false;
+    };
+    if (used(bindings.key[i])) {
+      for (std::uint32_t key = 'A'; key <= 'Z'; ++key)
+        if (!used(key)) { bindings.key[i] = key; break; }
+    }
+  }
 }
 
 const char* RecoveredWindowsInput_BindingName(std::size_t binding) {
@@ -143,6 +169,9 @@ const char* RecoveredWindowsInput_KeyName(std::uint32_t key) {
     case VK_RBUTTON: return "Mouse right";
     case VK_LCONTROL: return "Left Ctrl";
     case VK_RCONTROL: return "Right Ctrl";
+    case VK_LSHIFT: return "Left Shift";
+    case VK_RSHIFT: return "Right Shift";
+    case VK_SHIFT: return "Shift";
     case VK_SPACE: return "Space";
     case VK_LEFT: return "Left";
     case VK_RIGHT: return "Right";
@@ -300,12 +329,16 @@ bool RecoveredWindowsInputAdapter::PrimaryFireDown() const {
          BoundDown(RECOVERED_BIND_FIRE_PRIMARY_ALTERNATE);
 }
 
+bool RecoveredWindowsInputAdapter::ForceageDown() const {
+  return BoundDown(RECOVERED_BIND_FORCEAGE) || BoundDown(RECOVERED_BIND_FORCEAGE_ALTERNATE);
+}
+
 bool RecoveredWindowsInputAdapter::HandleKeyboard(
     unsigned int message, std::uint32_t virtualKey, std::intptr_t lParam,
     double sensitivity, SRecoveredWindowsInputBatch* batch) {
   const bool down = IsDownMessage(message);
   const bool messageRepeat = down && (lParam & 0x40000000) != 0;
-  virtualKey = NormalizeVirtualKey(virtualKey, lParam);
+  virtualKey = RecoveredWindowsInput_PhysicalKey(virtualKey, lParam);
   if (virtualKey >= 256u) return true;
   if (!applicationActive_) {
     ++telemetry_.suppressedMessages;
@@ -323,10 +356,14 @@ bool RecoveredWindowsInputAdapter::HandleKeyboard(
   }
 
   const bool fireBefore = PrimaryFireDown();
+  const bool boostBefore = ForceageDown();
+  const bool shiftBefore = keys_[VK_SHIFT];
   keys_[virtualKey] = down;
+  keys_[VK_SHIFT] = keys_[VK_LSHIFT] || keys_[VK_RSHIFT];
   const bool fireAfter = PrimaryFireDown();
   const std::uint32_t legacyCode = LegacyKeyCode(virtualKey, lParam);
-  const auto matches = [this, virtualKey](ERecoveredInputBinding binding) {
+  const auto matches = [this, virtualKey, shiftBefore](ERecoveredInputBinding binding) {
+    if (bindings_.key[binding] == VK_SHIFT) return shiftBefore != keys_[VK_SHIFT];
     return bindings_.key[binding] == virtualKey;
   };
   if (matches(RECOVERED_BIND_MAP))
@@ -383,6 +420,8 @@ bool RecoveredWindowsInputAdapter::HandleKeyboard(
                 Axis(bindings_.key[RECOVERED_BIND_LOOK_UP],
                      bindings_.key[RECOVERED_BIND_LOOK_DOWN],
                      sensitivity), legacyCode, FALSE);
+  if (matches(RECOVERED_BIND_FORCEAGE) || matches(RECOVERED_BIND_FORCEAGE_ALTERNATE))
+    return boostBefore == ForceageDown() || Emit(batch, FORCEAGE, ForceageDown() ? 1.0 : 0.0, virtualKey, FALSE);
   if (matches(RECOVERED_BIND_JUMP))
     return Emit(batch, JUMP, down ? 1.0 : 0.0, virtualKey, FALSE);
   if (matches(RECOVERED_BIND_FIRE_PRIMARY) ||
@@ -422,6 +461,7 @@ bool RecoveredWindowsInputAdapter::HandleMouseButton(
     return true;
   }
   const bool fireBefore = PrimaryFireDown();
+  const bool boostBefore = ForceageDown();
   held = down;
   const bool fireAfter = PrimaryFireDown();
   const std::uint32_t key = secondary ? VK_RBUTTON : VK_LBUTTON;
@@ -456,6 +496,8 @@ bool RecoveredWindowsInputAdapter::HandleMouseButton(
     }
     return true;
   }
+  if (bindings_.key[RECOVERED_BIND_FORCEAGE] == key || bindings_.key[RECOVERED_BIND_FORCEAGE_ALTERNATE] == key)
+    return boostBefore == ForceageDown() || Emit(batch, FORCEAGE, ForceageDown() ? 1.0 : 0.0, key, FALSE);
   struct GameplayBinding {
     ERecoveredInputBinding binding;
     int action;
@@ -489,6 +531,7 @@ bool RecoveredWindowsInputAdapter::EmitFocusClear(
   const double look = Axis(bindings_.key[RECOVERED_BIND_LOOK_UP],
                            bindings_.key[RECOVERED_BIND_LOOK_DOWN],
                            sensitivity);
+  const bool boost = ForceageDown();
   const bool jump = BoundDown(RECOVERED_BIND_JUMP);
   const bool fire = PrimaryFireDown();
   const bool secondaryFire = BoundDown(RECOVERED_BIND_FIRE_SECONDARY);
@@ -510,6 +553,7 @@ bool RecoveredWindowsInputAdapter::EmitFocusClear(
          clear(vertical != 0.0, STRAFE_UP, 0u) &&
          clear(turn != 0.0, TURN_RIGHT, 0u) &&
          clear(look != 0.0, LOOK_UP, 0u) &&
+         clear(boost, FORCEAGE, bindings_.key[RECOVERED_BIND_FORCEAGE]) &&
          clear(jump, JUMP, VK_SPACE) &&
          clear(fire, FIRE_PRIMARY, VK_LBUTTON) &&
          clear(secondaryFire, FIRE_SECONDARY, VK_RBUTTON) &&

@@ -320,6 +320,11 @@ bool BindingTarget(const std::string& action,
       {"DMapPreviousMission", RECOVERED_BIND_MAP_PREVIOUS_MISSION},
       {"DMapTextBoxUp", RECOVERED_BIND_MAP_TEXT_UP},
       {"DMapTextBoxDown", RECOVERED_BIND_MAP_TEXT_DOWN}};
+  if (action == "Forceage") {
+    targets->push_back(RECOVERED_BIND_FORCEAGE);
+    targets->push_back(RECOVERED_BIND_FORCEAGE_ALTERNATE);
+    return true;
+  }
   if (action == "FirePrimary") {
     targets->push_back(RECOVERED_BIND_FIRE_PRIMARY);
     targets->push_back(RECOVERED_BIND_FIRE_PRIMARY_ALTERNATE);
@@ -364,6 +369,8 @@ bool ProjectBindings(const std::vector<LegacyBinding>& source,
                  RECOVERED_BIND_FIRE_PRIMARY_ALTERNATE};
     } else {
       targets = {entry.first};
+      if (entry.first == RECOVERED_BIND_FORCEAGE && entry.second.size() == 2u)
+        targets.push_back(RECOVERED_BIND_FORCEAGE_ALTERNATE);
     }
     if (entry.second.size() != targets.size()) {
       imported->excessBindingRecords += static_cast<std::uint32_t>(
@@ -376,6 +383,10 @@ bool ProjectBindings(const std::vector<LegacyBinding>& source,
     for (std::size_t index = 0; index < targets.size(); ++index)
       candidate.key[targets[index]] = entry.second[index];
   }
+  const auto runKeys = projected.find(RECOVERED_BIND_FORCEAGE);
+  if (runKeys == projected.end()) RecoveredWindowsInput_AddRunBindings(candidate);
+  else if (runKeys->second.size() == 1u)
+    RecoveredWindowsInput_AddRunBindings(candidate, RECOVERED_BIND_FORCEAGE_ALTERNATE);
   std::size_t first = 0;
   std::size_t second = 0;
   if (complete &&

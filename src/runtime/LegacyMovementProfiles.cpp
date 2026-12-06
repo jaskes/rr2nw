@@ -18,6 +18,7 @@ SpawnRequest LegacyPlayerSpawn(const LegacyUnitProfile& source,UnitId id,const P
   body.dimensions={sphere.radius,0,sphere.radius};
   body.mass=value("runtime.vesselMass");
   body.character.speed=value("vessel.fMaxSpeed");
+  body.character.maximumSpeedFactor=(std::max)(1.,value("vessel.fForceageFactor"));
   body.character.acceleration=body.character.speed/value("vessel.fMaxSpeedTime");
   body.character.slopeRadians=value("vessel.fMaxClimbAngle")*3.14159265358979323846/180;
   body.character.stepUp=std::min(sphere.radius,value("vessel.fStepUp"));

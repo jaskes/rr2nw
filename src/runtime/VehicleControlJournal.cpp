@@ -15,7 +15,8 @@ namespace {
 
 const std::uint32_t kMagic = 0x314a5443u;  // CTJ1
 const std::uint32_t kLegacyVersion = 1u;
-const std::uint32_t kVersion = 2u;
+const std::uint32_t kSecondaryFireVersion = 2u;
+const std::uint32_t kVersion = 3u;
 const std::size_t kLegacyHeldActionCount = 11u;
 const std::size_t kMaximumTargetBytes = 255u;
 const std::size_t kMaximumCheckpointBytes = 4096u;
@@ -26,7 +27,7 @@ const std::uint64_t kHashPrime = 1099511628211ull;
 const int kHeldActions[VEHICLE_CONTROL_JOURNAL_HELD_ACTION_COUNT] = {
     MOVE_FORWARD, MOVE_BACKWARD, STRAFE_LEFT, STRAFE_RIGHT,
     STRAFE_UP, STRAFE_DOWN, TURN_LEFT, TURN_RIGHT,
-    LOOK_UP, LOOK_DOWN, FIRE_PRIMARY, FIRE_SECONDARY};
+    LOOK_UP, LOOK_DOWN, FIRE_PRIMARY, FIRE_SECONDARY, FORCEAGE};
 
 struct Writer {
   std::vector<std::uint8_t>* bytes;
@@ -165,6 +166,7 @@ bool VehicleControlJournal_IsRecordableAction(int action) {
     case TURN_RIGHT:
     case FIRE_PRIMARY:
     case FIRE_SECONDARY:
+    case FORCEAGE:
     case JUMP:
     case WALK_LOOK_YAW:
     case WALK_LOOK_PITCH:
@@ -360,14 +362,19 @@ bool VehicleControlJournal_Encode(
   bytes->clear();
   Writer writer = {bytes};
   writer.U32(kMagic);
-  writer.U32(kVersion);
+  const bool usesForceage = journal.initialHeldActions[VehicleControlJournal_HeldActionIndex(FORCEAGE)] != 0. ||
+      std::any_of(journal.records.begin(),journal.records.end(),[](const SVehicleControlJournalRecord& record) {
+        return record.kind == VEHICLE_CONTROL_JOURNAL_ACTION && record.action == FORCEAGE;
+      });
+  writer.U32(usesForceage ? kVersion : kSecondaryFireVersion);
   writer.U32(static_cast<std::uint32_t>(journal.target.size()));
   writer.Bytes(reinterpret_cast<const std::uint8_t*>(journal.target.data()),
                journal.target.size());
   writer.U64(journal.checkpointTick);
   writer.Double(journal.checkpointTime);
   writer.U32(journal.initialApplicationActive ? 1u : 0u);
-  for (double held : journal.initialHeldActions) writer.Double(held);
+  const std::size_t heldCount = usesForceage ? VEHICLE_CONTROL_JOURNAL_HELD_ACTION_COUNT : 12u;
+  for (std::size_t i=0; i<heldCount; ++i) writer.Double(journal.initialHeldActions[i]);
   writer.U32(static_cast<std::uint32_t>(journal.clockCheckpoint.size()));
   writer.Bytes(journal.clockCheckpoint.data(), journal.clockCheckpoint.size());
   writer.U32(journal.randomAlgorithm);
@@ -403,7 +410,7 @@ bool VehicleControlJournal_Decode(
   const std::uint8_t* source = nullptr;
   if (!reader.U32(&magic) || !reader.U32(&version) ||
       magic != kMagic ||
-      (version != kLegacyVersion && version != kVersion) ||
+      (version < kLegacyVersion || version > kVersion) ||
       !reader.U32(&size) ||
       size == 0u || size > kMaximumTargetBytes ||
       !reader.Bytes(size, &source))
@@ -415,8 +422,8 @@ bool VehicleControlJournal_Decode(
     return false;
   candidate.initialApplicationActive = active != 0u;
   const std::size_t heldActionCount =
-      version == kLegacyVersion ? kLegacyHeldActionCount
-                                : VEHICLE_CONTROL_JOURNAL_HELD_ACTION_COUNT;
+      version == kLegacyVersion ? kLegacyHeldActionCount :
+      version == kSecondaryFireVersion ? 12u : VEHICLE_CONTROL_JOURNAL_HELD_ACTION_COUNT;
   for (std::size_t index = 0; index < heldActionCount; ++index)
     if (!reader.Double(&candidate.initialHeldActions[index])) return false;
   if (!reader.U32(&size) || size == 0u ||
