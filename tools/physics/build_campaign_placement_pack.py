@@ -3,10 +3,50 @@
 import argparse
 import hashlib
 import math
+import re
 import struct
 from pathlib import Path
 
 from build_03n_placement_pack import placement_03n, write_pack
+
+
+def verified_bytes(path: Path, expected: str) -> bytes:
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError(f"unrecognized retail file {path}")
+    return data
+
+
+def city_briefing(level: Path) -> bytes:
+    data = verified_bytes(level / "SCINC/BRIEF.SCI",
+                          "af6e1c4fe6402055685227c13ae6f4492bd4ca970eafe1657bcec829b9a6a12f")
+    # These setup scripts never create the named enemies. Retail tests isExist on
+    # up to ten IDs, in reverse script order. Dropping missing names before the
+    # cutoff would promote other enemies into the player's victory conditions.
+    for function, setup, digest, absent in (
+        (b"Miss_Fly_04", "Pwr_Mis.F04/fly_04.sc", "f260835111a4ab3d476b407b0980be91f96fd5e0d817b8d1a4e0bc6c79198ddb",
+         {b"Hwz_Robot_Chaingun02", b"Hwz_Robot_Chaingun04", b"Hwz_Robot_Chaingun05"}),
+        (b"Miss_Tnk_09", "Pwr_Mis.T09/tnk_09.sc", "af7bd415b87ccaf3a5e000b7aa33f445c195b48b4946499ea6d355524b3c17ba",
+         {b"Hwz_Flyer_Cannon137", b"Hwz_Robot_Chaingun91", b"T09.Taxi.Falcon.13"}),
+    ):
+        verified_bytes(level / "BRIEF" / setup, digest)
+        start = data.index(b"func void " + function + b"()")
+        end = data.index(b"\n}", start)
+        lines = data[start:end].splitlines(keepends=True)
+        goals = []
+        for index, line in enumerate(lines):
+            match = re.fullmatch(rb'\s*nNode := p_AddSuccessKill\s*\(nNode,"([^"]+)"\);\s*', line)
+            if match:
+                goals.append((index, match[1]))
+        retained = goals[-10:]
+        if not absent.issubset(name for _, name in retained) or len(retained) != 10:
+            raise ValueError(f"unexpected retail objectives in {function!r}")
+        keep = {index for index, name in retained if name not in absent}
+        for index, _ in goals:
+            if index not in keep:
+                lines[index] = b"//" + lines[index]
+        data = data[:start] + b"".join(lines) + data[end:]
+    return data
 
 
 def incline_01n_rail_frame(route: bytes) -> tuple[bytes, bytes]:
@@ -30,7 +70,10 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
           encounter_s22: str | None = None, four_legged_corner: bool = False, follow_observer: bool = False,
           *, walker_drive: bool = False, pedestrian_traffic: bool = False) -> None:
     manifest, files = placement_03n(retail)
-    manifest.update(id="rr2nw.campaign-placement", version="1.12.0")
+    manifest.update(id="rr2nw.campaign-placement", version="1.13.0")
+    briefing = "scripts/01D/BRIEF.SCI"
+    files[briefing] = city_briefing(retail / "Level.01D")
+    manifest["files"].append({"source": briefing, "target": "Level.01D/SCINC/BRIEF.SCI"})
 
     # Fixed guideway geometry is authored per Level. Each recording has been
     # physically driven by the movement lab against this retail route.
@@ -47,9 +90,7 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
         manifest["files"].append({"source": source, "target": f"Level.01N/Navigation/{track.name}"})
 
     def overlay(target: str, expected: str, moves: tuple, source: str) -> None:
-        data = (retail / target).read_bytes()
-        if hashlib.sha256(data).hexdigest() != expected:
-            raise ValueError(f"unrecognized retail file {target}")
+        data = verified_bytes(retail / target, expected)
         for before, after in moves:
             if data.count(before) != 1:
                 raise ValueError(f"expected one marker in {target}: {before!r}")

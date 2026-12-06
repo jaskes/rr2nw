@@ -708,7 +708,8 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
   if (!options->missionProject.empty() &&
       !options->missionNoRewardFreshSmoke &&
       !options->missionTerminalNoRewardFreshSmoke &&
-      (!options->campaignQuestChainSmoke || options->missionCenter.empty() ||
+      (!(options->campaignQuestChainSmoke || options->missionNoRewardResultSmoke ||
+         options->missionTerminalNoRewardResultSmoke) || options->missionCenter.empty() ||
        options->missionBriefingSmoke || options->missionCombatSmoke ||
        options->missionNaturalCombatSmoke ||
        options->missionGuideRouteSmoke ||
@@ -716,9 +717,8 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
        options->missionContinuationSmoke ||
        options->missionObjectiveChainSmoke ||
        options->missionTerminalStateSmoke)) {
-    *failure = L"--mission-project requires --campaign-quest-chain-smoke "
-               L"and --mission-center without another specialized mission "
-               L"smoke";
+    *failure = L"--mission-project requires a campaign quest chain or "
+               L"no-reward result check with --mission-center";
     return false;
   }
   if (!options->missionNextProject.empty() &&

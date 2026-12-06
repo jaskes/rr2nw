@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <new>
 #include <set>
 #include <string>
@@ -1203,10 +1204,12 @@ bool NormalizeTransactionSatisfiedKills(
 }
 
 std::string UnboundMissionReferences(SimulationContext *context,
-                                     KR_ObjectID project)
+                                     KR_ObjectID project,
+                                     const RecoveredLegacyScriptHost &host)
 {
     if (context == NULL || project.isNUL()) return std::string();
     std::string missing;
+    std::map<int, int> conditionCounts;
     std::set<int> visited;
     for (mp_NodeNum node = projectTable.getProjectRoot(project);
          node != mp_NodeNULL(); node = projectTable.getRight(node))
@@ -1223,7 +1226,10 @@ std::string UnboundMissionReferences(SimulationContext *context,
         std::string objectName;
         ProjectDataReader data(node);
         if (!data.readString(&objectName, 80)) return std::string();
-        if (!context->isExist(objectName.c_str()))
+        if (++conditionCounts[command] > KR_SetOfID::MAX_ID_CNT) continue;
+        if (!context->isExist(objectName.c_str()) &&
+            !(command == COM_SUCCESS_KILL &&
+              host.TransactionDestroyedCreatedObject(objectName.c_str())))
         {
             if (!missing.empty()) missing += ",";
             missing += objectName;
@@ -2341,7 +2347,7 @@ bool StageMissionForCenter(SimulationContext *context, double timeStamp,
                              !MissionReferencesBound(reboundMission))))
         {
             const std::string unresolved =
-                UnboundMissionReferences(context, candidate);
+                UnboundMissionReferences(context, candidate, scriptHost);
             if (scriptHost.RollbackObjectTransaction())
                 ++summary->scriptRollbacks;
             char message[256] = {};
