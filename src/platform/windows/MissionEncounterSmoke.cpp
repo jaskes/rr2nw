@@ -211,6 +211,13 @@ std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string
 #endif
 }
 
+unsigned RunPortalWalkSmoke(SimulationContext& context,bool full,const std::function<bool()>& runFrame) {
+#ifdef RR2NW_GAME_MOVEMENT
+  return WalkThroughPortal(context,full,[&]{AdvanceEncounterFrame(context,runFrame);});
+#else
+  throw std::runtime_error("walking through a portal requires a build with movement enabled");
+#endif
+}
 std::string RunBoostedTaxiSmoke(SimulationContext& context,const std::string& taxi,const std::function<bool()>& runFrame) {
 #ifdef RR2NW_GAME_MOVEMENT
   std::ostringstream report;

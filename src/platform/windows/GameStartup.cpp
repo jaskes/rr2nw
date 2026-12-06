@@ -4593,8 +4593,22 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
         sourceLevelIndex == static_cast<int>(data.levels.size()) - 1
             ? 0 : sourceLevelIndex + 1;
     SPortalPresentationProbeSummary portalPresentation;
+    const bool physicalEntry=g_super.m_context->movement!=nullptr;
+    const auto walkThrough=[&](bool full) {
+      try {
+        // Finish the level handoff only after the walker releases the source world's controls.
+        const auto ticks=RunPortalWalkSmoke(*g_super.m_context,full,[] {
+          return RecoveredGameServices_RunScheduledPresentation(.025);
+        });
+        log.Line(std::string(full ? "portal_walk_full_ticks=" : "portal_walk_empty_ticks=")+std::to_string(ticks));
+        return true;
+      } catch (const std::exception& error) {
+        log.Line(std::string("portal_walk_error=")+error.what());
+        return false;
+      }
+    };
     const bool portalPresentationReady =
-        PortalActiveWorldState_StagePresentationProbe(
+        (!physicalEntry || walkThrough(false)) && PortalActiveWorldState_StagePresentationProbe(
             g_super.m_context, &portalPresentation);
     log.Line("portal_presentation_probe=" +
              std::to_string(portalPresentation.portalCount) + "/" +
@@ -4608,16 +4622,16 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
              std::to_string(portalPresentation.arabeskRecreated) + "/" +
              std::to_string(portalPresentation.arabeskRestoreRemoved));
     SPortalTransitionProbeSummary portalTransition;
-    const bool portalTransitionStaged = portalPresentationReady &&
+    const bool portalTransitionStaged = portalPresentationReady && (physicalEntry ? walkThrough(true) :
         PortalActiveWorldState_StageTransitionProbe(
             g_super.m_context,
             (std::max)(0.1, Session::m_viewTime + 0.1),
-            &portalTransition);
+            &portalTransition));
     const bool portalTransitionCompleted =
-        portalTransitionStaged && runCompleteFrame() &&
+        portalTransitionStaged && (physicalEntry ? finishPresentedFrame() : runCompleteFrame()) &&
         currentLevelIndex == expectedLevelIndex &&
         !PortalActiveWorldState_TransitionPending();
-    log.Line("portal_transition_probe=" +
+    if (!physicalEntry) log.Line("portal_transition_probe=" +
              std::to_string(portalTransition.portalCount) + "/" +
              std::to_string(portalTransition.fullPortal) + "/" +
              std::to_string(portalTransition.collisionAccepted) + "/" +

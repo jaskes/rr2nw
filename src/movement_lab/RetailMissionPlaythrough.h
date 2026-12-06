@@ -18,6 +18,7 @@ void PlayUnitFollowing(SimulationContext& context,const KR_ObjectID& leader,cons
     const std::function<void()>& advance,const std::function<void()>& checkpoint,std::ostream& report);
 // The caller advances one ordinary game tick and owns the presentation loop.
 unsigned WalkToRecruitment(SimulationContext& context,const char* name,const std::function<void()>& advance,std::ostream* report=nullptr);
+unsigned WalkThroughPortal(SimulationContext& context,bool full,const std::function<void()>& advance);
 unsigned WalkToMissionObjective(SimulationContext& context,const KR_ObjectID& player,KR_ObjectID mapRoute,
     double x,double z,double radius,const std::function<void()>& advance);
 void RunToParkedTaxi(SimulationContext& context,const std::string& taxi,const std::function<void()>& advance,std::ostream& report,bool boost=false);

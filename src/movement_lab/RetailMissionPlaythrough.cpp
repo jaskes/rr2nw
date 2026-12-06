@@ -17,6 +17,8 @@
 #include "kernel/h/Session.h"
 #include "message/peopmsg.h"
 #include "i/route.i"
+#include "obase/Portal/PortalActiveWorldState.h"
+#include "i/portal.i"
 #include "hardware.h"
 class CGRPanel;
 #include "h/vehicle.h"
@@ -651,6 +653,35 @@ unsigned WalkToRecruitment(SimulationContext& context,const char* name,const std
   CFVector3 outside;
   Check(RecruitCenterSubjectState_ReadEjectionPosition(&context,name,outside),"missing recruiter's exit");
   return Walk(context,player,center->getPos(),center->getRadius(),advance,[&]{return RecruitCenterSubjectState_AdmissionCount()>visits;},report,&outside);
+}
+unsigned WalkThroughPortal(SimulationContext& context,bool full,const std::function<void()>& advance) {
+  const auto id=context.searchObject("PortalObj"),player=context.searchObject("Vehicle.Default");
+  auto* portal=static_cast<IPortal*>(context.queryInterface(id,IPortalIID));
+  auto* sensor=static_cast<IDynamicObject*>(context.queryInterface(id,IPlayerContactSphereIID));
+  Check(portal && sensor && portal->portalGetSlotCnt()>0 &&
+      (full ? portal->portalGetOccupiedSlot()==portal->portalGetSlotCnt() : portal->portalGetOccupiedSlot()==0),
+      "missing physical portal or unexpected number of artefacts");
+  const auto trigger=sensor->getPos();
+  const double radius=g_vehicle->getRadius()+sensor->getRadius();
+  const auto range=[&] { return Abs(g_vehicle->getPos()-trigger); };
+  auto direction=g_vehicle->getPos()-trigger;
+  if (std::hypot(direction.x,direction.z)<radius+1.) direction=trigger-portal->portalGetCoord();
+  direction.y=0;
+  Check(Abs(direction)>.001,"portal has no outward approach");
+  const auto outside=trigger+direction*((radius+2.)/Abs(direction));
+  unsigned ticks=0;
+  const auto step=[&] { advance(); ++ticks; };
+  const auto leave=[&] {
+    Walk(context,player,outside,0.,step,[&]{return range()>radius+.5;},nullptr,nullptr,true);
+  };
+  if (range()<=radius+.5) leave();
+  Check(!PortalActiveWorldState_TransitionPending(),"portal requested a transition before entry");
+  Walk(context,player,trigger,radius,step,[&]{return range()<=radius;},nullptr,nullptr,true);
+  // Physical contact is queued after movement and dispatched on the next tick.
+  step();
+  Check(PortalActiveWorldState_TransitionPending()==full,"portal readiness and physical crossing disagreed");
+  if (!full) leave();
+  return ticks;
 }
 unsigned WalkToMissionObjective(SimulationContext& context,const KR_ObjectID& player,KR_ObjectID mapRoute,
     double x,double z,double radius,const std::function<void()>& advance) {

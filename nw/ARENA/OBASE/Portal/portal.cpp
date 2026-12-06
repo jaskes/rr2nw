@@ -226,6 +226,7 @@ void *Portal::queryInterface(int IID)
    {
    case IUnknownIID:       return (KR_Object*)this;
    case IPortalIID:        return (IPortal*)this;
+   case IPlayerContactSphereIID:
    case IDynamicObjectIID: return (IDynamicObject*)this;
    }
    return 0;
