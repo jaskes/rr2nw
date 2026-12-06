@@ -56,22 +56,35 @@ void PlaceBroadside(SimulationContext& context,bool covered) {
   auto* target=static_cast<IUnit*>(context.queryInterface(player,IUnitIID));
   Require(actor && target && !target->isFriend(actor->m_commanderID),"S25 briefing did not establish hostile sides");
   const auto eye=session.Binding(player.id)->viewOffset;
-  for (double range:{70.,55.,85.}) for (int i=0;i<32;++i) {
-    const double a=i*.19634954084936207,dx=std::cos(a),dz=std::sin(a);
-    if (std::abs(f.x*dx+f.z*dz)>.4) continue;
+  for (double range:{70.,55.,85.,40.}) for (int i=0;i<64;++i) {
+    const double a=i*.09817477042468103,dx=std::cos(a),dz=std::sin(a);
+    if (!covered && std::abs(f.x*dx+f.z*dz)>.4) continue;
     const double x=at.x+range*dx,z=at.z+range*dz;
-    double y=0;
-    if (!world.SampleDriveSurface(x,z,at.y-(covered ? 45 : 6),at.y+(covered ? -5 : 6),y)) continue;
-    request.pose.position={x,y+2.,z};
-    request.supportMaximumY=y+2.;
-    if (!world.SelectGroundLayer(request,false)) continue;
-    const auto stand=world.CheckPlacement(request);
-    if (stand.status!=SpawnStatus::Created) continue;
-    const auto center=stand.pose.position;
-    CFVector3 muzzle,facing,view(center.x+eye.x,center.y+eye.y,center.z+eye.z);
-    if (actor->physicalWeaponSight(player,view,muzzle,facing)!=covered && movement.PlaceAtExit(*g_vehicle,view)) {
-      std::cout<<"S25 broadside player="<<view.x<<','<<view.y<<','<<view.z<<" range="<<range<<std::endl;
-      return;
+    // Visit each walkable storey. Cover can be a wall on the patrol's own road
+    // as well as a deck above the player.
+    const double low=at.y-(covered ? 45. : 6.);
+    double high=at.y+(covered ? 20. : 6.),y=0;
+    while (world.SampleWalkingFloor(x,z,low,high,request.body.character.slopeRadians,y)) {
+      high=y-.05;
+      request.pose.position={x,y+2.,z};
+      request.supportMaximumY=y+2.;
+      if (!world.SelectGroundLayer(request,false)) continue;
+      const auto stand=world.CheckPlacement(request);
+      if (stand.status!=SpawnStatus::Created) continue;
+      const auto center=stand.pose.position;
+      const CFVector3 view(center.x+eye.x,center.y+eye.y,center.z+eye.z);
+      CFVector3 muzzle(0,0,0),facing(0,0,0);
+      if (actor->physicalWeaponSight(player,view,muzzle,facing)==covered) continue;
+      // A unit-length bore is returned only after passing the view-distance check.
+      if (Abs2(facing)<.99) continue;
+      const Point3 aim{view.x,view.y,view.z};
+      if (covered && (world.ClearFireLine(car,foot,{muzzle.x+10*f.x,muzzle.y,muzzle.z+10*f.z},aim) ||
+                      world.ClearFireLine(car,foot,{muzzle.x-10*f.x,muzzle.y,muzzle.z-10*f.z},aim))) continue;
+      if (movement.PlaceAtExit(*g_vehicle,view)) {
+        std::cout<<"S25 "<<(covered ? "covered" : "broadside")<<" player="<<view.x<<','<<view.y<<','<<view.z
+                 <<" range="<<range<<std::endl;
+        return;
+      }
     }
   }
   throw std::runtime_error("no broadside with the requested visibility on the retail arena");
