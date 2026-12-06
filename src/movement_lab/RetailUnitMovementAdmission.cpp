@@ -1390,7 +1390,8 @@ int main(int argc,char** argv) {
   const bool jeepMovement=mode.rfind("--movement-s25-archive-write=",0)==0;
   const bool guideMovement=jeepMovement || mode.rfind("--movement-s22-archive-write=",0)==0;
   const bool saveMovement=readMovement || guideMovement || actekMovement || cannonMovement || mode.rfind("--movement-archive-write=",0)==0;
-  const bool saveOwners=saveMovement || saveDriver || saveGuide || mode.rfind(ownerWrite,0)==0 || mode.rfind(ownerRead,0)==0;
+  const bool savePosition=mode.rfind("--save-position-check=",0)==0;
+  const bool saveOwners=savePosition || saveMovement || saveDriver || saveGuide || mode.rfind(ownerWrite,0)==0 || mode.rfind(ownerRead,0)==0;
   const bool parkedDetour=mode=="--runtime-patrol-s25-parked";
   const bool longPatrol=mode=="--runtime-patrol-s22" || mode=="--runtime-patrol-s25" || parkedDetour;
   const bool soldierDetour=mode=="--runtime-detour-soldier";
@@ -1485,6 +1486,7 @@ int main(int argc,char** argv) {
               << "  --runtime-route-audit[=ticks] [--mod-dir path] [--mission center project]\n"
               << "  --runtime-point-order=<actor> [--mod-dir path] [--record file] [--mission center project] reads world X Y Z radius from stdin\n"
               << "  --runtime-walk-to-centre=<name> walks from the level start and verifies admission at the named centre\n"
+              << "  --save-position-check=<directory> checks slot preservation and recovery after a split player pose\n"
               << "  --runtime-{ground,air}-patrol=<route name> [--mod-dir path] [--patrol-owner name | --preview file.png] [--max-ticks N] follows an actor through every marker\n"
               << "  --[runtime-]ground-route-fit=<route name> inspects marker fit on the empty or occupied map\n"
               << "  --ground-columns reads X Z minimumY maximumY rows and prints surface heights and normals\n"
@@ -1652,7 +1654,8 @@ int main(int argc,char** argv) {
       const auto& movement=dynamic_cast<const LegacyLevelMovement&>(*context.movement);
       if (saveDriver && directory.filename()=="Level.01N") StageMission("Recruit.Outsider","Mission");
       if (saveGuide || guideMovement) StageGuideMission(jeepMovement);
-      if (saveMovement) {
+      if (savePosition) CheckRetailSavePosition(archivePath);
+      else if (saveMovement) {
         if (actekMovement) CheckRetailActekDeparture(context);
         if (cannonMovement) {
           StageMission("A.Recr0","ProjectG0",true);

@@ -80,6 +80,7 @@ public:
     std::map<UnitId,RouteOwner> RouteOwners() const;
   };
   std::vector<std::uint8_t> CaptureBindings(const SActiveWorldSnapshot& arena) const;
+  void ValidatePublishedPositions() const;
   // Resolve the reconstructed Arena owners against the staged physical world.
   // Commit only after the paired world and the other level components validate.
   std::optional<RestoredBindings> PrepareBindings(const SActiveWorldSnapshot& arena,

@@ -338,13 +338,16 @@ bool RecruitCenterSubjectState_CompleteMissionProbeForCenter(
 bool RecruitCenterSubjectState_ResultPresentationHandoffProbeForCenter(
     SimulationContext *context, double timeStamp, const char *centerName,
     RecruitCenterMissionResultPresentationProbeSummary *summary);
+using MissionArrivalObserver = std::function<bool(const KR_ObjectID &actor,
+    const KR_ObjectID &mapRoute, double x, double z, double radius)>;
 bool RecruitCenterSubjectState_CompleteNoRewardMissionProbeForCenter(
     SimulationContext *context, double timeStamp, const char *centerName,
     RecruitCenterMissionNoRewardResultProbeSummary *summary,
-    const std::function<bool(const KR_ObjectID &, double, double, double)> &observeArrival);
+    const MissionArrivalObserver &observeArrival);
 bool RecruitCenterSubjectState_CompleteTerminalNoRewardMissionProbeForCenter(
     SimulationContext *context, double timeStamp, const char *centerName,
-    RecruitCenterMissionNoRewardResultProbeSummary *summary);
+    RecruitCenterMissionNoRewardResultProbeSummary *summary,
+    const MissionArrivalObserver &observeArrival);
 bool RecruitCenterSubjectState_TerminalNoRewardStateProbeForCenter(
     SimulationContext *context, const char *centerName,
     const char *completedProjectName,

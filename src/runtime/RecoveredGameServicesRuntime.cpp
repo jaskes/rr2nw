@@ -6923,6 +6923,17 @@ bool RecoveredGameServices_SaveLevelSlot(
         RecoveredGameServices_LastLevelContinuationError();
     return false;
   }
+#ifdef RR2NW_GAME_MOVEMENT
+  // Check the same published positions that rebinding this slot will require.
+  // Loading a healthy slot remains possible even if the current scene diverged.
+  if (g_levelMovement) {
+    try { g_levelMovement->PhysicsSession().ValidatePublishedPositions(); }
+    catch (const std::exception& error) {
+      g_levelSaveSlotFailure = error.what();
+      return false;
+    }
+  }
+#endif
   const std::time_t now = std::time(nullptr);
   if (now <= 0) {
     g_levelSaveSlotFailure = "current UTC save time is unavailable";

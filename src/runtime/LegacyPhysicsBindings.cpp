@@ -87,6 +87,19 @@ bool PublishedAtBody(const LegacyBodyBinding& b,const BodyState& body,const CFVe
 }
 }
 
+void LegacyPhysicsSession::ValidatePublishedPositions() const {
+  for (const auto& [owner,binding]:bindings_) {
+    if (!binding.published) continue;
+    BodyState body;
+    const auto& subject=ResolveOwner(owner,binding);
+    if (!world_.Read(world_.Find(binding.unit),body) || !PublishedAtBody(binding,body,subject.getPosition())) {
+      const char* name=context_.searchObject(KR_ObjectID(owner,binding.slot));
+      throw std::logic_error("physical save position differs from the published body for "+
+          (name ? std::string(name) : std::to_string(owner)));
+    }
+  }
+}
+
 std::vector<std::uint8_t> LegacyPhysicsSession::CaptureBindings(const SActiveWorldSnapshot& arena) const {
   if (!arena.worldFingerprint || !publishedTick_ || *publishedTick_!=arena.simulationTick ||
       world_.TickNumber()!=*publishedTick_ || std::abs(arena.simulationTime-publishedTime_)>1e-7)

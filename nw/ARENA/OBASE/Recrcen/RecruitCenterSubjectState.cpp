@@ -3550,7 +3550,7 @@ bool RecruitCenterSubjectState_ResultPresentationHandoffProbeForCenter(
 bool RecruitCenterSubjectState_CompleteNoRewardMissionProbeForCenter(
     SimulationContext *context, double timeStamp, const char *centerName,
     RecruitCenterMissionNoRewardResultProbeSummary *summary,
-    const std::function<bool(const KR_ObjectID &, double, double, double)> &observeArrival)
+    const MissionArrivalObserver &observeArrival)
 {
     g_lastError[0] = 0;
     if (summary == NULL || context == NULL || centerName == NULL ||
@@ -3636,7 +3636,7 @@ bool RecruitCenterSubjectState_CompleteNoRewardMissionProbeForCenter(
         {
             const auto &position = mission.success_reachedPos[reachedIndex];
             if (!observeArrival || !observeArrival(mission.success_needReached[reachedIndex],
-                    position.x, position.y, mission.success_reachedRadius[reachedIndex]))
+                    mission.m_missionRouteID, position.x, position.y, mission.success_reachedRadius[reachedIndex]))
             {
                 SetError("physical mission actor did not reach its objective");
                 return false;
@@ -3824,7 +3824,8 @@ bool RecruitCenterSubjectState_CompleteNoRewardMissionProbeForCenter(
 
 bool RecruitCenterSubjectState_CompleteTerminalNoRewardMissionProbeForCenter(
     SimulationContext *context, double timeStamp, const char *centerName,
-    RecruitCenterMissionNoRewardResultProbeSummary *summary)
+    RecruitCenterMissionNoRewardResultProbeSummary *summary,
+    const MissionArrivalObserver &observeArrival)
 {
     g_lastError[0] = 0;
     if (summary == NULL || context == NULL || centerName == NULL ||
@@ -3916,7 +3917,18 @@ bool RecruitCenterSubjectState_CompleteTerminalNoRewardMissionProbeForCenter(
         const double radius = mission.success_reachedRadius[0];
         const KR_ObjectID reachedActor = mission.success_needReached[0];
         bool reachedStaged = false;
-        if (reachedActor == g_vehicle->getObjectID())
+        if (context->movement)
+        {
+            if (!observeArrival || !observeArrival(reachedActor, mission.m_missionRouteID,
+                                                   targetX, targetZ, radius))
+            {
+                SetError("physical mission actor did not reach its terminal objective");
+                return false;
+            }
+            reachedStaged = true;
+            timeStamp = (std::max)(timeStamp, Session::m_moment + 0.1);
+        }
+        else if (reachedActor == g_vehicle->getObjectID())
         {
             const CFVector3 originalPosition = g_vehicle->Pos();
             const double originalDx = originalPosition.x - targetX;
@@ -3969,10 +3981,13 @@ bool RecruitCenterSubjectState_CompleteTerminalNoRewardMissionProbeForCenter(
                  "success state");
         return false;
     }
-    KR_Event check(rc_CHECK_MISSION, timeStamp,
-                   g_vehicle->getObjectID(), center->getObjectID());
-    check.data.open(EDO_WRITE).putInt(missionIndex).close();
-    context->sendEventNow(check);
+    if (mission.m_status == MISSION_INPROCESS)
+    {
+        KR_Event check(rc_CHECK_MISSION, timeStamp,
+                       g_vehicle->getObjectID(), center->getObjectID());
+        check.data.open(EDO_WRITE).putInt(missionIndex).close();
+        context->sendEventNow(check);
+    }
     if (player.m_mission[missionIndex].m_status != MISSION_SUCCESS)
     {
         SetError("RecruitCenter terminal real condition check did not succeed");

@@ -15,6 +15,7 @@
 #include "obase/Artefact/ArtefactActiveWorldState.h"
 #include "kernel/h/Session.h"
 #include "message/peopmsg.h"
+#include "i/route.i"
 #include "hardware.h"
 class CGRPanel;
 #include "h/vehicle.h"
@@ -45,7 +46,12 @@ void ApplyInput(SimulationContext& context,int action,double value) {
     throw std::runtime_error(error.str());
   }
 }
-template<class Arrived> unsigned Walk(SimulationContext& context,KR_ObjectID player,const CFVector3& target,double radius,const std::function<void()>& advance,Arrived arrived,std::ostream* report=nullptr,const CFVector3* approach=nullptr) {
+bool MissingWalkingPath(navigation::GroundReason reason) {
+  using navigation::GroundReason;
+  return reason==GroundReason::UnknownCoverage || reason==GroundReason::TileCapacity ||
+      reason==GroundReason::NoPolygon || reason==GroundReason::NoSupport || reason==GroundReason::AmbiguousLayer;
+}
+template<class Arrived> unsigned Walk(SimulationContext& context,KR_ObjectID player,const CFVector3& target,double radius,const std::function<void()>& advance,Arrived arrived,std::ostream* report=nullptr,const CFVector3* approach=nullptr,bool followMapBearing=false) {
   unsigned tick=0;
   auto last=Inspect(context,player).position;
   auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
@@ -54,6 +60,10 @@ template<class Arrived> unsigned Walk(SimulationContext& context,KR_ObjectID pla
     catch (const navigation::GroundNavigationError& error) {
       using navigation::GroundReason;
       const auto reason=error.Reason();
+      // The minimap describes a bearing across a 2D map. A player can walk
+      // off a ledge even when the pedestrian mesh has no connection there.
+      if (followMapBearing && !obstruction && MissingWalkingPath(reason))
+        return std::vector<CFVector3>{};
       if (!approach || (reason!=GroundReason::AmbiguousLayer && reason!=GroundReason::NoPolygon &&
           reason!=GroundReason::NoSupport && reason!=GroundReason::Occupied && reason!=GroundReason::UnknownCoverage)) throw;
     }
@@ -558,6 +568,43 @@ unsigned WalkToRecruitment(SimulationContext& context,const char* name,const std
   CFVector3 outside;
   Check(RecruitCenterSubjectState_ReadEjectionPosition(&context,name,outside),"missing recruiter's exit");
   return Walk(context,player,center->getPos(),center->getRadius(),advance,[&]{return RecruitCenterSubjectState_AdmissionCount()>visits;},report,&outside);
+}
+unsigned WalkToMissionObjective(SimulationContext& context,const KR_ObjectID& player,KR_ObjectID mapRoute,
+    double x,double z,double radius,const std::function<void()>& advance) {
+  auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+  const auto& terrain=movement.PhysicsSession().World().Definition()->terrain;
+  const auto distance=[&](double toX,double toZ) {
+    const auto position=Inspect(context,player).position;
+    return std::hypot(position.x-toX,position.z-toZ);
+  };
+  Check(distance(x,z)>radius,"player started inside the mission objective");
+  unsigned ticks=0;
+  const auto step=[&] { advance(); ++ticks; };
+  const auto walkLeg=[&](CFVector3 target,double tolerance,bool useBearing) {
+    if (distance(target.x,target.z)<=tolerance || distance(x,z)<=radius) return;
+    // The map specifies X/Z. Terrain is a height hint for ground navigation.
+    // The original objective only measures horizontal distance.
+    Check(SampleTerrainHeight(terrain,target.x,target.z,target.y),"mission map point is outside the terrain");
+    Walk(context,player,target,0.,step,[&] {
+      const auto position=Inspect(context,player).position;
+      return std::hypot(position.x-x,position.z-z)<=radius ||
+          std::hypot(position.x-target.x,position.z-target.z)<=tolerance;
+    },nullptr,nullptr,useBearing);
+  };
+  const CFVector3 goal(x,0,z);
+  try {
+    walkLeg(goal,radius,mapRoute.isNUL());
+    return ticks;
+  } catch (const navigation::GroundNavigationError& error) {
+    if (ticks || mapRoute.isNUL() || !MissingWalkingPath(error.Reason())) throw;
+  }
+  auto* route=static_cast<IRouteObject*>(context.queryInterface(mapRoute,IRouteObjectIID));
+  Check(route,"mission map route is missing");
+  std::vector<CFVector3> points;
+  for (int i=0;i<route->GetNodeCnt();++i) points.push_back(route->GetNode(i));
+  for (const auto& point:points) walkLeg(point,4.,true);
+  walkLeg(goal,radius,true);
+  return ticks;
 }
 void PlayActekBoarding(SimulationContext& context,const std::function<void()>& tick,std::ostream& log) {
   const auto player=context.searchObject("Vehicle.Default");

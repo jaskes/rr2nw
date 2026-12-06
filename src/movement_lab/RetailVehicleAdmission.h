@@ -21,6 +21,7 @@ void CheckRetailFollowUnit(SimulationContext& context,const KR_ObjectID& leader,
 void CheckRetailUnitDuties(SimulationContext& context,const KR_ObjectID& unit,const CFVector3& post,double radius,
     const std::string& level,const std::filesystem::path& record);
 enum class BindingArchiveMode { Read, Write, Driver, Guide };
+void CheckRetailSavePosition(const std::filesystem::path& directory);
 void CheckRetailMovementArchive(SimulationContext& context,const std::string& level,
     const std::filesystem::path& path,BindingArchiveMode mode,unsigned saveTick);
 void CheckRetailBindingArchive(SimulationContext& context,const rr2nw::physics::LegacyPhysicsSession& session,

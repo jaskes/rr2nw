@@ -18,6 +18,6 @@ void RunActekEscortSmoke(SimulationContext& context,const std::function<bool()>&
     const std::function<void()>& save,std::ostream& report);
 std::string ObserveMissionGuideDeparture(SimulationContext& context,const std::vector<KR_ObjectID>& previousPeople,
     const std::string& project,const std::function<bool()>& runFrame);
-std::string ObserveMissionArrival(SimulationContext& context,KR_ObjectID actor,double x,double z,double radius,
+std::string ObserveMissionArrival(SimulationContext& context,KR_ObjectID actor,KR_ObjectID mapRoute,double x,double z,double radius,
     const std::function<bool()>& runFrame);
 }

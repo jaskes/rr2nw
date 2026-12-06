@@ -386,11 +386,37 @@ std::string RunS22EncounterSmoke(SimulationContext& context,S22Encounter scenari
       " total_launches="+std::to_string(guard.launches)+" background_ticks="+std::to_string(backgroundTicks);
 }
 
-std::string ObserveMissionArrival(SimulationContext& context,KR_ObjectID actor,double x,double z,double radius,
+std::string ObserveMissionArrival(SimulationContext& context,KR_ObjectID actor,KR_ObjectID mapRoute,double x,double z,double radius,
     const std::function<bool()>& runFrame) {
   const char* registered=context.searchObject(actor);
   Require(registered && context.movement,"missing physical mission actor");
   const std::string name=registered;
+#ifdef RR2NW_GAME_MOVEMENT
+  if (g_vehicle && actor==g_vehicle->getObjectID()) {
+    const auto start=g_vehicle->getPosition();
+    auto lastPosition=start;
+    try {
+      const auto ticks=WalkToMissionObjective(context,actor,mapRoute,x,z,radius,
+          [&] {
+            lastPosition=g_vehicle->getPosition();
+            AdvanceEncounterFrame(context,runFrame);
+          });
+      const auto pos=g_vehicle->getPosition();
+      return name+" ticks="+std::to_string(ticks)+" start_m="+std::to_string(std::hypot(start.x-x,start.z-z))+
+          " distance_m="+std::to_string(std::hypot(pos.x-x,pos.z-z))+" radius_m="+std::to_string(radius);
+    } catch (const std::exception& error) {
+      if (g_super.m_context!=&context || !g_vehicle || g_vehicle->getObjectID()!=actor) throw;
+      for (int action:{STRAFE_RIGHT,MOVE_FORWARD,STRAFE_UP}) VehicleRuntimeState_ApplyControl(&context,action,0.);
+      const auto& hit=g_vehicle->lastDamageHit;
+      const auto source=context.searchObject(hit.source);
+      std::ostringstream failure;
+      failure<<error.what()<<" last_step_from="<<lastPosition.x<<','<<lastPosition.y<<','<<lastPosition.z
+          <<" distance_m="<<std::hypot(lastPosition.x-x,lastPosition.z-z);
+      if (source) failure<<" last_hit="<<source<<" health_after="<<hit.healthAfter;
+      throw std::runtime_error(failure.str());
+    }
+  }
+#endif
   double initial=-1,distance=0,health=-1;
   int lastNode=-1;
   constexpr unsigned limit=24000;

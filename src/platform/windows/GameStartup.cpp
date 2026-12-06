@@ -6647,26 +6647,21 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
               &noRewardCheckpoint, &noRewardCheckpointSummary);
 
       RecruitCenterMissionNoRewardResultProbeSummary noReward = {};
-      const bool noRewardResultReady = noRewardCheckpointReady &&
-          (terminalNoReward
-               ? RecruitCenterSubjectState_CompleteTerminalNoRewardMissionProbeForCenter(
-                         g_super.m_context,
-                         (std::max)(0.1, Session::m_moment + 0.1),
-                         mission.centerName, &noReward)
-               : RecruitCenterSubjectState_CompleteNoRewardMissionProbeForCenter(
-                         g_super.m_context,
-                         (std::max)(0.1, Session::m_moment + 0.1),
-                         mission.centerName, &noReward,
-                         [&](const KR_ObjectID& actor,double x,double z,double radius) {
-                           try {
-                             log.Line("mission_physical_arrival="+ObserveMissionArrival(*g_super.m_context,actor,x,z,radius,
-                                 [&] {return runScheduledPresentation(0.025);}));
-                             return true;
-                           } catch (const std::exception& e) {
-                             log.Line(std::string("mission_physical_arrival_error=")+e.what());
-                             return false;
-                           }
-                         }));
+      const auto completeMission = terminalNoReward
+          ? RecruitCenterSubjectState_CompleteTerminalNoRewardMissionProbeForCenter
+          : RecruitCenterSubjectState_CompleteNoRewardMissionProbeForCenter;
+      const bool noRewardResultReady = noRewardCheckpointReady && completeMission(
+          g_super.m_context, (std::max)(0.1, Session::m_moment + 0.1), mission.centerName, &noReward,
+          [&](const KR_ObjectID& actor, const KR_ObjectID& mapRoute, double x, double z, double radius) {
+            try {
+              log.Line("mission_physical_arrival=" + ObserveMissionArrival(*g_super.m_context,
+                  actor, mapRoute, x, z, radius, [&] { return runScheduledPresentation(0.025); }));
+              return true;
+            } catch (const std::exception& e) {
+              log.Line(std::string("mission_physical_arrival_error=") + e.what());
+              return false;
+            }
+          });
       RecruitCenterObjectiveStateSummary noRewardAfter = {};
       const bool noRewardAfterReady = noRewardResultReady &&
           RecruitCenterSubjectState_ObjectiveState(

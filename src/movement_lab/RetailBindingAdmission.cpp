@@ -7,6 +7,7 @@
 #include "ActiveWorldRuntimeProbe.h"
 #include "ActiveWorldSave.h"
 #include "RecoveredGameServicesRuntime.h"
+#include "RecoveredFramePreview.h"
 #include "kernel/h/session.h"
 #include "obase/vehicle/VehicleRuntimeState.h"
 class CGRPanel;
@@ -34,6 +35,36 @@ struct MovementLease {
   explicit MovementLease(SimulationContext& arena):context(arena),owner(arena.movement) { context.movement=nullptr; }
   ~MovementLease() { context.movement=owner; }
 };
+}
+
+void CheckRetailSavePosition(const std::filesystem::path& directory) {
+  const auto root=directory.wstring();
+  const auto file=LevelSaveSlot_Path(root,1);
+  Require(!std::filesystem::exists(file),"choose a test directory with an unused slot 1");
+  std::filesystem::create_directories(directory);
+  AdvanceRetailTicks(4);
+  std::vector<std::uint8_t> png;
+  SRecoveredFramePreviewSummary preview{};
+  std::string failure;
+  if (!RecoveredFramePreview_CapturePng(&png,&preview,&failure)) throw std::runtime_error(failure);
+  SLevelSaveSlotSummary slot{};
+  SLevelContinuationSummary continuation{};
+  const auto save=[&] { return RecoveredGameServices_SaveLevelSlot(root,1,"Position regression","",png,&slot,&continuation); };
+  if (!save()) throw std::runtime_error(RecoveredGameServices_LastLevelSaveSlotError());
+  const auto good=rr2nw::lab::ReadArchiveFile(file);
+  const auto original=g_vehicle->getPosition();
+  const auto displaced=original+CFVector3(10,0,0);
+  g_vehicle->SetPos(displaced);
+  g_vehicle->setPosition(displaced);
+  Require(!save(),"a split player/body position overwrote the slot");
+  failure=RecoveredGameServices_LastLevelSaveSlotError();
+  Require(failure.find("published body for Vehicle.Default")!=std::string::npos,
+      "the invalid slot was rejected for an unrelated reason");
+  Require(rr2nw::lab::ReadArchiveFile(file)==good,"rejected save changed the previous slot");
+  if (!RecoveredGameServices_LoadLevelSlot(root,1,&slot,&continuation))
+    throw std::runtime_error(RecoveredGameServices_LastLevelSaveSlotError());
+  Require(Abs(g_vehicle->getPosition()-original)<.001,"loading the good slot failed to recover the player");
+  std::cout<<"retail save position PASS preserved_bytes="<<good.size()<<" rejection="<<failure<<'\n';
 }
 
 void CheckRetailBindingArchive(SimulationContext& context,const LegacyPhysicsSession& session,
