@@ -36,13 +36,14 @@ class ChassisMotion {
   bool padTraction_=false;
   double driveFactor_=1.;
   float ratedTorque_=0,ratedRPM_=0;
+  std::optional<float> tippingAngle_;
   // Each native wheel owns its settings. A paired heel/toe chassis can
   // adjust its four spring forces after Jolt measures the contact lengths.
   std::vector<JPH::WheelSettings*> legSprings_;
   JPH::Vec3 stanceAcceleration_=JPH::Vec3::sZero();
   void DistributeLegLoad();
   bool TravelClear() const;
-  void UpdateFootBalance();
+  void UpdateTiltLimit();
   void BrakeStanceTilt();
   void DrivePads(float target,float yawRate,float seconds,std::optional<double> heading);
   double TrackSteering(double target,std::optional<double>& straightHeading) const;

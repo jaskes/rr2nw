@@ -379,6 +379,56 @@ void CheckRetailChassisOrder(SimulationContext& context,const std::shared_ptr<co
   }
 }
 
+void CheckRetailChassisStop(SimulationContext& context,const std::shared_ptr<const WorldDefinition>& level,
+    const std::string& attribute) {
+  SpawnRequest request;
+  auto& p=request.pose.position;
+  double yaw=0,maximumTilt=0;
+  unsigned powered=0;
+  if (!(std::cin>>p.x>>p.y>>p.z>>yaw>>request.supportMinimumY>>request.supportMaximumY>>powered>>maximumTilt) ||
+      !std::isfinite(yaw) || !(maximumTilt>0 && maximumTilt<90) || !powered || powered>2400)
+    throw std::runtime_error("invalid boost departure or maximum tilt in degrees");
+  request.body=ChassisFromLevel(context,attribute);
+  request.body.unit=1;
+  request.maximumSlopeRadians=request.body.chassis.slopeRadians;
+  request.pose.rotation={0,std::sin(yaw/2),0,std::cos(yaw/2)};
+  PhysicsWorld world(level);
+  const auto car=world.Spawn(request);
+  if (car.status!=SpawnStatus::Created) throw std::runtime_error("boost departure spawn refused");
+  for (unsigned i=0;i<60;++i) world.Tick();
+  BodyState state;
+  if (!world.Drive(car.body,request.body.chassis.speed,0,0,true)) throw std::runtime_error("boost refused");
+  for (unsigned i=0;i<powered;++i) world.Tick();
+  if (!world.Read(car.body,state)) throw std::runtime_error("missing boosted chassis");
+  const double initial=std::hypot(state.linearVelocity.x,state.linearVelocity.z);
+  if (!world.Drive(car.body,0,0)) throw std::runtime_error("braking refused");
+  WorldSnapshot braking;
+  double minimumUp=1;
+  constexpr unsigned checkpoint=40,stopTicks=400;
+  for (unsigned i=1;i<=stopTicks;++i) {
+    world.Tick();
+    if (!world.Read(car.body,state)) throw std::runtime_error("missing braking chassis");
+    minimumUp=std::min(minimumUp,RotateVector(state.pose.rotation,{0,1,0}).y);
+    if (i==checkpoint) braking=world.Capture();
+  }
+  std::vector<WheelState> wheels;
+  if (!world.ReadWheels(car.body,wheels)) throw std::runtime_error("missing final support");
+  std::vector<Point3> support;
+  for (const auto& wheel:wheels) if (wheel.bearing) support.push_back(wheel.forceArm);
+  const bool parked=SupportsProjectedCenter(support);
+  const double final=std::hypot(state.linearVelocity.x,state.linearVelocity.z);
+  const double peak=std::acos(std::clamp(minimumUp,-1.,1.))*90/quarterTurn;
+  std::cout<<"chassis-stop attribute="<<attribute<<" initial_mps="<<initial<<" final_mps="<<final
+      <<" peak_tilt_deg="<<peak<<" loaded_stations="<<support.size()<<" supported="<<parked<<std::endl;
+  if (initial<=request.body.chassis.speed || !parked || final>.15 || peak>maximumTilt)
+    throw std::runtime_error("boosted chassis exceeded the tilt allowance or failed to settle on its running gear");
+  const auto stopped=world.Capture();
+  if (!world.Restore(braking)) throw std::runtime_error("braking checkpoint refused");
+  for (unsigned i=checkpoint;i<stopTicks;++i) world.Tick();
+  if (!world.SamePhysicalState(stopped)) throw std::runtime_error("restored braking trajectory changed");
+  std::cout<<"chassis-stop replay_ticks="<<stopTicks-checkpoint<<" matched=1"<<std::endl;
+}
+
 void CheckRetailCrestStance(SimulationContext& context,const std::string& attribute) {
   const auto body=ChassisFromLevel(context,attribute);
   PhysicsWorld world(ReferenceFloor(32));

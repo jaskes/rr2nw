@@ -527,7 +527,7 @@ void AvoidSteepBankAtDeparture() {
       "car committed to a bank steeper than its chassis limit");
 }
 
-void DriveOverRoadCrest() {
+void DriveOverRoadCrest(MotionKind motion) {
   auto scene=Scene("elevated-road-crest");
   scene->bounds.maximum.x=64;
   scene->terrain.width=16; scene->terrain.height=4; scene->terrain.cellSize=4;
@@ -536,7 +536,7 @@ void DriveOverRoadCrest() {
   Quad(mesh,{24,0,-16},{24,0,0},{36,2.5,0},{36,2.5,-16});
   Floor(*scene,36,64,-16,0,2.5);
   PhysicsWorld world(scene);
-  auto request=Request(Chassis(MotionKind::Wheeled),{5,0,-8});
+  auto request=Request(Chassis(motion),{5,0,-8});
   request.pose.rotation={0,std::sin(kPi/4),0,std::cos(kPi/4)};
   const auto unit=world.Spawn(request);
   BodyState state;
@@ -969,14 +969,16 @@ void DepartAlongNarrowDeck(double yaw,bool authored) {
   GroundVehicleFollower driver(world,unit.body,{end},5.);
   auto status=driver.Update();
   Point3 command;
-  Require(world.ReadChassisTravel(unit.body,command) && command.z==0,
-      "belts accelerated towards the edge before aligning with the deck");
+  Require(world.ReadChassisTravel(unit.body,command),"missing tracked departure command");
+  if (std::cos(yaw)<0 && !authored)
+    Require(command.z<0,"tracked vehicle turned instead of backing along the deck");
+  else Require(command.z==0,"belts accelerated towards the edge before aligning with the deck");
   for (unsigned i=0;i<1200 && status==VehicleFollowStatus::Driving;++i) {
     world.Tick();
     status=driver.Update();
   }
   Require(status==VehicleFollowStatus::Arrived && driver.AtDestination(),
-      "tracked vehicle did not turn and arrive on its original deck");
+      "tracked vehicle did not arrive on its original deck");
 }
 void TrackedTurnBesideNeighbour(bool facingOut,bool confined,double yaw=0) {
   auto scene=Scene("tracked turn on a shelf");
@@ -2465,7 +2467,8 @@ int main(int argc,char** argv) {
     ChassisRouteChoice(MotionKind::Wheeled); ChassisRouteChoice(MotionKind::Tracked); EmptyMemory();
     WalkerChecksDeparture(); WalkerWallStep(false); WalkerWallStep(true);
     AvoidSteepBankAtDeparture();
-    DriveOverRoadCrest();
+    DriveOverRoadCrest(MotionKind::Wheeled);
+    DriveOverRoadCrest(MotionKind::Tracked);
     TurnAwayFromRearDrop();
     DoubleSidedDeck();
     TrackAtDeckEdge(false);
@@ -2496,6 +2499,7 @@ int main(int argc,char** argv) {
       DepartAlongNarrowDeck(yaw,false);
       DepartAlongNarrowDeck(yaw,true);
     }
+    for (double yaw:{kPi-.12,kPi,kPi+.12}) DepartAlongNarrowDeck(yaw,false);
     TrackedTurnBesideNeighbour(false,false);
     TrackedTurnBesideNeighbour(true,false);
     TrackedTurnBesideNeighbour(false,true);

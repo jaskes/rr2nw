@@ -14,6 +14,7 @@
 #include <Jolt/Physics/Collision/CollisionDispatch.h>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace rr2nw::physics {
@@ -120,6 +121,25 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
     if (i>=p.trailingSupportAxles) drivenWheels+=p.axles[i].WheelCount();
   }
   const double referenceRadius=p.axles.back().radius;
+  if (!p.articulatedPads && !p.stanceLeanRadians) {
+    // On level ground the vertical through the mass centre reaches the
+    // nearest footprint edge at atan(edge distance / mass-centre height).
+    std::vector<Point3> supports,polygon;
+    double height=0;
+    for (const auto& axle:p.axles) {
+      height=std::max(height,p.suspensionMaximum+axle.radius-axle.attachment.y);
+      for (unsigned i=0;i<axle.WheelCount();++i)
+        supports.push_back({axle.WheelX(i==0),0,axle.attachment.z});
+    }
+    if (height>0 && SupportsProjectedCenter(supports,polygon)) {
+      double edge=std::numeric_limits<double>::infinity();
+      for (size_t i=0;i<polygon.size();++i) {
+        const auto a=polygon[i],b=polygon[(i+1)%polygon.size()];
+        edge=std::min(edge,(a.x*b.z-a.z*b.x)/std::hypot(b.x-a.x,b.z-a.z));
+      }
+      tippingAngle_=float(std::atan2(edge,height));
+    }
+  }
   const double wheelMass=.1*profile.mass/drivenWheels;
   JPH::VehicleConstraintSettings settings;
   settings.mUserData=profile.unit;
@@ -425,11 +445,11 @@ void ChassisMotion::DistributeLegLoad() {
   }
 }
 
-void ChassisMotion::UpdateFootBalance() {
+void ChassisMotion::UpdateTiltLimit() {
   JPH::Vec3 normal=JPH::Vec3::sZero();
   const auto rotation=vehicle->GetVehicleBody()->GetRotation();
   FootStance stance;
-  const float minimumUp=profile.chassis.uprightOnFeet ? float(std::cos(profile.chassis.slopeRadians)) : 0.f;
+  const float minimumUp=tippingAngle_ || profile.chassis.uprightOnFeet ? float(std::cos(profile.chassis.slopeRadians)) : 0.f;
   for (const auto* foot:vehicle->GetWheels()) {
     if (!foot->HasContact() || foot->GetContactNormal().GetY()<=0 || foot->GetContactNormal().GetY()<minimumUp) continue;
     normal+=foot->GetSuspensionLambda()*foot->GetContactNormal();
@@ -440,7 +460,7 @@ void ChassisMotion::UpdateFootBalance() {
       stance.Include(arm.GetX(),arm.GetZ());
     }
   }
-  float limit=JPH::JPH_PI;
+  float limit=tippingAngle_ ? JPH::DegreesToRadians(80) : JPH::JPH_PI;
   if (profile.chassis.uprightOnFeet) {
     if (normal.GetY()>0 && stance.SpansBody()) {
       const auto up=rotation*JPH::Vec3::sAxisY();
@@ -463,10 +483,10 @@ void ChassisMotion::UpdateFootBalance() {
   } else if (normal.GetY()>0) {
     const auto up=rotation*JPH::Vec3::sAxisY();
     const auto lean=JPH::Vec3(up.GetX(),0,up.GetZ()).NormalizedOr(JPH::Vec3::sZero());
-    // The ground permits extra lean in the direction of its normal. An
-    // uphill-facing walker pitching nose-down has only its own stance margin.
+    // A bank allows additional lean toward its normal. A chassis tipping
+    // across that bank gets only its own stability margin.
     const auto grade=std::atan2(std::max(0.f,normal.Dot(lean)),normal.GetY());
-    limit=grade+float(*profile.chassis.stanceLeanRadians);
+    limit=std::min(limit,grade+(tippingAngle_ ? *tippingAngle_ : float(*profile.chassis.stanceLeanRadians)));
   }
   vehicle->SetMaxPitchRollAngle(limit);
 }
@@ -675,7 +695,7 @@ void ChassisMotion::PrepareStep(bool groundDrive,float seconds,std::optional<dou
   stanceAcceleration_=JPH::Vec3::sZero();
   const auto& p=profile.chassis;
   const auto* body=vehicle->GetVehicleBody();
-  if (p.stanceLeanRadians || p.uprightOnFeet) UpdateFootBalance();
+  if (tippingAngle_ || p.stanceLeanRadians || p.uprightOnFeet) UpdateTiltLimit();
   const auto forward=body->GetRotation()*JPH::Vec3::sAxisZ();
   const float velocity=body->GetLinearVelocity().Dot(forward);
   const bool tracked=profile.motion==MotionKind::Tracked;

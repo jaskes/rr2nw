@@ -11,6 +11,8 @@ void AuditRetailRoutes(SimulationContext& context,unsigned ticks);
 void CheckRetailCrestStance(SimulationContext& context,const std::string& attribute);
 void CheckRetailChassisOrder(SimulationContext& context,const std::shared_ptr<const rr2nw::physics::WorldDefinition>& level,
     const std::string& attribute);
+void CheckRetailChassisStop(SimulationContext& context,const std::shared_ptr<const rr2nw::physics::WorldDefinition>& level,
+    const std::string& attribute);
 void CheckRetailFleetMobility(SimulationContext& context,
     const std::shared_ptr<const rr2nw::physics::WorldDefinition>& level,
     std::optional<std::uint32_t> seed,unsigned radius);

@@ -1211,6 +1211,23 @@ terminal portal. The previous strip cut off the exit from the lot. The new
 strip selected 190 tiles, loaded 180 and occupied 7,232,920 bytes. The path
 had 39 corners and ended at Y = 12.5, eight metres from the objective.
 
+The ground driver samples the road ahead of the leading axle before a crest.
+Wheeled vehicles and belt drives use the same curvature and braking-distance
+calculation. In two 01N ridge drives starting at (4224, 117.5, −3456), the
+issued car previously had no loaded stations for 48 and 26 ticks. The new
+driver recorded 10 and 0 at the same starts and goals. The trips took 1,002
+and 1,202 ticks, up from 616 and 684. Both cars stopped within 0.5 m of
+the goal and held position for another 160 ticks. On short,
+unmarked legs close to a belt drive's rear axis, the driver also compares
+reverse travel time with the time to turn and drive forward. The narrow-deck
+test requires it to back straight along the deck and stop on the original surface.
+
+The reference and retail fleet courses (`--fleet-reference=32` and
+`--fleet-mobility=6301`) returned the same result for each of the 1,780
+matched runs before and after the change. Across 01D, 01N, 02D, 02N, 03N,
+04D, 05D, 06N and 07N, 1,594 runs passed in both builds. The other 186
+include refused starts, unsupported steering envelopes and incomplete drives.
+
 Run `--runtime-s25-approach` on Level.03N with the campaign placement pack
 to query both original issued jeeps against all three live patrol positions.
 The check reads the six endpoints from the world. It requires each path
