@@ -1,4 +1,4 @@
-add_library(rr2nw_ground_navigation STATIC FollowingSlot.cpp GroundNavigation.cpp GroundTileArchive.cpp GroundCharacterFollower.cpp CharacterPassingPlace.cpp GroundVehicleFollower.cpp GroundVehicleArchive.cpp WheeledManeuver.cpp WalkerWallApproach.cpp PlaneFollower.cpp HoverFollower.cpp HoverArchive.cpp GuidewayPassage.cpp GuidewayRecording.cpp WaterFollower.cpp)
+add_library(rr2nw_ground_navigation STATIC FollowingSlot.cpp GroundNavigation.cpp TerrainRoute.cpp GroundTileArchive.cpp GroundCharacterFollower.cpp CharacterPassingPlace.cpp GroundVehicleFollower.cpp GroundVehicleArchive.cpp WheeledManeuver.cpp WalkerWallApproach.cpp PlaneFollower.cpp HoverFollower.cpp HoverArchive.cpp GuidewayPassage.cpp GuidewayRecording.cpp WaterFollower.cpp)
 target_include_directories(rr2nw_ground_navigation PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(rr2nw_ground_navigation PUBLIC cxx_std_17)
 target_link_libraries(rr2nw_ground_navigation PUBLIC rr2nw_physics PRIVATE Recast Detour Jolt)

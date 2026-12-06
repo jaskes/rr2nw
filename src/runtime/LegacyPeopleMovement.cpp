@@ -1,5 +1,6 @@
 #include "LegacyPeopleMovement.h"
 #include "PlaneFollower.h"
+#include "TerrainRoute.h"
 #include "LegacyUnitProfilesInternal.h"
 #include "RecoveredModRuntime.h"
 #include "obase/people/People.h"
@@ -585,20 +586,23 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
       }
     }
   }
-  const auto search=[&](GroundTileRect tiles,double padding,bool fitPadding=false,bool longLeg=false) {
-    settings.selectedTiles.clear();
-    if (std::uint64_t(tiles.width)*tiles.height>settings.maximumTiles)
-      SelectLegCorridor(*level_,state.pose.position,destination,tiles,
-          unsigned(std::ceil(padding/settings.tileSize)),settings,fitPadding,longLeg);
+  const auto find=[&](GroundTileRect tiles) {
     std::optional<GroundNavMesh> detour;
     if (!settings.obstacles.empty())
       detour=BakeGroundNavigation(level_,request.body,tiles,settings,{},&archive_,&world);
     const auto& mesh=detour ? *detour : RouteMesh(request.body,tiles,settings);
     return FindApproach(mesh,world,unit,request,surface,destination,radius,blockedToward,settings.obstacles);
   };
+  const auto search=[&](GroundTileRect tiles,double padding,bool fitPadding=false,bool longLeg=false) {
+    settings.selectedTiles.clear();
+    if (std::uint64_t(tiles.width)*tiles.height>settings.maximumTiles)
+      SelectLegCorridor(*level_,state.pose.position,destination,tiles,
+          unsigned(std::ceil(padding/settings.tileSize)),settings,fitPadding,longLeg);
+    return find(tiles);
+  };
   const auto area=RouteTiles(*level_,span,2,settings.tileSize,margin);
   try {
-    return search(area,margin,!walking);
+    return search(area,margin,true);
   } catch (const GroundNavigationError& e) {
     // Even a fully baked rectangle can cut off a detour at its outer edge.
     // Widen once. Keep the fine grid whenever the larger area fits.
@@ -613,7 +617,11 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
     // Keep four cells across a capsule or three across a chassis at the
     // coarser scale, as in the vehicle point-order planner.
     if (walking) {
-      if (request.body.dimensions.x<4*settings.cellSize) throw;
+      if (request.body.dimensions.x<4*settings.cellSize) {
+        const auto guided=SelectTerrainCorridor(*level_,request.body,state.pose.position,destination,settings);
+        if (!guided) throw;
+        return find(*guided);
+      }
     } else {
       // A long, thin field can lose a ramp beside the direct corridor. Try a
       // wider field at the original resolution while keeping the allocator
@@ -631,7 +639,14 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
   settings.cellSize*=2;
   settings.tileSize*=2;
   const double wideMargin=(std::max)(margin,2*settings.tileSize);
-  return search(RouteTiles(*level_,span,2,settings.tileSize,wideMargin),wideMargin,!walking,!walking);
+  const auto wider=RouteTiles(*level_,span,2,settings.tileSize,wideMargin);
+  try { return search(wider,wideMargin,true,!walking); }
+  catch (const GroundNavigationError& error) {
+    if (!walking || (error.Reason()!=GroundReason::UnknownCoverage && error.Reason()!=GroundReason::TileCapacity)) throw;
+    const auto guided=SelectTerrainCorridor(*level_,request.body,state.pose.position,destination,settings);
+    if (!guided) throw;
+    return find(*guided);
+  }
 }
 
 void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
@@ -1175,9 +1190,16 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     const bool sliced=!avoid;
     bake.triangulateDenseContours=sliced;
     if (r.pointOrder && std::uint64_t(area.width)*area.height>bake.maximumTiles) {
-      const unsigned padding=1u<<(std::min)(3u,r.detourAttempts);
-      area=RouteTiles(*level_,r.path,count,bake.tileSize,(padding+1)*bake.tileSize);
-      SelectLegCorridor(*level_,r.path.front().center,r.path[1].center,area,padding,bake,IsChassis(body.motion),coarseChassis);
+      const bool walk=body.motion==MotionKind::Character;
+      const auto guided=walk && sliced && r.detourAttempts && r.pointFailure==PointMotion::SearchLimit ?
+          SelectTerrainCorridor(*level_,body,r.path.front().center,r.path[1].center,bake) : std::nullopt;
+      if (guided) area=*guided;
+      else {
+        const unsigned padding=1u<<(std::min)(3u,r.detourAttempts);
+        area=RouteTiles(*level_,r.path,count,bake.tileSize,(padding+1)*bake.tileSize);
+        SelectLegCorridor(*level_,r.path.front().center,r.path[1].center,area,padding,bake,
+            IsChassis(body.motion) || walk,coarseChassis);
+      }
     }
     if (avoid) {
       auto local=bake;
@@ -1529,7 +1551,7 @@ void LegacyPeopleMovement::Update() {
         }
         const bool retry=error.Reason()==GroundReason::Occupied || (r.blocker.unit && error.Reason()==GroundReason::NoPolygon) ||
             (error.Reason()==GroundReason::UnknownCoverage && (r.pointOrder ? r.detourAttempts<2 : r.detourAttempts!=0)) ||
-            (r.pointOrder && IsChassis(r.motion) && r.detourAttempts<2 &&
+            (r.pointOrder && (IsChassis(r.motion) || r.motion==MotionKind::Character) && r.detourAttempts<2 &&
                 (reason==GroundReason::TileCapacity || reason==GroundReason::NodeCapacity)) ||
             (r.pointOrder && reason==GroundReason::None && r.detourAttempts<2);
         echo("Movement route %s %s: %s (%s)",r.source.name.c_str(),retry ? "retrying" : "blocked",

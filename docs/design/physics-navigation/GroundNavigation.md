@@ -179,6 +179,38 @@ the commanded point. Both boarding attempts reproduced the arrival.
 No blocking contact was recorded on these two walks. The native simulation
 above exercises contact recovery on the same map.
 
+## Walking around a distant ridge
+
+The pedestrian planner first searches a strip between the two endpoints. When the
+strip exceeds its tile budget it reduces the lateral padding. If the connected
+polygons reach an unloaded boundary, an outdoor route can guide the next bake.
+Player approaches and individual pedestrian orders share this fallback.
+
+`FindTerrainRoute` runs A* across the two triangles in each source height-map
+cell. Neighbours share an edge. A face must meet the character's slope limit and
+the raster's step limit across two cells on each horizontal axis. For a swimmer,
+submerged samples can contribute a path along the water surface. The guide selects
+tiles for Recast. Detour must still connect the actual departure and destination
+using scene geometry, body clearance and the selected support layers. This also
+allows a bridge or doorway to differ from the terrain underneath it.
+
+For these long legs the bake may use 256 or 512 cells per tile, preserving the
+chosen cell size, tile count cap and native allocation limits. A cold bake of
+large tiles can take seconds. NPC point orders advance the bake one tile at a
+time. The synchronous approach probe can load previously cooked tiles.
+
+On the retail `01N` and `06N` maps the former straight-strip search reported
+`ground tile corridor exceeds budget` from the player start. With the terrain
+guide, the paths measured 1,735 m and 3,052 m horizontally. In both movement-only
+checks the player entered the empty portal and walked back out using normal
+controls. The checks took 8,752 and 14,190 physics ticks respectively. They
+advance movement after level startup, leaving mission events and weapon fire to
+the full-client check.
+
+To reproduce, pass the retail level directory, `--movement-only-portal-walk`
+and `--mod-dir <campaign-placement-1.13.0>` to `rr2nw_retail_unit_movement_admission`.
+Use `--runtime-portal-approach` in its place to measure just the planned route.
+
 ## A physical walk from the medieval portal
 
 The Win32 campaign driver starts the pedestrian at the original portal,

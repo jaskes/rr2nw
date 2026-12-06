@@ -670,13 +670,23 @@ unsigned WalkThroughPortal(SimulationContext& context,bool full,const std::funct
   Check(Abs(direction)>.001,"portal has no outward approach");
   const auto outside=trigger+direction*((radius+2.)/Abs(direction));
   unsigned ticks=0;
-  const auto step=[&] { advance(); ++ticks; };
+  auto last=g_vehicle->getPos();
+  const auto step=[&] { last=g_vehicle->getPos(); advance(); ++ticks; };
+  const auto walk=[&](const CFVector3& target,double approachRadius,const auto& arrived) {
+    try { Walk(context,player,target,approachRadius,step,arrived,nullptr,nullptr,true); }
+    catch (const std::exception& error) {
+      std::ostringstream failure;
+      failure<<error.what()<<" after "<<ticks<<" portal ticks at "<<last.x<<','<<last.y<<','<<last.z
+          <<", distance to trigger "<<Abs(last-trigger);
+      throw std::runtime_error(failure.str());
+    }
+  };
   const auto leave=[&] {
-    Walk(context,player,outside,0.,step,[&]{return range()>radius+.5;},nullptr,nullptr,true);
+    walk(outside,0.,[&]{return range()>radius+.5;});
   };
   if (range()<=radius+.5) leave();
   Check(!PortalActiveWorldState_TransitionPending(),"portal requested a transition before entry");
-  Walk(context,player,trigger,radius,step,[&]{return range()<=radius;},nullptr,nullptr,true);
+  walk(trigger,radius,[&]{return range()<=radius;});
   // Physical contact is queued after movement and dispatched on the next tick.
   step();
   Check(PortalActiveWorldState_TransitionPending()==full,"portal readiness and physical crossing disagreed");

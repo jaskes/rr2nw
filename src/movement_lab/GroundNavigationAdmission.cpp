@@ -5,6 +5,7 @@
 #include "WheeledManeuver.h"
 #include "NavigationArchive.h"
 #include "GroundTileArchive.h"
+#include "TerrainRoute.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1709,6 +1710,37 @@ void CookedTileCases() {
   std::cout<<"PASS cooked tiles reload, subset reuse, damage recovery, geometry and profile invalidation\n";
 }
 
+void OutdoorRouteAroundRidge() {
+  LegacyTerrain land{16,16,1.,1.,std::vector<std::uint8_t>(16*16)};
+  const Point3 west{3,0,-3},east{12,0,-3};
+  for (unsigned row=0;row<12;++row) land.samples[row*land.width+7]=8;
+  for (const auto from:{west,east}) {
+    const auto to=from.x==west.x ? east : west;
+    const auto path=FindTerrainRoute(land,from,to,.7,1.,{});
+    Require(!path.empty() && path.front().x==from.x && path.back().x==to.x &&
+        std::any_of(path.begin(),path.end(),[](Point3 p){return p.z<=-12;}),
+        "outdoor search missed the pass at the far end of the ridge");
+  }
+  for (unsigned row=12;row<16;++row) land.samples[row*land.width+7]=8;
+  Require(FindTerrainRoute(land,west,east,.7,1.,{}).empty(),"outdoor search crossed a cliff or wrapped the level edge");
+  Require(!FindTerrainRoute(land,west,east,.7,1.,9.).empty(),"submerged ridge still blocked the surface-swimming hint");
+  for (unsigned row=0;row<16;++row) land.samples[row*land.width+7]=2;
+  Require(!FindTerrainRoute(land,west,east,1.22,2.,{}).empty() &&
+      FindTerrainRoute(land,west,east,1.22,1.,{}).empty(),"outdoor search ignored the raster ledge limit");
+  WorldDefinition world;
+  world.bounds={{0,-1,-16},{16,20,0}};
+  world.terrain=land;
+  world.terrain.samples.assign(16*16,0);
+  GroundBakeSettings grid;
+  grid.cellSize=.01;
+  grid.maximumTiles=1;
+  const auto one=SelectTerrainCorridor(world,Soldier(),west,{3.4,0,-3.2},grid);
+  Require(one && grid.selectedTiles.size()==1,"single-tile budget lost a route that fits without lateral padding");
+  const auto tile=grid.selectedTiles.front();
+  Require(!SelectTerrainCorridor(world,Soldier(),west,east,grid) && grid.selectedTiles.size()==1 &&
+      grid.selectedTiles.front().x==tile.x && grid.selectedTiles.front().z==tile.z,
+      "a route beyond the tile budget replaced the last admitted selection");
+}
 void SparseGroundSector() {
   auto scene=Scene("diagonal-sector");
   scene->bounds={{0,-10,-96},{96,50,0}};
@@ -2523,7 +2555,7 @@ int main(int argc,char** argv) {
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();
     CookedTileCases(); EmptyMemory();
     DenseGroundContours(); EmptyMemory();
-    SparseGroundSector(); EmptyMemory();
+    OutdoorRouteAroundRidge(); SparseGroundSector(); EmptyMemory();
     DisconnectedSector(false); DisconnectedSector(true); EmptyMemory();
     for (const auto body:{Soldier(),Walker()}) for (const bool fits:{false,true}) {
       NarrowPassage(body,fits); EmptyMemory();

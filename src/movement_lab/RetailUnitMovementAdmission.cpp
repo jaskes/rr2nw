@@ -48,6 +48,7 @@
 #include "zav.h"
 #include "hardware.h"
 #include "obase/vehicle/VehicleRuntimeState.h"
+#include "i/dynobj.i"
 
 namespace {
 using namespace rr2nw::physics;
@@ -228,6 +229,43 @@ void StageMission(const char* center,const char* project,bool briefing=false) {
 }
 void StageGuideMission(bool jeep) {
   StageMission(jeep ? "Marauders.Recruit.0" : "Inhabitants.Recruit.0",jeep ? "ProjectS25" : "ProjectS22");
+}
+
+void CheckPortalApproach(SimulationContext& context,bool walk) {
+  AdvanceRetailTicks(4);
+  const auto player=context.searchObject("Vehicle.Default");
+  auto* sensor=static_cast<IDynamicObject*>(context.queryInterface(context.searchObject("PortalObj"),IPlayerContactSphereIID));
+  auto* actor=static_cast<IDynamicObject*>(context.queryInterface(player,IDynamicObjectIID));
+  Require(sensor && actor,"portal or player sphere is unavailable");
+  auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+  BodyHandle handle;
+  BodyState state;
+  BodyDefinition body;
+  Require(movement.ReadBody(player,handle,state) && movement.PhysicsSession().World().ReadDefinition(handle,body)
+      && body.motion==MotionKind::Character,"missing walking body at level start");
+  const auto start=actor->getPos(),target=sensor->getPos();
+  const double radius=actor->getRadius()+sensor->getRadius();
+  std::cout<<"portal approach from "<<start.x<<','<<start.y<<','<<start.z
+      <<" to "<<target.x<<','<<target.y<<','<<target.z<<" radius="<<radius
+      <<" body_radius="<<body.dimensions.x<<" slope_rad="<<body.character.slopeRadians
+      <<" step_m="<<body.character.stepUp<<std::endl;
+  const auto route=movement.GroundApproach(player,target,radius);
+  Require(!route.empty(),"portal approach returned no corners");
+  const auto end=route.back();
+  Require(std::hypot(end.x-target.x,end.z-target.z)<=radius+1. && end.y>=target.y-6 && end.y<=target.y+3,
+      "route missed the portal perimeter or its support layer");
+  double length=0;
+  auto previous=start;
+  for (const auto corner:route) {
+    length+=std::hypot(corner.x-previous.x,corner.z-previous.z);
+    previous=corner;
+  }
+  std::cout<<"portal approach PASS corners="<<route.size()<<" horizontal_m="<<length
+      <<" end="<<end.x<<','<<end.y<<','<<end.z<<std::endl;
+  if (walk) {
+    const auto ticks=rr2nw::WalkThroughPortal(context,false,[&]{movement.Tick(movement.NextTickTime());});
+    std::cout<<"movement-only portal crossing PASS ticks="<<ticks<<std::endl;
+  }
 }
 
 // At this briefing camera X/Z, the road and the top of the structure overlap.
@@ -1459,6 +1497,8 @@ int main(int argc,char** argv) {
   const bool gunSight=mode=="--runtime-s25-gun" || mode=="--runtime-s25-gun-covered";
   const bool arenaApproach=mode=="--runtime-s25-approach";
   const bool spaceportLayers=mode=="--runtime-spaceport-layers";
+  const bool portalWalk=mode=="--movement-only-portal-walk";
+  const bool portalApproach=portalWalk || mode=="--runtime-portal-approach";
   const bool levelStart=mode=="--runtime-level-start";
   const std::string auditPrefix="--runtime-route-audit";
   const bool routeAudit=mode==auditPrefix || mode.rfind(auditPrefix+"=",0)==0;
@@ -1517,7 +1557,7 @@ int main(int argc,char** argv) {
   const std::string requestedCenter=requestedMission ? argv[argc-2] : "";
   const std::string requestedProject=requestedMission ? argv[argc-1] : "";
   if (requestedMission) argc-=3;
-  const bool runtime=runToTaxi || trainTrace || physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || occupiedFit || walkToCentre || pointOrder || arenaApproach || arenaBattle || gunSight || spaceportLayers;
+  const bool runtime=runToTaxi || trainTrace || physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || occupiedFit || walkToCentre || pointOrder || arenaApproach || arenaBattle || gunSight || spaceportLayers || portalApproach;
   const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--tank-templates" || mode=="--ground-templates" || mode=="--train-profiles";
   const bool missionFooting=mode=="--mission-footing";
   const std::string fitPrefix="--walker-route-fit=";
@@ -1531,7 +1571,7 @@ int main(int argc,char** argv) {
   const bool patrolOwner=namedPatrol && argc==previewArg+2 && std::string(argv[previewArg])=="--patrol-owner";
   const bool atTick=saveMovement && !readMovement && argc==previewArg+2 && std::string(argv[previewArg])=="--at-tick";
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && !routeAudit && !physicsArchive && !saveOwners && std::string(argv[previewArg])=="--preview";
-  if ((movementOnly && !nativePatrol && !actek) || (argc!=3 && !(argc==5 && withPack) && !preview && !atTick && !recordPoint && !patrolOwner)) {
+  if ((movementOnly && !nativePatrol && !actek && !portalWalk) || (argc!=3 && !(argc==5 && withPack) && !preview && !atTick && !recordPoint && !patrolOwner)) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --fleet-mobility=<seed> drives the level's mobile ground and water profiles on shared surveyed courses\n"
               << "  --fleet-reference[=radius_m] drives the level's ground profiles on an empty deck, ramp and two turns\n"
@@ -1545,6 +1585,8 @@ int main(int argc,char** argv) {
               << "  --runtime-route-audit[=ticks] [--mod-dir path] [--mission center project]\n"
               << "  --runtime-point-order=<actor> [--mod-dir path] [--record file] [--mission center project] reads world X Y Z radius from stdin\n"
               << "  --runtime-spaceport-layers checks both heights under the night spaceport approach\n"
+              << "  --runtime-portal-approach plans from the physical player start to the level's portal perimeter\n"
+              << "  --movement-only-portal-walk also walks into and out of the empty portal with physical controls\n"
               << "  --runtime-run-to-taxi=<attribute> [--mod-dir path] [--mission center project] sprints to a parked taxi and drives away\n"
               << "  --runtime-walk-to-centre=<name> walks from the level start and verifies admission at the named centre\n"
               << "  --save-position-check=<directory> checks slot preservation and recovery after a split player pose\n"
@@ -1844,6 +1886,10 @@ int main(int argc,char** argv) {
     }
     if (routeAudit) {
       AuditRetailRoutes(*g_super.m_context,auditTicks);
+      return 0;
+    }
+    if (portalApproach) {
+      CheckPortalApproach(*g_super.m_context,portalWalk);
       return 0;
     }
     if (spaceportLayers) {

@@ -1243,6 +1243,13 @@ GroundEndpoint ResolveWalkingDeparture(const GroundNavMesh& mesh,const PhysicsWo
     return QueryEndpoint(*mesh.impl_,world,probe,reach,GroundEndpointUse::Placement,&link);
   };
   const auto start=locate(request,snap);
+  if (start.reason==GroundReason::AmbiguousLayer) {
+    // Two projections near the foot can lie at different heights on one
+    // sloping model. Match each to the actual floor reachable by this body.
+    unsigned previewSteps=256;
+    link.previewSteps=&previewSteps;
+    return locate(request,snap);
+  }
   const auto missing=[](GroundReason r) { return r==GroundReason::NoSupport || r==GroundReason::NoPolygon; };
   if (!missing(start.reason) && start.reason!=GroundReason::Occupied) return start;
   // At a ramp toe the foot can rest uphill of the capsule's centre ray.
