@@ -52,6 +52,10 @@ struct FlightModel {
 bool IsBipedMount(const LegacyUnitProfile& source) {
   return source.attribute=="Taxi.Attr.anl_00" || source.attribute=="Taxi.Attr.anl_01";
 }
+void SetChassisDriveOptions(ChassisProfile& chassis,const LegacyUnitProfile& source) {
+  chassis.boostFactor=LegacySourceValue(source,"vessel.fForceageFactor");
+  if (LegacySourceValue(source,"vessel.bJump")!=0) chassis.gravity=LegacySourceValue(source,"vessel.g");
+}
 void SetParkedChassis(ChassisProfile& c,const LegacyUnitProfile& source,bool sprungLegs=false) {
   const auto value=[&](const char* key){return LegacySourceValue(source,key);};
   c.speed=value("vessel.fMaxSpeed"); c.reverseSpeed=value("vessel.fMaxBackSpeed");
@@ -1078,8 +1082,7 @@ std::optional<LegacyMovementProfile> SelectLegacyParkedProfile(SimulationContext
         standard.motionSource==source.motionSource && standard.linkedTaxiAttribute==standard.attribute)
       result=ParkedModel(context,standard,unit);
   }
-  if (result && IsChassis(result->body.motion) && LegacySourceValue(source,"vessel.bJump")!=0)
-    result->body.chassis.gravity=LegacySourceValue(source,"vessel.g");
+  if (result && IsChassis(result->body.motion)) SetChassisDriveOptions(result->body.chassis,source);
   return result;
 }
 
@@ -1139,7 +1142,7 @@ std::optional<LegacyMovementProfile> ShareLegacyChassis(SimulationContext& conte
       c.strafeSpeed=LegacySourceValue(source,"vessel.fMaxStrafeSpeed");
     for (auto& axle:c.axles) axle.attachment.y+=c.suspensionMaximum-c.restCompression-oldNeutral;
     body.mass=LegacySourceValue(source,"vessel.fMass");
-    if (LegacySourceValue(source,"vessel.bJump")!=0) c.gravity=LegacySourceValue(source,"vessel.g");
+    SetChassisDriveOptions(c,source);
   } else if (tank) {
     // model_drive advanced position by half its stored speed per second.
     c.speed=.5*LegacySourceValue(source,"maxSpeed");

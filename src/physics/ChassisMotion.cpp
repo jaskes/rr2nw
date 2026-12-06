@@ -61,6 +61,7 @@ bool ValidChassis(const BodyDefinition& body) {
   const auto& p=body.chassis;
   const auto within=[](double x,double low,double high) { return std::isfinite(x) && x>=low && x<=high; };
   if (p.stanceLeanRadians && (body.motion!=MotionKind::Tracked || !within(*p.stanceLeanRadians,0,1.4))) return false;
+  if (!within(p.boostFactor,1,10)) return false;
   if (p.canDriveSubmerged && body.swim.enabled) return false;
   if (p.articulatedPads && body.motion!=MotionKind::Tracked) return false;
   if (p.holdStraightHeading && body.motion!=MotionKind::Tracked) return false;
@@ -94,6 +95,7 @@ bool SameChassis(const ChassisProfile& a,const ChassisProfile& b) {
   if (a.suspensionMinimum!=b.suspensionMinimum ||
       a.suspensionMaximum!=b.suspensionMaximum || a.restCompression!=b.restCompression || a.speed!=b.speed ||
       a.reverseSpeed!=b.reverseSpeed || a.acceleration!=b.acceleration || a.brakeAcceleration!=b.brakeAcceleration ||
+      a.boostFactor!=b.boostFactor ||
       a.gravity!=b.gravity || a.steeringRadians!=b.steeringRadians || a.trackLateralFriction!=b.trackLateralFriction ||
       a.pivotTurnRate!=b.pivotTurnRate || a.slopeRadians!=b.slopeRadians || a.holdStraightHeading!=b.holdStraightHeading ||
       a.canDriveSubmerged!=b.canDriveSubmerged || a.stanceLeanRadians!=b.stanceLeanRadians ||
@@ -132,6 +134,8 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
   const double ratedWheelRPM=std::max(p.speed,p.reverseSpeed)/referenceRadius*JPH::VehicleEngine::cAngularVelocityToRPM;
   engine.mMaxRPM=tracked ? 10000.f : float(1.25*ratedWheelRPM);
   engine.mMaxTorque=float(profile.mass*p.acceleration*referenceRadius);
+  ratedTorque_=engine.mMaxTorque;
+  ratedRPM_=engine.mMaxRPM;
   engine.mNormalizedTorque.Clear();
   engine.mNormalizedTorque.AddPoint(0,1);
   if (!tracked) engine.mNormalizedTorque.AddPoint(.8f,1);
@@ -522,7 +526,7 @@ void ChassisMotion::DrivePads(float target,float yawRate,float seconds,std::opti
   const auto transform=body->GetWorldTransform();
   const auto right=heading ? JPH::Vec3(float(std::cos(*heading)),0,-float(std::sin(*heading))) : JPH::Vec3::sZero();
   const bool braking=profile.chassis.uprightOnFeet && target==0 && sideSpeed==0 && yawRate==0;
-  const float maxAcceleration=float(braking ? profile.chassis.brakeAcceleration : profile.chassis.PadDriveAcceleration());
+  const float maxAcceleration=float(braking ? profile.chassis.brakeAcceleration : profile.chassis.PadDriveAcceleration()*driveFactor_);
   for (const auto* foot:feet) {
     if (!foot->HasContact() || foot->GetSuspensionLambda()<=0) continue;
     const auto* ground=physics.GetBodyLockInterfaceNoLock().TryGetBody(foot->GetContactBodyID());
@@ -642,6 +646,20 @@ void ChassisMotion::ApplyTrackInput(double target,double turn,float velocity,flo
   controller->SetDriverInput(brake>0 ? 0.f : throttle*sign,left,right,brake);
 }
 
+void ChassisMotion::SetBoost(bool held) {
+  const double factor=held ? profile.chassis.boostFactor : 1.;
+  if (factor==driveFactor_) return;
+  driveFactor_=factor;
+  if (profile.chassis.articulatedPads) return;
+  auto* controller=vehicle->GetController();
+  auto& engine=profile.motion==MotionKind::Tracked ?
+      static_cast<JPH::TrackedVehicleController*>(controller)->GetEngine() :
+      static_cast<JPH::WheeledVehicleController*>(controller)->GetEngine();
+  engine.mMaxTorque=float(ratedTorque_*factor);
+  engine.mMaxRPM=float(ratedRPM_*factor);
+  engine.ClampRPM();
+}
+
 void ChassisMotion::RestoreWheelSteering() {
   if (profile.motion!=MotionKind::Wheeled) return;
   // Jolt saves the controller input but derives wheel angles in PreCollide.
@@ -695,7 +713,7 @@ void ChassisMotion::PrepareStep(bool groundDrive,float seconds,std::optional<dou
   // engage on overspeed; holding them at rest would pin the feet to a grade.
   const float uphill=std::max(0.f,float(p.gravity)*forward.GetY()*sign);
   const float acceleration=(float(target)-velocity)*4*sign+uphill;
-  float throttle=pivot ? 1.0f : std::clamp(acceleration/float(p.acceleration),0.0f,1.0f);
+  float throttle=pivot ? 1.0f : std::clamp(acceleration/float(p.acceleration*driveFactor_),0.0f,1.0f);
   float brake=(!pivot && (target==0 || velocity*sign<-0.1f)) || pivotLimit ? 1.0f :
       pivot ? 0.0f : std::clamp(-acceleration/float(p.brakeAcceleration),0.0f,1.0f);
   if (brake>0) throttle=0;

@@ -721,7 +721,7 @@ struct PhysicsWorld::Impl {
     for (const auto& constraint : physics.GetConstraints()) {
       const auto unit=constraint->GetUserData();
       const auto& motion=*chassis.at(unit);
-      states.push_back({unit,motion.speed,motion.steering,motion.sideSpeed});
+      states.push_back({unit,motion.speed,motion.steering,motion.sideSpeed,motion.Boosted()});
     }
     return states;
   }
@@ -1767,7 +1767,7 @@ bool PhysicsWorld::ReadChassisTravel(BodyHandle handle,Point3& localVelocity) co
   localVelocity={drive.sideSpeed,0,drive.speed};
   return true;
 }
-bool PhysicsWorld::Drive(BodyHandle handle,double speed,double steering,double sideSpeed) {
+bool PhysicsWorld::Drive(BodyHandle handle,double speed,double steering,double sideSpeed,bool boost) {
   const auto* record=impl_->Resolve(handle);
   if (!record || impl_->failed || !Finite(speed) || !Finite(steering) || !Finite(sideSpeed) ||
       (sideSpeed!=0 && (record->definition.motion!=MotionKind::Tracked || !record->definition.chassis.articulatedPads))) return false;
@@ -1793,6 +1793,13 @@ bool PhysicsWorld::Drive(BodyHandle handle,double speed,double steering,double s
     const double forwardLimit=control.speed>0 ? chassis.speed : chassis.reverseSpeed;
     const double fraction=std::hypot(control.speed/forwardLimit,control.sideSpeed/lateralLimit);
     if (fraction>1.) { control.speed/=fraction; control.sideSpeed/=fraction; }
+  }
+  // Apply the retail multiplier to the normalized drive request once. A pivot
+  // or a stop carries no powered translation and uses nominal steering/brakes.
+  control.SetBoost(boost && (control.speed!=0 || control.sideSpeed!=0));
+  if (control.Boosted()) {
+    control.speed*=record->definition.chassis.boostFactor;
+    control.sideSpeed*=record->definition.chassis.boostFactor;
   }
   control.steering=std::clamp(steering,-1.0,1.0);
   if (record->definition.swim.enabled) {
@@ -2724,6 +2731,9 @@ bool PhysicsWorld::Restore(const WorldSnapshot& snapshot,const RestoreCheck& bef
   for (const auto& state : data.chassis) {
     replacement->CreateChassis(replacement->units.at(state.unit));
     auto& motion=*replacement->chassis.at(state.unit);
+    if (state.boost && (replacement->units.at(state.unit).definition.chassis.boostFactor<=1. ||
+        (state.speed==0 && state.sideSpeed==0))) return false;
+    motion.SetBoost(state.boost);
     motion.speed=state.speed; motion.steering=state.steering; motion.sideSpeed=state.sideSpeed;
   }
   JPH::StateRecorderImpl stream;
@@ -2813,7 +2823,7 @@ bool PhysicsWorld::SamePhysicalState(const WorldSnapshot& snapshot) const {
   if (chassis.size()!=snapshot.data_->chassis.size()) return false;
   for (std::size_t i=0; i<chassis.size(); ++i) {
     const auto& a=chassis[i]; const auto& b=snapshot.data_->chassis[i];
-    if (a.unit!=b.unit || a.speed!=b.speed || a.steering!=b.steering || a.sideSpeed!=b.sideSpeed) return false;
+    if (a.unit!=b.unit || a.speed!=b.speed || a.steering!=b.steering || a.sideSpeed!=b.sideSpeed || a.boost!=b.boost) return false;
   }
   return impl_->sequences==snapshot.data_->sequences && impl_->State()==snapshot.data_->backend;
 }

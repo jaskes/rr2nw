@@ -831,6 +831,7 @@ public:
 	double CollisionRadius() const { return m_fBumpRadius; }
     void AccumulatePhysicalInput(double seconds);
     double DriverTurn() const { return m_driverTurn; }
+    bool BoostHeld() const { return m_bForceage; }
     double DriverStrafe() const;
     double DriverVertical() const;
     void PublishDriverState(const CFMatrix3x4 &model,const CFVector3 &eye,const CFVector3 &speed,bool supported,bool swimming) {

@@ -255,8 +255,9 @@ void ArticulatedPadTraction() {
   PhysicsWorld world(Scene());
   auto r=Mixed(MotionKind::Tracked);
   r.body.chassis.articulatedPads=true;
+  r.body.chassis.boostFactor=2.;
   r.mode=SpawnMode::Airborne; r.pose.position.y=12;
-  Require(world.Spawn(r).status==SpawnStatus::Created && world.Drive(world.Find(1),3,1,2),"airborne pad setup");
+  Require(world.Spawn(r).status==SpawnStatus::Created && world.Drive(world.Find(1),3,1,2,true),"airborne boosted pad setup");
   for (unsigned i=0;i<30;++i) world.Tick();
   const auto falling=Read(world);
   Require(std::hypot(falling.linearVelocity.x,falling.linearVelocity.z)<.001 &&
@@ -285,6 +286,41 @@ void ArticulatedPadTraction() {
   Require(world.Remove(world.Find(1)) && world.Restore(saved),"pad restore failed");
   run();
   Require(world.SamePhysicalState(expected),"pad traction diverged after topology restore");
+  Point3 drive;
+  Require(world.Drive(world.Find(1),0,0,3,true) && world.ReadChassisTravel(world.Find(1),drive) &&
+      drive.x==6 && drive.z==0,"boosted pads lost their lateral command");
+}
+void DriveBoost(MotionKind kind) {
+  auto request=Mixed(kind);
+  auto& profile=request.body.chassis;
+  profile.boostFactor=2.5;
+  PhysicsWorld world(Scene());
+  Require(world.Spawn(request).status==SpawnStatus::Created,"boost chassis spawn failed");
+  const auto start=world.Capture();
+  const auto advance=[&](unsigned ticks){ for (unsigned i=0;i<ticks;++i) world.Tick(); };
+  Require(world.Drive(world.Find(1),profile.speed,0),"nominal drive refused");
+  advance(72);
+  const double nominal=Read(world).linearVelocity.z;
+  Require(world.Restore(start) && world.Drive(world.Find(1),profile.speed,0,0,true),"boost drive refused");
+  advance(72);
+  const double boosted=Read(world).linearVelocity.z;
+  Require(nominal>1. && boosted>nominal+1.,"boost did not increase chassis speed");
+  constexpr std::uint64_t build=1;
+  const auto save=world.CaptureArchive(build);
+  advance(8);
+  const auto expected=world.Capture();
+  Require(world.RestoreArchive(save,build,[&](auto,auto){return request.body;}),"boost archive restore failed");
+  advance(8);
+  Require(world.SamePhysicalState(expected),"powered chassis diverged after load");
+  Require(world.Drive(world.Find(1),profile.speed,0),"boost release refused");
+  Point3 command;
+  Require(world.ReadChassisTravel(world.Find(1),command) && command.z==profile.speed,"release retained boosted target speed");
+  advance(72);
+  const double released=Read(world).linearVelocity.z;
+  Require(released<boosted && std::abs(released-profile.speed)<.5,"chassis did not settle to nominal speed after release");
+  Require(world.Drive(world.Find(1),-profile.reverseSpeed,0,0,true) && world.ReadChassisTravel(world.Find(1),command) &&
+      command.z==-profile.reverseSpeed*profile.boostFactor,"reverse drive lost its own speed limit");
+  std::cout<<"chassis boost kind="<<int(kind)<<" nominal="<<nominal<<" boosted="<<boosted<<" released="<<released<<" m/s\n";
 }
 void ProfileRefusals() {
   PhysicsWorld world(Scene()); const auto before=world.Capture();
@@ -305,7 +341,7 @@ void ProfileRefusals() {
 
 void CheckPerAxleChassis() {
   for (const auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) {
-    MixedMotion(kind); OverhangPlacement(kind); NeighbourWheels(kind);
+    MixedMotion(kind); DriveBoost(kind); OverhangPlacement(kind); NeighbourWheels(kind);
   }
   SingleWheel(); SteeringVolume(); UnloadedTrackTurn(); ArticulatedPadTraction(); RigidImplementPlacement(); ProfileRefusals();
   std::cout << "PASS per-axle independent radius-height-width asymmetric-support bounds occupancy steering neighbours\n";

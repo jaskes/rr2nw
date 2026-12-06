@@ -13,6 +13,7 @@ std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string
     const std::string& unitOrder,const std::function<bool()>& runFrame,std::ostream& report);
 std::string RunS22EncounterSmoke(SimulationContext& context,S22Encounter scenario,const std::function<bool()>& runFrame,
     bool loaded,const std::function<void()>& save,std::ostream& report);
+std::string RunBoostedTaxiSmoke(SimulationContext& context,const std::string& taxi,const std::function<bool()>& runFrame);
 void RunFollowUnitSmoke(SimulationContext& context,const std::function<bool()>& runFrame,std::ostream& report);
 void RunActekEscortSmoke(SimulationContext& context,const std::function<bool()>& runFrame,bool loaded,
     const std::function<void()>& save,std::ostream& report);

@@ -26,7 +26,7 @@ struct UnitRecord {
   std::optional<double> straightHeading; // World azimuth held by differential steering.
 };
 struct SavedCharacter { UnitId unit; Point3 desired,measuredVelocity; std::string state; };
-struct SavedChassis { UnitId unit; double speed,steering,sideSpeed; };
+struct SavedChassis { UnitId unit; double speed,steering,sideSpeed; bool boost=false; };
 
 struct WorldSnapshot::Data {
   std::shared_ptr<const WorldDefinition> definition;

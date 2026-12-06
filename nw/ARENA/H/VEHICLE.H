@@ -170,6 +170,7 @@ typedef struct {
 struct PhysicalDriverInput {
     CFVector3 jumpDeltaVelocity{0,0,0};
     double forward=0,side=0,up=0,turn=0,pitch=0,roll=0;
+    bool boost=false;
 };
 
 class Vehicle : 

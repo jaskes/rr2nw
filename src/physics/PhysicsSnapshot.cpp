@@ -26,7 +26,8 @@ std::vector<std::uint8_t> WorldSnapshot::Data::Encode(std::uint64_t buildIdentit
   const bool hasStation=std::any_of(units.begin(),units.end(),[](const UnitRecord& u){ return u.rotorStation.has_value(); });
   const bool hasWingPilot=std::any_of(units.begin(),units.end(),[](const UnitRecord& u){ return u.flight.wing.has_value(); });
   const bool hasHeading=std::any_of(units.begin(),units.end(),[](const UnitRecord& u){return u.straightHeading.has_value();});
-  const std::uint32_t version=hasHeading ? 4 : hasWingPilot ? 3 : hasStation ? 2 : 1;
+  const bool hasBoost=std::any_of(chassis.begin(),chassis.end(),[](const SavedChassis& c){return c.boost;});
+  const std::uint32_t version=hasBoost ? 5 : hasHeading ? 4 : hasWingPilot ? 3 : hasStation ? 2 : 1;
   out(magic,version,std::uint64_t(backendVersion),buildIdentity,PhysicsGeometryFingerprint(*definition),
       limits.bodies,limits.pairs,limits.contacts,tick);
   out.Count(sequences.size()); out.Raw(sequences.data(),sequences.size());
@@ -50,7 +51,10 @@ std::vector<std::uint8_t> WorldSnapshot::Data::Encode(std::uint64_t buildIdentit
   out.Count(characters.size());
   for (const auto& c:characters) { out(c.unit,c.desired,c.measuredVelocity); out.Blob(c.state); }
   out.Count(chassis.size());
-  for (const auto& c:chassis) out(c.unit,c.speed,c.steering,c.sideSpeed);
+  for (const auto& c:chassis) {
+    out(c.unit,c.speed,c.steering,c.sideSpeed);
+    if (version>=5) out(c.boost);
+  }
   out.Count(surfaceTargets.size());
   for (const auto& [id,pose]:surfaceTargets) {
     out(id,bool(pose)); if (pose) out(pose->position,pose->rotation);
@@ -69,7 +73,7 @@ bool WorldSnapshot::Data::Decode(const std::vector<std::uint8_t>& bytes,std::uin
     auto in=Reader::Open(bytes);
     Expect(in.Scalar<std::uint32_t>()==magic);
     const auto version=in.Scalar<std::uint32_t>();
-    Expect(version>=1 && version<=4);
+    Expect(version>=1 && version<=5);
     Expect(in.Scalar<std::uint64_t>()==backendVersion && in.Scalar<std::uint64_t>()==buildIdentity &&
         in.Scalar<std::uint64_t>()==PhysicsGeometryFingerprint(*definition));
     Expect(in.Scalar<std::uint32_t>()==limits.bodies && in.Scalar<std::uint32_t>()==limits.pairs &&
@@ -126,6 +130,7 @@ bool WorldSnapshot::Data::Decode(const std::vector<std::uint8_t>& bytes,std::uin
     const auto nChassis=in.Count(count); Expect(nChassis==chassisNeeded.size());
     for (unsigned i=0;i<nChassis;++i) {
       SavedChassis c; in(c.unit,c.speed,c.steering,c.sideSpeed);
+      if (version>=5) in(c.boost);
       Expect(chassisNeeded.erase(c.unit)==1);
       chassis.push_back(c);
     }

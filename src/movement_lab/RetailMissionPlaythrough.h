@@ -20,7 +20,7 @@ void PlayUnitFollowing(SimulationContext& context,const KR_ObjectID& leader,cons
 unsigned WalkToRecruitment(SimulationContext& context,const char* name,const std::function<void()>& advance,std::ostream* report=nullptr);
 unsigned WalkToMissionObjective(SimulationContext& context,const KR_ObjectID& player,KR_ObjectID mapRoute,
     double x,double z,double radius,const std::function<void()>& advance);
-void RunToParkedTaxi(SimulationContext& context,const std::string& taxi,const std::function<void()>& advance,std::ostream& report);
+void RunToParkedTaxi(SimulationContext& context,const std::string& taxi,const std::function<void()>& advance,std::ostream& report,bool boost=false);
 void TurnIssuedTurret(SimulationContext& context,const std::vector<KR_ObjectID>& previousTaxis,const std::string& taxi,
     const std::function<void()>& advance,std::ostream& report);
 void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& previousTaxis,const std::string& taxi,

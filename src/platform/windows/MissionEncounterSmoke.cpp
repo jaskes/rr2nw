@@ -211,6 +211,15 @@ std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string
 #endif
 }
 
+std::string RunBoostedTaxiSmoke(SimulationContext& context,const std::string& taxi,const std::function<bool()>& runFrame) {
+#ifdef RR2NW_GAME_MOVEMENT
+  std::ostringstream report;
+  RunToParkedTaxi(context,taxi,[&]{AdvanceEncounterFrame(context,runFrame);},report,true);
+  return report.str();
+#else
+  throw std::runtime_error("driving a parked vehicle requires a build with movement enabled");
+#endif
+}
 void RunFollowUnitSmoke(SimulationContext& context,const std::function<bool()>& runFrame,std::ostream& report) {
 #ifdef RR2NW_GAME_MOVEMENT
   Require(context.movement && context.isExist("Patrol.Peop.37"),"follow check requires populated 04D");

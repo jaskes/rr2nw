@@ -112,6 +112,7 @@ struct StartupOptions {
   std::wstring walkToCentre;
   std::wstring unitOrder;
   std::wstring issuedTaxi;
+  std::wstring boostTaxi;
   IssuedTaxiCheck taxiCheck=IssuedTaxiCheck::FlyRotor;
   bool actekEscortSmoke=false;
   bool followUnitSmoke=false;
@@ -379,6 +380,12 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
     } else if (argument == L"--mission-smoke") {
       options->runtimeSmoke = true;
       options->missionSmoke = true;
+    } else if (argument == L"--mission-boost-taxi") {
+      if (!ParseOptionValue(argc,argv,&index,L"--mission-boost-taxi",&options->boostTaxi,failure)) return false;
+      if (options->boostTaxi.empty()) { *failure=L"expected a parked vehicle attribute"; return false; }
+      options->runtimeSmoke=true;
+      options->missionSmoke=true;
+      options->newMovement=true;
     } else if (argument == L"--mission-briefing-smoke") {
       options->runtimeSmoke = true;
       options->missionSmoke = true;
@@ -7386,6 +7393,14 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
           !resultDropSaveExact || !portalAdmissionReady ||
           !resultPortalSaveExact || !resultRollbackExact ||
           !campaignChainExact || !resultPresentationHandoffExact;
+    }
+    if (!loopFailed && !options.boostTaxi.empty()) {
+      try {
+        log.Line("mission_boost_taxi="+RunBoostedTaxiSmoke(*g_super.m_context,WideToUtf8(options.boostTaxi),runCompleteFrame));
+      } catch (const std::exception& error) {
+        log.Line(std::string("mission_boost_taxi_failure=")+error.what());
+        loopFailed=true;
+      }
     }
     if (!loopFailed && saveAfterMission) {
       const bool overwriteLoadedSlot = options.startupLoadSlot >= 0 &&

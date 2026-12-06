@@ -289,7 +289,7 @@ void LegacyPhysicsSession::ApplyDriverInput(Vehicle& player,double time) {
     const bool drum=body.motion==MotionKind::Drum;
     const auto speed=input.forward<0 ? (drum ? body.drum.reverseSpeed : body.chassis.reverseSpeed) :
         (drum ? body.drum.speed : body.chassis.speed);
-    if (!world_.Drive(handle,input.forward*speed,-input.turn,-input.side*body.chassis.strafeSpeed.value_or(0)))
+    if (!world_.Drive(handle,input.forward*speed,-input.turn,-input.side*body.chassis.strafeSpeed.value_or(0),input.boost && !drum))
       throw std::runtime_error("chassis input refused");
   }
 }

@@ -113,6 +113,7 @@ struct ChassisProfile {
   bool uprightOnFeet=false; // Independent biped legs level the torso while bearing on the ground.
   bool holdStraightHeading=false; // Differential steering keeps the ordered heading during a straight drive.
   bool canDriveSubmerged=false; // The chassis can travel on solid ground below the waterline.
+  double boostFactor=1.; // Held drive boost from the occupied vessel profile.
 };
 bool IsChassis(MotionKind kind);
 bool IsFlight(MotionKind kind);
@@ -339,7 +340,8 @@ class PhysicsWorld {
   bool SetCharacterHeading(BodyHandle handle,double yaw);
   // Signed local forward speed; steering [-1,1], positive yaw turns +Z to +X.
   // Zero speed brakes. Tracks and drive drums can pivot with nonzero steering.
-  bool Drive(BodyHandle handle, double speed, double steering,double sideSpeed=0);
+  // When boost is held, chassis speed and power scale from their nominal values.
+  bool Drive(BodyHandle handle, double speed, double steering,double sideSpeed=0,bool boost=false);
   // Commanded local translation. A driver can request motion while physically blocked.
   bool ReadChassisTravel(BodyHandle handle,Point3& localVelocity) const;
   // The drive refuses a stationary pivot if another unit occupies its turning circle.

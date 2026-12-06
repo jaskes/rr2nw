@@ -176,14 +176,40 @@ BoardedTaxi BoardIssuedTaxi(SimulationContext& context,const std::vector<KR_Obje
   return {toTaxi,occupied};
 }
 }
-void RunToParkedTaxi(SimulationContext& context,const std::string& taxi,const std::function<void()>& advance,std::ostream& report) {
+void RunToParkedTaxi(SimulationContext& context,const std::string& taxi,const std::function<void()>& advance,std::ostream& report,bool boost) {
   ApplyInput(context,FORCEAGE,1);
   const auto ride=BoardIssuedTaxi(context,{},taxi.c_str(),nullptr,advance);
   ApplyInput(context,FORCEAGE,0);
   const auto player=context.searchObject("Vehicle.Default");
   const auto start=Inspect(context,player).position;
   ApplyInput(context,MOVE_FORWARD,1);
-  for (unsigned i=0;i<48;++i) advance();
+  auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+  if (boost) {
+    BodyDefinition body;
+    const auto& world=movement.PhysicsSession().World();
+    Check(world.ReadDefinition(ride.body,body) && IsChassis(body.motion) && body.chassis.boostFactor>1.,
+        "selected vehicle has no powered chassis boost");
+    ApplyInput(context,FORCEAGE,1);
+    for (unsigned i=0;i<200;++i) advance();
+    BodyState state;
+    Check(world.Read(ride.body,state),"lost the chassis during acceleration");
+    const auto forward=RotateVector(state.pose.rotation,{0,0,1});
+    const auto v=state.linearVelocity;
+    const auto speed=v.x*forward.x+v.y*forward.y+v.z*forward.z;
+    Point3 command;
+    Check(world.ReadChassisTravel(ride.body,command) && command.z==body.chassis.speed*body.chassis.boostFactor &&
+        speed>body.chassis.speed,"vehicle did not exceed its normal road speed under boost");
+    ApplyInput(context,FORCEAGE,0);
+    advance();
+    Check(world.ReadChassisTravel(ride.body,command) && command.z==body.chassis.speed,"boost release did not restore nominal drive");
+    report<<"boost_factor="<<body.chassis.boostFactor<<" speed_m_s="<<speed
+          <<" release_target_m_s="<<command.z<<" health="<<Inspect(context,player).damage<<std::endl;
+  } else {
+    for (unsigned i=0;i<48;++i) advance();
+  }
+  BodyHandle endBody; BodyState endState;
+  Check(movement.ReadBody(player,endBody,endState) && endBody.unit==ride.body.unit && endBody.generation==ride.body.generation,
+      "driver lost the boarded vehicle on departure");
   ApplyInput(context,MOVE_FORWARD,0);
   const auto finish=Inspect(context,player).position;
   const auto distance=std::hypot(finish.x-start.x,finish.z-start.z);

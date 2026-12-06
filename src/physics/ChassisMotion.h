@@ -18,6 +18,8 @@ class ChassisMotion {
   ChassisMotion& operator=(const ChassisMotion&)=delete;
   void PrepareStep(bool groundDrive,float seconds,std::optional<double>& straightHeading);
   void RestoreWheelSteering();
+  void SetBoost(bool held);
+  bool Boosted() const { return driveFactor_!=1.; }
   void ReadWheels(std::vector<WheelState>& output,bool beforeFirstTick,
       const std::vector<JPH::BodyID>& surfaces={}) const;
   // Query a shape at its world COM transform against the actual wheel volumes.
@@ -32,6 +34,8 @@ class ChassisMotion {
  private:
   JPH::RefConst<JPH::Shape> hull_;
   bool padTraction_=false;
+  double driveFactor_=1.;
+  float ratedTorque_=0,ratedRPM_=0;
   // Each native wheel owns its settings. A paired heel/toe chassis can
   // adjust its four spring forces after Jolt measures the contact lengths.
   std::vector<JPH::WheelSettings*> legSprings_;
