@@ -1179,11 +1179,28 @@ wraparound from admitting a corridor too narrow for the capsule.
 
 `GroundApproach` returns the complete corner list to a supported point on the
 requested arrival ring. The departure layer comes from the live vehicle.
+For the arrival ring, sample the support below the destination first. Its
+support band covers the body footprint. Expand the band by the ring radius
+times the tangent of the unit's slope limit. Reject a ring sample whose
+support lies below this band, even if navigation can reach the lower road.
+This also works when the destination is the centre of a parked vehicle above
+its floor.
 If a 64-tile region cuts off a detour, the query tries a wider corridor at
 the original 0.25 m resolution with up to 128 tiles. A longer leg can use
 0.5 m cells if the vehicle is at least three of those cells wide. Each bake
 retains its memory and triangle visit limits. A dense resident mesh can
 request a larger Detour node pool within the same query memory and work limits.
+
+The night spaceport has stacked surfaces along the briefing flyover. At
+(3700.619, −3220.102) a request for Y = 173.25 previously returned a path
+ending at Y = 32.66. From the car's road position after leaving the parking
+area, the upper query now reports `NoPolygon`. The lower query at the same
+X/Z returns 23 corners. Reproduce the two-level check from the mission car
+on its parking spot with `--runtime-spaceport-layers` on Level.01N and the
+campaign placement pack. It checks the next stretch of the flyover, where
+the ground lies at 32.50 m and the upper surface at 111.75 m. The check
+requires a route to the lower road and rejects a lower endpoint for the upper
+request. These checks measure the route returned by the planner.
 
 Run `--runtime-s25-approach` on Level.03N with the campaign placement pack
 to query both original issued jeeps against all three live patrol positions.

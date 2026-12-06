@@ -2281,7 +2281,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                 L"          [--debug-menu] [--safe-mode]\n"
                 L"          [--launch-smoke] [--runtime-smoke] [--new-movement]\n"
                 L"          [--production-cadence-smoke]\n"
-                L"          [--mission-smoke | --mission-briefing-smoke |\n"
+                L"          [--mission-smoke | --mission-briefing-smoke | --mission-boost-taxi <taxi> |\n"
                 L"           --mission-checkpoint-smoke |\n"
                 L"           --mission-reached-script-smoke |\n"
                 L"           --mission-combat-smoke |\n"

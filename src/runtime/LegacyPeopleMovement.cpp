@@ -122,6 +122,16 @@ std::vector<Point3> FindApproach(const GroundNavMesh& mesh,const PhysicsWorld& w
   const double bearing=std::atan2(request.pose.position.z-destination.z,request.pose.position.x-destination.x);
   request.terrainOnly=false; request.requiredSurface=0;
   request.supportMinimumY=destination.y-5; request.supportMaximumY=destination.y+2;
+  // Destinations may be the centre of a vehicle above its road. Use the
+  // support below that centre as the height reference for perimeter points.
+  // A point near a deck edge must not silently become a street far below it.
+  auto anchor=request;
+  anchor.pose.position=destination;
+  if (world.SelectGroundLayer(anchor,false)) {
+    const double rise=radius*std::tan(anchor.maximumSlopeRadians);
+    request.supportMinimumY=anchor.supportMinimumY-rise;
+    request.supportMaximumY=(std::min)(request.supportMaximumY,anchor.supportMaximumY+rise);
+  }
   GroundReason lastReason=GroundReason::NoSupport;
   bool partial=false,missingCoverage=false;
   std::optional<Point3> closestPartial;
@@ -131,7 +141,7 @@ std::vector<Point3> FindApproach(const GroundNavMesh& mesh,const PhysicsWorld& w
     const double angle=bearing+sector*.7853981633974483;
     request.pose.position={destination.x+radius*std::cos(angle),destination.y,destination.z+radius*std::sin(angle)};
     auto endpoint=request;
-    if (!world.SelectGroundLayer(endpoint,false)) continue;
+    if (!world.SelectGroundLayer(endpoint,false) || *endpoint.centerSupportY<request.supportMinimumY) continue;
     const auto goal=ResolveGroundEndpoint(mesh,world,endpoint,1.,use);
     if (goal.reason!=GroundReason::None) { lastReason=goal.reason; continue; }
     for (;;) {

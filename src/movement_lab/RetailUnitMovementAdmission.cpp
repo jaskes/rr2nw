@@ -230,6 +230,44 @@ void StageGuideMission(bool jeep) {
   StageMission(jeep ? "Marauders.Recruit.0" : "Inhabitants.Recruit.0",jeep ? "ProjectS25" : "ProjectS22");
 }
 
+// At this briefing camera X/Z, the road and the top of the structure overlap.
+void CheckSpaceportLayers(SimulationContext& context) {
+  std::set<int> parked;
+  for (const auto& unit:BuildLegacyUnitProfiles(context))
+    if (unit.key.family==LegacyUnitFamily::Taxi) parked.insert(unit.liveOwner);
+  StageMission("Recruit.Outsider","Mission");
+  AdvanceRetailTicks(4);
+  auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+  const auto& world=movement.PhysicsSession().World();
+  KR_ObjectID car=KR_ObjectID::NUL();
+  for (const auto& unit:BuildLegacyUnitProfiles(context)) {
+    if (unit.key.family!=LegacyUnitFamily::Taxi || unit.attribute!="Taxi.Attr.CarSmall" || parked.count(unit.liveOwner)) continue;
+    Require(car.isNUL(),"expected one newly placed mission car");
+    car=KR_ObjectID(unit.liveOwner,unit.liveSlot);
+  }
+  Require(!car.isNUL(),"missing spaceport car");
+  constexpr double x=3616.012,z=-3060.343,radius=8.;
+  double ground=0,top=0;
+  Require(SampleTerrainHeight(world.Definition()->terrain,x,z,ground) &&
+      world.SampleDriveSurface(x,z,ground,world.WorldBounds().maximum.y,top,nullptr,0,false,.65) &&
+      top-ground>70.,"expected two distinct levels in the original spaceport");
+  const auto sameLevel=[&](const std::vector<CFVector3>& path,double height) {
+    return !path.empty() && std::hypot(path.back().x-x,path.back().z-z)<=radius+1. &&
+        std::abs(path.back().y-height)<3.;
+  };
+  const auto lower=movement.GroundApproach(car,{x,ground,z},radius);
+  Require(sameLevel(lower,ground),"lower road approach missed its layer");
+  try {
+    const auto upper=movement.GroundApproach(car,{x,top,z},radius);
+    Require(sameLevel(upper,top),"upper approach ended on the lower road");
+  } catch (const rr2nw::navigation::GroundNavigationError& error) {
+    using rr2nw::navigation::GroundReason;
+    Require(error.Reason()==GroundReason::NoSupport || error.Reason()==GroundReason::NoPolygon ||
+        error.Reason()==GroundReason::UnknownCoverage,"unexpected upper-layer planner failure");
+  }
+  std::cout<<"spaceport approach PASS lower="<<ground<<" end="<<lower.back().y<<" upper="<<top<<std::endl;
+}
+
 // Repeat the long requests separately from player steering and the arena battle.
 void CheckArenaApproaches(SimulationContext& context) {
   auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
@@ -1404,6 +1442,7 @@ int main(int argc,char** argv) {
       mode=="--runtime-actek-cannon-open" || mode=="--runtime-actek-cannon-covered" || mode=="--runtime-actek-relations";
   const bool death=mode=="--runtime-death";
   const bool arenaApproach=mode=="--runtime-s25-approach";
+  const bool spaceportLayers=mode=="--runtime-spaceport-layers";
   const bool levelStart=mode=="--runtime-level-start";
   const std::string auditPrefix="--runtime-route-audit";
   const bool routeAudit=mode==auditPrefix || mode.rfind(auditPrefix+"=",0)==0;
@@ -1462,7 +1501,7 @@ int main(int argc,char** argv) {
   const std::string requestedCenter=requestedMission ? argv[argc-2] : "";
   const std::string requestedProject=requestedMission ? argv[argc-1] : "";
   if (requestedMission) argc-=3;
-  const bool runtime=runToTaxi || trainTrace || physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || occupiedFit || walkToCentre || pointOrder || arenaApproach;
+  const bool runtime=runToTaxi || trainTrace || physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || occupiedFit || walkToCentre || pointOrder || arenaApproach || spaceportLayers;
   const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--tank-templates" || mode=="--ground-templates" || mode=="--train-profiles";
   const bool missionFooting=mode=="--mission-footing";
   const std::string fitPrefix="--walker-route-fit=";
@@ -1488,6 +1527,7 @@ int main(int argc,char** argv) {
               << "  --train-profiles [--mod-dir path] lists train attributes loaded by the level script\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path] [--mission center project]\n"
               << "  --runtime-point-order=<actor> [--mod-dir path] [--record file] [--mission center project] reads world X Y Z radius from stdin\n"
+              << "  --runtime-spaceport-layers checks both heights under the night spaceport approach\n"
               << "  --runtime-run-to-taxi=<attribute> [--mod-dir path] [--mission center project] sprints to a parked taxi and drives away\n"
               << "  --runtime-walk-to-centre=<name> walks from the level start and verifies admission at the named centre\n"
               << "  --save-position-check=<directory> checks slot preservation and recovery after a split player pose\n"
@@ -1787,6 +1827,10 @@ int main(int argc,char** argv) {
     }
     if (routeAudit) {
       AuditRetailRoutes(*g_super.m_context,auditTicks);
+      return 0;
+    }
+    if (spaceportLayers) {
+      CheckSpaceportLayers(*g_super.m_context);
       return 0;
     }
     if (arenaApproach) {
