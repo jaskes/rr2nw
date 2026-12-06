@@ -277,22 +277,32 @@ std::optional<VehiclePathPoint> FindVehicleRetreat(const PhysicsWorld& world,Bod
   }
   return result;
 }
+bool GroundVehicleFollower::Submit(double speed,double steering,double lateralSpeed) {
+  if (motor_) return motor_->Drive(vehicle_,speed,steering,lateralSpeed);
+  *demand_={speed,steering,lateralSpeed};
+  return true;
+}
 GroundVehicleFollower::GroundVehicleFollower(PhysicsWorld& world,BodyHandle vehicle,
     std::vector<VehiclePathPoint> points,double cruiseSpeed,VehiclePathTraversal traversal)
-    :GroundVehicleFollower(world,vehicle,std::move(points),cruiseSpeed,traversal,{}) {
+    :GroundVehicleFollower(world,vehicle,std::move(points),cruiseSpeed,traversal,{},&world,nullptr) { Start(); }
+GroundVehicleFollower::GroundVehicleFollower(const PhysicsWorld& world,BodyHandle vehicle,
+    std::vector<VehiclePathPoint> points,double cruiseSpeed,VehiclePathTraversal traversal,VehicleDriveDemand& demand)
+    :GroundVehicleFollower(world,vehicle,std::move(points),cruiseSpeed,traversal,{},nullptr,&demand) { demand={}; Start(); }
+void GroundVehicleFollower::Start() {
   BodyState state;
   BodyDefinition profile;
-  if (!world.ReadDefinition(vehicle,profile) || !world.Read(vehicle,state)) return;
+  if (!world_.ReadDefinition(vehicle_,profile) || !world_.Read(vehicle_,state)) return;
   start_=state.pose.position;
-  if (!Configure(profile)) { world.Drive(vehicle,0,0); return; }
-  cursor_.next=traversal.firstTarget;
-  cursor_.progressTick=world.TickNumber();
+  if (!Configure(profile)) { Submit(0,0); return; }
+  cursor_.next=traversal_.firstTarget;
+  cursor_.progressTick=world_.TickNumber();
   cursor_.bestDistance=std::numeric_limits<double>::infinity();
   cursor_.status=VehicleFollowStatus::Driving;
 }
-GroundVehicleFollower::GroundVehicleFollower(PhysicsWorld& world,BodyHandle vehicle,
-    std::vector<VehiclePathPoint> points,double cruiseSpeed,VehiclePathTraversal traversal,Point3 start)
-    :world_(world),vehicle_(vehicle),path_(std::make_shared<const std::vector<VehiclePathPoint>>(std::move(points))),
+GroundVehicleFollower::GroundVehicleFollower(const PhysicsWorld& world,BodyHandle vehicle,
+    std::vector<VehiclePathPoint> points,double cruiseSpeed,VehiclePathTraversal traversal,Point3 start,
+    PhysicsWorld* motor,VehicleDriveDemand* demand)
+    :world_(world),motor_(motor),demand_(demand),vehicle_(vehicle),path_(std::make_shared<const std::vector<VehiclePathPoint>>(std::move(points))),
      traversal_(traversal),start_(start),cruise_(cruiseSpeed) {}
 bool GroundVehicleFollower::Configure(const BodyDefinition& profile) {
   motion_=profile.motion;
@@ -333,10 +343,10 @@ bool GroundVehicleFollower::Configure(const BodyDefinition& profile) {
   return true;
 }
 GroundVehicleFollower::~GroundVehicleFollower() {
-  if (cursor_.status==VehicleFollowStatus::Driving) world_.Drive(vehicle_,0,0);
+  if (cursor_.status==VehicleFollowStatus::Driving) Submit(0,0);
 }
 VehicleFollowStatus GroundVehicleFollower::Stop(VehicleFollowStatus status) {
-  world_.Drive(vehicle_,0,0);
+  Submit(0,0);
   return cursor_.status=status;
 }
 bool GroundVehicleFollower::CheckDepartureRoad(const BodyState& state,const VehiclePathPoint& point) {
@@ -553,7 +563,7 @@ VehicleFollowStatus GroundVehicleFollower::Drive(const BodyState& state,double t
       target*=scale; sideTarget*=scale;
     }
   }
-  return world_.Drive(vehicle_,target,steering,sideTarget) ? cursor_.status : Stop(VehicleFollowStatus::Invalid);
+  return Submit(target,steering,sideTarget) ? cursor_.status : Stop(VehicleFollowStatus::Invalid);
 }
 GroundVehicleFollower::Checkpoint GroundVehicleFollower::Capture() const {
   Checkpoint saved;
@@ -690,7 +700,7 @@ double GroundVehicleFollower::PivotDepartureSpeed(const BodyState& state) {
 VehicleFollowStatus GroundVehicleFollower::Hold(double steering) {
   cursor_.progressTick=world_.TickNumber();
   if (cursor_.shunting) cursor_.shuntTick=cursor_.progressTick;
-  return world_.Drive(vehicle_,0,steering) ? cursor_.status : Stop(VehicleFollowStatus::Invalid);
+  return Submit(0,steering) ? cursor_.status : Stop(VehicleFollowStatus::Invalid);
 }
 VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weaponAim) {
   if (weaponAim && (!chassis_.articulatedPads || !std::isfinite(weaponAim->steering) || std::abs(weaponAim->steering)>1))
@@ -739,7 +749,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
           speed*ChassisProfile::PadVelocityResponseSeconds>point.radius-distance;
       if (settling || ((point.use==VehiclePathUse::Retreat || point.use==VehiclePathUse::PullForward ||
           plannedStep || changeGear || terminal) && speed>.15)) {
-        world_.Drive(vehicle_,0,0);
+        Submit(0,0);
         return cursor_.status;
       }
       cursor_.previous=cursor_.next++;
@@ -755,7 +765,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     }
     // Steering is undefined at the horizontal goal. Let a falling vehicle
     // settle; a persistent layer mismatch returns Stalled to the planner.
-    world_.Drive(vehicle_,0,0);
+    Submit(0,0);
     return cursor_.status;
   }
   const auto q=state.pose.rotation;

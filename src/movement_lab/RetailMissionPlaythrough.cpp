@@ -3,6 +3,7 @@
 #include "MovementTickTiming.h"
 #include "RecoveredGameServicesRuntime.h"
 #include "LegacyLevelMovement.h"
+#include "GroundVehicleFollower.h"
 #include "LegacyPhysicsSession.h"
 #include "LegacyPeopleMovement.h"
 #include "obase/Recrcen/RecruitCenterSubjectState.h"
@@ -28,6 +29,7 @@ class CGRPanel;
 #include <ostream>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 namespace rr2nw {
@@ -129,12 +131,11 @@ template<class Arrived> unsigned Walk(SimulationContext& context,KR_ObjectID pla
 }
 struct BoardedTaxi { unsigned approachTicks; BodyHandle body; };
 BoardedTaxi BoardIssuedTaxi(SimulationContext& context,const std::vector<KR_ObjectID>& previous,
-    const char* taxiAttribute,const char* vehicleAttribute,const std::function<void()>& tick,
-    const CFVector3* destination=nullptr) {
+    const char* taxiAttribute,const char* vehicleAttribute,const std::function<void()>& tick) {
   const auto player=context.searchObject("Vehicle.Default");
   auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
   tick();
-  const auto nearestTo=destination ? *destination : Inspect(context,player).position;
+  const auto nearestTo=Inspect(context,player).position;
   KR_ObjectID taxi=KR_ObjectID::NUL();
   double nearest=std::numeric_limits<double>::infinity();
   BodyHandle selected;
@@ -308,7 +309,6 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
   const std::array<const char*,3> objectives{"i.unit.ms25.jp00","i.unit.ms25.jp01","i.unit.ms25.jp02"};
   std::array<KR_ObjectID,3> rivals;
   std::array<double,3> aimRadii{};
-  CFVector3 arena(0,0,0);
   advance();
   double lastShow=Session::m_viewTime;
   for (unsigned i=0;i<rivals.size();++i) {
@@ -333,9 +333,10 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
     Check(bounds.has_value(),"S25 target has no chassis bounds");
     aimRadii[i]=.4*(std::min)(bounds->maximum.x-bounds->minimum.x,bounds->maximum.y-bounds->minimum.y);
     log<<"S25 fielded "<<objectives[i]<<" unit="<<handle.unit<<" pos="<<p.x<<','<<p.y<<','<<p.z<<std::endl;
-    arena+=CFVector3(p.x,p.y,p.z)/double(rivals.size());
   }
-  const auto ride=BoardIssuedTaxi(context,previousTaxis,taxi.c_str(),nullptr,advance,&arena);
+  ApplyInput(context,FORCEAGE,1);
+  const auto ride=BoardIssuedTaxi(context,previousTaxis,taxi.c_str(),nullptr,advance);
+  ApplyInput(context,FORCEAGE,0);
   log<<"S25 boarded "<<taxi<<" unit="<<ride.body.unit<<" walk_ticks="<<ride.approachTicks<<std::endl;
   const auto shotSpeed=[&](int index) {
     AttributeBullet* round=nullptr;
@@ -353,19 +354,31 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
   std::array<EnemyObservation,3> observations{};
   auto* playerObject=static_cast<IDynamicObject*>(context.queryInterface(player,IDynamicObjectIID));
   Check(playerObject!=nullptr,"S25 missing player subject");
-  std::vector<CFVector3> route;
-  std::size_t corner=0;
+  BodyDefinition vehicle;
+  Check(world.ReadDefinition(ride.body,vehicle),"S25 issued jeep lost its drive profile");
+  const auto* binding=movement.PhysicsSession().Binding(player.id);
+  const double rideHeight=binding->modelCOM.y-binding->soleY;
+  navigation::VehicleDriveDemand controls;
+  std::unique_ptr<navigation::GroundVehicleFollower> course;
+  std::optional<CFVector3> obstruction;
   int drivingTo=-1;
   CFVector3 routeGoal(0,0,0);
+  double lastHealth=0.;
   for (unsigned tick=0;tick<12000;++tick) {
-    const auto driver=Inspect(context,player);
     BodyState chassis;
-    Check(world.Read(ride.body,chassis),"S25 lost the player's jeep");
+    Check(world.Read(ride.body,chassis),"the player's issued S25 jeep was destroyed");
+    const auto driver=Inspect(context,player);
+    if (driver.damage+.05<lastHealth) {
+      const auto source=g_vehicle->lastDamageHit.source;
+      const char* name=context.searchObject(source);
+      log<<"S25 incoming tick="<<tick<<" source="<<(name ? name : "unknown")<<" hp="<<driver.damage<<std::endl;
+    }
+    lastHealth=driver.damage;
     const auto p=chassis.pose.position;
     const auto right=driver.direction.Row(0), up=driver.direction.Row(1), forward=-driver.direction.Row(2);
     const auto muzzle=driver.position-.7*up;
     int target=-1;
-    bool visible=false;
+    bool visible=false,threatened=false;
     double nearest=std::numeric_limits<double>::infinity();
     CFVector3 at(0,0,0);
     CFVector3 velocity(0,0,0);
@@ -374,7 +387,9 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
       if (!actor || actor->getDamage()<=0.) continue;
       const auto eye=playerObject->getPos();
       CFVector3 enemyMuzzle,enemyForward;
-      if (actor->physicalWeaponSight(player,eye,enemyMuzzle,enemyForward)) {
+      const bool enemySeesPlayer=actor->physicalWeaponSight(player,eye,enemyMuzzle,enemyForward);
+      const bool engaging=enemySeesPlayer && actor->getState()==pe_STATE_ATTACK && actor->getEnemyID()==player;
+      if (enemySeesPlayer) {
         auto& sight=observations[i];
         ++sight.playerVisible;
         if (actor->getState()==pe_STATE_ATTACK) {
@@ -392,11 +407,16 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
       BodyState rival;
       if (!movement.ReadBody(rivals[i],other,rival)) continue;
       const auto pos=rival.pose.position;
-      const auto point=CFVector3(pos.x,pos.y,pos.z);
+      CFVector3 point(pos.x,pos.y,pos.z);
+      const Point3 origin{muzzle.x,muzzle.y,muzzle.z};
+      bool sight=world.ClearFireLine(ride.body,other,origin,pos);
+      if (!sight && enemySeesPlayer && world.ClearFireLine(ride.body,other,origin,{enemyMuzzle.x,enemyMuzzle.y,enemyMuzzle.z})) {
+        point=enemyMuzzle; sight=true;
+      }
       const double range=Abs(point-muzzle);
-      const bool sight=world.ClearFireLine(ride.body,other,{muzzle.x,muzzle.y,muzzle.z},pos);
-      if ((visible && !sight) || (visible==sight && range>=nearest)) continue;
-      target=int(i); at=point; nearest=range; visible=sight;
+      const bool threat=sight && engaging;
+      if (std::tuple{sight,threat,-range}<=std::tuple{visible,threatened,-nearest}) continue;
+      target=int(i); at=point; nearest=range; visible=sight; threatened=threat;
       velocity={rival.linearVelocity.x,rival.linearVelocity.y,rival.linearVelocity.z};
     }
     const auto aimAngles=[&](double speed) {
@@ -412,24 +432,46 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
     ApplyInput(context,FIRE_PRIMARY,visible && std::hypot(yaw,pitch)<tolerance ? 1. : 0.);
     const auto [secondaryYaw,secondaryPitch]=aimAngles(secondarySpeed);
     ApplyInput(context,FIRE_SECONDARY,driver.secondaryBulletCount>0 && std::hypot(secondaryYaw,secondaryPitch)<tolerance ? 1. : 0.);
-    const bool approach=target>=0 && (!visible || nearest>.75*primarySpeed);
+    const bool approach=target>=0 && !visible;
     double drive=0.,turn=0.;
     if (approach) {
-      CFVector3 waypoint=at;
-      if (!visible) {
-        if (drivingTo!=target || corner>=route.size() || std::hypot(at.x-routeGoal.x,at.z-routeGoal.z)>18.) {
-          route=movement.GroundApproach(player,at,6.);
-          Check(!route.empty(),"no driving route to the arena objective");
-          routeGoal=at; corner=0; drivingTo=target;
+      if (!course || drivingTo!=target || (std::hypot(p.x-routeGoal.x,p.z-routeGoal.z)<20. &&
+          std::hypot(at.x-routeGoal.x,at.z-routeGoal.z)>18.)) {
+        course.reset();
+        const auto route=movement.GroundApproach(player,at,6.,obstruction ? &*obstruction : nullptr);
+        Check(!route.empty(),"no driving route to the arena objective");
+        std::vector<navigation::VehiclePathPoint> points;
+        for (const auto& node:route) {
+          points.push_back({{node.x,node.y+rideHeight,node.z},1.5,2.});
+          points.back().use=navigation::VehiclePathUse::Transit;
         }
-        while (corner+1<route.size() && std::hypot(route[corner].x-p.x,route[corner].z-p.z)<3.) ++corner;
-        waypoint=route[corner];
-      } else drivingTo=-1;
-      const auto f=RotateVector(chassis.pose.rotation,{0,0,1});
-      const double dx=waypoint.x-p.x,dz=waypoint.z-p.z;
-      const double angle=std::atan2(f.x*dz-f.z*dx,f.x*dx+f.z*dz);
-      turn=2*angle;
-      drive=std::clamp(1.-std::abs(angle)/1.57,.24,.85);
+        points.back().use=navigation::VehiclePathUse::Destination;
+        course=std::make_unique<navigation::GroundVehicleFollower>(world,ride.body,std::move(points),
+            vehicle.chassis.speed,navigation::VehiclePathTraversal{},controls);
+        routeGoal=at; drivingTo=target; obstruction.reset();
+      }
+      const auto status=course->Update();
+      Check(status!=navigation::VehicleFollowStatus::Invalid,"invalid arena driving course");
+      if (status==navigation::VehicleFollowStatus::Stalled) {
+        const auto node=course->Path().at(course->Next()).center;
+        obstruction=CFVector3(node.x,node.y,node.z);
+        log<<"S25 road blocked toward "<<node.x<<','<<node.y<<','<<node.z<<std::endl;
+      }
+      if (status!=navigation::VehicleFollowStatus::Driving) course.reset();
+      drive=controls.speed/(controls.speed<0 ? vehicle.chassis.reverseSpeed : vehicle.chassis.speed);
+      turn=-controls.steering;
+    } else {
+      course.reset(); obstruction.reset(); drivingTo=-1;
+      if (threatened) {
+        // Keep driving across the firing line while the independent gun tracks the opponent.
+        const auto f=RotateVector(chassis.pose.rotation,{0,0,1});
+        const double dx=at.x-p.x,dz=at.z-p.z;
+        const double side=f.x*dz-f.z*dx>=0 ? 1. : -1.;
+        const double tx=side*dz-.4*dx,tz=-side*dx-.4*dz;
+        const double angle=std::atan2(f.x*tz-f.z*tx,f.x*tx+f.z*tz);
+        turn=2*angle;
+        drive=1.;
+      }
     }
     ApplyInput(context,TURN_RIGHT,turn);
     ApplyInput(context,MOVE_FORWARD,drive);

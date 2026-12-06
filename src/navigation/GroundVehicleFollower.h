@@ -41,6 +41,7 @@ struct VehiclePathTraversal {
   std::optional<std::size_t> repeatFrom;
 };
 enum class VehicleFollowStatus { Driving, Arrived, Stalled, Invalid };
+struct VehicleDriveDemand { double speed=0,steering=0,lateralSpeed=0; };
 struct WalkerAim { double steering; bool holdPosition; };
 // Tracks an ordered list of independently accepted world-space body centers.
 // The caller owns path planning and ticks the physics world. A stalled path
@@ -69,6 +70,10 @@ class GroundVehicleFollower {
     std::shared_ptr<const std::vector<VehiclePathPoint>> path_;
     std::uint64_t tick_=0;
   };
+  // A driver can submit the same speed and steering request via the ordinary
+  // player controls. Observations and collision queries still use the live body.
+  GroundVehicleFollower(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
+      std::vector<VehiclePathPoint> points,double cruiseSpeed,VehiclePathTraversal traversal,VehicleDriveDemand& demand);
   GroundVehicleFollower(physics::PhysicsWorld& world,physics::BodyHandle vehicle,
       std::vector<VehiclePathPoint> points,double cruiseSpeed,VehiclePathTraversal traversal={});
   ~GroundVehicleFollower();
@@ -88,10 +93,15 @@ class GroundVehicleFollower {
   static std::unique_ptr<GroundVehicleFollower> ReadState(physics::archive::Reader& in,
       physics::PhysicsWorld& owner,const physics::PhysicsWorld& candidate,physics::UnitId expected);
  private:
-  GroundVehicleFollower(physics::PhysicsWorld& owner,physics::BodyHandle vehicle,
-      std::vector<VehiclePathPoint> points,double cruise,VehiclePathTraversal traversal,physics::Point3 start);
+  void Start();
+  bool Submit(double speed,double steering,double lateralSpeed=0);
+  GroundVehicleFollower(const physics::PhysicsWorld& owner,physics::BodyHandle vehicle,
+      std::vector<VehiclePathPoint> points,double cruise,VehiclePathTraversal traversal,physics::Point3 start,
+      physics::PhysicsWorld* motor,VehicleDriveDemand* demand);
   bool Configure(const physics::BodyDefinition& profile);
-  physics::PhysicsWorld& world_;
+  const physics::PhysicsWorld& world_;
+  physics::PhysicsWorld* motor_;
+  VehicleDriveDemand* demand_;
   physics::BodyHandle vehicle_;
   std::shared_ptr<const std::vector<VehiclePathPoint>> path_;
   VehiclePathTraversal traversal_;

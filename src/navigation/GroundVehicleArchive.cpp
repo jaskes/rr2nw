@@ -47,7 +47,7 @@ std::unique_ptr<GroundVehicleFollower> GroundVehicleFollower::ReadState(archive:
   // Recompute immutable corner speeds from the original departure, even when
   // restoring halfway around a loop. No control command is issued here.
   auto result=std::unique_ptr<GroundVehicleFollower>(
-      new GroundVehicleFollower(owner,handle,std::move(path),cruise,traversal,start));
+      new GroundVehicleFollower(owner,handle,std::move(path),cruise,traversal,start,&owner,nullptr));
   Expect(result->Configure(body));
   result->cursor_=c;
   return result;
