@@ -28,7 +28,7 @@ public:
     bool Owns(const KR_ObjectID &object) const override;
     std::uint64_t PhysicalUnitId(const KR_ObjectID &object) const override;
     bool WeaponSight(const KR_ObjectID &shooter,const KR_ObjectID &target,const CFVector3 &cannonOffset,
-        const CFVector3 &aim,CFVector3 &muzzle,CFVector3 &forward) const override;
+        const CFVector3 &aim,CFVector3 &muzzle,CFVector3 &forward,bool *yawMounted=nullptr) const override;
     bool TankWeaponSight(const KR_ObjectID &shooter,const KR_ObjectID &target,const ICannon *cannon,
         double range,CFVector3 &muzzle,CFVector3 &aim) const override;
     bool ConfirmTrackedShot(const KR_ObjectID &shooter,const ICannon &cannon,double time) override;

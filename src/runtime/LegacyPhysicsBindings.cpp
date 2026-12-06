@@ -16,7 +16,7 @@ class CGRPanel;
 
 namespace rr2nw::physics {
 namespace {
-constexpr std::uint32_t previousMagic=0x31444e42,magic=0x32444e42; // BND1, BND2
+constexpr std::uint32_t bnd1=0x31444e42,bnd2=0x32444e42,bnd3=0x33444e42;
 struct Owner { LegacyUnitFamily family; KR_ObjectID live; };
 
 // The saved Arena section defines the order, including duplicate Taxi names.
@@ -105,7 +105,10 @@ std::vector<std::uint8_t> LegacyPhysicsSession::CaptureBindings(const SActiveWor
       world_.TickNumber()!=*publishedTick_ || std::abs(arena.simulationTime-publishedTime_)>1e-7)
     throw std::logic_error("Arena save and physical publication are on different boundaries");
   archive::Writer out;
-  out(magic,arena.worldFingerprint,*publishedTick_,publishedTime_,nextUnit_,flightTarget_,
+  const bool gunPoses=std::any_of(bindings_.begin(),bindings_.end(),[](const auto& entry) {
+    return entry.second.previousGunYaw!=0 || entry.second.gunYaw!=0;
+  });
+  out(gunPoses ? bnd3 : bnd2,arena.worldFingerprint,*publishedTick_,publishedTime_,nextUnit_,flightTarget_,
       BodyProfileFingerprint(walkingBody_),standingViewOffset_);
   const auto owners=Owners(context_,arena,true);
   out.Count(owners.size());
@@ -124,8 +127,13 @@ std::vector<std::uint8_t> LegacyPhysicsSession::CaptureBindings(const SActiveWor
     out(bool(b->parkedAttribute));
     if (b->parkedAttribute) out.Blob(Name(context_,*b->parkedAttribute));
     Publication(out,*b);
+    if (gunPoses) {
+      const bool rotated=b->previousGunYaw!=0 || b->gunYaw!=0;
+      out(rotated);
+      if (rotated) out(b->previousGunYaw,b->gunYaw);
+    }
     if (b->drumSkin && b->published) {
-      const auto& draw=static_cast<People&>(subject).m_axleAnimation;
+      const auto& draw=static_cast<People&>(subject).m_vehicleAnimation;
       std::array<double,2> angles;
       if (draw.source!=b->drumSkin || !world_.ReadDrumRotation(world_.Find(b->unit),angles) ||
           draw.current[0]!=-angles[1] || draw.current[1]!=-angles[0])
@@ -144,7 +152,7 @@ std::optional<LegacyPhysicsSession::RestoredBindings> LegacyPhysicsSession::Prep
   try {
     auto in=archive::Reader::Open(bytes);
     const auto version=in.Scalar<std::uint32_t>();
-    Expect((version==magic || version==previousMagic) && arena.worldFingerprint &&
+    Expect((version==bnd1 || version==bnd2 || version==bnd3) && arena.worldFingerprint &&
         in.Scalar<std::uint64_t>()==arena.worldFingerprint);
     RestoredBindings state(this);
     in(state.tick,state.time,state.nextUnit,state.flightTarget);
@@ -153,7 +161,7 @@ std::optional<LegacyPhysicsSession::RestoredBindings> LegacyPhysicsSession::Prep
     Expect(in.Scalar<std::uint64_t>()==BodyProfileFingerprint(walkingBody_));
     const auto offset=in.Scalar<Point3>();
     Expect(offset.x==standingViewOffset_.x && offset.y==standingViewOffset_.y && offset.z==standingViewOffset_.z);
-    const auto owners=Owners(context_,arena,version==magic);
+    const auto owners=Owners(context_,arena,version!=bnd1);
     Expect(in.Count(owners.size())==owners.size());
     std::set<UnitId> seen;
     for (const auto& owner:owners) {
@@ -185,6 +193,12 @@ std::optional<LegacyPhysicsSession::RestoredBindings> LegacyPhysicsSession::Prep
             BodyProfileFingerprint(profile->second.movement.body)==BodyProfileFingerprint(body));
       }
       Publication(in,binding);
+      if (owner.family==LegacyUnitFamily::People) BindGunMount(owner.live.id,binding);
+      if (version==bnd3 && in.Scalar<bool>()) {
+        in(binding.previousGunYaw,binding.gunYaw);
+        constexpr double pi=3.141592653589793;
+        Expect(binding.published && binding.gun.skin && std::abs(binding.previousGunYaw)<=pi && std::abs(binding.gunYaw)<=pi);
+      }
       if (binding.published) {
         BodyState physical;
         Expect(candidate.Read(candidate.Find(unit),physical) && PublishedAtBody(binding,physical,subject.getPosition()));
@@ -232,8 +246,14 @@ void LegacyPhysicsSession::CommitBindings(RestoredBindings&& state) {
   nextUnit_=state.nextUnit;
   publishedTick_=state.tick;
   publishedTime_=state.time;
+  for (const auto& [id,binding]:bindings_) {
+    if (binding.gun.skin && binding.published) {
+      auto& owner=static_cast<People&>(ResolveOwner(id,binding));
+      owner.m_vehicleAnimation.PublishGun(binding.gun,owner.m_skin,binding.previousGunYaw,binding.gunYaw);
+    }
+  }
   for (const auto& axle:state.axles) {
-    auto& draw=axle.owner->m_axleAnimation;
+    auto& draw=axle.owner->m_vehicleAnimation;
     draw.Publish(*axle.skin,axle.owner->m_skin,axle.current[0],axle.current[1]);
     std::copy(axle.previous.begin(),axle.previous.end(),draw.previous);
     draw.previousWeight=axle.previousWeight;

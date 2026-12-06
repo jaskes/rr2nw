@@ -18,7 +18,7 @@
 #include "kernel/h/active.h"
 #include "i/dynobj.i"
 #include "i/skin.i"
-#include "obase/skin/SkinAxleAnimation.h"
+#include "obase/skin/SkinVehicleAnimation.h"
 #include "i/unit.i"
 
 enum
@@ -118,7 +118,7 @@ class People : public ct_Subject,
     CViewObjectRef         m_skin;
     s_ViewDynamicObject    m_viewDynObj;
     ISkin                 *m_askin;
-    SkinAxleAnimation      m_axleAnimation;
+    SkinVehicleAnimation      m_vehicleAnimation;
         
     
     int                    getState() const
@@ -135,8 +135,8 @@ class People : public ct_Subject,
     bool     isShooter();
     double   movementSpeed() const;
     double   combatPower() const;
-    bool     physicalWeaponSight(const KR_ObjectID &target,const CFVector3 &aim,CFVector3 &muzzle,CFVector3 &facing);
-    bool     trackPhysicalTarget(CFVector3 &aim,bool &holdPosition);
+    bool     physicalWeaponSight(const KR_ObjectID &target,const CFVector3 &aim,CFVector3 &muzzle,CFVector3 &facing,bool *yawMounted=nullptr);
+    bool     trackPhysicalTarget(CFVector3 &aim,bool &holdPosition,CFVector3 *weaponOrigin=nullptr);
 	
              People();
     virtual ~People();

@@ -23,7 +23,7 @@ public:
     virtual bool Owns(const KR_ObjectID &object) const = 0;
     virtual std::uint64_t PhysicalUnitId(const KR_ObjectID &object) const = 0;
     virtual bool WeaponSight(const KR_ObjectID &shooter,const KR_ObjectID &target,
-        const CFVector3 &cannonOffset,const CFVector3 &aim,CFVector3 &muzzle,CFVector3 &forward) const = 0;
+        const CFVector3 &cannonOffset,const CFVector3 &aim,CFVector3 &muzzle,CFVector3 &forward,bool *yawMounted=nullptr) const = 0;
     // A null cannon asks whether any gun on the member can see the target.
     virtual bool TankWeaponSight(const KR_ObjectID &shooter,const KR_ObjectID &target,const ICannon *cannon,
         double range,CFVector3 &muzzle,CFVector3 &aim) const = 0;

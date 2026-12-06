@@ -45,7 +45,7 @@ void CheckRetailRollerAnimation(rr2nw::physics::LegacyPhysicsSession& session,Pe
   std::array<double,2> forward{};
   CViewObjectRef other;
   other.Attach(actor.m_skin.Model());
-  SkinAxleAnimation otherPose;
+  SkinVehicleAnimation otherPose;
   otherPose.Publish(*binding.drumSkin,other,1.3,-.8);
   for (unsigned tick=1;tick<=180;++tick) {
     if (tick==41 && !world.Drive(handle,4,0)) throw std::runtime_error("Roller drive refused");

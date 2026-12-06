@@ -225,15 +225,26 @@ std::vector<LegacyRouteObservation> LegacyLevelMovement::ObserveRoutes() const {
   return impl_->people.ObserveRoutes();
 }
 bool LegacyLevelMovement::WeaponSight(const KR_ObjectID& shooter,const KR_ObjectID& target,const CFVector3& cannonOffset,
-    const CFVector3& aim,CFVector3& muzzle,CFVector3& forward) const {
+    const CFVector3& aim,CFVector3& muzzle,CFVector3& forward,bool* yawMounted) const {
   BodyHandle source;
   BodyState state;
   if (target==KR_ObjectID::NUL() || !ReadBody(shooter,source,state)) return false;
   const auto& world=impl_->session.World();
   const auto* binding=impl_->session.Binding(shooter.id);
   const auto model=LegacyModelPlacement(state.pose,binding->modelCOM);
-  const auto origin=TransformPoint(model,{cannonOffset.x,cannonOffset.y,cannonOffset.z});
-  const auto direction=RotateVector(state.pose.rotation,{0,0,1});
+  if (yawMounted) *yawMounted=binding->gun.skin!=nullptr;
+  Point3 offset{cannonOffset.x,cannonOffset.y,cannonOffset.z};
+  Point3 bore{0,0,1};
+  if (binding->gun.skin) {
+    const auto sine=std::sin(binding->gunYaw),cosine=std::cos(binding->gunYaw);
+    bore={sine,0,cosine};
+    const auto& gun=binding->gun;
+    const double x=offset.x-gun.pivotX,z=offset.z-gun.pivotZ;
+    offset.x=gun.pivotX+cosine*x+sine*z;
+    offset.z=gun.pivotZ+cosine*z-sine*x;
+  }
+  const auto origin=TransformPoint(model,offset);
+  const auto direction=RotateVector(state.pose.rotation,bore);
   muzzle={origin.x,origin.y,origin.z};
   forward={direction.x,direction.y,direction.z};
   const auto destination=Owns(target) ? world.Find(impl_->session.Binding(target.id)->unit) : BodyHandle{};

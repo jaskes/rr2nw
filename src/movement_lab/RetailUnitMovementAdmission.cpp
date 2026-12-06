@@ -1441,6 +1441,8 @@ int main(int argc,char** argv) {
       mode=="--movement-only-actek-formation" || mode=="--runtime-actek-bridge" ||
       mode=="--runtime-actek-cannon-open" || mode=="--runtime-actek-cannon-covered" || mode=="--runtime-actek-relations";
   const bool death=mode=="--runtime-death";
+  const bool arenaBattle=mode=="--runtime-s25-arena";
+  const bool gunSight=mode=="--runtime-s25-gun" || mode=="--runtime-s25-gun-covered";
   const bool arenaApproach=mode=="--runtime-s25-approach";
   const bool spaceportLayers=mode=="--runtime-spaceport-layers";
   const bool levelStart=mode=="--runtime-level-start";
@@ -1501,7 +1503,7 @@ int main(int argc,char** argv) {
   const std::string requestedCenter=requestedMission ? argv[argc-2] : "";
   const std::string requestedProject=requestedMission ? argv[argc-1] : "";
   if (requestedMission) argc-=3;
-  const bool runtime=runToTaxi || trainTrace || physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || occupiedFit || walkToCentre || pointOrder || arenaApproach || spaceportLayers;
+  const bool runtime=runToTaxi || trainTrace || physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || occupiedFit || walkToCentre || pointOrder || arenaApproach || arenaBattle || gunSight || spaceportLayers;
   const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--tank-templates" || mode=="--ground-templates" || mode=="--train-profiles";
   const bool missionFooting=mode=="--mission-footing";
   const std::string fitPrefix="--walker-route-fit=";
@@ -1547,7 +1549,7 @@ int main(int argc,char** argv) {
               << "  --movement-archive-{write,read}=file, --movement-{s22,s25}-archive-write=file [--mod-dir path] [--at-tick N for writers] [--mission center project for writers]\n"
               << "  --movement-actek-archive-write=file [--mod-dir path] records after the original G0 briefing and boarding\n"
               << "  --people-templates, --taxi-templates, --tank-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,actek-submarine,lorry,river-road,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-run, --runtime-death, --runtime-s22, --runtime-s25,\n"
-              << "  --runtime-{robot-third,rubble,biped-slope}-patrol, --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-s25-approach, --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat,plane,rotor,rotor-pad},\n"
+              << "  --runtime-{robot-third,rubble,biped-slope}-patrol, --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-s25-approach, --runtime-s25-arena, --runtime-s25-gun[-covered], --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat,plane,rotor,rotor-pad},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
     return 1;
   }
@@ -1831,6 +1833,20 @@ int main(int argc,char** argv) {
     }
     if (spaceportLayers) {
       CheckSpaceportLayers(*g_super.m_context);
+      return 0;
+    }
+    if (arenaBattle) {
+      std::vector<KR_ObjectID> parked;
+      for (const auto& unit:BuildLegacyUnitProfiles(*g_super.m_context))
+        if (unit.key.family==LegacyUnitFamily::Taxi) parked.emplace_back(unit.liveOwner,unit.liveSlot);
+      StageMission("Marauders.Recruit.0","ProjectS25",true);
+      rr2nw::PlayS25Arena(*g_super.m_context,parked,"taxi.attr.war_t07",[]{AdvanceRetailTicks(1);},std::cout);
+      return 0;
+    }
+    if (gunSight) {
+      StageMission("Marauders.Recruit.0","ProjectS25",true);
+      AdvanceRetailTicks(24);
+      CheckRetailGunSight(*g_super.m_context,mode=="--runtime-s25-gun-covered");
       return 0;
     }
     if (arenaApproach) {

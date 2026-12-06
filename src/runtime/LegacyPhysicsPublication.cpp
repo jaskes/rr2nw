@@ -28,9 +28,27 @@ struct Publication {
   CharacterSupport support{};
   bool swimming=false;
   Point3 eyeOffset{};
-  double yaw=0,pitch=0,roll=0;
+  double yaw=0,pitch=0,roll=0,gunYaw=0;
   std::array<double,2> drumAngles{};
 };
+
+double NextGunYaw(People& actor,const LegacyBodyBinding& binding,const BodyState& state) {
+  if (!binding.published) return binding.gunYaw;
+  double desired=0;
+  CFVector3 aim,muzzle;
+  bool hold=false;
+  if (actor.trackPhysicalTarget(aim,hold,&muzzle)) {
+    const auto target=aim-muzzle;
+    const double lateral=target*Vector(RotateVector(state.pose.rotation,{1,0,0}));
+    const double forward=target*Vector(RotateVector(state.pose.rotation,{0,0,1}));
+    if (std::hypot(lateral,forward)<1e-6) return binding.gunYaw;
+    desired=std::atan2(lateral,forward);
+  }
+  constexpr double circle=6.283185307179586;
+  const double limit=std::abs(binding.turnRate)*PhysicsWorld::TickSeconds;
+  const double step=std::remainder(desired-binding.gunYaw,circle);
+  return std::remainder(binding.gunYaw+std::clamp(step,-limit,limit),circle);
+}
 
 void PrepareDriver(const PhysicsWorld& world,Publication& frame) {
   const auto& b=*frame.binding;
@@ -69,6 +87,11 @@ void LegacyPhysicsSession::PublishDriver(Vehicle& player,LegacyBodyBinding& bind
   CommitDriver(player,frame);
 }
 
+void LegacyPhysicsSession::BindGunMount(std::int32_t id,LegacyBodyBinding& binding) const {
+  auto& actor=static_cast<People&>(ResolveOwner(id,binding));
+  if (actor.isShooter()) binding.gun=FindSkinGunMount(actor.m_askin);
+}
+
 void LegacyPhysicsSession::BindDrumSkin(std::int32_t id,LegacyBodyBinding& binding) const {
   auto& actor=static_cast<People&>(ResolveOwner(id,binding));
   binding.drumSkin=SkinWithDriveAxles(actor.m_askin,.9,-4.25,1.5,2.8);
@@ -77,12 +100,13 @@ void LegacyPhysicsSession::BindDrumSkin(std::int32_t id,LegacyBodyBinding& bindi
 }
 
 void LegacyPhysicsSession::ReleaseSkin(std::int32_t id,const LegacyBodyBinding& binding) const {
-  if (!binding.drumSkin || !binding.published || g_arena.getContext()!=&context_) return;
+  if ((!binding.drumSkin && !binding.gun.skin) || !binding.published || g_arena.getContext()!=&context_) return;
   const KR_ObjectID owner(id,binding.slot);
   auto* object=static_cast<KR_Object*>(context_.queryInterface(owner,IUnknownIID));
   auto* actor=dynamic_cast<People*>(object);
-  if (actor && actor->m_axleAnimation.source==binding.drumSkin)
-    actor->m_axleAnimation.Release(actor->m_skin);
+  if (actor && actor->m_vehicleAnimation.source && (actor->m_vehicleAnimation.source==binding.drumSkin ||
+      actor->m_vehicleAnimation.source==binding.gun.skin))
+    actor->m_vehicleAnimation.Release(actor->m_skin);
 }
 
 LegacyPhysicsSession::~LegacyPhysicsSession() {
@@ -152,7 +176,12 @@ void LegacyPhysicsSession::Publish(double time) {
       }
       frame.position={model.transform[0][3],model.transform[1][3]-binding.subjectToModelY,model.transform[2][3]};
       if (binding.family==LegacyUnitFamily::People) {
-        if (binding.drumSkin && (!SkinMatchesDriveAxles(static_cast<People*>(frame.subject)->m_askin,binding.drumSkin) ||
+        auto& actor=*static_cast<People*>(frame.subject);
+        if (binding.gun.skin) {
+          if (!SkinMatchesSource(actor.m_askin,binding.gun.skin)) throw std::runtime_error("patrol gun skin changed before publication");
+          frame.gunYaw=NextGunYaw(actor,binding,frame.state);
+        }
+        if (binding.drumSkin && (!SkinMatchesSource(actor.m_askin,binding.drumSkin) ||
             !world_.ReadDrumRotation(handle,frame.drumAngles)))
           throw std::runtime_error("physical axles changed before publication");
         frame.orientation.RestoreEuler(CFMatrix3x4::AXIS_OY,frame.yaw,CFMatrix3x4::AXIS_OX,frame.pitch,
@@ -182,8 +211,13 @@ void LegacyPhysicsSession::Publish(double time) {
         actor->m_lastMovePos=binding.published ? Vector(binding.publishedPosition) : frame.position;
         actor->m_lastMoveTimeStamp=time;
         actor->m_lastMoveDeltaT=binding.published ? PhysicsWorld::TickSeconds : 0;
+        if (binding.gun.skin) {
+          binding.previousGunYaw=binding.gunYaw;
+          binding.gunYaw=frame.gunYaw;
+          actor->m_vehicleAnimation.PublishGun(binding.gun,actor->m_skin,binding.previousGunYaw,binding.gunYaw);
+        }
         if (binding.drumSkin)
-          actor->m_axleAnimation.Publish(*binding.drumSkin,actor->m_skin,-frame.drumAngles[1],-frame.drumAngles[0]);
+          actor->m_vehicleAnimation.Publish(*binding.drumSkin,actor->m_skin,-frame.drumAngles[1],-frame.drumAngles[0]);
       } else if (binding.family==LegacyUnitFamily::Tank) {
         PublishTank(*static_cast<Tank*>(frame.subject),frame.state,
             binding.published ? Vector(binding.publishedPosition) : frame.position,time,

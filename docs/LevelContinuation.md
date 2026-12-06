@@ -51,7 +51,7 @@ the Level is altered.
 | Owner | State at the completed tick |
 | --- | --- |
 | Movement and mechanisms | Physical tick, authored mechanism phases, Jolt world, saved commands and player contact sensors |
-| Arena bindings (BND2) | Body-to-instance identity, last published pose, occupied vehicle and roller axle angles. Command-group tanks resolve through their saved Tank section. The BND1 reader retains the original owner order. |
+| Arena bindings (BND1–3) | Body-to-instance identity, last published pose, occupied vehicle and roller axle angles. BND2 includes command-group tanks. BND3 also records the previous and current yaw of turning patrol guns. |
 | Group orders (RET2) | Extends the patrol route stream with each commanded tank’s departure, destination and arrival radius. Each member restores its own follower and temporary obstruction state. Sessions with only ordinary patrols still emit RET1. |
 | Route controllers | Patrol markers, waypoint cursor, retry and yield state, obstacle observations, water steering and hover passage search |
 | Arena scheduler | Dispatch order of simultaneous live events and delayed removals. Removal targets use the class, symbolic name and instance ordinal |
@@ -130,6 +130,8 @@ Otherwise it appends the five control fields to the wheel record and writes
 version 2. On loading an old native vessel snapshot or version 1 record,
 the angle comes from the two frames and the missing motion and inputs start
 at zero. New snapshots resume braking or acceleration from the saved rate.
+
+An armed patrol with a horizontal `Gun` hinge stores its two most recent angles relative to the chassis in the movement binding. The renderer interpolates across the shortest arc. The loader resolves the pivot and modifier from the original model, validates that the reconstructed owner has the hinge, and reinstalls the same pose before the next tick. If every gun is centred at both boundaries, the writer keeps BND2. BND1 and BND2 load with centred guns.
 
 ## Capture boundary
 

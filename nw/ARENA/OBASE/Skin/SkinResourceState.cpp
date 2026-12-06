@@ -1,5 +1,5 @@
 #include "SkinResourceState.h"
-#include "SkinAxleAnimation.h"
+#include "SkinVehicleAnimation.h"
 
 #include <algorithm>
 #include <cmath>
@@ -562,10 +562,10 @@ void *Skin::queryInterface(int iid)
 }
 
 void Skin::runAutoProg(CViewObjectBaseSet *baseSet,
-                       CViewObjectBase *base, int, const double *axleAngles)
+                       CViewObjectBase *base, int, const double *axleAngles, SkinGunAngle gun)
 {
     for (int i = 0; i < m_animProgSP; ++i)
-        m_animProg[i].animateProg(baseSet, base, axleAngles);
+        m_animProg[i].animateProg(baseSet, base, axleAngles, gun);
 }
 
 int Skin::isAutoAnim()
@@ -616,38 +616,74 @@ Skin *SkinWithDriveAxles(ISkin *source, double frontY, double frontZ, double rea
     return phase[0] == 2 && phase[1] == 2 ? skin : nullptr;
 }
 
-static void AnimateDriveAxles(CViewObjectBaseSet *baseSet, CViewObjectBase *base, CViewObjectRef *reference)
+SkinGunMount FindSkinGunMount(ISkin *source)
 {
-    const auto &pose = *static_cast<SkinAxleAnimation *>(reference->GetUserAttrib());
+    auto *skin = dynamic_cast<Skin *>(source);
+    if (!skin || !skin->m_loaded || !skin->isAutoAnim() || skin->m_reducNum<1) return {};
+    auto *block = skin->m_model.BaseSet(0).Base(0).KFSet().LookupMod0("Gun");
+    if (!block || !block->VertexCount()) return {};
+    // The retail program restores the gun vertices before rotating about its
+    // own hinge. Other moving blocks on the same skin keep their script.
+    bool restored = false;
+    SkinGunMount mount;
+    for (int i = 0; i < skin->m_animProgSP; ++i) {
+        const auto &program = skin->m_animProg[i];
+        for (int j = 0; j < program.m_acellCnt; ++j) {
+            const auto &cell = program.m_acell[j];
+            if (skin->get0(cell.m_animNum,0) != block) continue;
+            if (cell.m_type == anim_LOADIDENTITY && !restored) restored = true;
+            else if (cell.m_type == anim_ROTATEOYC && restored && !mount.skin)
+                mount = {skin,cell.m_animNum,cell.m_axis.x,cell.m_axis.y,cell.m_axis.z};
+            else return {};
+        }
+    }
+    return mount;
+}
+
+static void AnimatePhysicalVehicle(CViewObjectBaseSet *baseSet, CViewObjectBase *base, CViewObjectRef *reference)
+{
+    const auto &pose = *static_cast<SkinVehicleAnimation *>(reference->GetUserAttrib());
     double angles[2];
     for (int i = 0; i < 2; ++i)
         angles[i] = pose.current[i] + (pose.previous[i]-pose.current[i])*pose.previousWeight;
-    pose.source->runAutoProg(baseSet, base, base ? base->ReductionNum() : 0, angles);
+    auto gun = pose.gun;
+    if (gun.slot >= 0) gun.yaw += std::remainder(pose.previousGunYaw-gun.yaw, 6.283185307179586)*pose.previousWeight;
+    pose.source->runAutoProg(baseSet, base, base ? base->ReductionNum() : 0, pose.driveAxles ? angles : nullptr, gun);
 }
 
-bool SkinMatchesDriveAxles(ISkin *source, Skin *validated)
+bool SkinMatchesSource(ISkin *source, Skin *validated)
 {
     return source == validated;
 }
 
-void SkinAxleAnimation::Publish(Skin &skin, CViewObjectRef &reference, double front, double rear)
+void SkinVehicleAnimation::Publish(Skin &skin, CViewObjectRef &reference, double front, double rear)
 {
-    previous[0] = source == &skin ? current[0] : front;
-    previous[1] = source == &skin ? current[1] : rear;
+    previous[0] = driveAxles && source == &skin ? current[0] : front;
+    previous[1] = driveAxles && source == &skin ? current[1] : rear;
+    driveAxles = true;
     current[0] = front;
     current[1] = rear;
     source = &skin;
     reference.SetUserAttrib(this);
-    reference.SetAnimationCallback(AnimateDriveAxles);
+    reference.SetAnimationCallback(AnimatePhysicalVehicle);
 }
 
-void SkinAxleAnimation::Release(CViewObjectRef &reference)
+void SkinVehicleAnimation::PublishGun(const SkinGunMount &mount, CViewObjectRef &reference, double previousYaw, double yaw)
+{
+    source = mount.skin;
+    gun = {mount.slot,yaw};
+    previousGunYaw = previousYaw;
+    reference.SetUserAttrib(this);
+    reference.SetAnimationCallback(AnimatePhysicalVehicle);
+}
+
+void SkinVehicleAnimation::Release(CViewObjectRef &reference)
 {
     if (source && reference.GetUserAttrib() == this) {
         reference.SetUserAttrib(source);
         reference.SetAnimationCallback(AnimateAutoCallBack);
     }
-    source = nullptr;
+    *this = {};
 }
 
 bool CollectAnimationSkin(const KR_ObjectID object, void *user)
@@ -924,7 +960,7 @@ int AnimateInfo::setAnim(KR_Event &event, int animNum)
     }
 }
 
-void AnimateInfo::animateProg(CViewObjectBaseSet *, CViewObjectBase *base, const double *axleAngles)
+void AnimateInfo::animateProg(CViewObjectBaseSet *, CViewObjectBase *base, const double *axleAngles, SkinGunAngle gun)
 {
     if (base == NULL || m_askin == NULL)
         return;
@@ -959,7 +995,7 @@ void AnimateInfo::animateProg(CViewObjectBaseSet *, CViewObjectBase *base, const
                                cell.m_axis);
             break;
         case anim_ROTATEOYC:
-            modifier->RotateOy(cell.A * std::sin(cell.w * time + cell.F),
+            modifier->RotateOy(cell.m_animNum == gun.slot ? gun.yaw : cell.A * std::sin(cell.w * time + cell.F),
                                cell.m_axis);
             break;
         case anim_ROTATEOZC:

@@ -298,15 +298,15 @@ double People::movementSpeed() const
     return m_attr == 0 ? 0.0 : m_attr->m_speed;
 }
 
-bool People::physicalWeaponSight(const KR_ObjectID &target,const CFVector3 &aim,CFVector3 &muzzle,CFVector3 &facing)
+bool People::physicalWeaponSight(const KR_ObjectID &target,const CFVector3 &aim,CFVector3 &muzzle,CFVector3 &facing,bool *yawMounted)
 {
     return m_attr && context->movement && Abs2(aim-getPosition())<=m_attr->m_viewDist*m_attr->m_viewDist &&
-        context->movement->WeaponSight(getObjectID(),target,m_attr->m_cannonOfs,aim,muzzle,facing);
+        context->movement->WeaponSight(getObjectID(),target,m_attr->m_cannonOfs,aim,muzzle,facing,yawMounted);
 }
 
 // Keep the retail target stack and weapon cadence. Movement may face the
 // selected threat independently of the current direction of travel.
-bool People::trackPhysicalTarget(CFVector3 &aim,bool &holdPosition)
+bool People::trackPhysicalTarget(CFVector3 &aim,bool &holdPosition,CFVector3 *weaponOrigin)
 {
     if (getState()!=pe_STATE_ATTACK || !isShooter()) return false;
     const auto enemy=getEnemyID();
@@ -316,7 +316,7 @@ bool People::trackPhysicalTarget(CFVector3 &aim,bool &holdPosition)
     aim=object->getPos();
     holdPosition=m_attr->m_stopIfAttack!=0;
     CFVector3 muzzle,forward;
-    return physicalWeaponSight(enemy,aim,muzzle,forward);
+    return physicalWeaponSight(enemy,aim,weaponOrigin ? *weaponOrigin : muzzle,forward);
 }
 
 double People::combatPower() const
@@ -532,7 +532,7 @@ void People::nexNodeAttackNear(KR_Event &event,
 
 void People::setPeopleAttr()
 {
-    m_axleAnimation.Release(m_skin);
+    m_vehicleAnimation.Release(m_skin);
 	m_attr = 0;
 	m_askin = 0;
 
@@ -1585,7 +1585,7 @@ case pe_EV_SETAUTOANIM:
 void People::addNotify()
  {
     ct_Subject::addNotify();
-    m_axleAnimation.Release(m_skin);
+    m_vehicleAnimation.Release(m_skin);
     m_attr = 0;
     m_askin = NULL;
     m_damage = 1;
@@ -1617,7 +1617,7 @@ void People::addNotify()
 void People::removeNotify()
  {    
     if (context && context->movement) context->movement->Remove(getObjectID());
-    m_axleAnimation.Release(m_skin);
+    m_vehicleAnimation.Release(m_skin);
     IRouteObject *ri = 0;
 
     if(  !m_routeID.isNUL()  )
@@ -1705,7 +1705,7 @@ void People::render   ( CViewDynamicList &list, double ts)
     CFVector3 np = getPosition()+CFVector3(0,m_attr->m_centerHeight,0);
     const double previousWeight = rr2nw::ActorPresentationPreviousWeight(
          ts, m_lastMoveTimeStamp, m_lastMoveDeltaT);
-    m_axleAnimation.previousWeight = previousWeight;
+    m_vehicleAnimation.previousWeight = previousWeight;
     if(  previousWeight > 0  )
          np += (m_lastMovePos - getPosition())*previousWeight;
     m.TranslateL( np );
@@ -2038,10 +2038,11 @@ void People::onShoot(double ts)
       {
            CFVector3 pos(dobj->getPos());
            CFVector3 mpos,facing;
+           bool yawMounted=false;
            if (context->movement && context->movement->Owns(getObjectID())) {
                auto* enemy=static_cast<IUnit*>(context->queryInterface(getEnemyID(),IUnitIID));
                if (!enemy || enemy->getDamage()<=0 || enemy->isFriend(m_commanderID) ||
-                   !physicalWeaponSight(getEnemyID(),pos,mpos,facing))
+                   !physicalWeaponSight(getEnemyID(),pos,mpos,facing,&yawMounted))
                    return;
            } else {
                CFMatrix3x4 m;
@@ -2092,6 +2093,12 @@ void People::onShoot(double ts)
                 {
                      m_correctScale *= 0.8;
                      m_correctScale += 0.001;
+                     if (yawMounted) {
+                         // The hinge controls azimuth. Retail ground guns set elevation to the target.
+                         const double horizontal=hypot(to.x,to.z);
+                         const auto bore=Normal(CFVector3(facing.x,0,facing.z));
+                         to=CFVector3(bore.x*horizontal,to.y,bore.z*horizontal);
+                     }
                      shoot( getObjectID(),
                            m_attr->m_bulletTable, m_attr->m_bulletIndex,
                            mpos, to,

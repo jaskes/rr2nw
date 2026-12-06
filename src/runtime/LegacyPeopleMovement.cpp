@@ -477,7 +477,7 @@ void LegacyPeopleMovement::Stop(std::int32_t owner) {
 
 void LegacyPeopleMovement::AimWithoutRoute(std::int32_t owner,const CFVector3* target) {
   const auto* binding=session_.Binding(owner);
-  if (!binding || HasOrder(binding->unit)) return;
+  if (!binding || binding->gun.skin || HasOrder(binding->unit)) return;
   auto& world=session_.World();
   const auto handle=world.Find(binding->unit);
   BodyState state;
@@ -1420,9 +1420,16 @@ void LegacyPeopleMovement::Update() {
     }
     CFVector3 aim;
     bool hold=false;
-    const bool tracking=r.actor && (r.motion==MotionKind::Character || r.walkingChassis) && r.actor->trackPhysicalTarget(aim,hold);
+    const bool tracking=r.actor && (binding->gun.skin || r.motion==MotionKind::Character || r.walkingChassis) &&
+        r.actor->trackPhysicalTarget(aim,hold);
+    if (tracking && binding->gun.skin && hold) {
+      HoldMovement(world,handle,r.motion);
+      r.progressTick=world.TickNumber();
+      continue;
+    }
+    const bool aimWithBody=tracking && !binding->gun.skin;
     std::optional<WalkerAim> walkerAim;
-    if (tracking) {
+    if (aimWithBody) {
       BodyState state;
       if (!world.Read(handle,state)) throw std::runtime_error("walking shooter lost body");
       const double dx=aim.x-state.pose.position.x,dz=aim.z-state.pose.position.z;
@@ -1674,7 +1681,7 @@ void LegacyPeopleMovement::Update() {
           Retry(r,handle);
           continue;
         }
-        if (!tracking) FaceCharacter(world,handle,state,ax,az,binding->turnRate);
+        if (!aimWithBody) FaceCharacter(world,handle,state,ax,az,binding->turnRate);
         speed=(std::min)(r.speed,length/PhysicsWorld::TickSeconds)/length;
       }
       if (!world.MoveCharacter(handle,{ax*speed,0,az*speed})) throw std::runtime_error("walking route command refused");

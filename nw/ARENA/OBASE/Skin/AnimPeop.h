@@ -3,6 +3,7 @@
 
 
 #include "i/skin.i"
+#include "SkinVehicleAnimation.h"
 #include "kernel/h/context.h"
 #include "kernel/h/s_debug.h"
 
@@ -60,7 +61,7 @@ public:
      }
 
      void animateProg( CViewObjectBaseSet *,
-                       CViewObjectBase *pBase, const double *axleAngles = 0
+                       CViewObjectBase *pBase, const double *axleAngles = 0, SkinGunAngle gun = {}
                      );
 };
 

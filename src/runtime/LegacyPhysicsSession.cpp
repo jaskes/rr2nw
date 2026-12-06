@@ -141,6 +141,7 @@ bool LegacyPhysicsSession::Activate(const LegacyUnitProfile& source,bool waitFor
     if (binding.family==LegacyUnitFamily::People) {
       binding.headingOffset=LegacySourceValue(source,"m_addRoll");
       binding.turnRate=LegacySourceValue(source,"m_rollSpeed");
+      BindGunMount(source.liveOwner,binding);
     }
     if (profile.body.motion==MotionKind::Boat) {
       request=WaterSpawnForLegacyModel(source,profile);

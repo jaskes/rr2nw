@@ -1,5 +1,6 @@
 #pragma once
 #include "LegacyMovementProfiles.h"
+#include "obase/skin/SkinVehicleAnimation.h"
 #include "kernel/h/Krtypes.h"
 #include <map>
 #include <functional>
@@ -36,6 +37,8 @@ struct LegacyBodyBinding {
   std::optional<KR_ObjectID> parkedAttribute; // Restore this Taxi variant on dismount.
   Point3 publishedPosition{};
   Skin* drumSkin=nullptr;
+  SkinGunMount gun{};
+  double previousGunYaw=0,gunYaw=0;
 };
 Point3 DriverEye(const StaticPlacement& model,const LegacyBodyBinding& binding);
 Point3 PassengerCenterAtSeat(const PhysicsWorld& world,const Pose& car,const LegacyBodyBinding& binding,Point3 viewOffset,const BodyDefinition& passenger);
@@ -112,6 +115,7 @@ private:
   std::optional<BodyDefinition> drivenBody_;
   Quaternion flightTarget_{};
   ct_Subject& ResolveOwner(std::int32_t id,const LegacyBodyBinding& binding) const;
+  void BindGunMount(std::int32_t id,LegacyBodyBinding& binding) const;
   void BindDrumSkin(std::int32_t id,LegacyBodyBinding& binding) const;
   void ReleaseSkin(std::int32_t id,const LegacyBodyBinding& binding) const;
   PhysicsWorld world_;
