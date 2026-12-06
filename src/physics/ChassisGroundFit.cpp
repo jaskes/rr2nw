@@ -327,6 +327,7 @@ struct Fit {
     for (unsigned i=0;i<hardCount;++i) {
       const auto& contact=hardContacts[i];
       JPH::Vec3 arm,normal;
+      double hullFriction=0;
       if (contact.wheel>=0) {
         const auto& wheel=state.wheels[contact.wheel];
         if (wheel.body.IsInvalid()) return false;
@@ -344,13 +345,17 @@ struct Fit {
         JPH::BodyLockRead lock(physics.GetBodyLockInterface(),hit.mBodyID);
         if (!lock.Succeeded()) return false;
         normal=lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,point);
+        hullFriction=std::sqrt(request.body.friction*lock.GetBody().GetFriction());
         gap[i]=site.GetY()-point.GetY();
       }
       state.hardArms[i]={arm.GetX(),arm.GetY(),arm.GetZ()};
       if (normal.GetY()<=1e-5f) return false;
-      // Unit vertical reaction at a frictionless blade. The tyres counter
-      // its horizontal force and yaw moment at their actual force points.
-      const JPH::Vec3 horizontal(normal.GetX()/normal.GetY(),0,normal.GetZ()/normal.GetY());
+      // Use the reaction closest to vertical inside the hull/road friction cone.
+      // The tyres must counter its remaining horizontal force and yaw moment.
+      JPH::Vec3 horizontal(normal.GetX()/normal.GetY(),0,normal.GetZ()/normal.GetY());
+      const double slope=horizontal.Length();
+      if (slope<=hullFriction) horizontal=JPH::Vec3::sZero();
+      else horizontal*=float((slope-hullFriction)/(slope*(1+slope*hullFriction)));
       const double yaw=(arm-center).Cross(horizontal).GetY()/polar;
       x[i]=arm.GetX()-arm.GetY()*horizontal.GetX();
       z[i]=arm.GetZ()-arm.GetY()*horizontal.GetZ();

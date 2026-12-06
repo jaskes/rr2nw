@@ -319,6 +319,29 @@ void ParkOverCrest(MotionKind kind,bool rear,bool footed=false) {
   Require(world.CheckPlacement(request).status==SpawnStatus::Occupied && world.SamePhysicalState(before),
       "a parked overhang treated another unit as road support");
 }
+void ParkOnBankedCrest() {
+  auto scene=Scene(-8);
+  constexpr double bank=.25,grade=.2;
+  const auto strip=[&](double z0,double h0,double z1,double h1) {
+    Quad(*scene,Local(-8,h0-8*bank,z0),Local(-8,h1-8*bank,z1),
+        Local(8,h1+8*bank,z1),Local(8,h0+8*bank,z0));
+  };
+  strip(-16,0,1.8,0); strip(1.8,0,10,8.2*grade);
+  auto request=Chassis(MotionKind::Tracked);
+  request.maximumSlopeRadians=std::atan(std::hypot(bank,grade))+.01;
+  request.supportMinimumY=-1.5; request.supportMaximumY=3;
+  request.body.friction=.8;
+  std::vector<Point3> deck;
+  for (double x:{-.8,.8}) for (double y:{-.69,.3}) for (double z:{-2.,4.5}) deck.push_back({x,y,z});
+  request.body.shape=ShapeKind::VehicleHull;
+  request.body.vehicleHull=PrepareVehicleHull({deck});
+  PhysicsWorld world(scene);
+  // The four tyres and the overhanging hull share the load on the bank.
+  const auto start=world.CheckPlacement(request).pose.position;
+  IdleAndReplay(world,request,4,true,"tracked overhang on banked crest");
+  const auto end=Read(world).pose.position;
+  Require(std::hypot(end.x-start.x,end.z-start.z)<.02,"parked chassis slid along the crest");
+}
 void ParkAtSuspensionStop() {
   auto scene=Scene(-4);
   const auto strip=[&](double z0,double h0,double z1,double h1) {
@@ -608,6 +631,7 @@ void CheckChassisGroundFit() {
   }
   LowFrictionCrossSlopeDiagnostic();
   ParkOverCrest(MotionKind::Tracked,false,true);
+  ParkOnBankedCrest();
   ParkAtSuspensionStop();
   WheelStopOnFlatRoad();
   ParkOnTyreEdge();
