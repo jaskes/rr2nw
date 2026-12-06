@@ -1202,6 +1202,15 @@ the ground lies at 32.50 m and the upper surface at 111.75 m. The check
 requires a route to the lower road and rejects a lower endpoint for the upper
 request. These checks measure the route returned by the planner.
 
+On the coarse chassis retry, a long leg may use up to 256 tiles along its
+selected strip. The bounding rectangle does not set the allocation. The
+same selection applies to point orders and approach queries. The original
+fine search, per-bake memory limits and triangle visit limits still apply.
+The spaceport check also asks the parked car for the terrain approach to the
+terminal portal. The previous strip cut off the exit from the lot. The new
+strip selected 190 tiles, loaded 180 and occupied 7,232,920 bytes. The path
+had 39 corners and ended at Y = 12.5, eight metres from the objective.
+
 Run `--runtime-s25-approach` on Level.03N with the campaign placement pack
 to query both original issued jeeps against all three live patrol positions.
 The check reads the six endpoints from the world. It requires each path

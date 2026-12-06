@@ -78,13 +78,17 @@ GroundTileRect RouteTiles(const WorldDefinition& level,const std::vector<Vehicle
 }
 // Both ends have already passed the level bounds check in RouteTiles.
 void SelectLegCorridor(const WorldDefinition& level,Point3 from,Point3 to,GroundTileRect area,
-    unsigned padding,GroundBakeSettings& grid,bool fitPadding) {
+    unsigned padding,GroundBakeSettings& grid,bool fitPadding,bool longChassisLeg=false) {
   const auto tileAt=[&](Point3 p) -> GroundTileIndex {
     return {unsigned((p.x-level.bounds.minimum.x)/grid.tileSize),unsigned((p.z-level.bounds.minimum.z)/grid.tileSize)};
   };
+  // On the coarse chassis retry, keep the requested side lanes through a
+  // long leg. Grow the sparse strip only, never the enclosing rectangle.
+  const auto limit=longChassisLeg ? (std::max)(grid.maximumTiles,256u) : grid.maximumTiles;
   for (;;) {
     try {
-      grid.selectedTiles=GroundTileCorridor(area,tileAt(from),tileAt(to),padding,grid.maximumTiles);
+      grid.selectedTiles=GroundTileCorridor(area,tileAt(from),tileAt(to),padding,limit);
+      grid.maximumTiles=(std::max)(grid.maximumTiles,static_cast<unsigned>(grid.selectedTiles.size()));
       return;
     } catch (const GroundNavigationError& error) {
       if (!fitPadding || padding==0 || error.Reason()!=GroundReason::TileCapacity) throw;
@@ -581,11 +585,11 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
       }
     }
   }
-  const auto search=[&](GroundTileRect tiles,double padding,bool fitPadding=false) {
+  const auto search=[&](GroundTileRect tiles,double padding,bool fitPadding=false,bool longLeg=false) {
     settings.selectedTiles.clear();
     if (std::uint64_t(tiles.width)*tiles.height>settings.maximumTiles)
       SelectLegCorridor(*level_,state.pose.position,destination,tiles,
-          unsigned(std::ceil(padding/settings.tileSize)),settings,fitPadding);
+          unsigned(std::ceil(padding/settings.tileSize)),settings,fitPadding,longLeg);
     std::optional<GroundNavMesh> detour;
     if (!settings.obstacles.empty())
       detour=BakeGroundNavigation(level_,request.body,tiles,settings,{},&archive_,&world);
@@ -627,7 +631,7 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
   settings.cellSize*=2;
   settings.tileSize*=2;
   const double wideMargin=(std::max)(margin,2*settings.tileSize);
-  return search(RouteTiles(*level_,span,2,settings.tileSize,wideMargin),wideMargin,!walking);
+  return search(RouteTiles(*level_,span,2,settings.tileSize,wideMargin),wideMargin,!walking,!walking);
 }
 
 void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
@@ -1098,6 +1102,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       }
     }
     double margin=bake.tileSize;
+    bool coarseChassis=false;
     GroundObstacle blockerBounds;
     const auto bounds=GroundVehicleBounds(body);
     const bool avoidUnit=r.blocker.unit && world.ReadObstacle(r.blocker,blockerBounds);
@@ -1148,6 +1153,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
         if (!(r.pointOrder && avoid) && r.detourAttempts>=2 && (leg>4*bake.tileSize || exceedsFineGrid) &&
             bounds->maximum.x-bounds->minimum.x>=6*bake.cellSize) {
           bake.cellSize*=2; bake.tileSize*=2;
+          coarseChassis=true;
           margin=(std::max)(margin,leg*.25);
         }
         // The first retry can cover a wider native-resolution street network.
@@ -1171,7 +1177,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     if (r.pointOrder && std::uint64_t(area.width)*area.height>bake.maximumTiles) {
       const unsigned padding=1u<<(std::min)(3u,r.detourAttempts);
       area=RouteTiles(*level_,r.path,count,bake.tileSize,(padding+1)*bake.tileSize);
-      SelectLegCorridor(*level_,r.path.front().center,r.path[1].center,area,padding,bake,IsChassis(body.motion));
+      SelectLegCorridor(*level_,r.path.front().center,r.path[1].center,area,padding,bake,IsChassis(body.motion),coarseChassis);
     }
     if (avoid) {
       auto local=bake;

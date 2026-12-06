@@ -266,6 +266,20 @@ void CheckSpaceportLayers(SimulationContext& context) {
         error.Reason()==GroundReason::UnknownCoverage,"unexpected upper-layer planner failure");
   }
   std::cout<<"spaceport approach PASS lower="<<ground<<" end="<<lower.back().y<<" upper="<<top<<std::endl;
+  // The script gives the terminal portal as X/Z. Request its ground approach
+  // from the same parked mission car, across the long bend out of the lot.
+  constexpr double portalX=2804.427,portalZ=-2708.523;
+  double floor=0;
+  Require(SampleTerrainHeight(world.Definition()->terrain,portalX,portalZ,floor),
+      "missing terrain at the canyon objective");
+  const auto canyon=movement.GroundApproach(car,{portalX,floor,portalZ},radius);
+  Require(!canyon.empty(),"missing route to the canyon objective");
+  const auto end=canyon.back();
+  const double error=std::hypot(end.x-portalX,end.z-portalZ);
+  double endFloor=0;
+  Require(error<=radius+0.1 && SampleTerrainHeight(world.Definition()->terrain,end.x,end.z,endFloor) &&
+      std::abs(end.y-endFloor)<1.,"long approach missed the canyon floor or arrival ring");
+  std::cout<<"spaceport canyon approach PASS corners="<<canyon.size()<<" end_y="<<end.y<<" error_m="<<error<<std::endl;
 }
 
 // Repeat the long requests separately from player steering and the arena battle.
