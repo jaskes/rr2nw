@@ -1210,11 +1210,15 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       const auto localArea=r.pointOrder ? area : RouteTiles(*level_,r.path,2,bake.tileSize,margin);
       bypass=BakeGroundNavigation(level_,body,localArea,local,{},&archive_,&world);
     }
-    if (sliced && (!ready || !ready->Covers(body,area,bake,&world))) {
+    const auto queueBake=[&] {
       r.groundBake.emplace(level_,body,area,bake,&archive_,&world);
       if (body.motion==MotionKind::Character) world.MoveCharacter(handle,{});
       else world.Drive(handle,0,0);
       r.path.clear(); r.nodes.clear(); r.repeat.reset();
+    };
+    const auto match=sliced && ready ? ready->Match(body,area,bake,&world) : GroundSectorMatch::Incompatible;
+    if (sliced && match==GroundSectorMatch::Incompatible) {
+      queueBake();
       return;
     }
     const auto& mesh=sliced ? *ready : bypass && !wholeCourse ? *bypass : RouteMesh(body,area,bake);
@@ -1263,7 +1267,14 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       return endpoint;
     };
     std::vector<GroundEndpoint> endpoints;
-    for (std::size_t i=0;i<count;++i) endpoints.push_back(resolve(mesh,i));
+    try {
+      for (std::size_t i=0;i<count;++i) endpoints.push_back(resolve(mesh,i));
+    } catch (const GroundNavigationError& error) {
+      if (match!=GroundSectorMatch::MechanismsMoved ||
+          (error.Reason()!=GroundReason::NoPolygon && error.Reason()!=GroundReason::AmbiguousLayer)) throw;
+      queueBake();
+      return;
+    }
     for (std::size_t i=1;i<count+(wholeCourse && repeat ? 1 : 0);++i) {
       const bool wrap=i==goals.size();
       const auto target=wrap ? *repeat : i;
@@ -1273,6 +1284,12 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
           BeginGroundPath(mesh,endpoints[i-1],endpoints[target],limits);
       const GroundPathResult* path;
       do { path=&AdvanceGroundPath(search,256); } while (path->status==GroundPathStatus::Pending);
+      if (match==GroundSectorMatch::MechanismsMoved &&
+          (path->status==GroundPathStatus::Partial ||
+          (path->status==GroundPathStatus::Full && !mesh.PathClearOfMovedSurfaces(*path,world)))) {
+        queueBake();
+        return;
+      }
       if (r.trace && path->status==GroundPathStatus::Partial && !path->corners.empty()) {
         const auto& start=endpoints[i-1];
         const auto& goal=endpoints[target];

@@ -796,6 +796,23 @@ moving-surface bounds. Load
 reconstructs the completed prefix before resuming the simulation. The mesh and
 native pointers stay out of the save.
 
+When a mechanism moves during a sliced build, a completed route can still be
+used if every polygon in its corridor clears the newly occupied space. The
+check bounds the polygon and its detail vertices, allowing for body height,
+chassis reach, slope and the raster border. A mechanism only carves the ground
+mesh, so removing an old footprint cannot close a previously open route.
+A partial path or a corridor intersecting a new footprint triggers a fresh
+build. Whole-sector cache reuse still requires the original mechanism bounds.
+The stacked-road regression closes a gate on the upper deck while the lower
+road remains usable, then closes a second gate across the ground-level route.
+
+On retail `01N`, the same 8752-tick on-foot portal crossing with live traffic
+completed before and after this change. Across the vehicles sharing
+`hway_02`, completed sector builds fell from 894 to 35. The cost recorded by
+the builder for those jobs went from 8.23 s to 0.49 s in the two runs. These
+figures measure navigation work over the crossing. Unit 42 still stalled
+while steering towards marker 124 with its hull in contact with a road model.
+
 An individual destination whose bounding rectangle exceeds the tile budget
 first selects the tiles crossed by the line between the endpoint tile centres,
 plus one ring of neighbours. Exact corner crossings include both adjoining

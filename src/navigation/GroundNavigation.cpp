@@ -345,30 +345,65 @@ std::vector<GroundTileIndex> GroundTileCorridor(GroundTileRect bounds,GroundTile
   }
   return result;
 }
-bool GroundNavMesh::Covers(const BodyDefinition& profile,GroundTileRect area,const GroundBakeSettings& settings,
+GroundSectorMatch GroundNavMesh::Match(const BodyDefinition& profile,GroundTileRect area,const GroundBakeSettings& settings,
     const PhysicsWorld* liveWorld) const {
   if (!impl_ || !impl_->settings.obstacles.empty() || !settings.obstacles.empty() ||
-      !area.width || !area.height || !SameProfile(impl_->profile,profile)) return false;
+      !area.width || !area.height || !SameProfile(impl_->profile,profile)) return GroundSectorMatch::Incompatible;
   const auto& grid=impl_->settings;
   if (grid.tileSize!=settings.tileSize || grid.cellSize!=settings.cellSize || grid.cellHeight!=settings.cellHeight ||
       grid.triangulateDenseContours!=settings.triangulateDenseContours ||
-      (liveWorld && !liveWorld->UsesDefinition(impl_->definition))) return false;
+      (liveWorld && !liveWorld->UsesDefinition(impl_->definition))) return GroundSectorMatch::Incompatible;
   const auto& tiles=impl_->tiles;
   if (area.x<tiles.x || area.z<tiles.z || std::uint64_t(area.x)+area.width>std::uint64_t(tiles.x)+tiles.width ||
-      std::uint64_t(area.z)+area.height>std::uint64_t(tiles.z)+tiles.height) return false;
+      std::uint64_t(area.z)+area.height>std::uint64_t(tiles.z)+tiles.height) return GroundSectorMatch::Incompatible;
   if (!grid.selectedTiles.empty()) {
     if (!settings.selectedTiles.empty()) {
       if (!std::includes(grid.selectedTiles.begin(),grid.selectedTiles.end(),settings.selectedTiles.begin(),settings.selectedTiles.end()))
-        return false;
+        return GroundSectorMatch::Incompatible;
     } else {
-      if (std::uint64_t(area.width)*area.height>grid.selectedTiles.size()) return false;
+      if (std::uint64_t(area.width)*area.height>grid.selectedTiles.size()) return GroundSectorMatch::Incompatible;
       for (unsigned z=area.z;z<area.z+area.height;++z)
-        for (unsigned x=area.x;x<area.x+area.width;++x) if (!impl_->ContainsTile(x,z)) return false;
+        for (unsigned x=area.x;x<area.x+area.width;++x) if (!impl_->ContainsTile(x,z)) return GroundSectorMatch::Incompatible;
     }
   }
-  if (!impl_->hasMechanisms) return true;
-  if (!liveWorld) return false;
-  return impl_->mechanismBounds==impl_->MovingSurfaces(*liveWorld);
+  if (!impl_->hasMechanisms) return GroundSectorMatch::Current;
+  if (!liveWorld) return GroundSectorMatch::Incompatible;
+  return impl_->mechanismBounds==impl_->MovingSurfaces(*liveWorld) ? GroundSectorMatch::Current : GroundSectorMatch::MechanismsMoved;
+}
+bool GroundNavMesh::PathClearOfMovedSurfaces(const GroundPathResult& path,const PhysicsWorld& world) const {
+  if (!impl_ || path.status!=GroundPathStatus::Full || path.corridor.empty() ||
+      path.meshIdentity!=impl_->report.identity || !world.UsesDefinition(impl_->definition)) return false;
+  // Mechanisms only remove walkable area. Moving one away cannot invalidate a
+  // positive path. Check every newly occupied box, including incoming surfaces.
+  auto moved=impl_->MovingSurfaces(world);
+  const auto& baked=impl_->mechanismBounds;
+  moved.erase(std::remove_if(moved.begin(),moved.end(),[&](const Bounds& b) {
+    return std::find(baked.begin(),baked.end(),b)!=baked.end();
+  }),moved.end());
+  if (moved.empty()) return true;
+  const auto& grid=impl_->settings;
+  const auto hull=GroundVehicleBounds(impl_->profile);
+  const double reach=hull ? std::hypot(std::max(-hull->minimum.x,hull->maximum.x),
+      std::max(-hull->minimum.z,hull->maximum.z)) : impl_->radius;
+  const double margin=std::max(reach,(impl_->report.borderCells+1)*grid.cellSize);
+  const double vertical=impl_->vehicleSupportRise+(impl_->report.climbCells+2)*grid.cellHeight+kPadding;
+  for (const auto ref:path.corridor) {
+    const dtMeshTile* tile=nullptr;
+    const dtPoly* poly=nullptr;
+    if (dtStatusFailed(impl_->nav->getTileAndPolyByRef(ref,&tile,&poly))) return false;
+    Bounds space=EmptyBounds();
+    const auto include=[&](const float* v){ Include(space,{v[0],v[1],v[2]}); };
+    for (int i=0;i<poly->vertCount;++i) include(tile->verts+3*poly->verts[i]);
+    const auto& detail=tile->detailMeshes[poly-tile->polys];
+    for (int i=0;i<detail.vertCount;++i) include(tile->detailVerts+3*(detail.vertBase+i));
+    space.minimum.x-=margin; space.maximum.x+=margin;
+    space.minimum.z-=margin; space.maximum.z+=margin;
+    space.minimum.y-=vertical;
+    space.maximum.y+=vertical+impl_->report.heightCells*grid.cellHeight;
+    for (const auto& b:moved)
+      if (Overlap(b,space) && b.minimum.y<=space.maximum.y && b.maximum.y>=space.minimum.y) return false;
+  }
+  return true;
 }
 GroundPathSearch::GroundPathSearch(std::unique_ptr<Impl> impl):impl_(std::move(impl)){}
 GroundPathSearch::GroundPathSearch(GroundPathSearch&&) noexcept=default;

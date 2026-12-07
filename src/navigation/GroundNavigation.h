@@ -94,6 +94,7 @@ struct GroundPathResult {
 
 class GroundPathSearch;
 class GroundTileArchive;
+enum class GroundSectorMatch { Incompatible, Current, MechanismsMoved };
 class GroundNavMesh {
  public:
   struct Impl;
@@ -102,8 +103,11 @@ class GroundNavMesh {
   ~GroundNavMesh();
   GroundNavMesh(const GroundNavMesh&)=delete;
   const GroundBakeReport& Report() const;
-  bool Covers(const physics::BodyDefinition& profile,GroundTileRect area,const GroundBakeSettings& settings,
+  GroundSectorMatch Match(const physics::BodyDefinition& profile,GroundTileRect area,const GroundBakeSettings& settings,
       const physics::PhysicsWorld* liveWorld=nullptr) const;
+  bool Covers(const physics::BodyDefinition& profile,GroundTileRect area,const GroundBakeSettings& settings,
+      const physics::PhysicsWorld* liveWorld=nullptr) const { return Match(profile,area,settings,liveWorld)==GroundSectorMatch::Current; }
+  bool PathClearOfMovedSurfaces(const GroundPathResult& path,const physics::PhysicsWorld& world) const;
  private:
   explicit GroundNavMesh(std::shared_ptr<Impl> impl);
   std::shared_ptr<Impl> impl_;

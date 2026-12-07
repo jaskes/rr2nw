@@ -2224,9 +2224,11 @@ void FailureAndLifetimeCases() {
   auto dynamic=std::make_shared<WorldDefinition>(*definition); dynamic->scene.placements[0].kinematic=true;
   ExpectBakeFailure(GroundReason::DynamicGeometryUnsupported,[&] { BakeGroundNavigation(dynamic,body,{0,0,4,2},settings); },"kinematic geometry silently frozen"); EmptyMemory();
   {
-    auto dock=Scene("nav-live-gate"); Floor(*dock);
+    auto dock=Scene("nav-live-gate"); Floor(*dock); Floor(*dock,0,32,-16,0,16);
     const Pose pose{{16,1.5,-8},{}};
     dock->boxSurfaces.push_back({pose,{.25,1.5,7.9}});
+    const Pose overhead{{16,17.5,-8},{}};
+    dock->boxSurfaces.push_back({overhead,{0,1.5,7.9}});
     PhysicsWorld physics(dock);
     const auto closed=physics.Capture();
     const GroundTileRect area{0,0,4,2};
@@ -2238,6 +2240,14 @@ void FailureAndLifetimeCases() {
     const auto saved=pending.Checkpoint();
     Require(path(blocked)==GroundPathStatus::Partial && blocked.Covers(body,area,settings,&physics),
         "closed native door admitted a path");
+    const auto upperRoad=Route(blocked,physics,body,{4,16,-8},{28,16,-8});
+    Require(upperRoad.status==GroundPathStatus::Full,"upper road was closed before its gate moved");
+    Require(physics.TryResizeSurfaces({{physics.SurfaceForBox(1),overhead,{.25,1.5,7.9}}}),"overhead gate refused motion");
+    physics.Tick();
+    const auto nearGate=Route(blocked,physics,body,{4,0,-8},{12,0,-8});
+    Require(blocked.Match(body,area,settings,&physics)==GroundSectorMatch::MechanismsMoved &&
+        blocked.PathClearOfMovedSurfaces(nearGate,physics) && !blocked.PathClearOfMovedSurfaces(upperRoad,physics),
+        "upper gate did not distinguish the two road levels");
     Require(physics.TryResizeSurfaces({{physics.SurfaceForBox(0),pose,{0,1.5,7.9}}}),"gate could not retract");
     physics.Tick();
     Require(!blocked.Covers(body,area,settings,&physics),"closed gate cache survived opening");
@@ -2247,10 +2257,12 @@ void FailureAndLifetimeCases() {
     Require(restored.Report().contentHash==original.Report().contentHash && !restored.Covers(body,area,settings,&physics),
         "reloaded bake mixed the closed door and the open door");
     const auto opened=bake();
+    const auto throughGate=Route(opened,physics,body,{4,0,-8},{28,0,-8});
     Require(path(opened)==GroundPathStatus::Full && opened.Covers(body,area,settings,&physics),
         "open native door blocked the floor");
     Require(physics.Restore(closed) && !opened.Covers(body,area,settings,&physics) && blocked.Covers(body,area,settings,&physics),
         "restored gate did not invalidate the open corridor");
+    Require(!opened.PathClearOfMovedSurfaces(throughGate,physics),"route accepted a gate that closed during planning");
   }
   EmptyMemory();
   auto tall=std::make_shared<WorldDefinition>(*definition); Floor(*tall,0,32,-16,0,500);
