@@ -1860,6 +1860,30 @@ void DepartBelowOverhang() {
   }
 }
 
+void DepartNearEndOfGrade() {
+  auto scene=Scene("departure below a terrain crest");
+  scene->scene.placements.clear();
+  auto& terrain=scene->terrain;
+  terrain={8,4,4.,.0625,{}};
+  for (unsigned row=0;row<terrain.height;++row)
+    for (unsigned x=0;x<terrain.width;++x) terrain.samples.push_back(static_cast<unsigned char>(12*x));
+  // The last cell descends sharply. Erosion ends the navigable ramp short
+  // of the crest, while the capsule can still stand on its 3:4 grade.
+  const auto body=Soldier();
+  PhysicsWorld world(scene);
+  const auto mesh=BakeGroundNavigation(scene,body,{0,0,4,2},Settings(body));
+  const double x=27.75;
+  const auto actor=world.Spawn(Request(body,{x,.75*x,-8},.5));
+  Require(actor.status==SpawnStatus::Created,"failed to stand the pedestrian near the crest");
+  for (unsigned tick=0;tick<8;++tick) world.Tick();
+  const auto start=ResolveWalkingDeparture(mesh,world,actor.body,2.);
+  const auto goal=ResolveGroundEndpoint(mesh,world,Request(body,{20,15,-8},.5));
+  Require(start.reason==GroundReason::None && start.point.x<x-.1 && goal.reason==GroundReason::None,
+      "grounded pedestrian could not join the lower polygon on its grade");
+  auto search=BeginGroundPath(mesh,start,goal);
+  Require(Run(search).status==GroundPathStatus::Full,"terrain crest departure did not connect downhill");
+}
+
 void DepartAtRampToe() {
   auto scene=Scene("separate-floor-and-ramp");
   Floor(*scene);
@@ -2522,6 +2546,7 @@ int main(int argc,char** argv) {
     }
     OccupiedFollowingSlot(false); OccupiedFollowingSlot(true);
     DepartAtRampToe(); EmptyMemory();
+    DepartNearEndOfGrade(); EmptyMemory();
     DepartBelowOverhang(); EmptyMemory();
     GeometryCases(Soldier()); EmptyMemory();
     GeometryCases(Walker()); EmptyMemory();

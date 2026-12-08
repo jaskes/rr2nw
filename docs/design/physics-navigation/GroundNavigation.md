@@ -253,6 +253,17 @@ Use `--runtime-portal-approach` in its place to measure just the planned route.
 
 ## A physical walk from the medieval portal
 
+On the populated `02N` map a separate off-route order sends the infantry
+knight `KP.02` to (2403.501, 62.5, −2458.8). On `f52dc2cb` he finished
+the first leg at tick 1340, then his new route returned `NoPolygon` with
+91.7 m still to go. The terrain under him was walkable. The edge of the
+navigable polygon was on the same hillside at a different elevation.
+For a departing pedestrian on terrain, the height range at a projected
+point now includes the horizontal offset multiplied by the maximum walkable
+grade. Physical placement and a continuous walking approach must still fit.
+With this change the retail movement lab reached the one-metre goal in 3019
+ticks, 0.868 m from its centre. The `02N-knight-hillside` case repeats the order.
+
 The Win32 campaign driver starts the pedestrian at the original portal,
 requests a ground approach, and feeds strafe and forward input to the game.
 The centre's ordinary collision event must open a briefing, commit its

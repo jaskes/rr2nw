@@ -1114,11 +1114,16 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
       std::sqrt(2.0)*mesh.settings.cellSize*std::tan(slope);
   // The upright sphere's contact on a slope lies above the center ray hit:
   // COM_y=rayY+halfCylinder+(r+skin)/cos; contactY=COM_y-halfCylinder-r*cos.
-  // Keep both the ray and that physical contact within the ORIGINAL band.
+  // Check both the ray and that physical contact against the candidate's band.
   const double contactRise=request.body.motion!=MotionKind::Character ? mesh.vehicleSupportRise :
       mesh.radius*(1/std::cos(slope)-std::cos(slope))+kPadding/std::cos(slope);
   const float center[]={float(request.pose.position.x),float((request.supportMinimumY+request.supportMaximumY)*.5),float(request.pose.position.z)};
-  const float extents[]={float(snap+mesh.settings.cellSize),float((request.supportMaximumY-request.supportMinimumY)*.5+tolerance),float(snap+mesh.settings.cellSize)};
+  // The contact band describes this foot position. A nearby polygon on the
+  // same terrain can be uphill or downhill by the grade over the snap distance.
+  const bool walkingOnTerrain=link && !link->swimming && request.terrainOnly;
+  const double grade=walkingOnTerrain ? std::tan(slope) : 0.;
+  const float horizontalExtent=float(snap+mesh.settings.cellSize);
+  const float extents[]={horizontalExtent,float((request.supportMaximumY-request.supportMinimumY)*.5+tolerance+snap*grade),horizontalExtent};
   std::array<dtPolyRef,256> refs{}; int count=0; dtQueryFilter filter;
   const auto status=query->queryPolygons(center,extents,&filter,refs.data(),&count,int(refs.size()));
   if (dtStatusFailed(status)) { result.reason=GroundReason::BackendFailure; return result; }
@@ -1135,7 +1140,10 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
       rankDistance=x*x+z*z;
       if (rankDistance>bestDistance) continue;
     }
-    if (distance>snap*snap+1e-12||projected[1]<request.supportMinimumY-tolerance||projected[1]>request.supportMaximumY+tolerance) continue;
+    if (distance>snap*snap+1e-12) continue;
+    const double rise=walkingOnTerrain ? std::sqrt(distance)*grade : 0.;
+    const double candidateLow=request.supportMinimumY-rise,candidateHigh=request.supportMaximumY+rise;
+    if (projected[1]<candidateLow-tolerance||projected[1]>candidateHigh+tolerance) continue;
     if (!Inside({projected[0],projected[1],projected[2]},mesh.coverage)) continue;
     SurfaceId surface=0;
     if (transit) {
@@ -1154,8 +1162,8 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
     } else {
       auto candidate=request;
       candidate.pose.position.x=projected[0]; candidate.pose.position.z=projected[2];
-      candidate.supportMinimumY=(std::max)(request.supportMinimumY,double(projected[1])-tolerance-mesh.vehicleSupportRise);
-      candidate.supportMaximumY=(std::min)(request.supportMaximumY,double(projected[1])+tolerance+contactRise);
+      candidate.supportMinimumY=(std::max)(candidateLow,double(projected[1])-tolerance-mesh.vehicleSupportRise);
+      candidate.supportMaximumY=(std::min)(candidateHigh,double(projected[1])+tolerance+contactRise);
       if (candidate.supportMinimumY>=candidate.supportMaximumY) continue;
       const auto placement=world.CheckPlacement(candidate);
       if (placement.status!=SpawnStatus::Created) continue;
