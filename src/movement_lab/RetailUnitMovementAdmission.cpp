@@ -1886,6 +1886,15 @@ int main(int argc,char** argv) {
     }
     if (routeAudit) {
       AuditRetailRoutes(*g_super.m_context,auditTicks);
+      if (requestedMission) {
+        RecruitCenterObjectiveStateSummary objectives{};
+        if (!RecruitCenterSubjectState_ObjectiveState(g_super.m_context,&objectives))
+          throw std::runtime_error(RecruitCenterSubjectState_LastError());
+        std::cout<<"route-audit requested_project="<<requestedProject<<" missions="<<objectives.missions
+                 <<" active="<<objectives.inProcessMissions<<" won="<<objectives.successMissions
+                 <<" failed="<<objectives.failedMissions<<" surrendered="<<objectives.surrenderMissions
+                 <<" scheduled_checks="<<objectives.scheduledChecks<<std::endl;
+      }
       return 0;
     }
     if (portalApproach) {

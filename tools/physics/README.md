@@ -144,6 +144,22 @@ A successful row covers the specified opening interval (120 ticks = 3 s).
 The runner exits with status 1 when a mission fails. An incomplete catalog
 or interrupted process raises an error and leaves the collected rows on disk.
 
+For one mission, the route audit also prints the player's mission counts at
+the final tick. An exit code of zero means the simulation reached that tick.
+Read `active`, `won`, and `failed` to see the gameplay outcome. For example,
+on the Buka retail data with placement pack 1.14.0, leave the player idle
+after accepting the ship escort on 01D:
+
+```powershell
+./tools/physics/Invoke-GameCheck.ps1 -Game $lab -GameArguments @(
+    'E:/Games/The Next Worlds/Level.01D', '--runtime-route-audit=5240',
+    '--mod-dir', $pack, '--mission', 'Recruit.Flyers', 'Flyer_03')
+```
+
+Set `$pack` to the generated placement pack directory. At 120 ticks the
+only mission is active. At 5240 ticks the expected counts are `missions=1
+active=0 won=0 failed=1` after the loss of the ship.
+
 ### Verify the unmodified start on one map
 
 `rr2nw_startup_admission.exe "E:\Games\The Next Worlds\Level.03N"` runs the
