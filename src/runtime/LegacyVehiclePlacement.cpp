@@ -716,7 +716,9 @@ static LegacyMovementProfile SteamArmour(SimulationContext& context,const Legacy
     hulls.push_back(std::move(v));
   }
   std::sort(c.axles.begin(),c.axles.end(),[](const ChassisAxle& a,const ChassisAxle& b){return a.attachment.z<b.attachment.z;});
-  body.vehicleHull=PrepareVehicleHull(hulls);
+  // The four soles also carry load on their edges when a heel or toe
+  // reaches the end of its suspension travel on uneven ground.
+  body.vehicleHull=fourFeet ? PrepareFootedHull(hulls,{12,17,24,29}) : PrepareVehicleHull(hulls);
   return result;
 }
 
