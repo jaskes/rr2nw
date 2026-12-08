@@ -482,6 +482,17 @@ also tries half the preload. Every accepted pose must still balance the loads,
 contain the projected mass centre within the supports, respect travel, and
 clear the hull and tyres against the level and its occupants.
 
+At a change of cross slope the passive loads can tip a tall mount onto
+one foot even though both feet reach the ground. A parked mount with paired
+heel and toe springs first tries passive equilibrium. If the loads cannot
+balance, it can brace by sharing the vertical reaction between its four
+stations. The projection of the mass centre must lie inside the loaded
+support polygon. The original spring travel and hull clearance still apply.
+The running controller applies the same load distribution while standing
+and keeps the passive springs during a stride. Corrections below the
+native contact-cast tolerance leave a parked mount's springs at their
+original settings.
+
 Run `--mount-footing` on `Level.02D` or `Level.02N` to check the 15 authored
 starts and a reference ramp. For each of the two original rigs the ramp test
 spawns at 16 headings on a 25% grade, waits 100 ticks and commands 3 m/s for

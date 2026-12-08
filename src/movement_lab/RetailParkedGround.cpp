@@ -23,6 +23,47 @@ std::shared_ptr<WorldDefinition> PlanarRamp(double grade) {
   site->scene.placements.push_back(surface);
   return site;
 }
+void CheckMountBankTransition(const LegacyMovementProfile& profile) {
+  auto site=std::make_shared<WorldDefinition>();
+  site->identity="cross slope changing grade";
+  site->bounds={{-20,-20,-20},{20,20,20}};
+  StaticModel bank;
+  for (double z:{-12.,0.,12.}) for (double x:{-12.,0.,12.})
+    bank.mesh.vertices.push_back({x,-x*(x<0 ? .125 : .25)+z*(z<0 ? .125 : .5),z});
+  for (unsigned row:{0u,3u}) for (unsigned c:{row,row+1})
+    bank.mesh.triangles.insert(bank.mesh.triangles.end(),{{c,c+3,c+1},{c+1,c+3,c+4}});
+  site->scene.models.push_back(std::move(bank));
+  StaticPlacement road{};
+  for (unsigned i=0;i<3;++i) road.transform[i][i]=1;
+  site->scene.placements.push_back(road);
+  PhysicsWorld world(site);
+
+  for (int eighths:{-5,3}) {
+    const double yaw=eighths*std::acos(-1.)/8;
+    SpawnRequest request;
+    request.body=profile.body;
+    request.pose={{-.5,2,-.5},{0,std::sin(yaw/2),0,std::cos(yaw/2)}};
+    request.supportMinimumY=-6; request.supportMaximumY=6;
+    request.maximumSlopeRadians=profile.body.chassis.slopeRadians;
+    const auto spawn=world.Spawn(request);
+    BodyState initial,state;
+    if (spawn.status!=SpawnStatus::Created || !world.Read(spawn.body,initial))
+      throw std::runtime_error(std::string(profile.name)+" could not stand across the change of grade");
+    std::vector<WheelState> feet;
+    for (unsigned tick=0;tick<160;++tick) {
+      world.Tick();
+      if (!world.Read(spawn.body,state) || !world.ReadWheels(spawn.body,feet))
+        throw std::runtime_error("lost the parked mount");
+      std::vector<Point3> supports;
+      for (const auto& foot:feet) if (foot.bearing) supports.push_back(foot.forceArm);
+      const auto p=state.pose.position;
+      if (!SupportsProjectedCenter(std::move(supports)) ||
+          std::hypot(p.x-initial.pose.position.x,p.z-initial.pose.position.z)>.12)
+        throw std::runtime_error(std::string(profile.name)+" lost its stance across the change of grade");
+    }
+    if (!world.Remove(spawn.body)) throw std::runtime_error("could not clear the bank");
+  }
+}
 struct Parked {
   UnitId id;
   Point3 start,forward;
@@ -270,6 +311,7 @@ void CheckRetailHeavyWalker(LegacyPhysicsSession& session,const LegacyUnitProfil
 }
 
 void CheckRetailMountSlope(const LegacyMovementProfile& profile) {
+  CheckMountBankTransition(profile);
   PhysicsWorld world(PlanarRamp(.25));
   SpawnRequest request;
   request.body=profile.body;

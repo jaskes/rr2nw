@@ -47,6 +47,12 @@ JPH::Vec3 ChassisContactNormal(const JPH::Body& surface,const JPH::SubShapeID& f
   return normal;
 }
 bool IsChassis(MotionKind kind) { return kind==MotionKind::Wheeled || kind==MotionKind::Tracked; }
+bool HasPairedLegSprings(const ChassisProfile& p) {
+  return (p.uprightOnFeet || p.stanceLeanRadians) && p.axles.size()==2 &&
+      !p.axles.front().single && !p.axles.back().single &&
+      p.axles.front().attachment.y==p.axles.back().attachment.y;
+}
+
 JPH::Vec3 ChassisForcePoint(const ChassisProfile& p,JPH::Vec3Arg attachment) {
   return attachment-JPH::Vec3(0,float(p.suspensionMaximum-p.restCompression),0);
 }
@@ -166,6 +172,7 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
   transmission.mClutchStrength=float(profile.mass);
   const float stiffness=float(profile.mass*p.gravity/(count*p.restCompression));
   const float damping=2*std::sqrt(stiffness*float(profile.mass/count));
+  const bool pairedLegs=HasPairedLegSprings(p);
   for (unsigned axle=0; axle<p.axles.size(); ++axle)
     for (unsigned side=0; side<p.axles[axle].WheelCount(); ++side) {
       const auto& geometry=p.axles[axle];
@@ -177,7 +184,7 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
       wheel->mRadius=float(geometry.radius); wheel->mWidth=float(geometry.width);
       wheel->mSuspensionMinLength=float(p.suspensionMinimum); wheel->mSuspensionMaxLength=float(p.suspensionMaximum);
       wheel->mSuspensionSpring=JPH::SpringSettings(JPH::ESpringMode::StiffnessAndDamping,stiffness,damping);
-      if (p.uprightOnFeet) legSprings_.push_back(wheel);
+      if (pairedLegs) legSprings_.push_back(wheel);
       if (tracked) {
         // A skid-steered chassis must be able to slide sideways while turning.
         auto* trackWheel=static_cast<JPH::WheelSettingsTV*>(wheel);
@@ -225,8 +232,7 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
     if (!lock.Succeeded()) throw std::runtime_error("chassis body unavailable");
     vehicle=new JPH::VehicleConstraint(lock.GetBody(),settings);
   }
-  if (p.uprightOnFeet && p.axles.size()==2 && !p.axles.front().single && !p.axles.back().single &&
-      p.axles.front().attachment.y==p.axles.back().attachment.y) {
+  if (pairedLegs) {
     vehicle->SetPostCollideCallback([this](auto&,const auto&){DistributeLegLoad();});
   }
   if (p.articulatedPads) {
@@ -393,6 +399,9 @@ void ChassisMotion::DistributeLegLoad() {
     spring->mSuspensionPreloadLength=0;
     spring->mSuspensionSpring.mStiffness=stiffness;
   }
+  // Mounts brace on their toes and heels at rest. During a stride the
+  // ordinary springs carry the load transferred by their drivetrain.
+  if (!profile.chassis.uprightOnFeet && (speed!=0 || sideSpeed!=0 || steering!=0)) return;
   const auto rotation=vehicle->GetVehicleBody()->GetRotation();
   const auto bodyUp=rotation*JPH::Vec3::sAxisY();
   const auto reaction=rotation.Conjugated()*(JPH::Vec3::sAxisY()*float(profile.chassis.gravity)+stanceAcceleration_);
@@ -439,6 +448,9 @@ void ChassisMotion::DistributeLegLoad() {
   for (unsigned j=0;j<count;++j) {
     const unsigned i=ids[j];
     const float desired=shares[i]*total*vertical[i];
+    // A parked mount keeps its passive spring when the correction is
+    // smaller than the contact cast can resolve.
+    if (!profile.chassis.uprightOnFeet && std::abs(desired-compression[i])<=JPH::cDefaultCollisionTolerance) continue;
     auto* spring=legSprings_[i];
     if (desired<compression[i]) spring->mSuspensionSpring.mStiffness=stiffness*desired/compression[i];
     else spring->mSuspensionPreloadLength=desired-compression[i];

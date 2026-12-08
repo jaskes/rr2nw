@@ -664,7 +664,7 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
   Fit fit(physics,request,hull,supportFilter,waterHeight);
   double seed[3];
   if (!fit.Seed(seed)) return result;
-  if (request.body.chassis.uprightOnFeet) {
+  const auto standingStance=[&]() {
     Evaluation state;
     for (int step=0;step<=16;++step) {
       if (BalanceOnFeet(fit,seed,step/16.,state)) {
@@ -672,8 +672,9 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
         if (stance.status!=SpawnStatus::NoSupport) return stance;
       }
     }
-    return result;
-  }
+    return ChassisGroundResult{};
+  };
+  if (request.body.chassis.uprightOnFeet) return standingStance();
   std::array<double,3> wheelSeed{seed[0],seed[1],seed[2]};
   const auto solve=[&](std::optional<Evaluation>* blocked=nullptr) {
     Evaluation state;
@@ -698,6 +699,12 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
   };
   std::optional<Evaluation> initial;
   result=solve(&initial);
+  // A resting mount can redistribute its vertical spring force between
+  // the heels and toes when their passive loads fail to balance on a bank.
+  if (result.status==SpawnStatus::NoSupport && HasPairedLegSprings(request.body.chassis)) {
+    const auto stance=standingStance();
+    if (stance.status==SpawnStatus::Created) return stance;
+  }
   // At a deck edge, rays under overhanging wheels can reach a lower floor.
   // Try an attitude seeded only from the deck under the centre. The actual
   // spring, support polygon, clearance and occupancy checks still see both.

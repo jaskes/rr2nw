@@ -56,6 +56,7 @@ class ChassisMotion {
   BodyDefinition profile;
 };
 bool ValidChassis(const BodyDefinition& definition);
+bool HasPairedLegSprings(const ChassisProfile& profile);
 JPH::Vec3 ChassisContactNormal(const JPH::Body& surface,const JPH::SubShapeID& face,JPH::RVec3Arg point,
     JPH::Vec3Arg direction,float distance,JPH::Vec3Arg normal);
 // Native suspension/traction forces use the fixed neutral wheel center. This
