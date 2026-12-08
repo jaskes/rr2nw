@@ -4,6 +4,8 @@
 
 namespace rr2nw::navigation {
 using namespace physics;
+// Old ground-follower records have a zero high bit in the status byte.
+constexpr std::uint8_t reverseForClearanceFlag=0x80;
 void GroundVehicleFollower::WriteState(archive::Writer& out) const {
   BodyDefinition body;
   if (cursor_.status==VehicleFollowStatus::Invalid || !world_.ReadDefinition(vehicle_,body))
@@ -16,7 +18,8 @@ void GroundVehicleFollower::WriteState(archive::Writer& out) const {
   out(c.progressTick,bool(c.updated)); if (c.updated) out(*c.updated);
   out(std::isfinite(c.bestDistance)); if (std::isfinite(c.bestDistance)) out(c.bestDistance);
   out(c.shuntSteer,c.bestPivotError,c.bestShuntError,c.shuntPosition,c.shuntTick,c.alternateShunt,c.checkDeparture,
-      c.reverse,c.chooseGear,c.shunting,c.repeating,c.obstacle.unit,c.obstacle.surface,c.obstacle.behind,std::uint8_t(c.status));
+      c.reverse,c.chooseGear,c.shunting,c.repeating,c.obstacle.unit,c.obstacle.surface,c.obstacle.behind,
+      std::uint8_t(std::uint8_t(c.status) | (c.reverseForClearance ? reverseForClearanceFlag : 0)));
 }
 
 std::unique_ptr<GroundVehicleFollower> GroundVehicleFollower::ReadState(archive::Reader& in,
@@ -38,7 +41,10 @@ std::unique_ptr<GroundVehicleFollower> GroundVehicleFollower::ReadState(archive:
   c.bestDistance=in.Scalar<bool>() ? in.Scalar<double>() : std::numeric_limits<double>::infinity();
   in(c.shuntSteer,c.bestPivotError,c.bestShuntError,c.shuntPosition,c.shuntTick,c.alternateShunt,c.checkDeparture,
       c.reverse,c.chooseGear,c.shunting,c.repeating,c.obstacle.unit,c.obstacle.surface,c.obstacle.behind);
-  const auto status=in.Scalar<std::uint8_t>();
+  const auto flags=in.Scalar<std::uint8_t>();
+  c.reverseForClearance=(flags & reverseForClearanceFlag)!=0;
+  const auto status=std::uint8_t(flags & ~reverseForClearanceFlag);
+  Expect(!c.reverseForClearance || (body.motion==MotionKind::Tracked && !body.chassis.articulatedPads && body.chassis.reverseSpeed>0));
   Expect(status<=std::uint8_t(VehicleFollowStatus::Stalled) &&
       (c.next==n)==(status==std::uint8_t(VehicleFollowStatus::Arrived)) &&
       (!c.repeating || traversal.repeatFrom) && c.progressTick<=tick && c.shuntTick<=tick &&

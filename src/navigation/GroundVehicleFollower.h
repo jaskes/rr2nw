@@ -59,6 +59,7 @@ class GroundVehicleFollower {
     std::uint64_t shuntTick=0;
     bool alternateShunt=false;
     bool checkDeparture=true;
+    bool reverseForClearance=false;
     bool reverse=false,chooseGear=true,shunting=false,repeating=false;
     VehicleObstruction obstacle;
     VehicleFollowStatus status=VehicleFollowStatus::Invalid;

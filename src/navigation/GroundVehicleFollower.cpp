@@ -17,6 +17,12 @@ bool ShorterInReverse(const ChassisProfile& chassis,double cruise,double distanc
   return reverse>0 && backError<.45 &&
       distance/reverse+backError/chassis.pivotTurnRate < distance/cruise+std::abs(angle)/chassis.pivotTurnRate;
 }
+bool TurnFits(const PhysicsWorld& world,BodyHandle vehicle,const Pose& from,double angle) {
+  const auto q=from.rotation;
+  const double c=std::cos(angle/2),s=std::sin(angle/2);
+  const Quaternion turned{c*q.x+s*q.z,c*q.y+s*q.w,c*q.z-s*q.x,c*q.w-s*q.y};
+  return world.ClearHullMotion(vehicle,from,{from.position,turned});
+}
 bool AdvanceRoadSurface(const PhysicsWorld& world,std::optional<double> water,bool amphibious,
     double x,double z,double band,double& floor,double minimumUp=0,double* surfaceUp=nullptr) {
   const double low=floor-band,high=floor+band;
@@ -369,9 +375,18 @@ bool GroundVehicleFollower::CheckDepartureRoad(const BodyState& state,const Vehi
   const double dx=goal.x-p.x,dz=goal.z-p.z,distance=std::hypot(dx,dz);
   if (motion_==MotionKind::Tracked && distance>point.radius) {
     const auto forward=RotateVector(state.pose.rotation,{0,0,1});
-    const double angle=std::atan2(dx*forward.z-dz*forward.x,dx*forward.x+dz*forward.z);
+    const double side=dx*forward.z-dz*forward.x,ahead=dx*forward.x+dz*forward.z;
+    const double angle=std::atan2(side,ahead);
     const double reach=std::min(distance-point.radius,2*turnClearance_);
     const bool backing=!point.marker && !chassis_.articulatedPads && ShorterInReverse(chassis_,cruise_,distance,angle);
+    // A short path can fit the body in reverse even when the nose sweeps
+    // through a wall on a forward turn. Keep that gear through this corner.
+    if (!point.marker && chassis_.reverseSpeed>0 && !backing && std::abs(angle)>.45 &&
+        !TurnFits(world_,vehicle_,state.pose,angle) &&
+        TurnFits(world_,vehicle_,state.pose,std::atan2(-side,-ahead))) {
+      cursor_.reverseForClearance=true;
+      return true;
+    }
     // A bend can have a clear centreline while the current track lanes
     // run off the shoulder. Align on the supported patch before driving.
     const double error=backing ? 3.141592653589793-std::abs(angle) : std::abs(angle);
@@ -768,6 +783,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
         cursor_.repeating=true;
       }
       cursor_.chooseGear=true; cursor_.shunting=false; cursor_.checkDeparture=true;
+      cursor_.reverseForClearance=false;
       cursor_.bestDistance=std::numeric_limits<double>::infinity();
       cursor_.progressTick=now;
       return cursor_.status;
@@ -844,8 +860,11 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     bool swimming=false;
     const bool onTracks=motion_==MotionKind::Tracked && !chassis_.articulatedPads &&
         (!amphibious_ || (world_.ReadSwimming(vehicle_,swimming) && !swimming));
-    if (onTracks && !point.marker && !cursor_.shunting && ShorterInReverse(chassis_,cruise_,distance,angle)) {
+    if (onTracks && !point.marker && !cursor_.shunting &&
+        (cursor_.reverseForClearance || ShorterInReverse(chassis_,cruise_,distance,angle))) {
       const double backAngle=std::atan2(-side,-ahead);
+      if (cursor_.reverseForClearance && std::abs(backAngle)>.45)
+        return Drive(state,0,std::clamp(2*backAngle/turnRate_,-1.,1.),speed);
       const double reverse=std::min(cruise_,chassis_.reverseSpeed);
       const double target=-std::min(reverse,limit)*std::cos(backAngle);
       return Drive(state,RoadSpeed(world_,chassis_,state,target,point.terrainOnly),
@@ -863,13 +882,11 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
       // heading. An open body-centre destination uses the normal braking approach.
       bool sidestep=(point.marker || point.use==VehiclePathUse::Transit) && distance<=point.radius+turnClearance_;
       if (!sidestep && std::abs(angle)>.45) {
-        const double c=std::cos(angle/2),s=std::sin(angle/2);
-        const Quaternion rotated{c*q.x+s*q.z,c*q.y+s*q.w,c*q.z-s*q.x,c*q.w-s*q.y};
         // A centre waypoint can be reached sideways in a corridor too narrow
         // to turn. An authored model-origin marker can require its own approach.
         sidestep=!world_.CanPivotInTraffic(vehicle_) ||
             ((point.use==VehiclePathUse::Transit || !point.marker) &&
-             !world_.ClearHullMotion(vehicle_,state.pose,{p,rotated}));
+             !TurnFits(world_,vehicle_,state.pose,angle));
       }
       if (sidestep) {
         const double gain=std::min(1.,cruise_/distance);

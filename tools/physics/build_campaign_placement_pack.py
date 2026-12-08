@@ -68,7 +68,7 @@ def incline_01n_rail_frame(route: bytes) -> tuple[bytes, bytes]:
 
 def build(retail: Path, destination: Path, submarine_shoal: bool = False, damaged_garage: bool = False,
           encounter_s22: str | None = None, four_legged_corner: bool = False, follow_observer: bool = False,
-          *, walker_drive: bool = False, pedestrian_traffic: bool = False) -> None:
+          *, walker_drive: bool = False, pedestrian_traffic: bool = False, mount_yard: bool = False) -> None:
     manifest, files = placement_03n(retail)
     manifest.update(id="rr2nw.campaign-placement", version="1.14.0")
     briefing = "scripts/01D/BRIEF.SCI"
@@ -282,6 +282,17 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
  s_IssueEvent(ev,unit_EV_MOVE_TO,s_GetTime()+1.0,owner,slot);""")),
                 "scripts/03N/ms25-order.sc")
         manifest["id"] = "rr2nw.test-pedestrian-traffic"
+    if mount_yard:
+        # Exchange the parked mount and the first A20 rider. Preserve the taxi
+        # script call so the rest of the populated level keeps its original IDs.
+        parking = "scripts/02D/SET_TAXI.SCI"
+        bay = b"[1210.196,3041.285,84.501],140~"
+        if files[parking].count(bay) != 1:
+            raise ValueError("unexpected 02D dinosaur parking position")
+        files[parking] = files[parking].replace(bay, b"[3285.710,2468.520,64.500],270~")
+        files["maps/02D/A20/eg00.rt"] = (b"ma20.eg00\r\n2\r\n[1210.196000,82.500000,-3041.285000]\r\n"
+                                          b"[1203.768124,82.500000,-3033.624556]\r\n")
+        manifest["id"] = "rr2nw.test-mount-yard"
     if walker_drive:
         overlay("Level.06N/LEVEL.CFG",
                 "01e0ab0c7287cbdfdbdecd51751b1f3d8debc6d967eb56d9b02c48656129d2da",
@@ -358,6 +369,7 @@ if __name__ == "__main__":
     fixture.add_argument("--submarine-shoal", action="store_true", help="use 04D route nodes 174 through 180 for the regression")
     fixture.add_argument("--follow-observer", action="store_true", help="watch the two 04D walkers from the quay")
     fixture.add_argument("--walker-drive", action="store_true", help="start on foot beside a rideable 06N biped on a slope")
+    fixture.add_argument("--mount-yard", action="store_true", help="start the A20 dinosaur in the fenced 02D parking bay")
     fixture.add_argument("--pedestrian-traffic", action="store_true", help="order an S25 infantryman from the upper platform to the street")
     fixture.add_argument("--damaged-garage", action="store_true", help="start the 01N player beside the damaged mission tank")
     fixture.add_argument("--encounter-s22", choices=("entry", "open", "guard", "covered"),
@@ -366,4 +378,4 @@ if __name__ == "__main__":
     arguments = parser.parse_args()
     build(arguments.retail, arguments.destination, arguments.submarine_shoal, arguments.damaged_garage,
           arguments.encounter_s22, arguments.four_legged_corner, arguments.follow_observer,
-          walker_drive=arguments.walker_drive, pedestrian_traffic=arguments.pedestrian_traffic)
+          walker_drive=arguments.walker_drive, pedestrian_traffic=arguments.pedestrian_traffic, mount_yard=arguments.mount_yard)

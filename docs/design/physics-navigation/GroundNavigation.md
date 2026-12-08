@@ -1661,3 +1661,28 @@ starting headings stayed within tolerance on all 160 ticks. The independent
 physics-world test crosses a 48.4° plane in both directions with each sign
 of slope, restores a moving snapshot and checks the replay. The one-foot
 and heel-only ledge drops exercise loss of support.
+
+## Choosing reverse in a confined turn
+
+A tracked chassis can reach the same path corner facing either direction.
+At departure the follower first uses the normal travel-time estimate. If
+the forward choice requires a pivot, it sweeps the actual hull through the
+turn. When only the reverse heading fits, the driver turns toward that
+heading before applying reverse power and keeps the selected gear until
+the corner. The physics controller still checks translation, support and
+braking. The movement snapshot stores the gear decision during the turn.
+Mirrored post fixtures exercise the same order to the left and right.
+
+The 02D test exchanges the parking positions of a taxi and a mission
+dinosaur. To repeat the order on a populated level, run the following from
+the repository with the built movement lab in `$lab` and a new output
+directory in `$fixture`.
+
+```powershell
+$data = 'E:/Games/The Next Worlds'
+python tools/physics/build_campaign_placement_pack.py $data $fixture --mount-yard
+& ./tools/physics/Invoke-GameCheck.ps1 -Game $lab -GameArguments @(
+    "$data/Level.02D", '--runtime-point-order=k.unit.ma20.00', '--mod-dir', $fixture,
+    '--mission', 'Magician.Recruit.0', 'ProjectDSCM'
+) -StandardInput '1215 82.5 -3031 .8 hold'
+```

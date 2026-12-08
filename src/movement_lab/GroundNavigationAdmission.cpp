@@ -981,6 +981,33 @@ void DepartAlongNarrowDeck(double yaw,bool authored) {
   Require(status==VehicleFollowStatus::Arrived && driver.AtDestination(),
       "tracked vehicle did not arrive on its original deck");
 }
+void BackRoundPost(double side) {
+  auto scene=Scene("tracked gear beside a post");
+  Floor(*scene);
+  const double x=16+side*1.45;
+  Box(*scene,{x-.1,0,-7.35},{x+.1,3,-7.05});
+  PhysicsWorld world(scene);
+  const auto unit=world.Spawn(Request(Chassis(MotionKind::Tracked),{16,0,-8}));
+  Require(unit.status==SpawnStatus::Created,"tracked post fixture could not spawn");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(unit.body,state),"missing tracked departure at the post");
+  const auto fits=[&](double yaw) {
+    return world.ClearHullMotion(unit.body,state.pose,{state.pose.position,{0,std::sin(yaw/2),0,std::cos(yaw/2)}});
+  };
+  Require(!fits(side*.75*kPi) && fits(-side*.25*kPi),"post must block only the forward turn");
+  VehiclePathPoint end{{16+side*4.5,state.pose.position.y,-12.5},.4,.5,unit.surface};
+  GroundVehicleFollower driver(world,unit.body,{end},4.);
+  bool reversed=false;
+  auto status=VehicleFollowStatus::Driving;
+  for (unsigned tick=0;tick<800 && (status=driver.Update())==VehicleFollowStatus::Driving;++tick) {
+    Point3 command;
+    Require(world.ReadChassisTravel(unit.body,command),"missing drive demand at the post");
+    reversed|=command.z<0;
+    world.Tick();
+  }
+  Require(reversed && status==VehicleFollowStatus::Arrived && driver.AtDestination(),"tracked vehicle did not back round the post");
+}
 void TrackedTurnBesideNeighbour(bool facingOut,bool confined,double yaw=0) {
   auto scene=Scene("tracked turn on a shelf");
   scene->bounds={{-32,-10,-40},{64,50,32}};
@@ -2593,6 +2620,7 @@ int main(int argc,char** argv) {
       DepartAlongNarrowDeck(yaw,true);
     }
     for (double yaw:{kPi-.12,kPi,kPi+.12}) DepartAlongNarrowDeck(yaw,false);
+    BackRoundPost(1); BackRoundPost(-1);
     TrackedTurnBesideNeighbour(false,false);
     TrackedTurnBesideNeighbour(true,false);
     TrackedTurnBesideNeighbour(false,true);
