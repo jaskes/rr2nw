@@ -73,7 +73,7 @@ private:
     UnitRoutine Routine() const;
     bool AtPoint(const PhysicsWorld& world,BodyHandle handle,Point3 position) const;
     std::optional<PointMotion> PointStatus(const PhysicsWorld& world,BodyHandle handle) const;
-    double arrivalRadius=1.;
+    double arrivalRadius=LegacyGroundPatrolRadius;
     KR_ObjectID Owner() const;
     int Previous() const;
     int Next() const;

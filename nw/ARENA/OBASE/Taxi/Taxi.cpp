@@ -669,8 +669,10 @@ int Taxi::receiveEvent( KR_Event &event )
 
     default: return 0;
     }
-    if (context->movement && (event.label==0x139A || event.label==KR_SET_ATTR || event.label==EV_VEHICLE_DROP_TAXI))
-        context->movement->Place(*this);
+    if (event.label==0x139A || event.label==KR_SET_ATTR || event.label==EV_VEHICLE_DROP_TAXI) {
+        m_freeParkingHeading = event.label==KR_SET_ATTR;
+        if (context->movement) context->movement->Place(*this);
+    }
     return 1;
  }
 
@@ -678,6 +680,7 @@ int Taxi::receiveEvent( KR_Event &event )
 void Taxi::addNotify()
  {
     ct_Subject::addNotify();
+    m_freeParkingHeading = false;
     m_surfacePlacementReady = false;
 	m_taxiDir.LoadIdentity();
     // insert your code this

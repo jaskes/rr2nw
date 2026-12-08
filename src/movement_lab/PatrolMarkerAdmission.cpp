@@ -6,6 +6,69 @@
 namespace {
 using namespace rr2nw::physics;
 
+void CheckParkingHeading(bool enclosed) {
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->identity="parking-orientation";
+  scene->bounds={{-12,-8,-12},{12,12,12}};
+  scene->boxSurfaces.push_back({{{0,-.25,0},{}},{8,.25,8}});
+  scene->boxSurfaces.push_back({{{0,-3,0},{}},{10,.25,10}});
+  scene->boxSurfaces.push_back({{{0,1,3.5},{}},{.20,1,.15}});
+  if (enclosed) scene->boxSurfaces.push_back({{{0,1,0},{}},{.4,1,.4}});
+  PhysicsWorld world(scene);
+  LegacyUnitProfile source{};
+  source.modelOriginKnown=true;
+  source.forward={0,0,1};
+  LegacyMovementProfile profile{};
+  profile.modelCOM={0,0,-1.5};
+  auto& body=profile.body;
+  body.unit=1; body.motion=MotionKind::Tracked; body.mass=1500; body.dimensions={1,.4,2};
+  body.chassis.axles={{{.85,-.3,-1.5},.3,.2},{{.85,-.3,1.5},.3,.2}};
+  const auto request=GroundSpawnForLegacyModel(source,profile,-4,1);
+  const auto initial=world.CheckPlacement(request);
+  if (initial.status!=SpawnStatus::Occupied || initial.surface!=world.SurfaceForBox(0))
+    throw std::runtime_error("parking fixture expected an occupied heading on the upper deck");
+  const auto parked=FindParkingHeading(world,request,source.modelOrigin,initial.surface);
+  if (enclosed) {
+    if (parked) throw std::runtime_error("enclosed parking spot accepted a chassis");
+    return;
+  }
+  if (!parked) throw std::runtime_error("no reverse parking heading on the upper deck");
+  const auto fit=world.CheckPlacement(*parked);
+  const auto model=LegacyModelPlacement(fit.pose,profile.modelCOM);
+  if (fit.status!=SpawnStatus::Created || fit.surface!=world.SurfaceForBox(0) ||
+      std::hypot(model.transform[0][3],model.transform[2][3])>.001 || RotateVector(fit.pose.rotation,{0,0,1}).z>-.99)
+    throw std::runtime_error("parking search changed the parking spot or its support layer");
+}
+
+void CheckPatrolStart(double edge,bool reachable) {
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->identity="patrol-start-by-edge";
+  scene->bounds={{-12,-8,-12},{12,12,12}};
+  scene->boxSurfaces.push_back({{{edge-4,-.25,0},{}},{4,.25,8}});
+  scene->boxSurfaces.push_back({{{0,-3,0},{}},{10,.25,10}});
+  PhysicsWorld world(scene);
+  LegacyUnitProfile source{};
+  source.modelOriginKnown=true;
+  source.forward={0,0,1};
+  LegacyMovementProfile profile{};
+  auto& body=profile.body;
+  body.unit=1; body.motion=MotionKind::Tracked; body.mass=1500; body.dimensions={2,.4,2};
+  body.chassis.axles={{{1.5,-.3,-1.5},.3,.2},{{1.5,-.3,1.5},.3,.2}};
+  auto request=GroundSpawnForLegacyModel(source,profile,-4,1);
+  request.centerSupportY=0;
+  if (world.CheckPlacement(request).status!=SpawnStatus::NoSupport)
+    throw std::runtime_error("patrol fixture supported a hanging track");
+  const auto candidate=FitPatrolStart(world,request,source.subjectOrigin,profile.modelCOM);
+  if (candidate.has_value()!=reachable) throw std::runtime_error("patrol start disagrees with reachable deck width");
+  if (candidate) {
+    const auto fit=world.CheckPlacement(*candidate);
+    const auto p=fit.pose.position;
+    if (fit.status!=SpawnStatus::Created || fit.surface!=world.SurfaceForBox(0) ||
+        std::hypot(p.x,p.z)>LegacyGroundPatrolRadius || std::abs(RotateVector(fit.pose.rotation,{0,0,1}).z-1)>.001)
+      throw std::runtime_error("starting outside the marker, on another floor or with a different heading");
+  }
+}
+
 void CheckMarker(double grade,bool roof,bool split) {
   auto scene=std::make_shared<WorldDefinition>();
   scene->identity="two-level-patrol";
@@ -59,9 +122,13 @@ void CheckMarker(double grade,bool roof,bool split) {
 
 int main() {
   try {
+    CheckParkingHeading(false);
+    CheckParkingHeading(true);
+    CheckPatrolStart(1.,true);
+    CheckPatrolStart(.1,false);
     for (double grade:{-.25,0.,.25}) for (bool roof:{false,true})
       for (bool split:{false,true}) CheckMarker(grade,roof,split);
-    std::cout<<"PASS patrol marker on graded deck, lower floor and overhead ledge\n";
+    std::cout<<"PASS parking heading and patrol marker on graded deck, lower floor and overhead ledge\n";
     return 0;
   } catch (const std::exception& error) {
     std::cerr<<"patrol marker FAIL "<<error.what()<<'\n';

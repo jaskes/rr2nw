@@ -54,6 +54,7 @@ LegacyUnitProfile Taxi(SimulationContext& context, KR_Object& object, const Lega
   profile.modelOrigin = profile.subjectOrigin;
   profile.modelOrigin.y += taxi->m_attr->m_yOffset;
   profile.modelOriginKnown = true;
+  profile.freeParkingHeading=taxi->freeParkingHeading();
   STaxiDebugSpawnPlacement parking;
   if (taxi->inspectDebugSpawnPlacement(&parking) && parking.ready)
     profile.requestedParking=Point(parking.requestedPosition);

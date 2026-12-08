@@ -110,6 +110,7 @@ class Taxi :
  bool setTaxiAttr();
  bool placeOnSurface(const CFVector3 &requested, double hAngle);
  bool m_surfacePlacementReady;
+ bool m_freeParkingHeading = false;
  bool m_surfaceSweepHit;
  bool m_surfaceTerrainFallback;
  int m_surfaceBumpKind;
@@ -173,6 +174,7 @@ class Taxi :
 
     bool RestorePassengerVehicle(const KR_ObjectID &attribute,double damage,int ammunition);
     bool runtimeReady() const;
+    bool freeParkingHeading() const { return m_freeParkingHeading; }
     KR_ObjectID taxiAttributeID() const { return m_taxiAttrID; }
     bool inspectDebugSpawnPlacement(STaxiDebugSpawnPlacement *placement) const;
 

@@ -5,6 +5,7 @@
 
 namespace rr2nw::physics {
 inline constexpr double LegacyAirMarkerRadius=.55;
+inline constexpr double LegacyGroundPatrolRadius=1.;
 SpawnRequest LegacyPlayerSpawn(const LegacyUnitProfile& source,UnitId id,const PhysicsWorld& world);
 struct LegacyMovementProfile {
   const char* name;
@@ -62,6 +63,8 @@ StaticPlacement LegacyModelPlacement(const Pose& bodyPose,Point3 modelCOM);
 // roll and final height, including for a source already inclined by legacy.
 SpawnRequest GroundSpawnForLegacyModel(const LegacyUnitProfile& source,const LegacyMovementProfile& profile,
     double minimumY,double maximumY);
+std::optional<SpawnRequest> FindParkingHeading(const PhysicsWorld& world,const SpawnRequest& request,Point3 origin,SurfaceId support);
+std::optional<SpawnRequest> FitPatrolStart(const PhysicsWorld& world,const SpawnRequest& request,Point3 marker,Point3 modelCOM);
 SpawnRequest WaterSpawnForLegacyModel(const LegacyUnitProfile& source,const LegacyMovementProfile& profile);
 std::optional<SpawnRequest> GroundSpawnAtLegacyMarker(const PhysicsWorld& world,const LegacyUnitProfile& source,
     const LegacyMovementProfile& profile);

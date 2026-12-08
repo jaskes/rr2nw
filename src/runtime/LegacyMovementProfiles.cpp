@@ -186,6 +186,71 @@ SpawnRequest GroundSpawnForLegacyModel(const LegacyUnitProfile& source,const Leg
   request.supportMaximumY=maximumY;
   return request;
 }
+std::optional<SpawnRequest> FindParkingHeading(const PhysicsWorld& world,const SpawnRequest& request,Point3 origin,SurfaceId support) {
+  if (!support) return {};
+  auto candidate=request;
+  candidate.terrainOnly=world.IsTerrainSurface(support);
+  candidate.requiredSurface=candidate.terrainOnly ? 0 : support;
+  const auto start=request.pose.position;
+  double floor=0;
+  const double minUp=std::cos(request.body.chassis.slopeRadians);
+  if (!world.SampleDriveSurface(start.x,start.z,request.supportMinimumY,request.supportMaximumY,
+      floor,nullptr,candidate.requiredSurface,candidate.terrainOnly,minUp)) return {};
+  const auto forward=RotateVector(request.pose.rotation,{0,0,1});
+  const double heading=std::atan2(forward.x,forward.z);
+  const auto fits=[&](double turn) {
+    // Rotate the mass centre around the authored parking spot.
+    const Quaternion rotation{0,std::sin(turn/2),0,std::cos(turn/2)};
+    const auto offset=RotateVector(rotation,{start.x-origin.x,0,start.z-origin.z});
+    const double half=(heading+turn)/2;
+    candidate.pose={{origin.x+offset.x,start.y,origin.z+offset.z},{0,std::sin(half),0,std::cos(half)}};
+    double centerFloor=0;
+    if (!world.SampleDriveSurface(candidate.pose.position.x,candidate.pose.position.z,
+        request.supportMinimumY,request.supportMaximumY,centerFloor,nullptr,candidate.requiredSurface,candidate.terrainOnly,minUp) ||
+        std::abs(centerFloor-floor)>std::hypot(candidate.pose.position.x-start.x,candidate.pose.position.z-start.z)*
+            std::tan(request.body.chassis.slopeRadians)+.10) return false;
+    candidate.centerSupportY=centerFloor;
+    return world.CheckPlacement(candidate).status==SpawnStatus::Created;
+  };
+  // Reversing within the same bay preserves the axis of a row of vehicles.
+  constexpr double pi=3.14159265358979323846;
+  if (fits(pi)) return candidate;
+  for (int step=1;step<12;++step)
+    if (fits(step*pi/12) || fits(-step*pi/12)) return candidate;
+  return {};
+}
+std::optional<SpawnRequest> FitPatrolStart(const PhysicsWorld& world,const SpawnRequest& request,Point3 marker,Point3 modelCOM) {
+  if (!request.centerSupportY) return {};
+  const double floor=*request.centerSupportY;
+  const auto from=request.pose.position;
+  SurfaceId layer=0;
+  double height=0;
+  if (!world.SampleDriveSurface(from.x,from.z,floor-.05,floor+.05,height,&layer,request.requiredSurface,request.terrainOnly)) return {};
+  auto candidate=request;
+  candidate.terrainOnly=world.IsTerrainSurface(layer);
+  candidate.requiredSurface=candidate.terrainOnly ? 0 : layer;
+  const auto forward=RotateVector(request.pose.rotation,{0,0,1});
+  const double yaw=std::atan2(forward.x,forward.z),slope=request.body.chassis.slopeRadians;
+  for (unsigned ring=1;ring<=4;++ring) {
+    const double distance=LegacyGroundPatrolRadius*ring/4;
+    const double rise=distance*std::tan(slope)+.05;
+    for (unsigned bearing=0;bearing<16;++bearing) {
+      const double angle=yaw+bearing*3.14159265358979323846/8;
+      auto& at=candidate.pose.position;
+      at.x=from.x+distance*std::sin(angle);
+      at.z=from.z+distance*std::cos(angle);
+      if (!world.SampleDriveSurface(at.x,at.z,floor-rise,floor+rise,height,nullptr,
+          candidate.requiredSurface,candidate.terrainOnly,std::cos(slope))) continue;
+      candidate.centerSupportY=height;
+      const auto fit=world.CheckPlacement(candidate);
+      if (fit.status!=SpawnStatus::Created) continue;
+      // Route events observe the published subject, including its offset on a slope.
+      const auto model=LegacyModelPlacement(fit.pose,modelCOM);
+      if (std::hypot(model.transform[0][3]-marker.x,model.transform[2][3]-marker.z)<=LegacyGroundPatrolRadius) return candidate;
+    }
+  }
+  return {};
+}
 SpawnRequest WaterSpawnForLegacyModel(const LegacyUnitProfile& source,const LegacyMovementProfile& profile) {
   auto request=GroundSpawnForLegacyModel(source,profile,0,0);
   if (source.requestedParking) {

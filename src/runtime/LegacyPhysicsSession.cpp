@@ -1,5 +1,9 @@
 #include "LegacyPhysicsSession.h"
 #include "PhysicsFingerprint.h"
+#include "i/route.i"
+#include "kernel/h/context.h"
+#include "kernel/h/echo.h"
+#include "obase/people/People.h"
 #include <algorithm>
 #include <cmath>
 #include <sstream>
@@ -111,13 +115,22 @@ PhysicsWorld::BodyProfileLookup LegacyPhysicsSession::ProfilesForRestore() const
   };
 }
 
+static bool AtPatrolStart(SimulationContext& context,People& actor,Point3 position) {
+  if (actor.m_routeID.isNUL()) return false;
+  auto* route=static_cast<IRouteObject*>(context.queryInterface(actor.m_routeID,IRouteObjectIID));
+  const int node=actor.m_previousRouteNode;
+  if (!route || node<0 || node>=route->GetNodeCnt()) return false;
+  const auto start=route->GetNode(node);
+  return position.x==start.x && position.y==start.y && position.z==start.z;
+}
+
 bool LegacyPhysicsSession::Activate(const LegacyUnitProfile& source,bool waitForActor) {
   if (source.liveOwner==-1 || source.liveSlot<0 || source.liveAttribute==-1 || source.dead || source.notCreated || !nextUnit_)
     throw std::runtime_error("invalid physical owner activation: "+source.key.name);
   LegacyBodyBinding binding{nextUnit_,source.key.family};
   binding.slot=source.liveSlot;
   binding.attribute=source.liveAttribute;
-  ResolveOwner(source.liveOwner,binding);
+  auto& owner=ResolveOwner(source.liveOwner,binding);
   SpawnRequest request;
   if (binding.family==LegacyUnitFamily::Vehicle) {
     request=LegacyPlayerSpawn(source,binding.unit,world_);
@@ -163,7 +176,24 @@ bool LegacyPhysicsSession::Activate(const LegacyUnitProfile& source,bool waitFor
   const auto inserted=bindings_.emplace(source.liveOwner,binding);
   if (!inserted.second) throw std::runtime_error("duplicate physical owner activation: "+source.key.name);
   try {
-    const auto result=world_.Spawn(request);
+    auto result=world_.Spawn(request);
+    std::optional<SpawnRequest> fitted;
+    if (result.status==SpawnStatus::Occupied && source.freeParkingHeading && IsChassis(request.body.motion))
+      fitted=FindParkingHeading(world_,request,source.modelOrigin,result.surface);
+    else if (result.status==SpawnStatus::NoSupport && waitForActor && binding.family==LegacyUnitFamily::People &&
+        IsChassis(request.body.motion) && AtPatrolStart(context_,static_cast<People&>(owner),source.subjectOrigin))
+      fitted=FitPatrolStart(world_,request,source.subjectOrigin,binding.modelCOM);
+    if (fitted) {
+      result=world_.Spawn(*fitted);
+      BodyState state;
+      if (result.status==SpawnStatus::Created && world_.Read(result.body,state)) {
+        const auto model=LegacyModelPlacement(state.pose,binding.modelCOM);
+        const auto forward=RotateVector(state.pose.rotation,{0,0,1});
+        echo("Movement spawn fit %s slot %d (%s) at %.3f %.3f, model %.3f %.3f, heading %.3f, surface %u",
+            source.key.name.c_str(),binding.slot,source.attribute.c_str(),source.modelOrigin.x,source.modelOrigin.z,
+            model.transform[0][3],model.transform[2][3],std::atan2(forward.x,forward.z),result.surface);
+      }
+    }
     if (result.status!=SpawnStatus::Created) {
       const bool actorBlocked=result.status==SpawnStatus::Occupied && world_.PlacementClearOfLevel(request);
       if (waitForActor && actorBlocked) {
