@@ -30,6 +30,8 @@ struct VehicleObstruction {
 };
 std::optional<VehiclePathPoint> FindVehicleRetreat(const physics::PhysicsWorld& world,physics::BodyHandle handle,
     const physics::BodyDefinition& body,const physics::BodyState& state,VehicleObstruction blocker,bool terrainOnly=false);
+std::optional<VehiclePathPoint> FindStraightPassingPlace(const physics::PhysicsWorld& world,physics::BodyHandle handle,
+    const physics::GroundObstacle& traffic,const std::vector<physics::Point3>& course,bool forward,bool terrainOnly);
 // A walker can back into a confined marker after turning on a supported patch.
 struct WalkerWallApproach { VehiclePathPoint turnSite; WalkerStep arrival; };
 std::optional<WalkerWallApproach> FindWalkerWallApproach(const physics::PhysicsWorld& world,physics::BodyHandle handle,

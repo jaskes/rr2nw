@@ -1,4 +1,5 @@
 #include "GroundVehicleFollower.h"
+#include "GroundCharacterFollower.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -289,6 +290,42 @@ std::optional<VehiclePathPoint> FindVehicleRetreat(const PhysicsWorld& world,Bod
         blocker.behind ? VehiclePathUse::PullForward : VehiclePathUse::Retreat};
   }
   return result;
+}
+std::optional<VehiclePathPoint> FindStraightPassingPlace(const PhysicsWorld& world,BodyHandle handle,
+    const GroundObstacle& traffic,const std::vector<Point3>& course,bool forward,bool terrainOnly) {
+  BodyDefinition body;
+  BodyState state;
+  GroundObstacle own;
+  if (course.size()<2 || !world.ReadDefinition(handle,body) || !IsChassis(body.motion) || !world.Read(handle,state) ||
+      !world.ReadObstacle(handle,own) || (!forward && !body.chassis.reverseSpeed)) return {};
+  const auto axis=RotateVector(state.pose.rotation,{0,0,1});
+  const double yaw=std::atan2(axis.x,axis.z);
+  const double step=.5,travel=forward ? step : -step;
+  const double dx=travel*std::sin(yaw),dz=travel*std::cos(yaw);
+  const double rise=step*std::tan(body.chassis.slopeRadians)+body.chassis.suspensionMaximum;
+  // Stay within the distance inspected ahead of the priority vehicle.
+  const auto horizon=4*std::hypot(traffic.base[2].x-traffic.base[0].x,traffic.base[2].z-traffic.base[0].z);
+  SpawnRequest probe;
+  probe.body=body;
+  probe.pose.rotation={0,std::sin(.5*yaw),0,std::cos(.5*yaw)};
+  auto last=state.pose;
+  for (double d=step;d<=horizon;d+=step) {
+    probe.pose.position={last.position.x+dx,last.position.y,last.position.z+dz};
+    probe.supportMaximumY=last.position.y;
+    if (!world.SelectGroundLayer(probe,terrainOnly)) break;
+    const auto fit=world.CheckPlacement(probe);
+    if (fit.status!=SpawnStatus::Created || std::abs(fit.pose.position.y-last.position.y)>rise ||
+        !world.ClearHullMotion(handle,last,fit.pose)) break;
+    // The follower brakes inside its arrival disc. Keep its near edge clear.
+    if (ClearPassingCourse(own,state.pose.position,last.position,traffic,course) &&
+        ClearPassingCourse(own,state.pose.position,fit.pose.position,traffic,course)) {
+      const bool terrain=world.IsTerrainSurface(fit.surface);
+      return VehiclePathPoint{fit.pose.position,.25,.6,terrain ? 0 : fit.surface,terrain,
+          forward ? VehiclePathUse::PullForward : VehiclePathUse::Retreat};
+    }
+    last=fit.pose;
+  }
+  return {};
 }
 bool GroundVehicleFollower::Submit(double speed,double steering,double lateralSpeed) {
   if (motor_) return motor_->Drive(vehicle_,speed,steering,lateralSpeed);

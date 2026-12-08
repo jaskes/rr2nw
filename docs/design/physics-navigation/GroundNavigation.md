@@ -1088,6 +1088,29 @@ walker waits during the step. The yielding walker can resume when the other
 body has passed or its new course leads away. Unit IDs give the drivers a
 stable evaluation order across a level reload.
 
+### Giving way before a bend
+
+A tracked unit with forward and reverse drive can yield to a wheeled patrol
+even when it has no lateral drive. When two chassis identify each other as
+blockers, the drivers inspect the other vehicle's upcoming course, including
+its turn. If the wheeled driver can steer onto a shoulder, it uses the
+existing steering manoeuvre. A chassis without a side step can also drive
+straight away from the obstruction until its whole footprint clears that
+course. The other driver holds position during the manoeuvre.
+
+The search samples the straight lane every 0.5 m within four diagonals of
+the priority vehicle's footprint. Each step fits the running gear to the
+support below it, limits changes of height and sweeps the solid hull. Two
+consecutive clear samples provide room to brake inside the 0.25 m arrival
+radius. The follower drives there using the ordinary ahead or reverse gear.
+The temporary berth leaves the next mission waypoint pending.
+
+The ground navigation admission covers both gears on an elevated road with
+a turn. It also checks a road that continues straight through the proposed
+waiting area and an upper deck that ends above a lower road.
+
+### Soldier and walker navigation mesh settings
+
 | Setting | Soldier | Walker |
 |---|---:|---:|
 | Source radius / full height | .35 / 2.10 m | 1.95 / 6.00 m |

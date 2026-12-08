@@ -17,6 +17,7 @@ namespace {
 using namespace rr2nw::physics;
 struct Patrol {
   std::string actor;
+  KR_ObjectID owner=KR_ObjectID::NUL();
   Point3 lastCenter{};
   Point3 start{},end{};
   double minimumUp=1;
@@ -53,6 +54,7 @@ void AuditRetailRoutes(SimulationContext& context,unsigned ticks) {
   std::map<std::pair<UnitId,std::string>,Patrol> patrols;
   rr2nw::MovementTickTiming timings;
   constexpr unsigned interval=10;
+  unsigned previousSample=0;
   for (unsigned tick=1;tick<=ticks;++tick) {
     try { timings.Measure(movement,[]{AdvanceRetailTicks(1);}); }
     catch (const std::exception& failure) {
@@ -69,6 +71,7 @@ void AuditRetailRoutes(SimulationContext& context,unsigned ticks) {
       if (!continuous) {
         const auto* name=context.searchObject(r.owner);
         patrol.actor=name ? name : "";
+        patrol.owner=r.owner;
       }
       if (!continuous || std::hypot(p.x-q.x,p.y-q.y,p.z-q.z)>.25) {
         patrol.lastCenter=p;
@@ -82,6 +85,15 @@ void AuditRetailRoutes(SimulationContext& context,unsigned ticks) {
       patrol.finished=r.finished; patrol.blocked=r.blocked; patrol.yielding=r.yielding;
       patrol.blocker=r.blocker; patrol.surface=r.surface;
     }
+    for (const auto& [key,p]:patrols) {
+      if (!previousSample || p.lastSeen!=previousSample) continue;
+      std::cout<<"route-release actor="<<p.actor<<" route="<<key.second<<" tick="<<tick
+          <<" physical_body="<<movement.Owns(p.owner);
+      const auto* actor=dynamic_cast<const People*>(static_cast<KR_Object*>(context.queryInterface(p.owner,IUnknownIID)));
+      if (actor) std::cout<<" health="<<actor->m_damage<<" kill_state="<<actor->m_killed;
+      std::cout<<'\n';
+    }
+    previousSample=tick;
   }
   for (const auto& [key,p]:patrols) {
     const auto& [unit,route]=key;

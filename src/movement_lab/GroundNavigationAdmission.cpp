@@ -1404,6 +1404,43 @@ void OncomingWheeledTraffic() {
       std::hypot(passed.pose.position.x-parked.pose.position.x,passed.pose.position.z-parked.pose.position.z)<.05,
       "passing driver pushed the parked vehicle");
 }
+void ClearOncomingLane(bool deckEnds,bool pullForward=false) {
+  auto scene=Scene("passing-before-a-turn");
+  scene->bounds={{0,-10,-64},{64,50,0}};
+  Floor(*scene,0,64,deckEnds ? -33 : -64,0,4);
+  Floor(*scene,0,64,-64,0,0);
+  PhysicsWorld world(scene);
+  auto track=Chassis(MotionKind::Tracked);
+  auto parked=Request(track,{32,4,-27});
+  if (pullForward) parked.pose.rotation={0,1,0,0};
+  const auto yielding=world.Spawn(parked);
+  auto car=Chassis(MotionKind::Wheeled);
+  ++car.unit;
+  auto approaching=Request(car,{32,4,-21});
+  approaching.pose.rotation={0,1,0,0};
+  const auto driver=world.Spawn(approaching);
+  Require(yielding.status==SpawnStatus::Created && driver.status==SpawnStatus::Created,
+      "could not spawn traffic on the upper deck");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  GroundObstacle obstacle;
+  Require(world.ReadObstacle(driver.body,obstacle),"lost oncoming vehicle");
+  const std::vector<Point3> straight{{32,4,-21},{32,4,-62}};
+  Require(!FindStraightPassingPlace(world,yielding.body,obstacle,straight,pullForward,false),
+      "stopping farther down the oncoming lane was reported as giving way");
+  const std::vector<Point3> bend{{32,4,-21},{32,4,-33},{48,4,-33}};
+  const auto berth=FindStraightPassingPlace(world,yielding.body,obstacle,bend,pullForward,false);
+  Require(berth.has_value()!=deckEnds,"passing manoeuvre ignored the end of its deck");
+  if (!berth) return;
+  Require(berth->use==(pullForward ? VehiclePathUse::PullForward : VehiclePathUse::Retreat),
+      "passing chassis selected the wrong gear");
+  GroundVehicleFollower follower(world,yielding.body,{*berth},2.);
+  auto status=VehicleFollowStatus::Driving;
+  for (unsigned i=0;i<600 && (status=follower.Update())==VehicleFollowStatus::Driving;++i) world.Tick();
+  GroundObstacle stopped;
+  Require(status==VehicleFollowStatus::Arrived && world.ReadObstacle(yielding.body,stopped) &&
+      ClearPassingCourse(stopped,berth->center,berth->center,obstacle,bend),
+      "tracked chassis failed to give the priority vehicle room for its turn");
+}
 void WheeledApproachPastWall() {
   auto scene=Scene("reverse-past-a-wall");
   scene->bounds={{0,-10,-64},{64,50,0}};
@@ -2638,6 +2675,9 @@ int main(int argc,char** argv) {
     DriveAcrossPavingCorner(false);
     RampOntoBridge();
     OncomingWheeledTraffic();
+    ClearOncomingLane(false);
+    ClearOncomingLane(false,true);
+    ClearOncomingLane(true);
     WheeledApproachPastWall();
     PedestrianPassingPlace();
     WalkerPassingPlace();

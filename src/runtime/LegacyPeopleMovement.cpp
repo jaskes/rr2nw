@@ -692,8 +692,7 @@ void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
       GroundObstacle footprint;
       if (world.ReadObstacle(handle,footprint)) SelectPassingPlace(other,neighbour,r,footprint,true);
       break;
-    } else if ((r.walkingChassis || r.motion==MotionKind::Wheeled) &&
-               (other.walkingChassis || other.motion==MotionKind::Wheeled) && !r.passing && !other.passing) {
+    } else if (IsChassis(r.motion) && IsChassis(other.motion) && !r.passing && !other.passing) {
       const bool seesOther=r.blocker.unit==neighbour.unit;
       const bool seesUs=other.blocker.unit==handle.unit;
       if (!(seesOther && seesUs)) {
@@ -740,7 +739,7 @@ void LegacyPeopleMovement::SelectPassingPlace(Route& r,BodyHandle handle,const R
   const auto to=driver.source.nodes.at(driver.Next());
   const Point3 direction{to.x-from.x,0,to.z-from.z};
   std::vector<Point3> lane;
-  if (r.walkingChassis || r.motion==MotionKind::Wheeled) {
+  if (IsChassis(r.motion)) {
     const auto bounds=footprint.Envelope();
     lane.push_back({.5*(bounds.minimum.x+bounds.maximum.x),to.y,.5*(bounds.minimum.z+bounds.maximum.z)});
     // Include turns inside the meeting area, even when several short original
@@ -759,14 +758,18 @@ void LegacyPeopleMovement::SelectPassingPlace(Route& r,BodyHandle handle,const R
     }
   }
   std::optional<GroundPassingPlace> plan;
-  if (r.motion==MotionKind::Wheeled) {
+  if (IsChassis(r.motion) && !r.walkingChassis) {
     BodyState state;
     GroundObstacle own;
     if (!world.Read(handle,state) || !world.ReadObstacle(handle,own)) return;
     const auto* binding=session_.Binding(r.Owner().id);
     const double span=std::hypot(direction.x,direction.z);
     if (span<.01 || !binding) return;
-    const auto shoulder=FindWheeledPassingPlace(world,handle,footprint,lane,r.bumper.behind,binding->terrainOnly);
+    std::optional<VehiclePathPoint> shoulder;
+    if (r.motion==MotionKind::Wheeled)
+      shoulder=FindWheeledPassingPlace(world,handle,footprint,lane,r.bumper.behind,binding->terrainOnly);
+    if (!shoulder)
+      shoulder=FindStraightPassingPlace(world,handle,footprint,lane,r.bumper.behind,binding->terrainOnly);
     if (!shoulder) return;
     const Point3 forward{direction.x/span,0,direction.z/span};
     double reach=0;
