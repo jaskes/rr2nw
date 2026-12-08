@@ -199,6 +199,25 @@ chosen cell size, tile count cap and native allocation limits. A cold bake of
 large tiles can take seconds. NPC point orders advance the bake one tile at a
 time. The synchronous approach probe can load previously cooked tiles.
 
+A pedestrian's last terrain-guided retry starts with 128-cell tiles. A smaller
+tile can fit a dense piece of port geometry under Detour's polygon limit at the
+same voxel resolution. If that search touches an unloaded tile, an individual
+order may use the connected portion when its endpoint is more than one tile
+plus one metre closer to the ordered destination. This margin exceeds the
+walking waypoint tolerance. The actor follows the resulting corners using
+ordinary foot contacts. On reaching the last corner, it searches again from
+its physical position. Only the original destination can complete the order.
+A save in transit retains both the corners and that destination.
+
+The `04D-port-hill` case in `tools/physics/check_point_orders.py` orders
+`Patrol.Peop.37` from its retail spawn to (3793.35, 73.75, −3708.01),
+792 m away horizontally and 31 m above the quay. The previous build stopped
+at the start when a 32 m tile needed 4,482 polygons against a limit of 4,096.
+The smaller tiles and intermediate legs let the pedestrian reach the requested
+one-metre radius in 18,180 physics ticks, with 0.864 m horizontal error.
+The optional `record-moving` word after the radius captures a continuation
+after the actor has moved two metres. Replay it with `--movement-archive-read`.
+
 On the retail `01N` and `06N` maps the former straight-strip search reported
 `ground tile corridor exceeds budget` from the player start. With the terrain
 guide, the paths measured 1,735 m and 3,052 m horizontally. In both movement-only
@@ -812,6 +831,10 @@ completed before and after this change. Across the vehicles sharing
 the builder for those jobs went from 8.23 s to 0.49 s in the two runs. These
 figures measure navigation work over the crossing. Unit 42 still stalled
 while steering towards marker 124 with its hull in contact with a road model.
+
+With mission events and combat enabled in the Win32 client, `hway_02` completed
+26 sector builds, down from 852 in the previous run. The player died on tick
+8514 in both runs, about 83 m short of the portal.
 
 An individual destination whose bounding rectangle exceeds the tile budget
 first selects the tiles crossed by the line between the endpoint tile centres,

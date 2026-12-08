@@ -1740,6 +1740,10 @@ void OutdoorRouteAroundRidge() {
   Require(!SelectTerrainCorridor(world,Soldier(),west,east,grid) && grid.selectedTiles.size()==1 &&
       grid.selectedTiles.front().x==tile.x && grid.selectedTiles.front().z==tile.z,
       "a route beyond the tile budget replaced the last admitted selection");
+  grid.maximumTiles=64;
+  Require(SelectTerrainCorridor(world,Soldier(),west,east,grid,true) &&
+      grid.tileSize==128*grid.cellSize && grid.selectedTiles.size()<=grid.maximumTiles,
+      "dense terrain retry did not use smaller tiles within the same budget");
 }
 void SparseGroundSector() {
   auto scene=Scene("diagonal-sector");

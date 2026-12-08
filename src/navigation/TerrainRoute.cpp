@@ -92,7 +92,7 @@ std::vector<Point3> FindTerrainRoute(const physics::LegacyTerrain& land,Point3 f
 }
 
 std::optional<GroundTileRect> SelectTerrainCorridor(const physics::WorldDefinition& level,
-    const physics::BodyDefinition& walker,Point3 start,Point3 goal,GroundBakeSettings& grid) {
+    const physics::BodyDefinition& walker,Point3 start,Point3 goal,GroundBakeSettings& grid,bool trySmallerTiles) {
   if (walker.motion!=physics::MotionKind::Character || !std::isfinite(grid.cellSize) || grid.cellSize<=0 ||
       !std::isfinite(grid.cellHeight) || grid.cellHeight<=0 || !grid.maximumTiles) return {};
   // Recast's ledge filter compares heights two cells apart on each axis.
@@ -108,7 +108,8 @@ std::optional<GroundTileRect> SelectTerrainCorridor(const physics::WorldDefiniti
     if (p.x<origin.x || p.x>=end.x || p.z<origin.z || p.z>=end.z) return {};
   // Use more cells per tile to cover long outdoor legs. Small doors and
   // stairs retain their original raster resolution.
-  for (double size:{256*grid.cellSize,512*grid.cellSize}) {
+  for (unsigned cells=trySmallerTiles ? 128 : 256;cells<=512;cells*=2) {
+    const double size=cells*grid.cellSize;
     if (size>128.) break;
     const GroundTileRect bounds{0,0,unsigned(std::ceil((end.x-origin.x)/size)),unsigned(std::ceil((end.z-origin.z)/size))};
     const auto tileAt=[&](Point3 p) -> GroundTileIndex {

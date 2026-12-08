@@ -139,6 +139,11 @@ void CheckRetailPointOrder(SimulationContext& context,const std::string& name,co
     return;
   }
   const bool hold=expectation=="hold";
+  const bool recordMoving=expectation=="record-moving";
+  if (recordMoving) {
+    if (record.empty() || (options>>extra)) throw std::runtime_error("record-moving requires --record");
+    expectation.clear();
+  }
   if (hold) {
     if (!IsChassis(body.motion) || (options>>extra)) throw std::runtime_error("hold requires a grounded chassis order");
     expectation.clear();
@@ -157,6 +162,7 @@ void CheckRetailPointOrder(SimulationContext& context,const std::string& name,co
   if (movement.MoveTo(id,1,prior,radius)!=PointMotion::Moving)
     throw std::runtime_error("could not establish the prior order");
   rr2nw::IssuePointRoutine(context,id,"unit_EV_MOVE_TO",2,goal,radius);
+  const auto orderStart=world.TickNumber();
   AdvanceRetailTicks(1);
   // Check the older sequence first. Polling the new sequence could itself install it.
   if (movement.MoveTo(id,1,prior,radius)!=PointMotion::Rejected ||
@@ -169,30 +175,39 @@ void CheckRetailPointOrder(SimulationContext& context,const std::string& name,co
   const auto noGoal=body.motion==MotionKind::Hover ? PointMotion::Rejected : PointMotion::NoSupport;
   if (movement.MoveTo(id,3,impossible,radius)!=noGoal || submit()!=accepted)
     throw std::runtime_error("invalid destination replaced the accepted point order");
-  if (!record.empty()) CheckRetailMovementArchive(context,level,record,BindingArchiveMode::Write,8);
-  const unsigned elapsedBeforePoll=1+(record.empty() ? 0 : 108);
+  bool awaitingMotion=recordMoving;
+  const bool recordEarly=!record.empty() && !recordMoving;
+  if (recordEarly) CheckRetailMovementArchive(context,level,record,BindingArchiveMode::Write,8);
   for (unsigned tick=0;tick<24000;++tick) {
+    const auto elapsed=world.TickNumber()-orderStart;
     person=checkPatrol ? lookupPerson() : nullptr;
     if (!world.Read(handle,live) || (checkPatrol && !person)) {
       std::ostringstream why;
-      why<<name<<" lost its physical actor at order tick "<<elapsedBeforePoll+tick
+      why<<name<<" lost its physical actor at order tick "<<elapsed
          <<" last_center="<<live.pose.position.x<<','<<live.pose.position.y<<','<<live.pose.position.z;
       if (checkPatrol) why<<" last_health="<<lastHealth;
       if (person) why<<" health="<<person->m_damage<<" kill_state="<<person->m_killed;
       throw std::runtime_error(why.str());
     }
     if (person && (previous!=person->m_previousRouteNode || next!=person->m_curNode))
-      throw std::runtime_error(name+" advanced its authored patrol during the point order at tick "+std::to_string(elapsedBeforePoll+tick));
+      throw std::runtime_error(name+" advanced its authored patrol during the point order at tick "+std::to_string(elapsed));
     if (person) lastHealth=person->m_damage;
     const auto status=movement.ReadPointOrder(id,2);
     const auto p=live.pose.position;
     const double horizontal=std::hypot(goal.x-p.x,goal.z-p.z);
     const double error=body.motion==MotionKind::Hover ? std::hypot(horizontal,goal.y-p.y) : horizontal;
+    if (awaitingMotion && status==PointMotion::Moving && std::hypot(p.x-start.x,p.z-start.z)>=2.) {
+      std::cout<<"recording moving point order at tick "<<world.TickNumber()<<std::endl;
+      CheckRetailMovementArchive(context,level,record,BindingArchiveMode::Write,0);
+      awaitingMotion=false;
+      continue;
+    }
     if (!expectation.empty() && status==PointMotion::NoPathInRepresentation && error>radius) {
-      std::cout<<"point-order PASS actor="<<name<<" result=NoPathInRepresentation fixture="<<expectation<<" ticks="<<elapsedBeforePoll+tick<<std::endl;
+      std::cout<<"point-order PASS actor="<<name<<" result=NoPathInRepresentation fixture="<<expectation<<" ticks="<<elapsed<<std::endl;
       return;
     }
     if (status==PointMotion::Arrived) {
+      if (awaitingMotion) throw std::runtime_error("order arrived before recording movement");
       if (!expectation.empty()) throw std::runtime_error("unexpected arrival at a disconnected test destination");
       if (error>radius+1.e-5) throw std::runtime_error("arrival outside the ordered radius");
       if (body.motion==MotionKind::Character) {
@@ -215,7 +230,7 @@ void CheckRetailPointOrder(SimulationContext& context,const std::string& name,co
             <<" peak_speed_2s_to_4s="<<peakSpeed<<std::endl;
         if (maxMiss>radius+1.e-5 || peakSpeed>.2) throw std::runtime_error("chassis failed to hold ordered stop");
       }
-      std::cout<<"point-order PASS actor="<<name<<" ticks="<<elapsedBeforePoll+tick
+      std::cout<<"point-order PASS actor="<<name<<" ticks="<<elapsed
           <<" distance_to_goal="<<error<<" radius="<<radius<<std::endl;
       return;
     }

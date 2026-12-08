@@ -226,7 +226,11 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
       if (r.prepared) {
         Expect(r.path.size()==r.nodes.size() && !r.path.empty() && (r.finished || r.target<r.path.size()));
         const auto first=r.nodes.begin()+r.repeat.value_or(r.nodes.size()-1);
-        Expect(std::any_of(first,r.nodes.end(),[](auto n){return n.has_value();}));
+        if (r.WalkingPrefix()) {
+          Expect(r.target>0 && r.nodes.front()==std::size_t(0) &&
+              std::none_of(r.nodes.begin()+1,r.nodes.end(),[](auto n){return n.has_value();}) &&
+              std::all_of(r.path.begin()+1,r.path.end(),[](const auto& p){return p.use==VehiclePathUse::Transit;}));
+        } else Expect(std::any_of(first,r.nodes.end(),[](auto n){return n.has_value();}));
       }
       if (r.motion==MotionKind::Hover) {
         const bool guide=person->second.guideway;

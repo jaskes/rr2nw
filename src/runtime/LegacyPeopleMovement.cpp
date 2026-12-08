@@ -247,6 +247,10 @@ LegacyPeopleMovement::LegacyPeopleMovement(std::shared_ptr<const WorldDefinition
 KR_ObjectID LegacyPeopleMovement::Route::Owner() const { return actor ? actor->getObjectID() : tank->getObjectID(); }
 int LegacyPeopleMovement::Route::Previous() const { return Patrol() ? actor->m_previousRouteNode : (finished ? 1 : 0); }
 int LegacyPeopleMovement::Route::Next() const { return Patrol() ? actor->m_curNode : 1; }
+bool LegacyPeopleMovement::Route::WalkingPrefix() const {
+  return pointOrder && motion==MotionKind::Character && !finished && !repeat && path.size()>=2 &&
+      nodes.size()==path.size() && !nodes.back() && path.back().use==VehiclePathUse::Transit;
+}
 void LegacyPeopleMovement::Route::SetNextPatrolNode(std::size_t node) {
   actor->m_curNode=int(node);
   const auto p=source.nodes[node];
@@ -1192,7 +1196,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     if (r.pointOrder && std::uint64_t(area.width)*area.height>bake.maximumTiles) {
       const bool walk=body.motion==MotionKind::Character;
       const auto guided=walk && sliced && r.detourAttempts && r.pointFailure==PointMotion::SearchLimit ?
-          SelectTerrainCorridor(*level_,body,r.path.front().center,r.path[1].center,bake) : std::nullopt;
+          SelectTerrainCorridor(*level_,body,r.path.front().center,r.path[1].center,bake,r.detourAttempts>=2) : std::nullopt;
       if (guided) area=*guided;
       else {
         const unsigned padding=1u<<(std::min)(3u,r.detourAttempts);
@@ -1300,7 +1304,17 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       }
       if (i==1 && bypass && path->status==GroundPathStatus::Partial && path->reason==GroundReason::None)
         throw GroundNavigationError(GroundReason::Occupied,"obstruction disconnects the route");
-      if (path->status!=GroundPathStatus::Full || path->corners.empty())
+      // A bounded search that touched an unloaded tile can still prove a
+      // walkable leg. Require a tile of progress toward the actual order
+      // before spending another search from the end of that leg.
+      const auto distanceToGoal=[&](Point3 p) {
+        return std::hypot(goals[target].center.x-p.x,goals[target].center.z-p.z);
+      };
+      const bool prefix=r.pointOrder && body.motion==MotionKind::Character && r.detourAttempts>=2 &&
+          match==GroundSectorMatch::Current && path->status==GroundPathStatus::Partial &&
+          path->reason==GroundReason::UnknownCoverage && path->corners.size()>=2 &&
+          distanceToGoal(path->corners.back())+bake.tileSize+1.<distanceToGoal(state.pose.position);
+      if ((!prefix && path->status!=GroundPathStatus::Full) || path->corners.empty())
         throw GroundNavigationError(path->reason,"incomplete route");
       if (i==1 && bypass) echo("Movement route %s planned past unit %llu surface %u to node %d with %u corners retreat_m %.2f",
           r.source.name.c_str(),static_cast<unsigned long long>(r.blocker.unit),r.bumper.surface,int(*nodes[target]),unsigned(path->corners.size()),
@@ -1308,12 +1322,13 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       const auto p0=path->corners.front();
       const bool approachStart=i==1 && !retreat && body.motion==MotionKind::Character &&
           std::hypot(p0.x-state.pose.position.x,p0.z-state.pose.position.z)>.35;
-      for (std::size_t j=approachStart ? 0 : 1;j+1<path->corners.size();++j) {
+      const auto transitEnd=path->corners.size()-(prefix ? 0 : 1);
+      for (std::size_t j=approachStart ? 0 : 1;j<transitEnd;++j) {
         const auto p=path->corners[j];
         r.path.push_back({{p.x,p.y+rideHeight,p.z},.35,.8,0,false,VehiclePathUse::Transit});
         r.nodes.push_back({});
       }
-      if (!wrap) {
+      if (!wrap && !prefix) {
         if (repeat && i==*repeat) r.repeat=r.path.size();
         if (i==1 && arrival) {
           r.path.push_back(arrival->entry); r.nodes.push_back({});
@@ -1700,6 +1715,14 @@ void LegacyPeopleMovement::Update() {
       if (d<=point.radius && std::abs(goal.y-p.y)<=point.verticalTolerance && contact.grounded &&
           (!point.requiredSurface || point.requiredSurface==contact.surface) &&
           (!point.terrainOnly || world.IsTerrainSurface(contact.surface))) {
+        if (r.target+1==r.path.size() && r.WalkingPrefix()) {
+          if (r.trace) echo("Movement walking order %s reached partial route end at %.2f %.2f %.2f tick %llu",
+              r.source.name.c_str(),p.x,p.y,p.z,static_cast<unsigned long long>(world.TickNumber()));
+          r.path.clear(); r.nodes.clear(); r.repeat.reset(); r.target=1;
+          r.prepared=false; r.detourAttempts=0; r.blocker={}; r.bumper={}; r.blockedBy.clear();
+          world.MoveCharacter(handle,{});
+          continue;
+        }
         advance();
         if (r.trace && r.finished && r.pointOrder)
           echo("Movement walking order %s arrived at %.3f %.3f %.3f error_m %.3f radius %.3f surface %u",
