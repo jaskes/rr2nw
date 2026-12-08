@@ -177,14 +177,19 @@ bool LegacyPhysicsSession::Activate(const LegacyUnitProfile& source,bool waitFor
   if (!inserted.second) throw std::runtime_error("duplicate physical owner activation: "+source.key.name);
   try {
     auto result=world_.Spawn(request);
+    bool actorBlocked=result.status==SpawnStatus::Occupied && world_.PlacementClearOfLevel(request);
     std::optional<SpawnRequest> fitted;
     if (result.status==SpawnStatus::Occupied && source.freeParkingHeading && request.mode==SpawnMode::Grounded)
       fitted=FindParkingHeading(world_,request,source.modelOrigin,result.surface);
-    else if (result.status==SpawnStatus::NoSupport && waitForActor && binding.family==LegacyUnitFamily::People &&
-        IsChassis(request.body.motion) && AtPatrolStart(context_,static_cast<People&>(owner),source.subjectOrigin))
+    else if (waitForActor && binding.family==LegacyUnitFamily::People &&
+        (IsChassis(request.body.motion) || request.body.motion==MotionKind::Character) &&
+        (result.status==SpawnStatus::NoSupport || (result.status==SpawnStatus::Occupied && !actorBlocked)) &&
+        AtPatrolStart(context_,static_cast<People&>(owner),source.subjectOrigin))
       fitted=FitPatrolStart(world_,request,source.subjectOrigin,binding.modelCOM);
     if (fitted) {
-      result=world_.Spawn(*fitted);
+      request=*fitted;
+      result=world_.Spawn(request);
+      actorBlocked=result.status==SpawnStatus::Occupied && world_.PlacementClearOfLevel(request);
       BodyState state;
       if (result.status==SpawnStatus::Created && world_.Read(result.body,state)) {
         const auto model=LegacyModelPlacement(state.pose,binding.modelCOM);
@@ -195,7 +200,6 @@ bool LegacyPhysicsSession::Activate(const LegacyUnitProfile& source,bool waitFor
       }
     }
     if (result.status!=SpawnStatus::Created) {
-      const bool actorBlocked=result.status==SpawnStatus::Occupied && world_.PlacementClearOfLevel(request);
       if (waitForActor && actorBlocked) {
         bindings_.erase(inserted.first);
         return false;

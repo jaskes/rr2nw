@@ -224,14 +224,15 @@ std::optional<SpawnRequest> FitPatrolStart(const PhysicsWorld& world,const Spawn
   if (!request.centerSupportY) return {};
   const double floor=*request.centerSupportY;
   const auto from=request.pose.position;
+  const double slope=request.maximumSlopeRadians;
   SurfaceId layer=0;
   double height=0;
-  if (!world.SampleDriveSurface(from.x,from.z,floor-.05,floor+.05,height,&layer,request.requiredSurface,request.terrainOnly)) return {};
+  if (!world.SampleDriveSurface(from.x,from.z,floor-.05,floor+.05,height,&layer,request.requiredSurface,request.terrainOnly,std::cos(slope))) return {};
   auto candidate=request;
   candidate.terrainOnly=world.IsTerrainSurface(layer);
   candidate.requiredSurface=candidate.terrainOnly ? 0 : layer;
   const auto forward=RotateVector(request.pose.rotation,{0,0,1});
-  const double yaw=std::atan2(forward.x,forward.z),slope=request.body.chassis.slopeRadians;
+  const double yaw=std::atan2(forward.x,forward.z);
   for (unsigned ring=1;ring<=4;++ring) {
     const double distance=LegacyGroundPatrolRadius*ring/4;
     const double rise=distance*std::tan(slope)+.05;
@@ -243,6 +244,8 @@ std::optional<SpawnRequest> FitPatrolStart(const PhysicsWorld& world,const Spawn
       if (!world.SampleDriveSurface(at.x,at.z,floor-rise,floor+rise,height,nullptr,
           candidate.requiredSurface,candidate.terrainOnly,std::cos(slope))) continue;
       candidate.centerSupportY=height;
+      candidate.supportMinimumY=request.supportMinimumY+(height-floor);
+      candidate.supportMaximumY=request.supportMaximumY+(height-floor);
       const auto fit=world.CheckPlacement(candidate);
       if (fit.status!=SpawnStatus::Created) continue;
       // Route events observe the published subject, including its offset on a slope.

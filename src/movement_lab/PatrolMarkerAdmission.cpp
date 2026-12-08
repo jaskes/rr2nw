@@ -90,6 +90,41 @@ void CheckPatrolStart(double edge,bool reachable) {
   }
 }
 
+void CheckInfantryStart(bool covered) {
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->identity="patrol-infantry-crease";
+  scene->bounds={{-2,-5,-45},{45,70,2}};
+  // The two sides of the diagonal have 22 and 42 degree slopes.
+  scene->terrain={4,4,10.,.125,{30,30,36,36, 30,30,36,36, 29,29,32,32, 29,29,32,32}};
+  if (covered) scene->boxSurfaces.push_back({{{18.77,45,-18.92},{}},{3,4.8,3}});
+  PhysicsWorld world(scene);
+  LegacyUnitProfile source{};
+  source.key.family=LegacyUnitFamily::People;
+  source.motionSource="People.ON_OBJ"; source.modelOriginKnown=true;
+  source.subjectOrigin=source.modelOrigin={18.771,42.248,-18.922};
+  source.forward={0,0,1};
+  LegacyMovementProfile profile{};
+  profile.modelCOM={0,1.03,0};
+  auto& body=profile.body;
+  body.unit=1; body.motion=MotionKind::Character; body.shape=ShapeKind::Capsule;
+  body.dimensions={.35,.7,.35}; body.mass=85;
+  const auto original=GroundSpawnAtLegacyMarker(world,source,profile);
+  if (!original || world.CheckLevelPlacement(*original).status!=SpawnStatus::Occupied)
+    throw std::runtime_error("expected the starting capsule to intersect the steep face or ceiling");
+  const auto fitted=FitPatrolStart(world,*original,source.subjectOrigin,profile.modelCOM);
+  if (bool(fitted)==covered) throw std::runtime_error("infantry fitting ignored the available standing room");
+  if (!fitted) return;
+  const auto spawned=world.Spawn(*fitted);
+  if (spawned.status!=SpawnStatus::Created || !world.IsTerrainSurface(spawned.surface))
+    throw std::runtime_error("infantry start lost the selected terrain");
+  for (unsigned tick=0;tick<40;++tick) world.Tick();
+  BodyState state;
+  CharacterSupport support;
+  if (!world.Read(spawned.body,state) || !world.ReadCharacterSupport(spawned.body,support) || !support.grounded ||
+      std::hypot(state.pose.position.x-source.subjectOrigin.x,state.pose.position.z-source.subjectOrigin.z)>LegacyGroundPatrolRadius)
+    throw std::runtime_error("infantry start did not hold its authored waypoint");
+}
+
 void CheckMarker(double grade,bool roof,bool split) {
   auto scene=std::make_shared<WorldDefinition>();
   scene->identity="two-level-patrol";
@@ -149,6 +184,8 @@ int main() {
     }
     CheckPatrolStart(1.,true);
     CheckPatrolStart(.1,false);
+    CheckInfantryStart(false);
+    CheckInfantryStart(true);
     for (double grade:{-.25,0.,.25}) for (bool roof:{false,true})
       for (bool split:{false,true}) CheckMarker(grade,roof,split);
     std::cout<<"PASS parking heading and patrol marker on graded deck, lower floor and overhead ledge\n";

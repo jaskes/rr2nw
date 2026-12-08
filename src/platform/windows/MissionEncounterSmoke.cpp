@@ -501,23 +501,34 @@ std::string ObserveMissionGuideDeparture(SimulationContext& context,const std::v
   const auto target=route->GetNode(actor->m_curNode);
   const auto horizontal=[](CFVector3 a,CFVector3 b){return std::hypot(a.x-b.x,a.z-b.z);};
   const double start=Session::m_viewTime,speed=actor->movementSpeed();
-  const auto initial=actor->getPosition();
+  const auto registered=actor->getPosition();
+  auto initial=registered;
   auto previous=initial;
   double waitingDrift=0,dispatchedAt=0;
+  bool published=context.movement->Owns(guide);
+  unsigned firstVisibleTick=0;
+  Require(published==!actor->m_isNotCreate,"guide visibility disagrees with its physical owner");
   bool seenWaiting=false;
   for (unsigned tick=1;Session::m_viewTime<departure+8;++tick) {
     const double before=Session::m_viewTime;
     AdvanceEncounterFrame(context,runFrame);
     Require(context.queryInterface(guide,IUnknownIID)==static_cast<KR_Object*>(actor),"lost mission guide while observing departure");
     const auto position=actor->getPosition();
+    const bool owned=context.movement->Owns(guide);
+    Require(owned==!actor->m_isNotCreate,"guide visibility disagrees with its physical owner");
+    if (owned && !published) {
+      initial=previous=position;
+      firstVisibleTick=tick;
+      published=true;
+    }
+    Require(!published || owned,"guide lost its body after appearing");
     const double moved=horizontal(initial,position);
     Require(std::isfinite(moved),"mission guide published a non-finite position");
-    const bool owned=context.movement->Owns(guide);
     KR_Event pending[2];
     const auto count=context.copyEvents(pe_EV_STARTMOVE,guide,pending,2);
     if (Session::m_viewTime+1.e-8<departure) {
       Require(count==1 && pending[0].timeStamp==departure,"guide started before its scheduled departure");
-      waitingDrift=(std::max)(waitingDrift,moved);
+      if (owned) waitingDrift=(std::max)(waitingDrift,moved);
       Require(waitingDrift<.35,"guide moved before its scheduled departure");
       seenWaiting|=owned;
     } else if (count==0) {
@@ -531,7 +542,8 @@ std::string ObserveMissionGuideDeparture(SimulationContext& context,const std::v
         std::ostringstream report;
         report<<"actor="<<name<<" delay_s="<<actor->m_startMoveDelay<<" event_time="<<departure<<" dispatch_time="<<dispatchedAt
               <<" observed_s="<<Session::m_viewTime-start<<" ticks="<<tick<<" waiting_drift_m="<<waitingDrift
-              <<" displacement_m="<<moved;
+              <<" displacement_m="<<moved<<" first_visible_tick="<<firstVisibleTick
+              <<" initial_placement_m="<<horizontal(registered,initial);
         return report.str();
       }
     }

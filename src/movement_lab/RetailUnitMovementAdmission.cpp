@@ -1284,7 +1284,8 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
   preview();
   const auto next=std::size_t(last+1)<route.nodes.size() ? std::size_t(last+1) : route.repeatFrom.value();
   const auto delta=Sub(stopped.subjectOrigin,route.nodes.at(next));
-  throw std::runtime_error(std::string(course.label)+" patrol stopped after node "+std::to_string(last)+
+  throw std::runtime_error(std::string(course.label)+" patrol unfinished at tick "+std::to_string(course.tickLimit)+
+      "; last node="+std::to_string(last)+" next node="+std::to_string(next)+
       " horizontal miss_m="+std::to_string(Horizontal(delta)));
 }
 LegacyUnitProfile PatrolActor(SimulationContext& context,const std::vector<LegacyUnitProfile>& actors,
@@ -1550,8 +1551,10 @@ int main(int argc,char** argv) {
   // Keep the existing map, overlay and recording arguments usable together.
   const std::string trainPrefix="--runtime-train=";
   const bool trainTrace=mode.rfind(trainPrefix,0)==0 && mode.size()>trainPrefix.size();
+  const std::string groundFitPrefix="--ground-route-fit=";
+  const bool groundRouteFit=mode.rfind(groundFitPrefix,0)==0 && mode.size()>groundFitPrefix.size();
   const bool requestedMission=argc>=6 && std::string_view(argv[argc-3])=="--mission" &&
-      (runToTaxi || routeAudit || occupiedFit || namedPatrol || pointOrder || trainTrace || (saveMovement && !readMovement));
+      (runToTaxi || routeAudit || occupiedFit || groundRouteFit || namedPatrol || pointOrder || trainTrace || (saveMovement && !readMovement));
   const std::string requestedCenter=requestedMission ? argv[argc-2] : "";
   const std::string requestedProject=requestedMission ? argv[argc-1] : "";
   if (requestedMission) argc-=3;
@@ -1563,8 +1566,6 @@ int main(int argc,char** argv) {
   const bool missionFooting=mode=="--mission-footing";
   const std::string fitPrefix="--walker-route-fit=";
   const bool walkerRouteFit=mode.rfind(fitPrefix,0)==0 && mode.size()>fitPrefix.size();
-  const std::string groundFitPrefix="--ground-route-fit=";
-  const bool groundRouteFit=mode.rfind(groundFitPrefix,0)==0 && mode.size()>groundFitPrefix.size();
   const bool columns=mode=="--ground-columns";
   const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || templates || missionFooting || missionCatalog || walkerRouteFit || groundRouteFit || columns || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) && std::string(argv[3])=="--mod-dir";
   const int previewArg=withPack ? 5 : 3;
@@ -1592,7 +1593,7 @@ int main(int argc,char** argv) {
               << "  --runtime-walk-to-centre=<name> walks from the level start and verifies admission at the named centre\n"
               << "  --save-position-check=<directory> checks slot preservation and recovery after a split player pose\n"
               << "  --runtime-{ground,air}-patrol=<route name> [--mod-dir path] [--patrol-owner name | --preview file.png] [--max-ticks N] [--mission center project] follows an actor through every marker\n"
-              << "  --ground-route-fit=<route name> inspects marker fit on the empty map\n"
+              << "  --ground-route-fit=<route name> [--mod-dir path] [--mission center project] inspects marker fit against static geometry\n"
               << "  --runtime-ground-route-fit=<route name> [--mod-dir path] [--preview image.png] [--mission center project] inspects marker fit on the occupied map\n"
               << "  --ground-columns reads X Z minimumY maximumY rows and prints surface heights and normals\n"
               << "  --runtime-actek-escort [--mod-dir path] includes the mission's combat and scheduler\n"
