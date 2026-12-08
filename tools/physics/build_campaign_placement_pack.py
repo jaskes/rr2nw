@@ -70,7 +70,7 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
           encounter_s22: str | None = None, four_legged_corner: bool = False, follow_observer: bool = False,
           *, walker_drive: bool = False, pedestrian_traffic: bool = False, mount_yard: bool = False) -> None:
     manifest, files = placement_03n(retail)
-    manifest.update(id="rr2nw.campaign-placement", version="1.18.0")
+    manifest.update(id="rr2nw.campaign-placement", version="1.19.0")
     briefing = "scripts/01D/BRIEF.SCI"
     files[briefing] = city_briefing(retail / "Level.01D")
     manifest["files"].append({"source": briefing, "target": "Level.01D/SCINC/BRIEF.SCI"})
@@ -130,6 +130,15 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
     ):
         name = f"Pwr_Mis.F{number}/fly_{number}.sc"
         overlay(f"Level.01D/BRIEF/{name}", digest, tank_yard, f"scripts/01D/{name}")
+
+    # These three Laser City towers have only 5 m under the slab. Park the
+    # 6.98 m heavy tanks beside the openings on the same floor and heading.
+    overlay("Level.01D/BRIEF/Pwr_Mis.T07/tnk_07.sc",
+            "a140e68b21afaa01587fdc9ad716b608bc49dee456064129d31d7723d559599a",
+            ((b"[575.885,3287.301,33.000]", b"[559.500,3287.301,33.000]"),
+             (b"[773.198,3290.403,33.000]", b"[797.250,3290.403,33.000]"),
+             (b"[773.765,3492.535,33.000]", b"[797.250,3492.535,33.000]")),
+            "scripts/01D/Pwr_Mis.T07/tnk_07.sc")
 
     # The T06 is 11.6 m wide at a 10 m courtyard entrance. Translate the
     # three joined sections together on their level foundation. Keep the

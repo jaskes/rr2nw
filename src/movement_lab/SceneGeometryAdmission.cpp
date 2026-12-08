@@ -1,5 +1,6 @@
 #include "SceneGeometryProbe.h"
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -53,6 +54,32 @@ std::optional<SourcePlaneHit> SourceFaceAt(const CViewFigure& face, const CFMatr
   return SourcePlaneHit{y, normal.y / norm, maxError / norm};
 }
 
+// Keep the visible contour order and original body/figure indices.
+template<class Visitor>
+void VisitPlacementFaces(CViewScene& scene, std::size_t placement, Visitor visit) {
+  const auto& object = *scene.StaticPlacements().at(placement).object;
+  auto& model = *object.Model();
+  for (int s = 0; s < model.NumBaseSets(); ++s) {
+    auto& base = model.BaseSet(s).Base(0);
+    for (int b = 0; b < base.NumBodies(); ++b) {
+      const auto& body = base.GetBody(b);
+      for (int f = 0; f < body.ViewFigureCount(); ++f)
+        visit(s, b, f, body.Figure(f), object.GetDir());
+    }
+  }
+}
+
+void PrintPlacement(CViewScene& scene, std::size_t placement) {
+  VisitPlacementFaces(scene, placement, [&](int s, int b, int f, const CViewFigure& face, const CFMatrix3x4& transform) {
+    std::printf("source-face %zu %d %d %d %d", placement, s, b, f, face.VertexCount());
+    for (int v = 0; v < face.VertexCount(); ++v) {
+      const auto point = transform * face.Vertex(v);
+      std::printf(" %.9f %.9f %.9f", point.x, point.y, point.z);
+    }
+    std::putchar('\n');
+  });
+}
+
 void SourceColumn(CViewScene& scene, double x, double z, double low, double high) {
   auto& terrain = *scene.GetTerrain();
   // GetPlane wraps at 512 cells. Only compare inside the physical map.
@@ -66,22 +93,13 @@ void SourceColumn(CViewScene& scene, double x, double z, double low, double high
   }
   const auto& placements = scene.StaticPlacements();
   for (std::size_t p = 0; p < placements.size(); ++p) {
-    auto& object = *placements[p].object;
-    auto& model = *object.Model();
-    for (int s = 0; s < model.NumBaseSets(); ++s) {
-      auto& base = model.BaseSet(s).Base(0);
-      for (int b = 0; b < base.NumBodies(); ++b) {
-        const auto& body = base.GetBody(b);
-        for (int f = 0; f < body.ViewFigureCount(); ++f) {
-          const auto& face = body.Figure(f);
-          const auto hit = SourceFaceAt(face, object.GetDir(), x, z, low, high);
-          if (hit)
-            std::printf("source-column x=%.6f z=%.6f plane_y=%.6f normal_y=%.6f plane_error=%.6g"
-                " placement=%zu set=%d body=%d figure=%d vertices=%d\n",
-                x, z, hit->height, hit->normalY, hit->maxPlaneError, p, s, b, f, face.VertexCount());
-        }
-      }
-    }
+    VisitPlacementFaces(scene, p, [&](int s, int b, int f, const CViewFigure& face, const CFMatrix3x4& transform) {
+      const auto hit = SourceFaceAt(face, transform, x, z, low, high);
+      if (hit)
+        std::printf("source-column x=%.6f z=%.6f plane_y=%.6f normal_y=%.6f plane_error=%.6g"
+            " placement=%zu set=%d body=%d figure=%d vertices=%d\n",
+            x, z, hit->height, hit->normalY, hit->maxPlaneError, p, s, b, f, face.VertexCount());
+    });
   }
 }
 
@@ -174,8 +192,9 @@ void Inventory(CViewScene& scene) {
 
 int main(int argc, char** argv) {
   const bool columns = argc == 3 && std::string(argv[2]) == "--source-columns";
-  if (argc < 2 || argc > 3 || (argc == 3 && !columns && std::string(argv[2]) != "--motion")) {
-    std::fputs("expected retail level directory [--motion | --source-columns (stdin: X Z minY maxY)]\n", stderr);
+  const bool placement = argc == 4 && std::string(argv[2]) == "--source-placement";
+  if (argc < 2 || (argc > 3 && !placement) || (argc == 3 && !columns && std::string(argv[2]) != "--motion")) {
+    std::fputs("expected retail level directory [--motion | --source-columns (stdin: X Z minY maxY) | --source-placement index]\n", stderr);
     return EXIT_FAILURE;
   }
   // Software buffer only; no desktop window or retail file mutation.
@@ -185,6 +204,17 @@ int main(int argc, char** argv) {
     GameEntry_UseRecoveredRuntime();
     if (!RecoveredLevelRuntime_Prepare(argv[1]) || !RecoveredLevelAssets_Initialize() ||
         !RecoveredDrawableScene_Initialize()) throw std::runtime_error("scene initialization failed");
+    if (placement) {
+      std::size_t index = 0;
+      const std::string value = argv[3];
+      const auto end = value.data() + value.size();
+      const auto parsed = std::from_chars(value.data(), end, index);
+      auto& scene = *RecoveredDrawableScene_Get();
+      if (parsed.ec != std::errc{} || parsed.ptr != end || index >= scene.StaticPlacements().size())
+        throw std::runtime_error("invalid static placement index");
+      PrintPlacement(scene, index);
+      return EXIT_SUCCESS;
+    }
     if (columns) {
       while (std::cin >> std::ws && std::cin.peek() != std::char_traits<char>::eof()) {
         double x, z, low, high;
