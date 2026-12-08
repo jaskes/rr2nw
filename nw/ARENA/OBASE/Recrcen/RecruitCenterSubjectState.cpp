@@ -57,7 +57,8 @@ const long kMaximumMissionScriptBytes = 1024L * 1024L;
 const unsigned long long kHashOffset = 14695981039346656037ull;
 const unsigned long long kHashPrime = 1099511628211ull;
 
-char g_lastError[256] = {};
+// A script failure contains its validated path, the runner's diagnostic and the phase.
+char g_lastError[260 + sizeof(SRecoveredLegacyScriptRunResult::error) + 64] = {};
 RecruitCenterMissionProbeSummary g_lastMissionSummary = {};
 bool g_hasLastMissionSummary = false;
 int g_missionStatusPresentations = 0;
@@ -184,6 +185,12 @@ void SetError(const char *message)
     std::snprintf(g_lastError, sizeof(g_lastError), "%s",
                   message == NULL ? "unknown RecruitCenter failure"
                                   : message);
+}
+
+void SetScriptError(const char *phase, const std::string &path, const char *error)
+{
+    std::snprintf(g_lastError, sizeof(g_lastError),
+                  "RecruitCenter %s script %s failed: %s", phase, path.c_str(), error);
 }
 
 bool IsSafeMissionPath(const std::string &path)
@@ -1494,11 +1501,7 @@ bool RunDeferredMissionScripts(
         {
             const bool rolledBack = host->RollbackObjectTransaction();
             summary->scriptRollbacks += rolledBack ? 1 : 0;
-            char message[256] = {};
-            std::snprintf(message, sizeof(message),
-                          "RecruitCenter mission script %.96s failed: %.120s",
-                          commands[index].first.c_str(), result.error);
-            SetError(message);
+            SetScriptError("mission", commands[index].first, result.error);
             return false;
         }
         ++summary->executedScripts;
@@ -5171,11 +5174,7 @@ bool RecruitCenterSubjectState_ProcessPendingReachedScript(
         if (host.RollbackObjectTransaction()) ++g_reachedScriptRollbacks;
         const bool requeued = RequeueReachedScript(context, trigger, timeStamp);
         if (forcedRollback && requeued) return true;
-        char message[256] = {};
-        std::snprintf(message, sizeof(message),
-                      "RecruitCenter reached script %.96s failed: %.120s",
-                      trigger.script.c_str(), run.error);
-        SetError(message);
+        SetScriptError("reached", trigger.script, run.error);
         return false;
     }
     if (host.RestartLevelRequested())
@@ -5533,11 +5532,7 @@ bool RecruitCenterSubjectState_ProcessPendingCheckpoint(
                     context, completedBoundary))
     {
         if (host.RollbackObjectTransaction()) ++chain.rollbacks;
-        char message[256] = {};
-        std::snprintf(message, sizeof(message),
-                      "RecruitCenter checkpoint script %.96s failed: %.120s",
-                      checkpoint.script.c_str(), result.error);
-        SetError(message);
+        SetScriptError("checkpoint", checkpoint.script, result.error);
         return false;
     }
     if (host.RestartLevelRequested())
