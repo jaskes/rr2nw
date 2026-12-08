@@ -264,21 +264,38 @@ foreach ($case in 'entry','exit','open','guard','covered') {
 пики 1,37 и 1,38 с. Журналы, сохранение и кадры этой проверки лежат в
 `build/physics-admission/develop/94763d02-sortie-1796012656326`.
 
+В Win32-сборке `de463156` с пакетом `1.13.0` игрок подошёл к центру
+за 1447 тактов, принял S22 и выехал на катке. В непрерывном выезде он
+уничтожил четыре целевых робота. Журнал катка зафиксировал 210 выстрелов,
+162 попадания в динамические объекты и снижение прочности с 2,2 до 1,8.
+После высадки персонаж вернулся пешком за 1679 тактов и получил артефакт.
+Второй клиент загрузил слот с двумя живыми роботами и прочностью катка 1,8.
+После боя обратный путь занял 1675 тактов, центр снова выдал артефакт.
+На обоих финальных кадрах видно сообщение «Well done, great job». Оба
+процесса завершились штатно.
+
+Для физики вместе с управлением p95/p99 составили 10,09/24,41 мс в
+непрерывном выезде и 9,65/28,42 мс после загрузки при целевых
+6,25/12,5 мс. У самой физики p99 составил 6,64 и 6,56 мс, у управления —
+18,96 и 22,87 мс. Журналы и финальные кадры лежат в
+`build/physics-admission/spaceport-canyon/offline-mount-solver/packaged-s22-sortie/{save,load}`.
+
 Проверка ведёт игрока через обычные команды движения, посадки и стрельбы.
 Сохранение записывается, когда в бою остаются два робота. Для прогона
 используйте пустой служебный каталог слотов и один и тот же исполняемый файл
 для обоих запусков.
 
 ```powershell
-$game = (Resolve-Path '.\build\windows-msvc-x86\RelWithDebInfo\rr2nw.exe').Path
+$build = (Resolve-Path '.\build\playtests\terrain-support-de463156').Path
+$game = Join-Path $build 'rr2nw.exe'
 $data = 'E:/Games/The Next Worlds'
-$pack = (Resolve-Path '.\build\physics-admission\distribution\rr2nw.campaign-placement-1.12.0').Path
+$pack = Join-Path $build 'rr2nw.campaign-placement-1.13.0'
 $run = Join-Path $PWD ('build/physics-admission/s22-' + [guid]::NewGuid().ToString('N'))
 $saves = Join-Path $run 'saves'
 foreach ($mode in 'save', 'load') {
     $logs = Join-Path $run $mode
     New-Item -ItemType Directory -Path $logs -Force | Out-Null
-    $options = @('--s22-encounter-smoke', 'sortie', "--$mode-slot", '1',
+    $options = @('--new-movement', '--s22-encounter-smoke', 'sortie', "--$mode-slot", '1',
         '--start-level', 'Level.03N', '--skip-level-briefing', '--data-dir', $data,
         '--mod-dir', $pack, '--save-dir', $saves, '--diagnostics-dir', $logs)
     & ./tools/physics/Invoke-GameCheck.ps1 -Game $game -GameArguments $options
