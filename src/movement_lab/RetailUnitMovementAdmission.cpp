@@ -1580,7 +1580,7 @@ int main(int argc,char** argv) {
               << "  --chassis-stop=attribute reads start XYZ, yaw radians, support min/max Y, acceleration ticks and maximum tilt degrees\n"
               << "  --rotor-reference compares parked and flown landings with original aircraft on generated slopes\n"
               << "  --mission-catalog [--mod-dir path] lists projects and eligibility at each loaded recruitment centre\n"
-              << "  --runtime-train=<actor> [--mod-dir path] [--mission center project] samples the live section at fixed ticks from stdin\n"
+              << "  --runtime-train=<actor> [--mod-dir path] [--mission center project] samples train poses and player mission counts at ticks from stdin\n"
               << "  --train-profiles [--mod-dir path] lists train attributes loaded by the level script\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path] [--mission center project]\n"
               << "  --runtime-point-order=<actor> [--mod-dir path] [--record file] [--mission center project] reads world X Y Z radius from stdin\n"
@@ -1723,17 +1723,27 @@ int main(int argc,char** argv) {
       while (std::cin>>tick) {
         Require(tick>=previous && tick<=360000,"sample ticks must be ascending and within 360000 ticks");
         AdvanceRetailTicks(tick-previous);
+        if (requestedMission) {
+          RecruitCenterObjectiveStateSummary objectives{};
+          if (!RecruitCenterSubjectState_ObjectiveState(&context,&objectives))
+            throw std::runtime_error(RecruitCenterSubjectState_LastError());
+          std::cout<<"mission-sample tick="<<tick<<" missions="<<objectives.missions
+              <<" first_project="<<std::quoted(objectives.firstProjectName)<<" active="<<objectives.inProcessMissions
+              <<" succeeded="<<objectives.successMissions<<" failed="<<objectives.failedMissions
+              <<" surrendered="<<objectives.surrenderMissions<<'\n';
+        }
         for (const auto id:trains) {
           auto* actor=static_cast<IDynamicObject*>(context.queryInterface(id,IDynamicObjectIID));
           auto* unit=static_cast<IUnit*>(context.queryInterface(id,IUnitIID));
           Require(actor && unit,"train no longer has a live body: "+name);
           const auto position=actor->GetDir().Offset();
+          const auto center=actor->getPos();
           const auto direction=actor->getMoveDir();
           std::cout<<"train-sample name="<<context.searchObject(id)<<" tick="<<tick<<" seconds="<<tick*kTick
               <<" origin="<<position.x<<','<<position.y<<','<<position.z
               <<" direction="<<direction.x<<','<<direction.y<<','<<direction.z
               <<" radius="<<actor->getRadius()<<" speed="<<actor->getMoveSpeed()
-              <<" health="<<unit->getDamage()<<std::endl;
+              <<" health="<<unit->getDamage()<<" center="<<center.x<<','<<center.y<<','<<center.z<<std::endl;
         }
         previous=tick;
         ++samples;

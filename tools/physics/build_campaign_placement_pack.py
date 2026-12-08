@@ -70,7 +70,7 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
           encounter_s22: str | None = None, four_legged_corner: bool = False, follow_observer: bool = False,
           *, walker_drive: bool = False, pedestrian_traffic: bool = False, mount_yard: bool = False) -> None:
     manifest, files = placement_03n(retail)
-    manifest.update(id="rr2nw.campaign-placement", version="1.16.0")
+    manifest.update(id="rr2nw.campaign-placement", version="1.16.1")
     briefing = "scripts/01D/BRIEF.SCI"
     files[briefing] = city_briefing(retail / "Level.01D")
     manifest["files"].append({"source": briefing, "target": "Level.01D/SCINC/BRIEF.SCI"})
@@ -104,6 +104,15 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
             "11c83615907bd4df8bbcf48093ca7c7aabc31270ed401a6c92470e887e613e2d",
             ((b"[677.877,173.100,-4222.668]", b"[669.627,173.100,-4222.918]"),),
             "maps/01D/Pwr_Mis.F06/f06_t_03.rt")
+
+    # The stop at node 14 anchors the rear contact. Centre the 76.02 m ship
+    # chord on the escape zone and give its nose an outbound rail to follow.
+    overlay("Level.01D/Route/Pwr_Mis.F06/f06_craft.rt",
+            "47b5ff4d4a5a94915f6d380a0ed9c5bd3a4104c5086f8900c695485b8d815462",
+            ((b"f06_craft\r\n15\r\n", b"f06_craft\r\n16\r\n"),
+             (b"[5050.000000,310.000000,-2700.000000]",
+              b"[5011.997693,310.000000,-2699.155748]\r\n[5089.002061,310.000000,-2700.866462]")),
+            "maps/01D/Pwr_Mis.F06/f06_craft.rt")
 
     # The two missions reuse this tank yard. Each row is 7 m from its wall.
     # Allow 8.25 m for either end of the 15.58 m hull, keeping all six bays.
