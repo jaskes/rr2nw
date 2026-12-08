@@ -1513,9 +1513,6 @@ int main(int argc,char** argv) {
   const std::string airPatrolPrefix="--runtime-air-patrol=";
   const bool namedAir=patrolMode.rfind(airPatrolPrefix,0)==0 && patrolMode.size()>airPatrolPrefix.size();
   const bool namedPatrol=namedAir || (patrolMode.rfind(groundPatrolPrefix,0)==0 && patrolMode.size()>groundPatrolPrefix.size());
-  const bool boundedPatrol=namedPatrol && argc>=5 && std::string_view(argv[argc-2])=="--max-ticks";
-  const std::string_view patrolLimit=boundedPatrol ? argv[argc-1] : "160000";
-  if (boundedPatrol) argc-=2;
   const bool nativePatrol=course!=patrolCourses.end() || namedPatrol;
   const bool infantryFooting=mode=="--infantry-footing";
   const bool shipCourse=mode=="--ship-course";
@@ -1553,10 +1550,14 @@ int main(int argc,char** argv) {
   // Keep the existing map, overlay and recording arguments usable together.
   const std::string trainPrefix="--runtime-train=";
   const bool trainTrace=mode.rfind(trainPrefix,0)==0 && mode.size()>trainPrefix.size();
-  const bool requestedMission=(runToTaxi || routeAudit || pointOrder || trainTrace || (saveMovement && !readMovement)) && argc>=6 && std::string_view(argv[argc-3])=="--mission";
+  const bool requestedMission=argc>=6 && std::string_view(argv[argc-3])=="--mission" &&
+      (runToTaxi || routeAudit || occupiedFit || namedPatrol || pointOrder || trainTrace || (saveMovement && !readMovement));
   const std::string requestedCenter=requestedMission ? argv[argc-2] : "";
   const std::string requestedProject=requestedMission ? argv[argc-1] : "";
   if (requestedMission) argc-=3;
+  const bool boundedPatrol=namedPatrol && argc>=5 && std::string_view(argv[argc-2])=="--max-ticks";
+  const std::string_view patrolLimit=boundedPatrol ? argv[argc-1] : "160000";
+  if (boundedPatrol) argc-=2;
   const bool runtime=runToTaxi || trainTrace || physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || occupiedFit || walkToCentre || pointOrder || arenaApproach || arenaBattle || gunSight || spaceportLayers || portalApproach;
   const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--tank-templates" || mode=="--ground-templates" || mode=="--train-profiles";
   const bool missionFooting=mode=="--mission-footing";
@@ -1590,8 +1591,9 @@ int main(int argc,char** argv) {
               << "  --runtime-run-to-taxi=<attribute> [--mod-dir path] [--mission center project] sprints to a parked taxi and drives away\n"
               << "  --runtime-walk-to-centre=<name> walks from the level start and verifies admission at the named centre\n"
               << "  --save-position-check=<directory> checks slot preservation and recovery after a split player pose\n"
-              << "  --runtime-{ground,air}-patrol=<route name> [--mod-dir path] [--patrol-owner name | --preview file.png] [--max-ticks N] follows an actor through every marker\n"
-              << "  --[runtime-]ground-route-fit=<route name> inspects marker fit on the empty or occupied map\n"
+              << "  --runtime-{ground,air}-patrol=<route name> [--mod-dir path] [--patrol-owner name | --preview file.png] [--max-ticks N] [--mission center project] follows an actor through every marker\n"
+              << "  --ground-route-fit=<route name> inspects marker fit on the empty map\n"
+              << "  --runtime-ground-route-fit=<route name> [--mod-dir path] [--preview image.png] [--mission center project] inspects marker fit on the occupied map\n"
               << "  --ground-columns reads X Z minimumY maximumY rows and prints surface heights and normals\n"
               << "  --runtime-actek-escort [--mod-dir path] includes the mission's combat and scheduler\n"
               << "  --runtime-actek-departure [--mod-dir path] walks to the original 04D briefing and boards its steam vehicle\n"
@@ -1866,7 +1868,10 @@ int main(int argc,char** argv) {
       BodyHandle own; BodyState pose;
       Require(movement.ReadBody(KR_ObjectID(source.liveOwner,source.liveSlot),own,pose),"route fit lost its physical owner");
       profile.body.unit=own.unit;
-      InspectGroundRoute(movement.PhysicsSession().World(),context,source,profile);
+      const auto& world=movement.PhysicsSession().World();
+      InspectGroundRoute(world,context,source,profile);
+      if (preview)
+        CaptureGuideView(ExtractLegacyUnitProfile(context,source.key),previewFile,false,&world.Definition()->terrain);
       return 0;
     }
     if (pointOrder) {

@@ -70,7 +70,7 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
           encounter_s22: str | None = None, four_legged_corner: bool = False, follow_observer: bool = False,
           *, walker_drive: bool = False, pedestrian_traffic: bool = False, mount_yard: bool = False) -> None:
     manifest, files = placement_03n(retail)
-    manifest.update(id="rr2nw.campaign-placement", version="1.16.1")
+    manifest.update(id="rr2nw.campaign-placement", version="1.17.0")
     briefing = "scripts/01D/BRIEF.SCI"
     files[briefing] = city_briefing(retail / "Level.01D")
     manifest["files"].append({"source": briefing, "target": "Level.01D/SCINC/BRIEF.SCI"})
@@ -161,6 +161,14 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
              (b"[494.380,1929.813,109.550]", b"[494.380,1928.813,109.550]"),
              (b"[4305.735,1173.807,113.300]", b"[4305.735,1174.807,113.300]")),
             "scripts/01N/mission.sc")
+    # The A15 reinforcement starts on the bank and its next two markers also
+    # lie on the face. Keep the approach in the adjoining walkable strip.
+    overlay("Level.02N/Route/A15/G02.RT",
+            "6188dea0712cb8d1557c462da4615f425d5e09e336660f8b92520f0607e54a4d",
+            ((b"[2989.470000,0.050000,-2954.740000]", b"[2982.000000,0.050000,-2952.000000]"),
+             (b"[2937.780000,0.050000,-2977.780000]", b"[2938.000000,0.050000,-2962.000000]"),
+             (b"[2910.000000,0.050000,-2982.730000]", b"[2910.000000,0.050000,-2972.000000]")),
+            "maps/02N/A15/g02.rt")
     overlay("Level.02N/Brief/br2g03.sc",
             "2310a518ae50b5a85038557d8f25670786e039225974e3586cfd4279db47e977",
             ((b"[3084.251, 2800.139, 52.026]", b"[3084.251, 2800.639, 52.026]"),),

@@ -144,6 +144,15 @@ A successful row covers the specified opening interval (120 ticks = 3 s).
 The runner exits with status 1 when a mission fails. An incomplete catalog
 or interrupted process raises an error and leaves the collected rows on disk.
 
+For a patrol created by a contract, pass `--mission <center> <project>` as
+the last option to `--runtime-ground-route-fit=<route>` or
+`--runtime-ground-patrol=<route>`. The first checks body placement at each
+marker with the other units present and accepts `--preview <image.png>` to
+inspect the actor one second after mission issue. The second follows the
+actor through its markers and checks the published position against its
+physical body on each tick. Use `--max-ticks <N>` before `--mission` to
+bound the observation. Air patrols support the same mission selection.
+
 For one mission, the route audit also prints the player's mission counts at
 the final tick. An exit code of zero means the simulation reached that tick.
 Read `active`, `won`, and `failed` to see the gameplay outcome. For example,
