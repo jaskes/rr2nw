@@ -70,7 +70,7 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
           encounter_s22: str | None = None, four_legged_corner: bool = False, follow_observer: bool = False,
           *, walker_drive: bool = False, pedestrian_traffic: bool = False, mount_yard: bool = False) -> None:
     manifest, files = placement_03n(retail)
-    manifest.update(id="rr2nw.campaign-placement", version="1.14.0")
+    manifest.update(id="rr2nw.campaign-placement", version="1.15.0")
     briefing = "scripts/01D/BRIEF.SCI"
     files[briefing] = city_briefing(retail / "Level.01D")
     manifest["files"].append({"source": briefing, "target": "Level.01D/SCINC/BRIEF.SCI"})
@@ -241,6 +241,12 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
              (b"[1628.744,3623.792,46.601]", b"[1628.994,3623.792,46.601]"),
              (b"[1777.475,148.998, -1175.852]", b"[1782.671,1178.852,148.998]")),
             "scripts/05D/SET_TAXI.SCI")
+    # Keep the two parallel takeoff lanes a wingspan apart. Both aircraft
+    # face the same way, with wings 7.30 m across and centres 8.229 m apart in X.
+    overlay("Level.05D/Brief/ma33.sc",
+            "786de3efe33ccfe7c2b301c59e737bcc98bd199fbd5f655219b304d32616437e",
+            ((b"[2692.898,2598.867,140.959]", b"[2687.398,2598.867,140.959]"),),
+            "scripts/05D/ma33.sc")
     # Move the start along its original first leg. Preserve all later nodes,
     # event order, node count, actor attributes and the retail file encoding.
     for name, expected, before, after in (
