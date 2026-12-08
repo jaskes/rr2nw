@@ -218,6 +218,16 @@ one-metre radius in 18,180 physics ticks, with 0.864 m horizontal error.
 The optional `record-moving` word after the radius captures a continuation
 after the actor has moved two metres. Replay it with `--movement-archive-read`.
 
+On this order the test saved at tick 710. A fresh process restored the moving
+pedestrian and reproduced the next 100 simulation ticks (96 routes, 120 bodies
+at tick 810). The packaged Win32 client at `16fc35f6` also accepted
+`--start-level Level.04D --skip-level-briefing --check-unit-order
+"Patrol.Peop.37 3793.35 73.75 -3708.01 1"` with new movement and
+`campaign-placement 1.13.0`. It entered the goal radius on order tick 21,865
+and remained inside it 40 ticks later, 0.567 m from the destination. Its
+walking controller twice rejected the approach near (4216, 46, −3356) and
+returned to nearly the same intermediate position before finding a way past.
+
 On the retail `01N` and `06N` maps the former straight-strip search reported
 `ground tile corridor exceeds budget` from the player start. With the terrain
 guide, the paths measured 1,735 m and 3,052 m horizontally. In both movement-only
@@ -835,6 +845,14 @@ while steering towards marker 124 with its hull in contact with a road model.
 With mission events and combat enabled in the Win32 client, `hway_02` completed
 26 sector builds, down from 852 in the previous run. The player died on tick
 8514 in both runs, about 83 m short of the portal.
+
+The small traffic car on this patrol uses the tracked controller with three
+pairs of support pads. Isolated `--chassis-order=Peop.Attr.Car.Small` checks
+from (930.228, 175.708, −701.318) reached targets on the same road in 299 and
+367 ticks on opposing initial headings. The grounded placement query at the
+patrol's stalled coordinates (938.164, 175.658, −692.739), with yaw 0.717
+and support band 173–176 m, returned `NoSupport`. These isolated runs did
+not reproduce the patrol's entry into that pose.
 
 An individual destination whose bounding rectangle exceeds the tile budget
 first selects the tiles crossed by the line between the endpoint tile centres,
