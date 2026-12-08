@@ -70,7 +70,7 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
           encounter_s22: str | None = None, four_legged_corner: bool = False, follow_observer: bool = False,
           *, walker_drive: bool = False, pedestrian_traffic: bool = False) -> None:
     manifest, files = placement_03n(retail)
-    manifest.update(id="rr2nw.campaign-placement", version="1.13.0")
+    manifest.update(id="rr2nw.campaign-placement", version="1.14.0")
     briefing = "scripts/01D/BRIEF.SCI"
     files[briefing] = city_briefing(retail / "Level.01D")
     manifest["files"].append({"source": briefing, "target": "Level.01D/SCINC/BRIEF.SCI"})
@@ -97,6 +97,23 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
             data = data.replace(before, after)
         files[source] = data
         manifest["files"].append({"source": source, "target": target})
+
+    # The two missions reuse this tank yard. Each row is 7 m from its wall.
+    # Allow 8.25 m for either end of the 15.58 m hull, keeping all six bays.
+    tank_yard = tuple(
+        (f"[{x},{row},111.050]".encode("ascii"), f"[{x},{clear_row},111.050]".encode("ascii"))
+        for row, clear_row, bays in (
+            ("1930.000", "1928.750", ("549.512", "528.028", "506.081")),
+            ("1841.000", "1842.250", ("550.518", "528.830", "507.698")),
+        )
+        for x in bays
+    )
+    for number, digest in (
+        ("02", "9fd5c0e140d70148a7dbe21b23eae6b015020b4c4543c8fca7be3dfe2fc60a67"),
+        ("03", "3de6c4a9346db22f13f719d71341e2e778e474dde31cedae03a9f61610716703"),
+    ):
+        name = f"Pwr_Mis.F{number}/fly_{number}.sc"
+        overlay(f"Level.01D/BRIEF/{name}", digest, tank_yard, f"scripts/01D/{name}")
 
     # The T06 is 11.6 m wide at a 10 m courtyard entrance. Translate the
     # three joined sections together on their level foundation. Keep the
