@@ -314,15 +314,15 @@ unsigned Frames(const char* value) {
 
 int main(int argc, char** argv) {
   const bool archetypes=argc==4 && std::string(argv[3])=="--archetypes";
-  if (!archetypes && (argc < 3 || argc > 7 || argc % 2 == 0)) {
-    std::cerr << "usage: rr2nw_unit_model_export <retail-Level-dir> <output-dir> [--archetypes | [--mission-center name] [--frames count]]\n";
+  if (!archetypes && (argc < 3 || argc > 9 || argc % 2 == 0)) {
+    std::cerr << "usage: rr2nw_unit_model_export <retail-Level-dir> <output-dir> [--archetypes | [--mission-center name [--mission-project name]] [--frames count]]\n";
     return 1;
   }
   struct Lifetime { ~Lifetime() { ZAV_Deinit(); RecoveredModRuntime_Release(); } } lifetime;
   try {
     unsigned frames = 0;
     bool haveFrames = false;
-    std::string center;
+    std::string center, project;
     for (int arg = 3; !archetypes && arg < argc; arg += 2) {
       const std::string option(argv[arg]);
       if (option == "--frames" && !haveFrames) {
@@ -330,10 +330,13 @@ int main(int argc, char** argv) {
         haveFrames = true;
       } else if (option == "--mission-center" && center.empty() && *argv[arg + 1]) {
         center = argv[arg + 1];
+      } else if (option == "--mission-project" && project.empty() && *argv[arg + 1]) {
+        project = argv[arg + 1];
       } else {
         throw std::runtime_error("invalid or repeated export option: " + option);
       }
     }
+    Require(project.empty() || !center.empty(), "--mission-project requires --mission-center");
     const auto output = std::filesystem::absolute(argv[2]);
     Require(!std::filesystem::exists(output / "manifest.json"),
             "output already has a completed manifest; choose a fresh directory");
@@ -344,9 +347,13 @@ int main(int argc, char** argv) {
     RecruitCenterMissionProbeSummary mission{};
     if (!center.empty()) {
       bool staged = false;
-      Require(RecruitCenterSubjectState_StageMissionExecutionProbeForCenter(
-          g_super.m_context, Session::m_viewTime, center.c_str(), &staged, &mission) && staged,
-          "failed to stage mission at " + center);
+      const bool ready = project.empty()
+          ? RecruitCenterSubjectState_StageMissionExecutionProbeForCenter(
+              g_super.m_context, Session::m_viewTime, center.c_str(), &staged, &mission)
+          : RecruitCenterSubjectState_StageMissionExecutionProbeForProject(
+              g_super.m_context, Session::m_viewTime, center.c_str(), project.c_str(), &staged, &mission);
+      Require(ready && staged, "failed to stage mission at " + center + ": " + RecruitCenterSubjectState_LastError());
+      Require(project.empty() || project == mission.projectName, "unexpected mission selected");
     }
     const double start = Session::m_viewTime;
     for (unsigned tick = 1; tick <= frames; ++tick)

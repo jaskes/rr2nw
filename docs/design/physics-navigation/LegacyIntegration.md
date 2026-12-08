@@ -428,6 +428,13 @@ cmake --build --preset windows-msvc-x86-playtest --target rr2nw_unit_model_expor
 python .\tools\render_unit_model_atlas.py '.\build\physics-admission\unit-models'
 ```
 
+Для снимка конкретного задания передайте `--mission-center Kingdom.Recruit.0`
+и `--mission-project ProjectS01` при экспорте `Level.02D`. Центр исполняет
+сценарий выбранного задания. В `manifest.json` записывается фактически
+выданный проект, а в `references` файла модели — имена юнитов и координаты
+их моделей и игровых объектов. Один `--mission-center` сохраняет штатный
+выбор задания центром.
+
 Каталог назначения экспорта должен быть новым. Необязательный `--frames 40`
 сначала исполняет 40 обычных legacy ticks, затем снимает отдельное наблюдение;
 чистота чтения проверяется после этих явно заказанных ticks. Python-утилите
