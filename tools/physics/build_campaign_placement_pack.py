@@ -70,7 +70,7 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
           encounter_s22: str | None = None, four_legged_corner: bool = False, follow_observer: bool = False,
           *, walker_drive: bool = False, pedestrian_traffic: bool = False, mount_yard: bool = False) -> None:
     manifest, files = placement_03n(retail)
-    manifest.update(id="rr2nw.campaign-placement", version="1.15.0")
+    manifest.update(id="rr2nw.campaign-placement", version="1.16.0")
     briefing = "scripts/01D/BRIEF.SCI"
     files[briefing] = city_briefing(retail / "Level.01D")
     manifest["files"].append({"source": briefing, "target": "Level.01D/SCINC/BRIEF.SCI"})
@@ -97,6 +97,13 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
             data = data.replace(before, after)
         files[source] = data
         manifest["files"].append({"source": source, "target": target})
+
+    # The original F06 patrol starts with one tread against a 77-degree bank.
+    # Move its first marker onto the adjoining ground, keeping the patrol loop.
+    overlay("Level.01D/Route/Pwr_Mis.F06/f06_t_03.rt",
+            "11c83615907bd4df8bbcf48093ca7c7aabc31270ed401a6c92470e887e613e2d",
+            ((b"[677.877,173.100,-4222.668]", b"[669.627,173.100,-4222.918]"),),
+            "maps/01D/Pwr_Mis.F06/f06_t_03.rt")
 
     # The two missions reuse this tank yard. Each row is 7 m from its wall.
     # Allow 8.25 m for either end of the 15.58 m hull, keeping all six bays.
