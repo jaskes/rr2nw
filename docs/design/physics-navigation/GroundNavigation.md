@@ -228,6 +228,17 @@ and remained inside it 40 ticks later, 0.567 m from the destination. Its
 walking controller twice rejected the approach near (4216, 46, −3356) and
 returned to nearly the same intermediate position before finding a way past.
 
+At that bend the two ground triangles both slope 38.3° and the pedestrian
+can walk on either face (limit 40°). Its capsule can still touch the uphill
+face while its centre has crossed the shared edge. Extrapolating the contact
+plane then overestimates the drop ahead. The walking controller measures
+the floor under the centre on the current support layer before checking its
+braking distance. The height band is limited by the horizontal offset of
+the contact and the allowed grade. Where the centre overhangs a lip, the
+existing contact plane provides the reference. In nine isolated retail
+walks across this bend, changing the starting position by at most 0.35 m
+previously made four of them stop. All nine now reach the far side.
+
 On the retail `01N` and `06N` maps the former straight-strip search reported
 `ground tile corridor exceeds budget` from the player start. With the terrain
 guide, the paths measured 1,735 m and 3,052 m horizontally. In both movement-only

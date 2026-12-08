@@ -2303,6 +2303,26 @@ void FailureAndLifetimeCases() {
 }
 void PhysicalFollowerCases() {
   const auto body=Soldier();
+  for (bool mesh:{false,true}) {
+    auto ridge=Scene("walking-over-crease");
+    // The diagonal joins two 38.3 degree faces. On its far side a capsule
+    // may still carry the contact normal of the face it just crossed.
+    LegacyTerrain land{2,2,10.,.025,{80,50,50,40}};
+    if (mesh) ridge->scene.models.front().mesh=BuildTerrainMesh(land,{0,0,1,1});
+    else ridge->terrain=land;
+    PhysicsWorld world(ridge);
+    const auto walker=world.Spawn(Request(body,{6.25,13.8,-6.05},.5));
+    BodyState state;
+    Require(walker.status==SpawnStatus::Created && world.Read(walker.body,state),"could not place walker across crease");
+    CharacterSupport foot;
+    foot.grounded=true;
+    foot.point={6,14,-6};
+    double floor=0;
+    Require(world.SampleDriveSurface(5.99,-6.,13.,15.,floor,&foot.surface,0,false,0,nullptr,&foot.normal) &&
+        foot.normal.y>std::cos(body.character.slopeRadians),"failed to identify the upstream walking face");
+    Require(HasWalkingApproach(world,walker.body,state,foot,{9,0,-7.15}),
+        "support witness on the previous face caused a false drop");
+  }
   {
     auto porch=Scene("walking-floor-inside-roof");
     Floor(*porch);

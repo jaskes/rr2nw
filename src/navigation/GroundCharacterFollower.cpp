@@ -25,10 +25,19 @@ bool HasWalkingApproach(const PhysicsWorld& world,BodyHandle walker,const BodySt
   const double speed=std::hypot(state.linearVelocity.x,state.linearVelocity.z);
   const double radius=body.dimensions.x;
   const double horizon=std::min(length,radius+speed*dt+speed*speed/(2*gait.acceleration));
-  // The contact lies uphill of the capsule centre on a slope. Begin on its
-  // actual support plane, then follow steps or a continuous walkable grade.
+  // At a crease the capsule can still touch the previous triangle while
+  // its centre is already over the next one. Anchor the first height band
+  // on the supporting layer under the centre. At a lip the contact plane
+  // remains the reference if the centre projects beyond that layer.
   double floor=foot.point.y-((p.x-foot.point.x)*foot.normal.x+(p.z-foot.point.z)*foot.normal.z)/foot.normal.y;
   const double grade=std::tan(gait.slopeRadians),up=std::cos(gait.slopeRadians);
+  const double offset=std::hypot(p.x-foot.point.x,p.z-foot.point.z);
+  if (offset>.001) {
+    const double band=offset*grade+.025;
+    const bool terrain=world.IsTerrainSurface(foot.surface);
+    world.SampleDriveSurface(p.x,p.z,foot.point.y-band,foot.point.y+band,floor,nullptr,
+        terrain ? 0 : foot.surface,terrain,up);
+  }
   const auto water=world.Definition()->scene.waterHeight;
   for (double at=0;at<horizon;) {
     const double next=std::min(horizon,at+radius),rise=(next-at)*grade;
