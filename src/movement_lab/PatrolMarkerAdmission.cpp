@@ -6,7 +6,7 @@
 namespace {
 using namespace rr2nw::physics;
 
-void CheckParkingHeading(bool enclosed) {
+void CheckParkingHeading(MotionKind motion,bool enclosed) {
   auto scene=std::make_shared<WorldDefinition>();
   scene->identity="parking-orientation";
   scene->bounds={{-12,-8,-12},{12,12,12}};
@@ -21,15 +21,25 @@ void CheckParkingHeading(bool enclosed) {
   LegacyMovementProfile profile{};
   profile.modelCOM={0,0,-1.5};
   auto& body=profile.body;
-  body.unit=1; body.motion=MotionKind::Tracked; body.mass=1500; body.dimensions={1,.4,2};
-  body.chassis.axles={{{.85,-.3,-1.5},.3,.2},{{.85,-.3,1.5},.3,.2}};
+  body.unit=1; body.motion=motion; body.mass=1500; body.dimensions={1,.4,2};
+  if (IsChassis(motion)) {
+    body.chassis.axles={{{.85,-.3,-1.5},.3,.2},{{.85,-.3,1.5},.3,.2}};
+  } else {
+    std::vector<Point3> fuselage,wing;
+    for (double x : {-1.,1.}) for (double y : {-1.,1.}) for (double z : {-1.,1.}) {
+      fuselage.push_back({.45*x,.4*y,2*z});
+      wing.push_back({2.2*x,.12*y,.55*z});
+    }
+    body.shape=ShapeKind::VehicleHull;
+    body.vehicleHull=PrepareLandingHull({fuselage,wing});
+  }
   const auto request=GroundSpawnForLegacyModel(source,profile,-4,1);
   const auto initial=world.CheckPlacement(request);
   if (initial.status!=SpawnStatus::Occupied || initial.surface!=world.SurfaceForBox(0))
     throw std::runtime_error("parking fixture expected an occupied heading on the upper deck");
   const auto parked=FindParkingHeading(world,request,source.modelOrigin,initial.surface);
   if (enclosed) {
-    if (parked) throw std::runtime_error("enclosed parking spot accepted a chassis");
+    if (parked) throw std::runtime_error("enclosed parking spot accepted a vehicle");
     return;
   }
   if (!parked) throw std::runtime_error("no reverse parking heading on the upper deck");
@@ -38,6 +48,17 @@ void CheckParkingHeading(bool enclosed) {
   if (fit.status!=SpawnStatus::Created || fit.surface!=world.SurfaceForBox(0) ||
       std::hypot(model.transform[0][3],model.transform[2][3])>.001 || RotateVector(fit.pose.rotation,{0,0,1}).z>-.99)
     throw std::runtime_error("parking search changed the parking spot or its support layer");
+  if (motion==MotionKind::Plane) {
+    const auto spawned=world.Spawn(*parked);
+    if (spawned.status!=SpawnStatus::Created) throw std::runtime_error("parked aircraft spawn refused");
+    for (unsigned tick=0;tick<120;++tick) world.Tick();
+    bool grounded=false;
+    BodyState idle;
+    if (!world.ReadVehicleGrounded(spawned.body,grounded) || !grounded || !world.Read(spawned.body,idle) ||
+        std::hypot(idle.pose.position.x-fit.pose.position.x,idle.pose.position.z-fit.pose.position.z)>.05 ||
+        std::abs(idle.pose.position.y-fit.pose.position.y)>.05)
+      throw std::runtime_error("idle aircraft left its parking spot");
+  }
 }
 
 void CheckPatrolStart(double edge,bool reachable) {
@@ -122,8 +143,10 @@ void CheckMarker(double grade,bool roof,bool split) {
 
 int main() {
   try {
-    CheckParkingHeading(false);
-    CheckParkingHeading(true);
+    for (const auto motion : {MotionKind::Tracked,MotionKind::Plane}) {
+      CheckParkingHeading(motion,false);
+      CheckParkingHeading(motion,true);
+    }
     CheckPatrolStart(1.,true);
     CheckPatrolStart(.1,false);
     for (double grade:{-.25,0.,.25}) for (bool roof:{false,true})

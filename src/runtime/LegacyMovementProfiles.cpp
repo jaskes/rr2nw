@@ -193,7 +193,8 @@ std::optional<SpawnRequest> FindParkingHeading(const PhysicsWorld& world,const S
   candidate.requiredSurface=candidate.terrainOnly ? 0 : support;
   const auto start=request.pose.position;
   double floor=0;
-  const double minUp=std::cos(request.body.chassis.slopeRadians);
+  const double slope=request.maximumSlopeRadians;
+  const double minUp=std::cos(slope);
   if (!world.SampleDriveSurface(start.x,start.z,request.supportMinimumY,request.supportMaximumY,
       floor,nullptr,candidate.requiredSurface,candidate.terrainOnly,minUp)) return {};
   const auto forward=RotateVector(request.pose.rotation,{0,0,1});
@@ -208,7 +209,7 @@ std::optional<SpawnRequest> FindParkingHeading(const PhysicsWorld& world,const S
     if (!world.SampleDriveSurface(candidate.pose.position.x,candidate.pose.position.z,
         request.supportMinimumY,request.supportMaximumY,centerFloor,nullptr,candidate.requiredSurface,candidate.terrainOnly,minUp) ||
         std::abs(centerFloor-floor)>std::hypot(candidate.pose.position.x-start.x,candidate.pose.position.z-start.z)*
-            std::tan(request.body.chassis.slopeRadians)+.10) return false;
+            std::tan(slope)+.10) return false;
     candidate.centerSupportY=centerFloor;
     return world.CheckPlacement(candidate).status==SpawnStatus::Created;
   };

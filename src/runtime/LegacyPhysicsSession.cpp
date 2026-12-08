@@ -178,7 +178,7 @@ bool LegacyPhysicsSession::Activate(const LegacyUnitProfile& source,bool waitFor
   try {
     auto result=world_.Spawn(request);
     std::optional<SpawnRequest> fitted;
-    if (result.status==SpawnStatus::Occupied && source.freeParkingHeading && IsChassis(request.body.motion))
+    if (result.status==SpawnStatus::Occupied && source.freeParkingHeading && request.mode==SpawnMode::Grounded)
       fitted=FindParkingHeading(world_,request,source.modelOrigin,result.surface);
     else if (result.status==SpawnStatus::NoSupport && waitForActor && binding.family==LegacyUnitFamily::People &&
         IsChassis(request.body.motion) && AtPatrolStart(context_,static_cast<People&>(owner),source.subjectOrigin))
