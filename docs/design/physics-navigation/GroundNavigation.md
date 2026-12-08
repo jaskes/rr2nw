@@ -1686,3 +1686,10 @@ python tools/physics/build_campaign_placement_pack.py $data $fixture --mount-yar
     '--mission', 'Magician.Recruit.0', 'ProjectDSCM'
 ) -StandardInput '1215 82.5 -3031 .8 hold'
 ```
+
+To test the slab beyond the gate with the same setup, repeat the command
+with `1217 82.65822 -3033 .8 hold`. The ground order selects its support
+height within 0.125 m. At the same X/Z, `1217 82.5 -3033 .8 hold` selects
+terrain under the slab. The first order reached the slab and held for 160
+ticks. The second also crossed the gate but could not finish on the selected
+floor. The [campaign check](CampaignOpenings.md) records the Win32 replay.
