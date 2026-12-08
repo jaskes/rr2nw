@@ -60,6 +60,39 @@ BodyState Read(PhysicsWorld& world,BodyHandle body) {
   return result;
 }
 
+void FixedHullOnCrest() {
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->identity="fixed hull on a convex terrain seam";
+  scene->terrain={4,4,10.,.025,{}};
+  for (unsigned row=0;row<4;++row)
+    scene->terrain.samples.insert(scene->terrain.samples.end(),{20,20,15,10});
+  PhysicsWorld world(scene);
+  std::vector<Point3> base;
+  for (double x:{-.6,.6}) for (double y:{-.82,.82}) for (double z:{-1.35,.8})
+    base.push_back({x,y,z});
+  auto request=Ground(1,10.02,-11.19);
+  request.body.motion=MotionKind::Fixed;
+  request.body.shape=ShapeKind::VehicleHull;
+  request.body.vehicleHull=PrepareLandingHull({base});
+  request.pose.position.y=16.92;
+  request.supportMaximumY=18.;
+  Require(world.SelectGroundLayer(request,false),"missing floor at terrain seam");
+  for (unsigned heading=0;heading<16;++heading) {
+    const double halfYaw=heading*3.141592653589793/16.;
+    request.pose.rotation={0,std::sin(halfYaw),0,std::cos(halfYaw)};
+    const auto fit=world.CheckPlacement(request);
+    Require(fit.status==SpawnStatus::Created && std::abs(fit.pose.position.y-5.82)<.04,
+        "flat-bottomed mount did not settle across the crest");
+  }
+  PhysicsWorld bridge(Scene());
+  request.pose.position={3.25,8,0};
+  request.requiredSurface=2;
+  request.centerSupportY=5.;
+  request.supportMinimumY=4.75; request.supportMaximumY=5.25;
+  Require(bridge.CheckPlacement(request).status==SpawnStatus::NoSupport,
+      "overhanging mount rested outside the support polygon");
+}
+
 void SpawnAndHandles() {
   PhysicsWorld world(Scene());
   const auto ground=world.Spawn(Ground(1));
@@ -665,6 +698,7 @@ int main(int argc,char** argv) {
     if (argc==3) { ArchiveTest(argv[1],argv[2]); return 0; }
     Require(argc==1,"expected --write-archive or --read-archive followed by a path");
     FlatPanelCollision();
+    FixedHullOnCrest();
     ArchiveTest(); CheckPlacementPoses(); CheckCharacterVelocities(); CheckCharacterSupportReadback(); CheckCylinderOccupancyDepth(); CheckChassisGroundFit(); CheckPerAxleChassis(); SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); CharacterSlopeLanding(); CharacterUphillDrive(); Characters(); CharacterSteps(); CharacterUnitSupport(); ChassisMotionTest(); ChassisPlacement(); BipedStanceStop(); ChassisSlopeAndPivot(); StraightHeadingOnGrade(); ChassisNeighboursAndRestore(); CheckChassisUnitContacts(); return 0; }
   catch (const std::exception& error) { std::cerr << "physics-owner FAIL " << error.what() << '\n'; return 1; }
 }

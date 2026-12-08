@@ -296,6 +296,7 @@ SpawnStatus FitFixedFootprint(const JPH::PhysicsSystem& physics,const JPH::Objec
     JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
     JPH::CollideShapeSettings settings;
     settings.mBackFaceMode=JPH::EBackFaceMode::CollideWithBackFaces;
+    settings.mCollectFacesMode=JPH::ECollectFacesMode::CollectFaces;
     physics.GetNarrowPhaseQuery().CollideShape(hull.shape,JPH::Vec3::sOne(),
         RigidTransform(rotation,origin),settings,origin,hits,{},layers,surfaces);
     for (const auto& hit:hits.mHits) if (hit.mPenetrationDepth>.0005f) {
@@ -304,9 +305,18 @@ SpawnStatus FitFixedFootprint(const JPH::PhysicsSystem& physics,const JPH::Objec
       JPH::BodyLockRead lock(physics.GetBodyLockInterface(),hit.mBodyID2);
       if (!lock.Succeeded() || lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2,where).GetY()<minimumNormalY ||
           where.GetY()<request.supportMinimumY || where.GetY()>request.supportMaximumY) continue;
-      const auto point=rotation.Conjugated()*hit.mContactPointOn1;
-      const Point3 p{point.GetX(),point.GetY(),point.GetZ()};
-      if (std::none_of(sites.begin(),sites.end(),[&](Point3 q){return std::hypot(p.x-q.x,p.y-q.y,p.z-q.z)<.0001;})) sites.push_back(p);
+      // A crest can support a whole strip across the belly. Keep both ends
+      // of that strip when the next fit tests support around the mass centre.
+      const auto addContact=[&](JPH::Vec3Arg contact) {
+        const auto point=rotation.Conjugated()*contact;
+        const Point3 p{point.GetX(),point.GetY(),point.GetZ()};
+        if (std::none_of(sites.begin(),sites.end(),[&](Point3 q){return std::hypot(p.x-q.x,p.y-q.y,p.z-q.z)<.0001;})) sites.push_back(p);
+      };
+      addContact(hit.mContactPointOn1);
+      JPH::ContactPoints hullContacts,groundContacts;
+      JPH::ManifoldBetweenTwoFaces(hit.mContactPointOn1,hit.mContactPointOn2,hit.mPenetrationAxis,float(skin),
+          hit.mShape1Face,hit.mShape2Face,hullContacts,groundContacts JPH_IF_DEBUG_RENDERER(,origin));
+      for (const auto& p:hullContacts) addContact(p);
     }
     return sites.size()!=count;
   };
