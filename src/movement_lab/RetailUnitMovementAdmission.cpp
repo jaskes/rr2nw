@@ -1084,6 +1084,7 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
   const auto& profile=profiles.at(source.attribute).movement;
   const auto com=profile.modelCOM;
   const bool dryRoad=profile.body.motion==MotionKind::Wheeled && !profile.body.swim.enabled;
+  const bool checkFooting=dryRoad || profile.body.chassis.uprightOnFeet;
   const auto& world=movement.PhysicsSession().World();
   const auto water=world.Definition()->scene.waterHeight;
   double minimumUp=1;
@@ -1148,26 +1149,33 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
       }
     }
     const bool inspectFeet=traceFeet && tick%5==0;
-    if (dryRoad) {
-      Require(world.ReadWheels(body,feet),"patrol lost wheel telemetry");
+    if (checkFooting) {
+      Require(world.ReadWheels(body,feet),"patrol lost ground contact telemetry");
       minimumUp=(std::min)(minimumUp,RotateVector(state.pose.rotation,{0,1,0}).y);
       airborne=std::any_of(feet.begin(),feet.end(),[](const auto& foot){return foot.bearing;}) ? 0 : airborne+1;
       longestAirborne=(std::max)(longestAirborne,airborne);
-      if (minimumUp<=.5 || (water && state.pose.position.y<*water)) {
+      if (minimumUp<=.5 || (dryRoad && water && state.pose.position.y<*water)) {
         std::ostringstream failure;
-        failure<<course.label<<" lost road footing on the way to node "<<actor->m_curNode
+        failure<<course.label<<" lost ground footing on the way to node "<<actor->m_curNode
                <<" at tick "<<tick<<" up_y="<<minimumUp<<" body_y="<<state.pose.position.y;
         throw std::runtime_error(failure.str());
       }
     }
-    if (inspectFeet && (dryRoad || world.ReadWheels(body,feet))) {
+    if (inspectFeet && (checkFooting || world.ReadWheels(body,feet))) {
       const auto up=RotateVector(state.pose.rotation,{0,1,0});
       std::cout<<"foot-trace tick="<<tick<<" previous="<<last<<" center="; PrintPoint(state.pose.position);
       std::cout<<" up="; PrintPoint(up);
       std::cout<<" velocity="; PrintPoint(state.linearVelocity);
       std::cout<<" health="<<actor->m_damage;
-      for (const auto& foot:feet)
+      std::cout<<" minimum_floor_up="<<std::cos(profile.body.chassis.slopeRadians);
+      for (const auto& foot:feet) {
         std::cout<<" foot="<<foot.surface<<','<<foot.bearing<<','<<foot.contactPoint.y<<','<<foot.suspensionLength<<','<<foot.steering<<','<<foot.angularVelocity;
+        if (foot.contact) {
+          std::cout<<" contact="; PrintPoint(foot.contactPoint);
+          std::cout<<" normal="; PrintPoint(foot.contactNormal);
+          std::cout<<" terrain="<<world.IsTerrainSurface(foot.surface);
+        }
+      }
       std::cout<<'\n';
     }
     const auto v=actor->getPosition();
@@ -1273,7 +1281,8 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
         std::cout<<"submarine deepest_m="<<deepest<<'\n';
       }
       if (!course.air) preview();
-      if (dryRoad) std::cout<<"road minimum_up_y="<<minimumUp<<" longest_airborne_ticks="<<longestAirborne<<'\n';
+      if (checkFooting) std::cout<<(dryRoad ? "road" : "stance")<<" minimum_up_y="<<minimumUp
+          <<" longest_airborne_ticks="<<longestAirborne<<'\n';
       if (profile.body.motion==MotionKind::Plane) std::cout<<"wing minimum_up_y="<<minimumWingUp<<'\n';
       std::cout<<(movementOnly ? "movement-only-" : "game-")<<course.label<<"-patrol PASS legs="
                <<(closing ? route.nodes.size() : std::size_t(last))<<" ticks="<<tick<<'\n';

@@ -1666,6 +1666,13 @@ leg can unload while the longer downhill leg takes pressure. The controller
 recomputes these settings from measured contacts at every step. On a ledge
 with only one side or only the heels in contact, the torso can tip.
 
+For an upright biped, a heel or toe touching a face beyond the standing
+slope limit keeps its passive spring. The other contacts can still share
+their load if at least three remain within the limit. With fewer than three,
+all the springs keep their passive settings for that substep. The retail
+regression follows a walker that crosses a bank with a 41.5° face and
+three shallower footholds. [Contact measurements on 03N](CampaignOpenings.md#опора-двуногого-робота-на-поперечном-склоне)
+
 The pads apply traction at loaded feet. The standing command continues to
 counter downhill slip. A walker with lateral controls can step toward its
 destination while changing facing. Route arrival checks the support layer,

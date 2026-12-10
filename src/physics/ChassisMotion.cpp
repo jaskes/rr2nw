@@ -414,7 +414,12 @@ void ChassisMotion::DistributeLegLoad() {
     const auto* foot=feet[i];
     if (!foot->HasContact()) continue;
     const auto normal=foot->GetContactNormal();
-    if (normal.GetY()<minimumUp) return;
+    if (normal.GetY()<minimumUp) {
+      // One sole can touch the side of a bank while the remaining three
+      // still support an upright body. Keep that leg on its passive spring.
+      if (profile.chassis.uprightOnFeet) continue;
+      return;
+    }
     ids[count++]=i;
     vertical[i]=normal.GetY()*std::max(.1f,normal.Dot(bodyUp));
     compression[i]=std::max(0.f,legSprings_[i]->mSuspensionMaxLength-foot->GetSuspensionLength());

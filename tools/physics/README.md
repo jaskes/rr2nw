@@ -153,6 +153,14 @@ actor through its markers and checks the published position against its
 physical body on each tick. Use `--max-ticks <N>` before `--mission` to
 bound the observation. Air patrols support the same mission selection.
 
+For the upright walkers on 03N, run `--runtime-ground-patrol=def.rb11`
+with `--max-ticks 4200` and `--runtime-ground-patrol=def.rb14` with
+`--max-ticks 2400`. Use the campaign placement pack. The courses return
+to their starting markers after 13 and 7 legs respectively. The report
+includes the lowest vertical component of the body's up axis and the
+longest interval without a loaded foot. Setting `RR2NW_FOOT_TRACE=1`
+also records the individual heel and toe contacts every five ticks.
+
 To observe a later contract with the preceding actors still on the map,
 repeat the trailing `--mission <center> <project>` arguments in campaign
 order. Runtime route audits, named patrols, point orders and occupied marker
