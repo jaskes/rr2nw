@@ -8,6 +8,7 @@ namespace rr2nw::navigation {
 using namespace physics;
 namespace {
 constexpr double lateralAcceleration=3;
+constexpr double roadBrakingDeceleration=3;
 constexpr double crestAcceleration=1.5;
 // Leave time for the native transmission and tyres to reach the target speed.
 constexpr double approachDeceleration=1.5;
@@ -414,7 +415,6 @@ bool GroundVehicleFollower::CheckDepartureRoad(const BodyState& state,const Vehi
     const auto forward=RotateVector(state.pose.rotation,{0,0,1});
     const double side=dx*forward.z-dz*forward.x,ahead=dx*forward.x+dz*forward.z;
     const double angle=std::atan2(side,ahead);
-    const double reach=std::min(distance-point.radius,2*turnClearance_);
     const bool backing=!point.marker && !chassis_.articulatedPads && ShorterInReverse(chassis_,cruise_,distance,angle);
     // A short path can fit the body in reverse even when the nose sweeps
     // through a wall on a forward turn. Keep that gear through this corner.
@@ -427,10 +427,18 @@ bool GroundVehicleFollower::CheckDepartureRoad(const BodyState& state,const Vehi
     // A bend can have a clear centreline while the current track lanes
     // run off the shoulder. Align on the supported patch before driving.
     const double error=backing ? 3.141592653589793-std::abs(angle) : std::abs(angle);
+    // Braking can lock both belts. Check the straight stopping distance at
+    // the speed requested for the leg, leaving room to swing the hull there.
+    const double cruise=backing ? std::min(cruise_,chassis_.reverseSpeed) : cruise_;
+    const double approach=std::sqrt(2*std::min(approachDeceleration,brakeAcceleration_)*(distance-.5*point.radius));
+    const double speed=std::min(approach,cruise)*std::max(0.,std::cos(error));
+    const double braking=speed*speed/(2*std::min(roadBrakingDeceleration,brakeAcceleration_));
+    const double reach=std::min(distance-point.radius,std::max(2*turnClearance_,std::min(braking+turnClearance_,100.)));
     if (error>std::atan2(point.radius,distance) &&
         SupportedStepDistance(state,{0,0,backing ? -1. : 1.},reach)<reach && world_.CanPivotInTraffic(vehicle_)) {
       cursor_.shunting=true;
       cursor_.bestShuntError=0;
+      cursor_.reverseForClearance=backing;
     }
   }
   if (!point.marker || point.use!=VehiclePathUse::Destination) return true;
@@ -544,7 +552,7 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
 VehicleFollowStatus GroundVehicleFollower::Drive(const BodyState& state,double target,double steering,double speed,double sideTarget) {
   // Probe at least a reaction interval plus braking distance at the current
   // speed. Keep a small hull-to-wall gap even when starting from rest.
-  const double deceleration=std::min(3.,brakeAcceleration_);
+  const double deceleration=std::min(roadBrakingDeceleration,brakeAcceleration_);
   const auto& point=(*path_)[cursor_.next];
   const bool plannedStep=point.step && !cursor_.repeating;
   double reserve=(plannedStep ? .05 : .35)+PhysicsWorld::TickSeconds*speed;
@@ -897,21 +905,14 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     bool swimming=false;
     const bool onTracks=motion_==MotionKind::Tracked && !chassis_.articulatedPads &&
         (!amphibious_ || (world_.ReadSwimming(vehicle_,swimming) && !swimming));
-    if (onTracks && !point.marker && !cursor_.shunting &&
-        (cursor_.reverseForClearance || ShorterInReverse(chassis_,cruise_,distance,angle))) {
-      const double backAngle=std::atan2(-side,-ahead);
-      if (cursor_.reverseForClearance && std::abs(backAngle)>.45)
-        return Drive(state,0,std::clamp(2*backAngle/turnRate_,-1.,1.),speed);
-      const double reverse=std::min(cruise_,chassis_.reverseSpeed);
-      const double target=-std::min(reverse,limit)*std::cos(backAngle);
-      return Drive(state,RoadSpeed(world_,chassis_,state,target,point.terrainOnly),
-          std::clamp(-2*backAngle/turnRate_,-1.,1.),speed);
-    }
-    bool pivot=std::abs(angle)>.45;
+    const bool backing=onTracks && !point.marker && (cursor_.reverseForClearance ||
+        (!cursor_.shunting && ShorterInReverse(chassis_,cruise_,distance,angle)));
+    const double headingError=backing ? std::atan2(-side,-ahead) : angle;
+    bool pivot=std::abs(headingError)>.45;
     if (motion_==MotionKind::Tracked && !chassis_.articulatedPads && cursor_.shunting) {
       if (cursor_.bestShuntError>0) return Drive(state,PivotDepartureSpeed(state),0,speed);
       if (!world_.CanPivotInTraffic(vehicle_)) return Stop(VehicleFollowStatus::Stalled);
-      pivot=std::abs(angle)>std::clamp(std::atan2(point.radius,distance),.04,.45);
+      pivot=std::abs(headingError)>std::clamp(std::atan2(point.radius,distance),.04,.45);
       cursor_.shunting=pivot;
     }
     if (chassis_.articulatedPads) {
@@ -930,15 +931,16 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
         return Drive(state,gain*ahead,0,speed,gain*side);
       }
     }
-    const double steer=std::clamp(2*angle/turnRate_,-1.,1.);
+    const double steer=std::clamp(2*headingError/turnRate_,-1.,1.);
     if (chassis_.uprightOnFeet && chassis_.strafeSpeed) {
       const double gain=std::min({cruise_,limit,distance})/distance;
       const double turn=distance>turnClearance_+point.radius ? steer : 0.;
       return Drive(state,gain*ahead,turn,speed,gain*side);
     }
-    double target=pivot ? 0. : std::min(cruise_,limit)*std::cos(angle);
-    if (!target && std::abs(angle)+.04<cursor_.bestPivotError) {
-      cursor_.bestPivotError=std::abs(angle);
+    const double cruise=backing ? -std::min({cruise_,chassis_.reverseSpeed,limit}) : std::min(cruise_,limit);
+    double target=pivot ? 0. : cruise*std::cos(headingError);
+    if (!target && std::abs(headingError)+.04<cursor_.bestPivotError) {
+      cursor_.bestPivotError=std::abs(headingError);
       cursor_.progressTick=now;
     }
     if (motion_==MotionKind::Drum && target>0) {
@@ -947,9 +949,9 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
       const double bend=std::max(contacts[0].normalChangePerMetre,contacts[1].normalChangePerMetre);
       if (bend>0) target=std::min(target,std::sqrt(crestAcceleration/bend));
     }
-    if (onTracks && target>0)
+    if (onTracks && target!=0)
       target=RoadSpeed(world_,chassis_,state,target,point.terrainOnly);
-    return Drive(state,target,steer,speed);
+    return Drive(state,target,backing && !pivot ? -steer : steer,speed);
   }
   if (point.arc) {
     const bool reverse=point.use==VehiclePathUse::ReverseArc;

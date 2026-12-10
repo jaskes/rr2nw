@@ -1626,14 +1626,28 @@ maximum grade sets the minimum upward component of its normal. A bridge
 underside can share a collision body with the road above. Two upward
 decks on that same body still yield `AmbiguousLayer` if both match.
 
-On departure, a belt-driven chassis checks the lanes under its loaded
-rollers in its current heading, up to one turning diameter or the edge of
-the goal disc. If those lanes run out and its heading misses the goal,
-the driver can pivot before accelerating. The existing pivot controller
-checks nearby traffic and ends the turn when aligned. This applies to
-authored markers, body-centre orders and transit corners. The check runs
-once per leg after suspension load appears. Each physics step still
-checks braking distance and support.
+On departure, a belt-driven chassis checks the ground beneath its loaded
+rollers along the current heading in the selected gear. A short chassis
+can clear a full turning diameter and still run out of deck while braking.
+The driver projects its approach speed onto that heading and uses the same
+braking deceleration as the per-tick clearance check. Let R be the
+horizontal distance from the centre to the farthest corner of the chassis
+bounds. It probes the larger of 2R and the stopping distance plus R.
+The latter term is capped at 100 m. The probe length is
+also limited by the remaining horizontal distance minus the arrival radius.
+
+If support runs out along this lane and the heading misses the goal, the
+driver checks nearby traffic and aligns before accelerating. When backing
+to a body-centre destination it aligns the tail and keeps reverse gear.
+Authored patrol markers retain their forward approach. The departure check
+runs once per leg after the suspension takes load. Each physics tick still
+checks obstacles and the road under the tracks.
+
+`FollowDeckBend` drives a six-station chassis into left and right bends
+while moving. It aligns on the 8 m deck and continues turning while driving
+on the 20 m deck. Both runs must stop at the requested destination. The
+reverse-departure cases also check that the nose stays pointed away from
+the goal throughout the turn.
 
 `ground-navigation-admission` covers a downward face at street level, two
 drivable floors on one collision body, and departures on a 4 m deck from

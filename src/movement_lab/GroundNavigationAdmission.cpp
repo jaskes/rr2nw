@@ -1009,7 +1009,7 @@ void WalkerLeavesOccupiedTurningCircle(bool authored) {
   }
   Require(status==VehicleFollowStatus::Arrived,"walker waited forever for a stationary neighbour behind its shoulder");
 }
-void DepartAlongNarrowDeck(double yaw,bool authored) {
+void DepartAlongNarrowDeck(double yaw,bool authored,bool alignInReverse=false) {
   auto scene=Scene("track-departure-on-narrow-deck");
   Floor(*scene,14,18);
   PhysicsWorld world(scene);
@@ -1027,15 +1027,61 @@ void DepartAlongNarrowDeck(double yaw,bool authored) {
   auto status=driver.Update();
   Point3 command;
   Require(world.ReadChassisTravel(unit.body,command),"missing tracked departure command");
-  if (std::cos(yaw)<0 && !authored)
+  if (std::cos(yaw)<0 && !authored && !alignInReverse)
     Require(command.z<0,"tracked vehicle turned instead of backing along the deck");
   else Require(command.z==0,"belts accelerated towards the edge before aligning with the deck");
   for (unsigned i=0;i<1200 && status==VehicleFollowStatus::Driving;++i) {
     world.Tick();
+    if (alignInReverse)
+      Require(world.Read(unit.body,state) && RotateVector(state.pose.rotation,{0,0,1}).z<-.7,
+          "tracked vehicle swung its nose around while aligning a reverse departure");
     status=driver.Update();
   }
   Require(status==VehicleFollowStatus::Arrived && driver.AtDestination(),
       "tracked vehicle did not arrive on its original deck");
+}
+void FollowDeckBend(double side,bool narrow) {
+  const double halfWidth=narrow ? 4.0 : 10.0;
+  auto scene=Scene("tracked-deck-bend");
+  scene->bounds={{-12,-10,-55},{45,50,4}};
+  Floor(*scene,16-halfWidth,16+halfWidth,-52,-2);
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Tracked);
+  body.dimensions={1.1,.45,2.4};
+  body.chassis.axles={{{1.,-.25,-2.},.45,.2},{{1.,-.25,0},.45,.2},{{1.,-.25,2.},.45,.2}};
+  body.chassis.speed=12;
+  auto start=Request(body,{16-side*2.5,0,-42});
+  const double yaw=side*std::atan(.25);
+  start.pose.rotation={0,std::sin(yaw/2),0,std::cos(yaw/2)};
+  const auto vehicle=world.Spawn(start);
+  BodyState state;
+  for (unsigned i=0;i<40;++i) world.Tick();
+  Require(vehicle.status==SpawnStatus::Created && world.Read(vehicle.body,state),"deck bend spawn failed");
+  const auto height=state.pose.position.y;
+  VehiclePathPoint corner{{16,height,-32},.5,.4,vehicle.surface};
+  VehiclePathPoint end{{16,height,-6},.5,.4,vehicle.surface};
+  GroundVehicleFollower driver(world,vehicle.body,{corner,end},10);
+  bool movingAtBend=false,alignedOnApproach=false;
+  auto status=VehicleFollowStatus::Driving;
+  for (unsigned i=0;i<1600 && status==VehicleFollowStatus::Driving;++i) {
+    const auto before=driver.Next();
+    status=driver.Update();
+    if (before==0 && driver.Next()==1) movingAtBend=state.linearVelocity.z>1.;
+    if (driver.Next()==1 && state.pose.position.z<-29) alignedOnApproach|=driver.Shunting();
+    world.Tick();
+    Require(world.Read(vehicle.body,state),"tracked bend lost its vehicle");
+    if (std::abs(state.pose.position.y-height)>=.3) {
+      const auto p=state.pose.position;
+      const auto up=RotateVector(state.pose.rotation,{0,1,0});
+      std::cerr<<"bend side="<<side<<" half_width="<<halfWidth<<" tick="<<i<<" target="<<before
+          <<" at="<<p.x<<','<<p.y<<','<<p.z<<" rest_y="<<height<<" up="<<up.y<<" shunt="<<alignedOnApproach<<'\n';
+      throw std::runtime_error("tracked bend left its raised deck");
+    }
+  }
+  std::cout<<"tracked bend side="<<side<<" half_width="<<halfWidth<<" moving="<<movingAtBend
+      <<" shunt="<<alignedOnApproach<<" status="<<int(status)<<'\n';
+  Require(movingAtBend && status==VehicleFollowStatus::Arrived,"tracked vehicle failed its moving deck bend");
+  Require(alignedOnApproach==narrow,"tracked driver misjudged the straight braking lane at a bend");
 }
 void BackRoundPost(double side) {
   auto scene=Scene("tracked gear beside a post");
@@ -2846,6 +2892,11 @@ int main(int argc,char** argv) {
       DepartAlongNarrowDeck(yaw,true);
     }
     for (double yaw:{kPi-.12,kPi,kPi+.12}) DepartAlongNarrowDeck(yaw,false);
+    for (double yaw:{kPi-.35,kPi+.35}) DepartAlongNarrowDeck(yaw,false,true);
+    for (double side:{-1.,1.}) {
+      FollowDeckBend(side,true);
+      FollowDeckBend(side,false);
+    }
     BackRoundPost(1); BackRoundPost(-1);
     TrackedTurnBesideNeighbour(false,false);
     TrackedTurnBesideNeighbour(true,false);
