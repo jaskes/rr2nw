@@ -39,11 +39,39 @@ bool HasWalkingApproach(const PhysicsWorld& world,BodyHandle walker,const BodySt
         terrain ? 0 : foot.surface,terrain,up);
   }
   const auto water=world.Definition()->scene.waterHeight;
+  const auto canEnter=[&](double y) {
+    return body.swim.enabled || !water || !PhysicsWorld::FloorIsSubmerged(y,*water);
+  };
+  const double forwardX=dx/length,forwardZ=dz/length;
   for (double at=0;at<horizon;) {
-    const double next=std::min(horizon,at+radius),rise=(next-at)*grade;
-    if (!world.SampleDriveSurface(p.x+dx*next/length,p.z+dz*next/length,
-        floor-std::max(gait.stepDown,rise)-.025,floor+std::max(gait.stepUp,rise)+.025,floor,nullptr,0,false,up) ||
-        (!body.swim.enabled && water && PhysicsWorld::FloorIsSubmerged(floor,*water))) return false;
+    const double next=std::min(horizon,at+radius);
+    const double rise=(next-at)*grade;
+    const double x=p.x+forwardX*next,z=p.z+forwardZ*next;
+    double faceY;
+    Point3 normal;
+    if (!world.SampleDriveSurface(x,z,
+        floor-std::max(gait.stepDown,rise)-.025,floor+std::max(gait.stepUp,rise)+.025,
+        faceY,nullptr,0,false,0,nullptr,&normal) || !canEnter(faceY)) return false;
+    if (normal.y<up) {
+      // Measure across the riser. An oblique path can stay on a narrow
+      // joint longer than the capsule radius while a tread is beside it.
+      constexpr double skin=PhysicsWorld::ContactSkin;
+      const double low=floor-gait.stepDown-skin,high=floor+gait.stepUp+skin;
+      const double side=forwardX*normal.x+forwardZ*normal.z;
+      const double reach=std::copysign(radius/std::hypot(normal.x,normal.z),side);
+      double landing;
+      if (!world.SampleDriveSurface(x+normal.x*reach,z+normal.z*reach,low,high,landing,nullptr,0,false,up) ||
+          faceY<low || faceY>std::max(floor,landing)+skin || !canEnter(landing)) return false;
+      if (faceY<std::min(floor,landing)-skin) {
+        // Adjacent slabs can have a recessed joint. Its bottom must support
+        // both the step down from this side and the step up to the far side.
+        double bottom;
+        if (!world.SampleWalkingFloor(x,z,std::max(low,landing-gait.stepUp-skin),faceY+skin,gait.slopeRadians,bottom) ||
+            !canEnter(bottom)) return false;
+      }
+      faceY=landing;
+    }
+    floor=faceY;
     at=next;
   }
   return true;

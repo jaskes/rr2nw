@@ -239,6 +239,17 @@ existing contact plane provides the reference. In nine isolated retail
 walks across this bend, changing the starting position by at most 0.35 m
 previously made four of them stop. All nine now reach the far side.
 
+A walking character can step across the bevel of a slab even if the bevel
+itself is steeper than the walking limit. When the braking check meets a steep
+face, it samples the landing across the bevel within one capsule radius,
+on the side toward which the character is travelling. This measures the
+width of the bevel even when the route crosses a joint diagonally.
+The landing must have a walkable normal and fit the character's step-up and
+step-down limits. For a recessed joint, a separate downward query checks for
+a walkable bottom within reach of both sides. A character that cannot swim
+also needs dry support there. The same check serves patrols and point orders.
+[Retail paving cross-sections](CampaignOpenings.md#пешеходы-на-стыках-мостовой-02n)
+
 On the retail `01N` and `06N` maps the former straight-strip search reported
 `ground tile corridor exceeds budget` from the player start. With the terrain
 guide, the paths measured 1,735 m and 3,052 m horizontally. In both movement-only

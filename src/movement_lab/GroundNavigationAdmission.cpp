@@ -1355,6 +1355,59 @@ void DriveAcrossPavingCorner(bool joined) {
       std::hypot(state.pose.position.x-goal.center.x,state.pose.position.z-goal.center.z)<=goal.radius,
       "driver braked while a tyre grazed the corner of a low slab");
 }
+enum class PavingCrossing { Climb,Descent,Joint,DiagonalJoint,UnsupportedJoint,FloodedJoint };
+enum class PavingCheck { PhysicsOnly,Walk,Stop };
+void WalkOverPavingBevel(double height,PavingCrossing crossing,PavingCheck check) {
+  auto scene=Scene("pedestrian-on-a-bevelled-slab");
+  if (crossing==PavingCrossing::FloodedJoint) {
+    scene->terrain={8,4,4.,.25,{}};
+    scene->terrain.samples.resize(32);
+    scene->scene.waterHeight=height/2;
+  } else if (crossing!=PavingCrossing::UnsupportedJoint) {
+    Floor(*scene);
+  }
+  const double bottom=-9.,top=bottom+height/1.6;
+  Quad(scene->scene.models.front().mesh,{0,0,bottom},{0,height,top},{32,height,top},{32,0,bottom});
+  Floor(*scene,0,32,top,0,height);
+  const bool joint=crossing!=PavingCrossing::Climb && crossing!=PavingCrossing::Descent;
+  if (joint) {
+    const double other=bottom-height/1.6;
+    Quad(scene->scene.models.front().mesh,{0,height,other},{0,0,bottom},{32,0,bottom},{32,height,other});
+    Floor(*scene,0,32,-16,other,height);
+  }
+  PhysicsWorld world(scene);
+  const auto person=Soldier();
+  const bool descending=crossing!=PavingCrossing::Climb;
+  const bool diagonal=crossing==PavingCrossing::DiagonalJoint;
+  const double startX=diagonal ? 8. : 16.;
+  const auto unit=world.Spawn(Request(person,{startX,descending ? height : 0.,descending ? -6. : -12.}));
+  Require(unit.status==SpawnStatus::Created,"could not place pedestrian beside paving");
+  const double direction=descending ? -1. : 1.;
+  const Point3 target{diagonal ? 23.6 : startX,0,descending ? -12. : -6.};
+  const double dx=target.x-startX,dz=direction*6.;
+  const double speed=person.character.speed/std::hypot(dx,dz);
+  bool arrived=false,blocked=false;
+  for (unsigned tick=0;tick<320;++tick) {
+    world.Tick();
+    BodyState state;
+    CharacterSupport foot;
+    Require(world.Read(unit.body,state) && world.ReadCharacterSupport(unit.body,foot),"lost paving walker");
+    if (direction*(target.z-state.pose.position.z)<.2 && foot.grounded) { arrived=true; break; }
+    if (check!=PavingCheck::PhysicsOnly && foot.grounded && !HasWalkingApproach(world,unit.body,state,foot,target)) {
+      blocked=true;
+      if (check==PavingCheck::Stop)
+        Require(descending ? state.pose.position.z>=top : state.pose.position.z<=bottom,
+            "pedestrian crossed the edge before rejecting an excessive step");
+      break;
+    }
+    Require(world.MoveCharacter(unit.body,{dx*speed,0,dz*speed}),"paving walker command failed");
+  }
+  const char* path=joint ? "joint" : (descending ? "descent" : "climb");
+  const std::string detail=std::string("pedestrian paving ")+path+" height="+
+      std::to_string(height)+" guarded="+std::to_string(check!=PavingCheck::PhysicsOnly)+" arrived="+std::to_string(arrived)+
+      " blocked="+std::to_string(blocked);
+  Require(check==PavingCheck::Stop ? blocked && !arrived : arrived,detail.c_str());
+}
 void DriveOverPavingBevel(double height,bool traversable) {
   auto scene=Scene("bevel-at-road-entry");
   Floor(*scene);
@@ -2758,6 +2811,14 @@ int main(int argc,char** argv) {
     WheeledNoseMarker();
     WheeledReverseParking(false); WheeledReverseParking(true);
     WheelLaneKerb();
+    for (auto path:{PavingCrossing::Descent,PavingCrossing::Climb,PavingCrossing::Joint,PavingCrossing::DiagonalJoint}) {
+      WalkOverPavingBevel(.16,path,PavingCheck::PhysicsOnly);
+      WalkOverPavingBevel(.16,path,PavingCheck::Walk);
+      WalkOverPavingBevel(.85,path,PavingCheck::Stop);
+    }
+    WalkOverPavingBevel(.22,PavingCrossing::Descent,PavingCheck::Stop);
+    WalkOverPavingBevel(.16,PavingCrossing::UnsupportedJoint,PavingCheck::Stop);
+    WalkOverPavingBevel(.16,PavingCrossing::FloodedJoint,PavingCheck::Stop);
     DriveOverPavingBevel(.15,true);
     DriveOverPavingBevel(.85,false);
     DriveAcrossPavingCorner(true);
