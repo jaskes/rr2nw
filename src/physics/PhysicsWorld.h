@@ -282,6 +282,11 @@ class PhysicsWorld {
   static constexpr unsigned TicksPerSecond=40;
   static constexpr double TickSeconds=1.0/TicksPerSecond;
   static constexpr double ContactSkin=.001;
+  // A road flush with the water plane has zero depth. Allow the same
+  // millimetre of separation used for physical support queries.
+  static constexpr bool FloorIsSubmerged(double floor,double waterline) {
+    return waterline-floor>ContactSkin;
+  }
   explicit PhysicsWorld(std::shared_ptr<const WorldDefinition> definition, WorldLimits limits={});
   ~PhysicsWorld();
   PhysicsWorld(const PhysicsWorld&)=delete;

@@ -174,7 +174,8 @@ class WheelArc {
         double floor=0;
         const double band=c.suspensionMaximum+(half+advance)*std::tan(c.slopeRadians);
         if (!world_.SampleDriveSurface(p.x+arm.x,p.z+arm.z,p.y+arm.y-band,p.y+arm.y+band,
-            floor,nullptr,0,terrainOnly_,normal) || (!body.swim.enabled && !c.canDriveSubmerged && water && floor<=*water)) return false;
+            floor,nullptr,0,terrainOnly_,normal) || (!body.swim.enabled && !c.canDriveSubmerged && water &&
+                PhysicsWorld::FloorIsSubmerged(floor,*water))) return false;
       }
     }
     return true;

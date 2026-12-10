@@ -1673,12 +1673,12 @@ void DisconnectedSector(bool openEnd) {
       "complete mesh did not match the physical corridor");
 }
 
-void SubmergedRoad(const std::filesystem::path& root,bool gap) {
+void SubmergedRoad(const std::filesystem::path& root,bool gap,double waterDepth=4.) {
   auto scene=Scene(gap ? "submerged broken road" : "submerged road");
   scene->terrain.width=8; scene->terrain.height=4; scene->terrain.cellSize=4;
   scene->terrain.heightRatio=.25; scene->terrain.samples.resize(32);
-  scene->scene.waterHeight=8.;
   constexpr double deck=4.;
+  scene->scene.waterHeight=deck+waterDepth;
   Floor(*scene,0,14,-16,0,deck);
   Floor(*scene,gap ? 20 : 14,32,-16,0,deck);
   GroundTileArchive archive(scene,root);
@@ -1689,7 +1689,8 @@ void SubmergedRoad(const std::filesystem::path& root,bool gap) {
     const Point3 start{5,deck,-8},end{26,deck,-8};
     const auto mesh=BakeGroundNavigation(scene,body,{0,0,4,2},Settings(body),{},&archive);
     Require(mesh.Report().loadedTiles==0,"different submerged capability reused the same tiles");
-    if (submerged) {
+    const bool passable=submerged || waterDepth==0;
+    if (passable) {
       const auto path=Route(mesh,world,body,start,end);
       Require(path.status==(gap ? GroundPathStatus::Partial : GroundPathStatus::Full),
           "submerged planner failed to distinguish the road from a drop");
@@ -1711,7 +1712,7 @@ void SubmergedRoad(const std::filesystem::path& root,bool gap) {
       Require(world.Read(unit.body,state) && std::abs(state.pose.position.y-height)<.3,
           "submerged chassis lost the deck or floated off it");
     }
-    Require(submerged && !gap ? status==VehicleFollowStatus::Arrived :
+    Require(passable && !gap ? status==VehicleFollowStatus::Arrived :
         status==VehicleFollowStatus::Stalled && state.pose.position.x<14.,
         "submerged road following disagreed with the chassis capability or physical support");
   }
@@ -1827,6 +1828,23 @@ void CookedTileCases() {
       "temporary vehicle obstruction changed persistent navigation");
   SubmergedRoad(root,false);
   SubmergedRoad(root,true);
+  SubmergedRoad(root,false,0.);
+  SubmergedRoad(root,false,.02);
+  // Both ends of this single sloping deck round into the same height voxel.
+  // Only the side above the water plane can accept a pedestrian destination.
+  auto shore=Scene("shallow diagonal shoreline");
+  shore->terrain.width=8; shore->terrain.height=4; shore->terrain.cellSize=4;
+  shore->terrain.heightRatio=.25; shore->terrain.samples.resize(32);
+  shore->scene.waterHeight=4;
+  Quad(shore->scene.models[0].mesh,{0,3.98,-16},{0,3.98,0},{32,4.02,0},{32,4.02,-16});
+  const auto pedestrian=Soldier();
+  auto shoreSettings=Settings(pedestrian);
+  shoreSettings.cellHeight=.3;
+  PhysicsWorld shoreWorld(shore);
+  const auto shoreMesh=BakeGroundNavigation(shore,pedestrian,{0,0,4,2},shoreSettings);
+  Require(ResolveGroundEndpoint(shoreMesh,shoreWorld,Request(pedestrian,{5,3.98625,-8})).reason==GroundReason::NoPolygon &&
+      ResolveGroundEndpoint(shoreMesh,shoreWorld,Request(pedestrian,{27,4.01375,-8})).reason==GroundReason::None,
+      "shallow shoreline within a single raster height lost its dry or submerged side");
   std::cout<<"PASS cooked tiles reload, subset reuse, damage recovery, geometry and profile invalidation\n";
 }
 
@@ -2154,8 +2172,22 @@ void GeometryCases(const BodyDefinition& body) {
   terrain->terrain.width=8; terrain->terrain.height=4;
   terrain->terrain.cellSize=4; terrain->terrain.heightRatio=1; terrain->terrain.samples.assign(32,0);
   ExpectPath(terrain,body,{4,0,-8},{28,0,-8},GroundPathStatus::Full,"source terrain mesh participates in tiled bake");
-  terrain->scene.waterHeight=1;
+  terrain->scene.waterHeight=0;
   {
+    PhysicsWorld shore(terrain);
+    const auto walker=shore.Spawn(Request(body,{4,0,-8}));
+    Require(walker.status==SpawnStatus::Created,"could not place pedestrian at the shoreline");
+    for (unsigned tick=0;tick<5;++tick) shore.Tick();
+    const auto mesh=BakeGroundNavigation(terrain,body,{0,0,4,2},Settings(body));
+    GroundCharacterFollower follower(shore,mesh,walker.body);
+    Require(follower.Begin(1,{28,-8,-.1,.1}),"pedestrian rejected a zero-depth destination");
+    for (unsigned tick=0;tick<600 && follower.Status()!=FollowStatus::Arrived;++tick) {
+      follower.Update(); shore.Tick();
+    }
+    Require(follower.Status()==FollowStatus::Arrived,"pedestrian stopped on level ground at the waterline");
+  }
+  for (double depth:{.02,1.}) {
+    terrain->scene.waterHeight=depth;
     const auto submerged=BakeGroundNavigation(terrain,body,{0,0,4,2},Settings(body));
     PhysicsWorld wet(terrain);
     Require(ResolveGroundEndpoint(submerged,wet,Request(body,{4,0,-8})).reason==GroundReason::NoPolygon,

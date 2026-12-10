@@ -1400,6 +1400,21 @@ pocket both reported `NoPathInRepresentation`.
 
 ## Walking and swimming between banks
 
+Dry ground includes a load-bearing face flush with the waterline. The driver
+and the pedestrian compare the measured floor with the water plane using the
+physics contact skin (1 mm). This covers the precision of contact queries on
+level terrain. For example, the soles of a stationary robot on the 50 m plain
+of 03N reported 49.999985 m. At the same X/Z the original terrain is 50 m
+and the waterline is 50 m.
+
+For dry profiles the tile builder clips a triangle crossing the shoreline at
+the same threshold before rasterization. The submerged portion still occupies
+space but cannot support a path. This distinguishes a shallow bed from a dry
+road when both quantize to the same Recast height. A changed tile key triggers
+a fresh bake for the affected profiles. The admission tests exercise walking
+and driving at zero depth, a 2 cm flooded road, and a chassis explicitly
+capable of driving on the bed of a deeper channel.
+
 A character with the retail swimming capability can use one Detour corridor
 across land and surface water. Each terrain triangle is clipped at the height
 of the swimmer's feet. The submerged part contributes a flat navigation face

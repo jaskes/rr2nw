@@ -37,7 +37,7 @@ bool AdvanceRoadSurface(const PhysicsWorld& world,std::optional<double> water,bo
       return true;
     }
   }
-  return hit && (amphibious || !water || floor>*water);
+  return hit && (amphibious || !water || !PhysicsWorld::FloorIsSubmerged(floor,*water));
 }
 struct TyreLane {
   const ChassisAxle& axle;
@@ -58,10 +58,10 @@ bool AdvanceAxleSurface(const PhysicsWorld& world,std::optional<double> water,bo
   // A ray through the previous contact may already be on the steep side
   // of a seam while the rolling tread still has a load-bearing contact.
   if (tyre && world.SampleTyreSupport(tyre->axle,tyre->axis,{x+tyre->dx,from,z+tyre->dz},band,minimumUp,floor) &&
-      (!water || floor>*water)) return true;
+      (!water || !PhysicsWorld::FloorIsSubmerged(floor,*water))) return true;
   Point3 normal{};
   if (!world.SampleDriveSurface(x,z,from-band,from+band,floor,nullptr,0,false,0,nullptr,&normal)) return false;
-  if (!across || normal.y<=0 || (water && floor<=*water)) return false;
+  if (!across || normal.y<=0 || (water && PhysicsWorld::FloorIsSubmerged(floor,*water))) return false;
   const double dx=direction.x/horizontal,dz=direction.z/horizontal;
   const double width=std::abs(across->x*dz-across->z*dx);
   if (width<.01) return false;

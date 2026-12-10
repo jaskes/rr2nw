@@ -43,7 +43,7 @@ bool HasWalkingApproach(const PhysicsWorld& world,BodyHandle walker,const BodySt
     const double next=std::min(horizon,at+radius),rise=(next-at)*grade;
     if (!world.SampleDriveSurface(p.x+dx*next/length,p.z+dz*next/length,
         floor-std::max(gait.stepDown,rise)-.025,floor+std::max(gait.stepUp,rise)+.025,floor,nullptr,0,false,up) ||
-        (!body.swim.enabled && water && floor<=*water)) return false;
+        (!body.swim.enabled && water && PhysicsWorld::FloorIsSubmerged(floor,*water))) return false;
     at=next;
   }
   return true;

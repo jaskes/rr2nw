@@ -1649,7 +1649,8 @@ bool PhysicsWorld::PreviewWalkingApproach(BodyHandle walker,Point3 target,unsign
     const double low=p.y-body.dimensions.y-(radius+kSkin)/cosine-.025;
     if (water && low<=*water) {
       double floor;
-      if (!SampleWalkingFloor(p.x,p.z,low,bottom+.025,body.character.slopeRadians,floor) || floor<=*water) return false;
+      if (!SampleWalkingFloor(p.x,p.z,low,bottom+.025,body.character.slopeRadians,floor) ||
+          FloorIsSubmerged(floor,*water)) return false;
     }
     const double dx=target.x-p.x,dz=target.z-p.z,distance=std::hypot(dx,dz);
     if (distance<=tolerance) return std::abs(target.y-p.y)<=heightTolerance;

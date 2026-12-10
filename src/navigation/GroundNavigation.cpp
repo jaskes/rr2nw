@@ -170,22 +170,19 @@ std::optional<double> SwimFloor(const BodyDefinition& body,std::optional<double>
   if (!water || body.motion!=MotionKind::Character || !body.swim.enabled) return {};
   return SurfaceSwimHeight(body.swim,*water)-body.dimensions.x-body.dimensions.y;
 }
-template<class Visit> void AddSwimSurface(const std::array<Point3,3>& terrain,double floor,Visit& visit) {
-  // Clip against the actual terrain triangle before projecting the wet part.
-  // The scene's original solid geometry (including decks and walls) stays in
-  // the same clearance raster. No water geometry enters the physics world.
-  std::array<Point3,4> wet;
+template<class Visit> void ClipAtHeight(const std::array<Point3,3>& triangle,double height,bool above,Visit visit) {
+  std::array<Point3,4> polygon;
   unsigned count=0;
-  auto previous=terrain.back();
-  for (auto point:terrain) {
-    if ((previous.y<floor && point.y>floor) || (previous.y>floor && point.y<floor)) {
-      const double t=(floor-previous.y)/(point.y-previous.y);
-      wet[count++]={previous.x+t*(point.x-previous.x),floor,previous.z+t*(point.z-previous.z)};
+  auto previous=triangle.back();
+  for (auto point:triangle) {
+    if ((previous.y<height && point.y>height) || (previous.y>height && point.y<height)) {
+      const double t=(height-previous.y)/(point.y-previous.y);
+      polygon[count++]={previous.x+t*(point.x-previous.x),height,previous.z+t*(point.z-previous.z)};
     }
-    if (point.y<=floor) wet[count++]={point.x,floor,point.z};
+    if (above ? point.y>=height : point.y<=height) polygon[count++]=point;
     previous=point;
   }
-  for (unsigned i=2;i<count;++i) visit({wet[0],wet[i-1],wet[i]},true);
+  for (unsigned i=2;i<count;++i) visit(std::array<Point3,3>{polygon[0],polygon[i-1],polygon[i]});
 }
 bool Inside(Point3 point,const Bounds& bounds) {
   return point.x>=bounds.minimum.x && point.x<=bounds.maximum.x &&
@@ -558,6 +555,7 @@ GroundBake::Impl::Impl(std::shared_ptr<const WorldDefinition> definition,const B
     field(settings.maximumPolygonsPerTile); field(settings.scratchBytes); field(settings.residentBytes);
     if (settings.triangulateDenseContours) field(std::uint32_t{0x31495254}); // TRI1
     if (IsChassis(profile.motion) && profile.chassis.canDriveSubmerged) field(std::uint32_t{0x31444542}); // BED1
+    else if (mesh->definition->scene.waterHeight) field(std::uint32_t{0x31524853}); // SHR1
     if (const auto floor=SwimFloor(profile,mesh->definition->scene.waterHeight)) {
       field(std::uint32_t{0x324d5753}); field(*floor); // SWM2
     }
@@ -722,7 +720,10 @@ void GroundBake::Impl::BuildTile(unsigned x,unsigned z) {
     for (const auto& t:terrainMesh.triangles) {
       const std::array<Point3,3> triangle{terrainMesh.vertices[t.a],terrainMesh.vertices[t.b],terrainMesh.vertices[t.c]};
       accept(triangle);
-      if (swimFloor) AddSwimSurface(triangle,*swimFloor,accept);
+      if (swimFloor) ClipAtHeight(triangle,*swimFloor,false,[&](auto wet) {
+        for (auto& p:wet) p.y=*swimFloor;
+        accept(wet,true);
+      });
     }
     for (std::size_t i=0;i<scene.placements.size();++i) if (Overlap(placementBounds[i],tile)) {
       const auto& placement=scene.placements[i]; const auto& model=scene.models[placement.model].mesh;
@@ -753,7 +754,9 @@ void GroundBake::Impl::BuildTile(unsigned x,unsigned z) {
   Owner<rcHeightfield,rcFreeHeightField> field(rcAllocHeightfield(),rcFreeHeightField);
   backend(bool(field),"heightfield allocation");
   backend(rcCreateHeightfield(&context,*field,config.width,config.height,config.bmin,config.bmax,config.cs,config.ch),"heightfield creation");
-  triangles([&](const auto& triangle,bool swimming) {
+  const bool dryFloor=scene.waterHeight && !swimFloor &&
+      !(IsChassis(mesh->profile.motion) && mesh->profile.chassis.canDriveSubmerged);
+  const auto rasterize=[&](const std::array<Point3,3>& triangle,bool swimming,bool submerged) {
     float vertices[9]; for (unsigned i=0;i<3;++i) {
       vertices[3*i]=float(triangle[i].x); vertices[3*i+1]=float(triangle[i].y); vertices[3*i+2]=float(triangle[i].z);
     }
@@ -765,8 +768,25 @@ void GroundBake::Impl::BuildTile(unsigned x,unsigned z) {
       if (a.y==b.y && a.y==c.y && (b.z-a.z)*(c.x-a.x)>(b.x-a.x)*(c.z-a.z)) area=RC_WALKABLE_AREA;
     } else rcMarkWalkableTriangles(&context,config.walkableSlopeAngle,vertices,3,indices,1,&area);
     if (swimming) area=kSwimming;
+    if (submerged) area=RC_NULL_AREA;
     backend(rcRasterizeTriangle(&context,vertices,vertices+3,vertices+6,area,*field,config.walkableClimb),"triangle rasterization");
     ++report.rasterizedTriangles;
+  };
+  triangles([&](const auto& triangle,bool swimming) {
+    if (dryFloor) {
+      const auto below=[&](Point3 p){return PhysicsWorld::FloorIsSubmerged(p.y,*scene.waterHeight);};
+      const auto count=std::count_if(triangle.begin(),triangle.end(),below);
+      if (count==3) { rasterize(triangle,false,true); return; }
+      if (count) {
+        // Classify the source face before the raster rounds its height.
+        // A shallow bed and the dry bank can otherwise occupy the same voxel.
+        const double shore=*scene.waterHeight-PhysicsWorld::ContactSkin;
+        ClipAtHeight(triangle,shore,false,[&](const auto& wet){rasterize(wet,false,true);});
+        ClipAtHeight(triangle,shore,true,[&](const auto& dry){rasterize(dry,false,false);});
+        return;
+      }
+    }
+    rasterize(triangle,swimming,false);
   });
   rcFilterLowHangingWalkableObstacles(&context,config.walkableClimb,*field);
   std::uint32_t spans=0,walkableBefore=0,walkableAfter=0;
@@ -795,7 +815,7 @@ void GroundBake::Impl::BuildTile(unsigned x,unsigned z) {
       for (unsigned i=begin;i<end;++i)
         if (config.bmin[1]+compact->spans[i].y*double(config.ch)<=limit) compact->areas[i]=RC_NULL_AREA;
     };
-    if (!swimFloor) mask(0,compact->spanCount,*scene.waterHeight+kPadding);
+    if (!swimFloor) mask(0,compact->spanCount,*scene.waterHeight-PhysicsWorld::ContactSkin);
     else for (int z=0;z<compact->height;++z) for (int x=0;x<compact->width;++x) {
       const double px=config.bmin[0]+(x+.5)*config.cs,pz=config.bmin[2]+(z+.5)*config.cs;
       const bool wetTerrain=px>=0 && px<terrain.width*terrain.cellSize && pz<=0 && pz>-double(terrain.height)*terrain.cellSize;
@@ -1041,7 +1061,7 @@ std::optional<Point3> FitWalkingLeg(const PhysicsWorld& world,BodyHandle walker,
     if (water && fittedBottom-rayDepth<=*water) {
       double floor=0;
       if (!world.SampleWalkingFloor(request.pose.position.x,request.pose.position.z,fittedBottom-rayDepth-.025,
-          fittedBottom+.025,body.character.slopeRadians,floor) || floor<=*water) return {};
+          fittedBottom+.025,body.character.slopeRadians,floor) || PhysicsWorld::FloorIsSubmerged(floor,*water)) return {};
     }
     last=fit.pose.position;
   }
