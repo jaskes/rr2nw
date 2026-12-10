@@ -293,6 +293,28 @@ SpawnRequest WaterSpawnForLegacyModel(const LegacyUnitProfile& source,const Lega
   request.mode=SpawnMode::Waterborne;
   return request;
 }
+bool SampleLegacyPatrolFloor(const PhysicsWorld& world,Point3 marker,Point3 center,double slope,
+    double& floor,SurfaceId* surface) {
+  constexpr double tolerance=.001;
+  const double dx=center.x-marker.x,dz=center.z-marker.z;
+  const double minUp=std::cos(slope);
+  double atMarker=0;
+  SurfaceId layer=0;
+  Point3 normal;
+  if (!world.SampleDriveSurface(marker.x,marker.z,world.WorldBounds().minimum.y,marker.y+tolerance,
+      atMarker,&layer,0,false,minUp,nullptr,&normal)) return false;
+  if (dx==0 && dz==0) {
+    floor=atMarker;
+    if (surface) *surface=layer;
+    return true;
+  }
+  const double projected=atMarker-(normal.x*dx+normal.z*dz)/normal.y;
+  if (world.SampleDriveSurface(center.x,center.z,projected-tolerance,projected+tolerance,floor,surface,0,false,minUp))
+    return true;
+  const bool terrain=world.IsTerrainSurface(layer);
+  const double rise=std::hypot(dx,dz)*std::tan(slope)+tolerance;
+  return world.SampleDriveSurface(center.x,center.z,atMarker-rise,atMarker+rise,floor,surface,terrain ? 0 : layer,terrain,minUp);
+}
 std::optional<SpawnRequest> GroundSpawnAtLegacyMarker(const PhysicsWorld& world,const LegacyUnitProfile& source,
     const LegacyMovementProfile& profile) {
   const bool taxi=source.key.family==LegacyUnitFamily::Taxi;
@@ -308,25 +330,9 @@ std::optional<SpawnRequest> GroundSpawnAtLegacyMarker(const PhysicsWorld& world,
     // beyond the skin probe. Raising the ray alone could select a bridge above it.
     const auto& marker=source.subjectOrigin;
     const auto& center=request.pose.position;
-    const double dx=center.x-marker.x,dz=center.z-marker.z;
-    constexpr double tolerance=.001;
-    const double slope=profile.body.chassis.slopeRadians;
-    const double minUp=std::cos(slope);
-    const double rise=std::hypot(dx,dz)*std::tan(slope)+tolerance;
-    double atMarker=0,atCenter=0;
-    SurfaceId layer=0;
-    Point3 normal;
-    if (marker.y+rise>request.supportMaximumY &&
-        world.SampleDriveSurface(marker.x,marker.z,world.WorldBounds().minimum.y,marker.y+tolerance,
-            atMarker,&layer,0,false,minUp,nullptr,&normal)) {
-      const bool terrain=world.IsTerrainSurface(layer);
-      // Separate deck meshes can meet on one plane. Check its continuation
-      // before looking for a change in grade on the original support.
-      const double projected=atMarker-(normal.x*dx+normal.z*dz)/normal.y;
-      if (world.SampleDriveSurface(center.x,center.z,projected-tolerance,projected+tolerance,atCenter,nullptr,0,false,minUp) ||
-          world.SampleDriveSurface(center.x,center.z,atMarker-rise,atMarker+rise,atCenter,nullptr,terrain ? 0 : layer,terrain,minUp))
-        request.supportMaximumY=atCenter+tolerance;
-    }
+    double atCenter=0;
+    if (SampleLegacyPatrolFloor(world,marker,center,profile.body.chassis.slopeRadians,atCenter))
+      request.supportMaximumY=atCenter+.001;
   }
   if (source.motionSource=="People.ON_OBJ" && profile.body.motion==MotionKind::Character) {
     // People::getPosition is the authored foot marker. The skin's centre

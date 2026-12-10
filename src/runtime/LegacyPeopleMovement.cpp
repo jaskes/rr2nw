@@ -1050,10 +1050,9 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       }
       // A walking marker can sit below an awning. Only a surface within the
       // character's step height above the marker is a possible footfall.
-      const double step=body.motion==MotionKind::Character ? body.character.stepUp : 2.;
       if (binding.terrainOnly) floor=land;
       else if (body.motion==MotionKind::Character) {
-        if (!world.SampleWalkingFloor(x,z,land-.1,(std::max)(land+.1,marker.y+step),
+        if (!world.SampleWalkingFloor(x,z,land-.1,(std::max)(land+.1,marker.y+body.character.stepUp),
             body.character.slopeRadians,floor,&support)) {
           // Keep the supported part of a walking order. Recheck the next
           // marker from the last reached one, including after a slot load.
@@ -1061,9 +1060,12 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
           if (r.path.size()>1) break;
           throw GroundNavigationError(GroundReason::NoSupport,"walking marker has no walkable floor");
         }
+      } else {
+        const bool onMarkerFloor=IsChassis(body.motion) &&
+            SampleLegacyPatrolFloor(world,marker,{x,marker.y,z},body.chassis.slopeRadians,floor,&support);
+        if (!onMarkerFloor && !world.SampleDriveSurface(x,z,land-.1,(std::max)(land+.1,marker.y+2.),floor,&support))
+          throw GroundNavigationError(GroundReason::NoSupport,"route node has no support");
       }
-      else if (!world.SampleDriveSurface(x,z,land-.1,(std::max)(land+.1,marker.y+step),floor,&support))
-        throw GroundNavigationError(GroundReason::NoSupport,"route node has no support");
       const bool terrain=binding.terrainOnly || world.IsTerrainSurface(support);
       r.path.push_back({{x,floor+rideHeight,z},body.motion==MotionKind::Character ? .35 : r.arrivalRadius,.8,
           terrain ? 0 : support,terrain});
@@ -1081,6 +1083,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
   if (r.repeat && *r.repeat==r.path.size()-1) r.repeat.reset();
   std::optional<VehiclePathPoint> authoredThroughMarker;
   if (body.motion==MotionKind::Wheeled && !r.pointOrder && r.path.size()>2 && r.path[2].marker) {
+    const RouteWorkTimer regionTimer("marker-fit",r.source.name,world.TickNumber());
     if (auto region=FitWheeledMarkerRegion(world,handle,body,state.pose,r.path[1],r.path[2].marker->position)) {
       authoredThroughMarker=r.path[1];
       r.path[1]=*region;
@@ -1115,6 +1118,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     std::optional<WheeledArrival> arrival;
     if (body.motion==MotionKind::Wheeled) {
       std::optional<Point3> after;
+      const RouteWorkTimer arrivalTimer("arrival-fit",r.source.name,world.TickNumber());
       if (r.path.size()>2) after=r.path[2].marker->position;
       arrival=FindWheeledArrival(world,handle,body,state.pose.position,r.path[1],after,r.pointOrder ? r.path[1].terrainOnly : binding.terrainOnly);
       if (arrival) {
@@ -1210,6 +1214,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     }
     if (avoid) {
       auto local=bake;
+      const RouteWorkTimer bakeTimer("traffic-bake",r.source.name,world.TickNumber());
       for (const auto& [id,footprint]:r.blockedBy) local.obstacles.push_back(footprint);
       if (avoidSurface) local.obstacles.push_back(blockerBounds);
       // Individual orders have one leg. Keep its selected tiles when rebaking
@@ -1281,6 +1286,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       for (std::size_t i=0;i<count;++i) endpoints.push_back(resolve(mesh,i));
     } catch (const GroundNavigationError& error) {
       if (error.Reason()==GroundReason::NoPolygon && endpoints.size()==1 && !avoid && !arrival && body.motion==MotionKind::Wheeled) {
+        const RouteWorkTimer parkingTimer("parking-fit",r.source.name,world.TickNumber());
         const auto goal=goals[1].center;
         const auto next=goals.size()>2 ? goals[2].center : goal;
         const auto prior=goals.size()>2 ? goal : state.pose.position;

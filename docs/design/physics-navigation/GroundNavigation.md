@@ -1739,3 +1739,24 @@ target passes physical placement and returns `NoPolygon` with the normal 2 m
 projection limit. Both runs check the gear change and final position. A target
 inside the wall and a target above the road must both fail. The populated retail
 case and reproduction commands are in [CampaignOpenings.md](CampaignOpenings.md).
+
+## Choosing a floor for a ground patrol
+
+Retail patrol coordinates locate the subject. The chassis centre can be several
+metres away from it. A vertical probe at the chassis centre can therefore hit a
+beam even when the subject's waypoint is on the road beside it.
+
+Ground patrol spawn and wheeled or tracked destinations use
+`SampleLegacyPatrolFloor`. It finds the drivable face beneath the authored
+subject position and projects its plane to the chassis centre. A matching face
+there can belong to an adjoining mesh. Across a change of grade, the query
+looks on the original surface or terrain within the rise permitted by the
+chassis slope limit. When the route data provides no such pair of contacts,
+the caller retains its existing floor probe. Explicit player orders still use
+the floor height selected by the player.
+
+The patrol marker admission covers a lower road, sloped decks, separate meshes
+meeting at a seam and a ledge that covers only the displaced chassis centre.
+The spawn checks use both a lowered skin and one at the subject origin. The
+retail case, including the remaining steering obstruction, is recorded in
+[CampaignOpenings.md](CampaignOpenings.md#дорога-под-настилом-на-02n).

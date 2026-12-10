@@ -224,8 +224,23 @@ void CheckMarker(double grade,bool roof,bool split) {
   auto& body=profile.body;
   body.unit=1; body.mass=1500; body.dimensions={1,.4,2};
   body.chassis.axles={{{.85,-.3,-1.5},.3,.2},{{.85,-.3,1.5},.3,.2}};
+  double floor=0;
+  SurfaceId surface=0;
+  const Point3 center{1.5,0,0};
+  if (!SampleLegacyPatrolFloor(world,source.subjectOrigin,center,body.chassis.slopeRadians,floor,&surface) ||
+      std::abs(floor-1.5*grade)>.001 || surface!=world.SurfaceForPlacement(split ? 1 : 0))
+    throw std::runtime_error("patrol destination changed floors between its marker and mass centre");
+  // A second route through the same X/Z is on the lower deck.
+  if (!SampleLegacyPatrolFloor(world,{0,-3.,0},center,body.chassis.slopeRadians,floor,&surface) ||
+      std::abs(floor+3.5)>.001 || surface!=world.SurfaceForBox(0))
+    throw std::runtime_error("lower patrol destination selected the upper deck");
   for (const auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) {
     body.motion=kind;
+    auto raisedSkin=source;
+    raisedSkin.modelOrigin.y=source.subjectOrigin.y;
+    const auto raised=GroundSpawnAtLegacyMarker(world,raisedSkin,profile);
+    if (!raised || !raised->centerSupportY || std::abs(*raised->centerSupportY-1.5*grade)>.001)
+      throw std::runtime_error("spawn with raised skin selected another floor from its patrol");
     const auto request=GroundSpawnAtLegacyMarker(world,source,profile);
     if (!request || !request->centerSupportY || std::abs(*request->centerSupportY-1.5*grade)>.001)
       throw std::runtime_error("skin offset selected the wrong deck at the mass centre");

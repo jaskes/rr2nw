@@ -63,6 +63,10 @@ StaticPlacement LegacyModelPlacement(const Pose& bodyPose,Point3 modelCOM);
 // roll and final height, including for a source already inclined by legacy.
 SpawnRequest GroundSpawnForLegacyModel(const LegacyUnitProfile& source,const LegacyMovementProfile& profile,
     double minimumY,double maximumY);
+// Retail ground patrols locate the subject, which can be offset from its chassis.
+// Follow the support beneath the marker to the mass centre, including across mesh seams.
+bool SampleLegacyPatrolFloor(const PhysicsWorld& world,Point3 marker,Point3 center,double slope,
+    double& floor,SurfaceId* surface=nullptr);
 std::optional<SpawnRequest> FindParkingPlace(const PhysicsWorld& world,const SpawnRequest& request,Point3 origin,SurfaceId support);
 std::optional<SpawnRequest> FitPatrolStart(const PhysicsWorld& world,const SpawnRequest& request,Point3 marker,Point3 modelCOM);
 SpawnRequest WaterSpawnForLegacyModel(const LegacyUnitProfile& source,const LegacyMovementProfile& profile);
