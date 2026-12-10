@@ -1081,6 +1081,8 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     if (visited.count(to)) r.repeat=visited.at(to);
   }
   if (r.repeat && *r.repeat==r.path.size()-1) r.repeat.reset();
+  if (body.motion==MotionKind::Character && r.path.size()>1)
+    FitWalkingMarker(world,body,state.pose.position,r.path[1]);
   std::optional<VehiclePathPoint> authoredThroughMarker;
   if (body.motion==MotionKind::Wheeled && !r.pointOrder && r.path.size()>2 && r.path[2].marker) {
     const RouteWorkTimer regionTimer("marker-fit",r.source.name,world.TickNumber());
@@ -1744,9 +1746,15 @@ void LegacyPeopleMovement::Update() {
       CharacterSupport contact;
       if (!world.ReadCharacterSupport(handle,contact)) throw std::runtime_error("walking route lost support record");
       const auto& point=r.path[r.target];
-      if (d<=point.radius && std::abs(goal.y-p.y)<=point.verticalTolerance && contact.grounded &&
+      const auto arrival=point.CenterAt(state.pose.rotation);
+      const double arrivalDistance=std::hypot(arrival.x-p.x,arrival.z-p.z);
+      const bool onGoal=arrivalDistance<=point.radius && std::abs(arrival.y-p.y)<=point.verticalTolerance && contact.grounded &&
           (!point.requiredSurface || point.requiredSurface==contact.surface) &&
-          (!point.terrainOnly || world.IsTerrainSurface(contact.surface))) {
+          (!point.terrainOnly || world.IsTerrainSurface(contact.surface));
+      const bool stopHere=r.pointOrder && r.target+1==r.path.size() && r.nodes[r.target];
+      const bool braking=stopHere && onGoal && std::hypot(state.linearVelocity.x-contact.velocity.x,
+          state.linearVelocity.z-contact.velocity.z)>.01;
+      if (onGoal && !braking) {
         if (r.target+1==r.path.size() && r.WalkingPrefix()) {
           if (r.trace) echo("Movement walking order %s reached partial route end at %.2f %.2f %.2f tick %llu",
               r.source.name.c_str(),p.x,p.y,p.z,static_cast<unsigned long long>(world.TickNumber()));
@@ -1756,9 +1764,14 @@ void LegacyPeopleMovement::Update() {
           continue;
         }
         advance();
+        if (!r.finished && r.nodes[r.target]) {
+          BodyDefinition walker;
+          if (!world.ReadDefinition(handle,walker)) throw std::runtime_error("walking route lost its profile");
+          FitWalkingMarker(world,walker,p,r.path[r.target]);
+        }
         if (r.trace && r.finished && r.pointOrder)
           echo("Movement walking order %s arrived at %.3f %.3f %.3f error_m %.3f radius %.3f surface %u",
-              r.source.name.c_str(),p.x,p.y,p.z,d,point.radius,contact.surface);
+              r.source.name.c_str(),p.x,p.y,p.z,arrivalDistance,point.radius,contact.surface);
         r.bestDistance=std::numeric_limits<double>::infinity();
         r.progressTick=world.TickNumber();
       } else if (d+.05<r.bestDistance) {
@@ -1766,15 +1779,16 @@ void LegacyPeopleMovement::Update() {
         r.progressTick=world.TickNumber();
       } else if (world.TickNumber()-r.progressTick>=80) {
         r.blocker=world.BlockingWalkingContact(handle,{dx,0,dz});
-        if (r.trace) echo("Movement route %s pedestrian stalled at %.2f %.2f %.2f toward %.2f %.2f %.2f blocker %llu",
-            r.source.name.c_str(),p.x,p.y,p.z,goal.x,goal.y,goal.z,static_cast<unsigned long long>(r.blocker.unit));
+        if (r.trace) echo("Movement route %s pedestrian stalled at %.2f %.2f %.2f toward %.2f %.2f %.2f blocker %llu grounded %d surface %u foot_y %.3f required_surface %u terrain_only %d",
+            r.source.name.c_str(),p.x,p.y,p.z,goal.x,goal.y,goal.z,static_cast<unsigned long long>(r.blocker.unit),
+            int(contact.grounded),contact.surface,contact.point.y,point.requiredSurface,int(point.terrainOnly));
         Retry(r,handle);
         continue;
       }
       const auto target=r.path[r.target].center;
       const double ax=target.x-p.x,az=target.z-p.z,length=std::hypot(ax,az);
       double speed=0;
-      if (!r.finished && length>.001) {
+      if (!r.finished && !braking && length>.001) {
         if (contact.grounded && !HasWalkingApproach(world,handle,state,contact,target)) {
           if (r.trace) echo("Movement route trace %s stopping before unsupported approach to node %d at %.3f %.3f %.3f foot %.3f surface %u aiming %.3f %.3f %.3f",
               r.source.name.c_str(),r.Next(),p.x,p.y,p.z,contact.point.y,contact.surface,target.x,target.y,target.z);
@@ -1782,7 +1796,13 @@ void LegacyPeopleMovement::Update() {
           continue;
         }
         if (!aimWithBody) FaceCharacter(world,handle,state,ax,az,binding->turnRate);
-        speed=(std::min)(r.speed,length/PhysicsWorld::TickSeconds)/length;
+        double pace=r.speed;
+        if (stopHere) {
+          BodyDefinition walker;
+          if (!world.ReadDefinition(handle,walker)) throw std::runtime_error("walking route lost its profile");
+          pace=WalkingApproachSpeed(pace,walker.character.acceleration,length);
+        }
+        speed=(std::min)(pace,length/PhysicsWorld::TickSeconds)/length;
       }
       if (!world.MoveCharacter(handle,{ax*speed,0,az*speed})) throw std::runtime_error("walking route command refused");
     }

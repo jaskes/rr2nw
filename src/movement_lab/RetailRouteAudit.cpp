@@ -226,6 +226,14 @@ void CheckRetailPointOrder(SimulationContext& context,const std::string& name,co
         CharacterSupport foot;
         if (!world.ReadCharacterSupport(handle,foot) || !foot.grounded)
           throw std::runtime_error("walking arrival without physical support");
+        // A capsule can touch the requested floor for one tick while still
+        // moving across its edge. Observe the same one-second stop as Win32.
+        for (unsigned parked=1;parked<=40;++parked) {
+          AdvanceRetailTicks(1);
+          if (movement.ReadPointOrder(id,2)!=PointMotion::Arrived)
+            throw std::runtime_error(name+" lost its walking stop after "+std::to_string(parked)+" ticks");
+        }
+        std::cout<<"point-order hold actor="<<name<<" ticks=40"<<std::endl;
       }
       if (hold) {
         std::vector<WheelState> wheels;

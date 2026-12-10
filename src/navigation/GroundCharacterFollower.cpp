@@ -1,4 +1,5 @@
 #include "GroundCharacterFollower.h"
+#include "GroundVehicleFollower.h"
 #include "CharacterSwimming.h"
 #include <algorithm>
 #include <cmath>
@@ -12,6 +13,57 @@ constexpr unsigned stallTicks=80,recoveryTicks=400;
 bool MissingGeometry(GroundReason reason) {
   return reason==GroundReason::NoPolygon || reason==GroundReason::UnknownCoverage;
 }
+}
+double WalkingApproachSpeed(double maximumSpeed,double acceleration,double distance) {
+  const double dv=acceleration*dt;
+  return std::min(maximumSpeed,std::sqrt(dv*dv+2*acceleration*distance)-dv);
+}
+
+bool FitWalkingMarker(const PhysicsWorld& world,const BodyDefinition& body,Point3 from,VehiclePathPoint& point) {
+  if (body.motion!=MotionKind::Character || (!point.terrainOnly && !point.requiredSurface) || point.radius<=0) return false;
+  if (point.marker) {
+    point.center=point.marker->position;
+    point.marker.reset();
+  }
+  const double capsuleRadius=body.dimensions.x;
+  const double floor=point.center.y-body.dimensions.y-capsuleRadius;
+  const double grade=std::tan(body.character.slopeRadians);
+  const double band=capsuleRadius*grade+.025;
+  SpawnRequest request;
+  request.body=body;
+  request.pose.position=point.center;
+  request.terrainOnly=point.terrainOnly;
+  request.requiredSurface=point.requiredSurface;
+  request.maximumSlopeRadians=body.character.slopeRadians;
+  request.supportMinimumY=floor-band;
+  request.supportMaximumY=floor+band;
+  if (world.CheckLevelPlacement(request).status==SpawnStatus::Created) return false;
+
+  // A ray can see the requested floor where a standing capsule would overlap
+  // the slab beside it. Look for a stance inside the marker, nearest ring first.
+  const double bearing=std::atan2(from.z-point.center.z,from.x-point.center.x);
+  const auto water=world.Definition()->scene.waterHeight;
+  for (double fraction:{.5,.875}) {
+    const double offset=point.radius*fraction;
+    for (int sector:{0,1,-1,2,-2,3,-3,4}) {
+      const double angle=bearing+sector*.7853981633974483;
+      request.pose.position.x=point.center.x+offset*std::cos(angle);
+      request.pose.position.z=point.center.z+offset*std::sin(angle);
+      const auto fit=world.CheckLevelPlacement(request);
+      if (fit.status!=SpawnStatus::Created || std::abs(fit.pose.position.y-point.center.y)>point.verticalTolerance) continue;
+      if (water && !body.swim.enabled) {
+        double y;
+        if (!world.SampleDriveSurface(request.pose.position.x,request.pose.position.z,request.supportMinimumY,
+            request.supportMaximumY,y,nullptr,point.requiredSurface,point.terrainOnly,std::cos(body.character.slopeRadians)) ||
+            PhysicsWorld::FloorIsSubmerged(y,*water)) continue;
+      }
+      point.marker=VehicleRouteMarker{point.center,{}};
+      point.center.x=request.pose.position.x;
+      point.center.z=request.pose.position.z;
+      return true;
+    }
+  }
+  return false;
 }
 bool HasWalkingApproach(const PhysicsWorld& world,BodyHandle walker,const BodyState& state,
     const CharacterSupport& foot,Point3 target) {
@@ -244,8 +296,7 @@ FollowStatus GroundCharacterFollower::Update() {
   Point3 intent{};
   if (distance>radius) {
     const double acceleration=swimming ? profile_.swim.acceleration : movement.acceleration;
-    const double dv=acceleration*dt;
-    const double targetSpeed=std::min(maxSpeed,std::sqrt(dv*dv+2*acceleration*distance)-dv);
+    const double targetSpeed=WalkingApproachSpeed(maxSpeed,acceleration,distance);
     intent={dx*targetSpeed/distance,0,dz*targetSpeed/distance};
   }
   if (swimming) intent.y=SurfaceSwimSpeed(profile_.swim,*world_.Definition()->scene.waterHeight,state.pose.position.y);

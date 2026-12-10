@@ -250,6 +250,27 @@ a walkable bottom within reach of both sides. A character that cannot swim
 also needs dry support there. The same check serves patrols and point orders.
 [Retail paving cross-sections](CampaignOpenings.md#пешеходы-на-стыках-мостовой-02n)
 
+### Stopping on the selected floor at an edge
+
+A ray can reach grass beside a raised slab while the character capsule at
+the same coordinates still rests on the slab. For a walking waypoint with
+a specified floor, `FitWalkingMarker` first tests the standing capsule at
+the waypoint. If it does not fit there, the controller samples eight
+directions at one half and seven eighths of the arrival radius, beginning
+on the approach side. Candidates must fit on the requested floor, within
+its height band. A character without a swimming profile needs dry footing.
+The search is bounded to 17 static placement queries per fit. A narrower
+opening between samples can be missed. Route planning and live movement
+check the approach to the selected stance. Traffic uses live contacts.
+
+The fitted X/Z guides steering. The original centre and radius still
+govern the script event, and the live capsule must be grounded on the
+requested surface. On a final point order the character brakes according
+to its acceleration and waits for horizontal speed relative to its support
+to fall to 0.01 m/s or less. Patrols can pass through intermediate markers
+at their normal pace. The generated slab-edge test also covers two storeys
+of the same static mesh with a low ceiling over the upper floor.
+
 On the retail `01N` and `06N` maps the former straight-strip search reported
 `ground tile corridor exceeds budget` from the player start. With the terrain
 guide, the paths measured 1,735 m and 3,052 m horizontally. In both movement-only

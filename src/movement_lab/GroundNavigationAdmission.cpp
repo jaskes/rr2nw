@@ -1357,6 +1357,54 @@ void DriveAcrossPavingCorner(bool joined) {
 }
 enum class PavingCrossing { Climb,Descent,Joint,DiagonalJoint,UnsupportedJoint,FloodedJoint };
 enum class PavingCheck { PhysicsOnly,Walk,Stop };
+void WalkToSlabEdge() {
+  auto scene=Scene("walking-marker-at-slab-edge");
+  scene->terrain={8,4,4.,.25,{}};
+  scene->terrain.samples.resize(32);
+  Floor(*scene,8,16,-12,-4,.16);
+  // A second pair of floors shares one mesh. A capsule fits below the
+  // covered deck, but cannot stand beneath its low ceiling on the deck.
+  Floor(*scene,18,26,-12,-4,0);
+  Floor(*scene,18,26,-12,-4,4);
+  Box(*scene,{18,5.5,-12},{26,6,-4});
+  PhysicsWorld world(scene);
+  const auto person=Soldier();
+  const double halfHeight=person.dimensions.x+person.dimensions.y;
+  VehiclePathPoint marker{{16.05,halfHeight,-8},.35,.8,0,true};
+  const auto authored=marker;
+  const Point3 from{12,halfHeight+.16,-8};
+  const auto unit=world.Spawn(Request(person,{from.x,.16,from.z}));
+  Require(unit.status==SpawnStatus::Created,"could not spawn on approach slab");
+  Require(FitWalkingMarker(world,person,from,marker),"walking marker did not fit a stance outside the slab");
+  const double offset=std::hypot(marker.center.x-authored.center.x,marker.center.z-authored.center.z);
+  const auto arrival=marker.CenterAt({});
+  Require(marker.terrainOnly && marker.center.x>authored.center.x && offset<authored.radius &&
+      marker.radius==authored.radius && arrival.x==authored.center.x && arrival.z==authored.center.z,
+      "fitting a walking stance changed the original arrival disc");
+  bool arrived=false;
+  for (unsigned tick=0;tick<180;++tick) {
+    world.Tick();
+    BodyState body;
+    CharacterSupport foot;
+    Require(world.Read(unit.body,body) && world.ReadCharacterSupport(unit.body,foot),"lost slab-edge pedestrian");
+    const double dx=marker.center.x-body.pose.position.x,dz=marker.center.z-body.pose.position.z;
+    const double distance=std::hypot(dx,dz);
+    if (std::hypot(arrival.x-body.pose.position.x,arrival.z-body.pose.position.z)<=marker.radius &&
+        foot.grounded && world.IsTerrainSurface(foot.surface)) { arrived=true; break; }
+    const double gain=std::min(person.character.speed/std::max(distance,1.e-6),1./PhysicsWorld::TickSeconds);
+    Require(world.MoveCharacter(unit.body,{dx*gain,0,dz*gain}),"slab-edge drive refused");
+  }
+  Require(arrived,"fitted marker never reached with real terrain contact");
+  auto lower=Request(person,{21,0,-8});
+  lower.requiredSurface=world.SurfaceForPlacement(0);
+  auto upper=Request(person,{21,4,-8});
+  upper.requiredSurface=lower.requiredSurface;
+  Require(world.CheckLevelPlacement(lower).status==SpawnStatus::Created &&
+      world.CheckLevelPlacement(upper).status==SpawnStatus::Occupied,"invalid two-storey walking fixture");
+  VehiclePathPoint covered{{21,4+halfHeight,-8},.6,.8,upper.requiredSurface,false};
+  Require(!FitWalkingMarker(world,person,from,covered) && covered.center.y==4+halfHeight && covered.radius==.6,
+      "blocked upper-storey marker moved to the road below");
+}
 void WalkOverPavingBevel(double height,PavingCrossing crossing,PavingCheck check) {
   auto scene=Scene("pedestrian-on-a-bevelled-slab");
   if (crossing==PavingCrossing::FloodedJoint) {
@@ -2819,6 +2867,7 @@ int main(int argc,char** argv) {
     WalkOverPavingBevel(.22,PavingCrossing::Descent,PavingCheck::Stop);
     WalkOverPavingBevel(.16,PavingCrossing::UnsupportedJoint,PavingCheck::Stop);
     WalkOverPavingBevel(.16,PavingCrossing::FloodedJoint,PavingCheck::Stop);
+    WalkToSlabEdge();
     DriveOverPavingBevel(.15,true);
     DriveOverPavingBevel(.85,false);
     DriveAcrossPavingCorner(true);
