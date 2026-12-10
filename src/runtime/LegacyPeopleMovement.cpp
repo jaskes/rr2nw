@@ -1000,6 +1000,34 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
 }
 
 void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,BodyHandle handle,const GroundNavMesh* ready) {
+  const auto blocker=r.blocker;
+  if (r.motion==MotionKind::Wheeled && r.Patrol() && r.detourAttempts==1 && blocker.unit &&
+      r.bumper.unit==blocker.unit && session_.World().Find(blocker.unit).generation==blocker.generation) {
+    // Traffic changes the corridor. Try reaching the original marker around
+    // the live obstacle before searching for a different wheel-supported entry.
+    if (r.trace) echo("Movement route %s trying original marker %d past unit %llu",r.source.name.c_str(),r.Next(),
+        static_cast<unsigned long long>(blocker.unit));
+    try {
+      BuildRoute(r,binding,handle,ready,true);
+      return;
+    } catch (const GroundNavigationError& error) {
+      const auto reason=error.Reason();
+      if (reason!=GroundReason::NoSupport && reason!=GroundReason::NoPolygon && reason!=GroundReason::AmbiguousLayer &&
+          reason!=GroundReason::Occupied && reason!=GroundReason::UnknownCoverage && reason!=GroundReason::None) throw;
+      // Discard the partial path and keep any newly identified blocker.
+      // Fit the entry from the same physical pose, without spending a retry.
+      if (r.trace) echo("Movement route %s fitting entry after traffic corridor failed (%s)",
+          r.source.name.c_str(),GroundReasonName(reason));
+      r.path.clear(); r.nodes.clear(); r.repeat.reset();
+      BuildRoute(r,binding,handle,ready,false,&error);
+      return;
+    }
+  }
+  BuildRoute(r,binding,handle,ready,false);
+}
+
+void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,BodyHandle handle,
+    const GroundNavMesh* ready,bool directTrafficEntry,const GroundNavigationError* failedCorridor) {
   auto& world=session_.World();
   const RouteWorkTimer timer("prepare",r.source.name,world.TickNumber());
   BodyDefinition body;
@@ -1084,7 +1112,7 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
   if (body.motion==MotionKind::Character && r.path.size()>1)
     FitWalkingMarker(world,body,state.pose.position,r.path[1]);
   std::optional<VehiclePathPoint> authoredThroughMarker;
-  if (body.motion==MotionKind::Wheeled && !r.pointOrder && r.path.size()>2 && r.path[2].marker) {
+  if (body.motion==MotionKind::Wheeled && !r.pointOrder && !directTrafficEntry && r.path.size()>2 && r.path[2].marker) {
     const RouteWorkTimer regionTimer("marker-fit",r.source.name,world.TickNumber());
     if (auto region=FitWheeledMarkerRegion(world,handle,body,state.pose,r.path[1],r.path[2].marker->position)) {
       authoredThroughMarker=r.path[1];
@@ -1118,11 +1146,13 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     const bool wholeCourse=body.motion==MotionKind::Drum;
     const std::size_t count=wholeCourse ? r.path.size() : 2;
     std::optional<WheeledArrival> arrival;
-    if (body.motion==MotionKind::Wheeled) {
+    if (body.motion==MotionKind::Wheeled && !directTrafficEntry) {
       std::optional<Point3> after;
       const RouteWorkTimer arrivalTimer("arrival-fit",r.source.name,world.TickNumber());
       if (r.path.size()>2) after=r.path[2].marker->position;
       arrival=FindWheeledArrival(world,handle,body,state.pose.position,r.path[1],after,r.pointOrder ? r.path[1].terrainOnly : binding.terrainOnly);
+      // The traffic query just tested these same endpoints in this tick.
+      if (failedCorridor && !authoredThroughMarker && !arrival) throw *failedCorridor;
       if (arrival) {
         r.path[1]=arrival->entry;
         if (r.trace) echo("Movement route %s entering fitted arrival to node %d at %.2f %.2f",

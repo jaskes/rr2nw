@@ -431,6 +431,16 @@ original marker. Otherwise it searches for a supported approach inside the
 same arrival region. A passing unit can affect braking and detours, but its
 current pose cannot permanently move a steering point on a repeating patrol.
 
+When another unit obstructs a wheeled patrol, the first detour tests a
+corridor to the original marker with the other unit's current footprint
+carved out. A complete corridor goes to the normal driver, which checks
+tyre support, clearance and physical arrival. If the search cannot connect
+the endpoints on the requested layer, the planner discards the partial path
+and fits a new entry during the same retry. It repeats the corridor search
+only if the fitted marker or its approach changed. A second driving stall also
+enables the full entry search. The saved blocker, bumper and retry count
+determine which search runs after a load.
+
 At tick 10000 on the populated 04D map, both builds had observed the same
 118 route owners. From `e3746017` to `62c0d53c`, the number blocked at that
 tick fell from 13 to 9. Two cars that previously stopped on `Route.car9`

@@ -132,6 +132,8 @@ private:
       Point3 destination,double radius,PointDuty duty,std::optional<Route::Follow> follow);
   void UpdateFollowing(Route& route,BodyHandle handle);
   void Prepare(Route& route,const LegacyBodyBinding& binding,BodyHandle handle,const navigation::GroundNavMesh* ready);
+  void BuildRoute(Route& route,const LegacyBodyBinding& binding,BodyHandle handle,const navigation::GroundNavMesh* ready,
+      bool directTrafficEntry,const navigation::GroundNavigationError* failedCorridor=nullptr);
   void FitNextThroughMarker(Route& route,BodyHandle handle);
   void BeginSteeringSearch(Route& route,BodyHandle handle);
   bool AdvanceSteeringSearch(Route& route,const LegacyBodyBinding& binding,BodyHandle handle);
