@@ -70,7 +70,7 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
           encounter_s22: str | None = None, four_legged_corner: bool = False, follow_observer: bool = False,
           *, walker_drive: bool = False, pedestrian_traffic: bool = False, mount_yard: bool = False) -> None:
     manifest, files = placement_03n(retail)
-    manifest.update(id="rr2nw.campaign-placement", version="1.19.0")
+    manifest.update(id="rr2nw.campaign-placement", version="1.20.0")
     briefing = "scripts/01D/BRIEF.SCI"
     files[briefing] = city_briefing(retail / "Level.01D")
     manifest["files"].append({"source": briefing, "target": "Level.01D/SCINC/BRIEF.SCI"})
@@ -178,6 +178,14 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
             ((b"[2963.000000,0.050000,-2966.000000]", b"[2963.000000,0.050000,-2952.000000]"),
              (b"[2995.000000,0.050000,-2951.500000]", b"[2995.000000,0.050000,-2942.000000]")),
             "maps/02N/A13/g00.rt")
+    # A19 uses the same hillside. Move its start four metres along the
+    # first leg, and keep the two bank destinations on the walkable strip.
+    overlay("Level.02N/Route/A19/G00.RT",
+            "3fa07e46a604d0987e720495bbae0bf6ac714fc3303741c0b0bb76685a6a1d49",
+            ((b"[2793.640000,0.050000,-2965.450000]", b"[2797.538000,0.050000,-2966.346000]"),
+             (b"[2968.330000,0.050000,-2960.000000]", b"[2968.330000,0.050000,-2952.000000]"),
+             (b"[2995.000000,0.050000,-2951.500000]", b"[2995.000000,0.050000,-2942.000000]")),
+            "maps/02N/A19/g00.rt")
     # The A15 reinforcement starts on the bank and its next two markers also
     # lie on the face. Keep the approach in the adjoining walkable strip.
     overlay("Level.02N/Route/A15/G02.RT",

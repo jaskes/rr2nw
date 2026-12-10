@@ -1555,9 +1555,14 @@ int main(int argc,char** argv) {
   const bool groundRouteFit=mode.rfind(groundFitPrefix,0)==0 && mode.size()>groundFitPrefix.size();
   const bool requestedMission=argc>=6 && std::string_view(argv[argc-3])=="--mission" &&
       (runToTaxi || routeAudit || occupiedFit || groundRouteFit || namedPatrol || pointOrder || trainTrace || (saveMovement && !readMovement));
-  const std::string requestedCenter=requestedMission ? argv[argc-2] : "";
-  const std::string requestedProject=requestedMission ? argv[argc-1] : "";
-  if (requestedMission) argc-=3;
+  std::vector<std::pair<std::string,std::string>> missions;
+  if (requestedMission) {
+    do {
+      missions.emplace_back(argv[argc-2],argv[argc-1]);
+      argc-=3;
+    } while (argc>=6 && std::string_view(argv[argc-3])=="--mission");
+    std::reverse(missions.begin(),missions.end());
+  }
   const bool boundedPatrol=namedPatrol && argc>=5 && std::string_view(argv[argc-2])=="--max-ticks";
   const std::string_view patrolLimit=boundedPatrol ? argv[argc-1] : "160000";
   if (boundedPatrol) argc-=2;
@@ -1585,6 +1590,7 @@ int main(int argc,char** argv) {
               << "  --runtime-train=<actor> [--mod-dir path] [--mission center project] samples train poses and player mission counts at ticks from stdin\n"
               << "  --train-profiles [--mod-dir path] lists train attributes loaded by the level script\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path] [--mission center project]\n"
+              << "  Repeat --mission for runtime route audits, patrols, point orders or occupied fits to hand in preceding kill-only contracts without a centre reward.\n"
               << "  --runtime-point-order=<actor> [--mod-dir path] [--record file] [--mission center project] reads world X Y Z radius from stdin\n"
               << "  --runtime-spaceport-layers checks both heights under the night spaceport approach\n"
               << "  --runtime-portal-approach plans from the physical player start to the level's portal perimeter\n"
@@ -1630,6 +1636,8 @@ int main(int argc,char** argv) {
       return ticks;
     };
     const unsigned patrolTicks=namedPatrol ? duration(patrolLimit) : 0;
+    Require(missions.size()<2 || (routeAudit || occupiedFit || nativePatrol || pointOrder),
+        "mission chains require a runtime route audit, patrol, point order or occupied fit");
     unsigned auditTicks=2400;
     if (routeAudit && mode.size()>auditPrefix.size()) {
       auditTicks=duration(std::string_view(mode).substr(auditPrefix.size()+1));
@@ -1701,16 +1709,28 @@ int main(int argc,char** argv) {
       const auto name=pointOrder ? mode.substr(pointPrefix.size()) : "";
       Require(name.rfind("s22:",0)!=0 && name.rfind("s25:",0)!=0 && name.rfind("g0:",0)!=0,
           "select a mission with the actor prefix or with --mission, not both");
-      RecruitCenterMissionProbeSummary mission{};
-      bool staged=false;
-      if (!RecruitCenterSubjectState_StageMissionExecutionProbeForProject(g_super.m_context,Session::m_viewTime,
-          requestedCenter.c_str(),requestedProject.c_str(),&staged,&mission) || !staged)
-        throw std::runtime_error(std::string("mission setup failed: ")+RecruitCenterSubjectState_LastError());
-      Require(requestedCenter==mission.centerName && requestedProject==mission.projectName,"unexpected mission selected");
-      if (!RecruitCenterSubjectState_EjectPlayerForCenter(g_super.m_context,Session::m_viewTime,requestedCenter.c_str()))
-        throw std::runtime_error(std::string("mission exit failed: ")+RecruitCenterSubjectState_LastError());
-      std::cout<<"mission-start center="<<requestedCenter<<" project="<<requestedProject
-               <<" created_objects="<<mission.createdMissionObjects<<std::endl;
+      for (std::size_t i=0;i<missions.size();++i) {
+        const auto& [center,project]=missions[i];
+        RecruitCenterMissionProbeSummary mission{};
+        bool staged=false;
+        if (!RecruitCenterSubjectState_StageMissionExecutionProbeForProject(g_super.m_context,Session::m_viewTime,
+            center.c_str(),project.c_str(),&staged,&mission) || !staged)
+          throw std::runtime_error("mission setup failed for "+project+": "+RecruitCenterSubjectState_LastError());
+        Require(center==mission.centerName && project==mission.projectName,"unexpected mission selected");
+        if (!RecruitCenterSubjectState_EjectPlayerForCenter(g_super.m_context,Session::m_viewTime,center.c_str()))
+          throw std::runtime_error(std::string("mission exit failed: ")+RecruitCenterSubjectState_LastError());
+        std::cout<<"mission-start center="<<center<<" project="<<project
+                 <<" created_objects="<<mission.createdMissionObjects<<std::endl;
+        if (i+1<missions.size()) {
+          AdvanceRetailTicks(1);
+          RecruitCenterMissionNoRewardResultProbeSummary result{};
+          if (!RecruitCenterSubjectState_CompleteNoRewardMissionProbeForCenter(g_super.m_context,Session::m_viewTime+.1,
+              center.c_str(),&result,{}))
+            throw std::runtime_error("mission hand-in failed for "+project+": "+RecruitCenterSubjectState_LastError());
+          Require(project==result.completedProjectName && result.conditionsRemoved>0,"unexpected preceding mission result");
+          std::cout<<"mission-hand-in project="<<project<<" controlled_kills="<<result.conditionsRemoved<<std::endl;
+        }
+      }
     }
     if (trainTrace) {
       auto& context=*g_super.m_context;
@@ -1906,7 +1926,7 @@ int main(int argc,char** argv) {
         RecruitCenterObjectiveStateSummary objectives{};
         if (!RecruitCenterSubjectState_ObjectiveState(g_super.m_context,&objectives))
           throw std::runtime_error(RecruitCenterSubjectState_LastError());
-        std::cout<<"route-audit requested_project="<<requestedProject<<" missions="<<objectives.missions
+        std::cout<<"route-audit requested_project="<<missions.back().second<<" missions="<<objectives.missions
                  <<" active="<<objectives.inProcessMissions<<" won="<<objectives.successMissions
                  <<" failed="<<objectives.failedMissions<<" surrendered="<<objectives.surrenderMissions
                  <<" scheduled_checks="<<objectives.scheduledChecks<<std::endl;

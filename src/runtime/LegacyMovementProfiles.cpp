@@ -220,6 +220,33 @@ std::optional<SpawnRequest> FindParkingHeading(const PhysicsWorld& world,const S
     if (fits(step*pi/12) || fits(-step*pi/12)) return candidate;
   return {};
 }
+std::optional<SpawnRequest> FindAdjacentParking(const PhysicsWorld& world,const SpawnRequest& request,SurfaceId support) {
+  if (!support) return {};
+  auto candidate=request;
+  candidate.terrainOnly=world.IsTerrainSurface(support);
+  candidate.requiredSurface=candidate.terrainOnly ? 0 : support;
+  const double minUp=std::cos(request.maximumSlopeRadians);
+  const double risePerMetre=std::tan(request.maximumSlopeRadians)+.05;
+  auto& at=candidate.pose.position;
+  double initialFloor=0;
+  if (!world.SampleDriveSurface(at.x,at.z,request.supportMinimumY,request.supportMaximumY,
+      initialFloor,nullptr,candidate.requiredSurface,candidate.terrainOnly,minUp)) return {};
+  double floor=initialFloor;
+  // KR_SET_ATTR scans positive world X in one-metre steps when another
+  // unit occupies the bay. Stop the row at a gap, wall or change of deck.
+  for (int offset=1;offset<=512;++offset) {
+    at.x=request.pose.position.x+offset;
+    if (!world.SampleDriveSurface(at.x,at.z,floor-risePerMetre,floor+risePerMetre,
+        floor,nullptr,candidate.requiredSurface,candidate.terrainOnly,minUp)) break;
+    candidate.centerSupportY=floor;
+    candidate.supportMinimumY=request.supportMinimumY+(floor-initialFloor);
+    candidate.supportMaximumY=request.supportMaximumY+(floor-initialFloor);
+    const auto placement=world.CheckPlacement(candidate);
+    if (placement.status==SpawnStatus::Created) return candidate;
+    if (placement.status!=SpawnStatus::Occupied || !world.PlacementClearOfLevel(candidate)) break;
+  }
+  return {};
+}
 std::optional<SpawnRequest> FitPatrolStart(const PhysicsWorld& world,const SpawnRequest& request,Point3 marker,Point3 modelCOM) {
   if (!request.centerSupportY) return {};
   const double floor=*request.centerSupportY;

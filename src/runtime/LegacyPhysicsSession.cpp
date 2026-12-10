@@ -177,11 +177,13 @@ bool LegacyPhysicsSession::Activate(const LegacyUnitProfile& source,bool waitFor
   if (!inserted.second) throw std::runtime_error("duplicate physical owner activation: "+source.key.name);
   try {
     auto result=world_.Spawn(request);
-    bool actorBlocked=result.status==SpawnStatus::Occupied && world_.PlacementClearOfLevel(request);
+    const auto bay=result.status==SpawnStatus::Occupied ? world_.CheckLevelPlacement(request) : PlacementResult{};
+    bool actorBlocked=bay.status==SpawnStatus::Created;
     std::optional<SpawnRequest> fitted;
-    if (result.status==SpawnStatus::Occupied && source.freeParkingHeading && request.mode==SpawnMode::Grounded)
-      fitted=FindParkingHeading(world_,request,source.modelOrigin,result.surface);
-    else if (waitForActor && binding.family==LegacyUnitFamily::People &&
+    if (result.status==SpawnStatus::Occupied && source.freeParkingHeading && request.mode==SpawnMode::Grounded) {
+      fitted=FindParkingHeading(world_,request,source.modelOrigin,actorBlocked ? bay.surface : result.surface);
+      if (!fitted && actorBlocked) fitted=FindAdjacentParking(world_,request,bay.surface);
+    } else if (waitForActor && binding.family==LegacyUnitFamily::People &&
         (IsChassis(request.body.motion) || request.body.motion==MotionKind::Character) &&
         (result.status==SpawnStatus::NoSupport || (result.status==SpawnStatus::Occupied && !actorBlocked)) &&
         AtPatrolStart(context_,static_cast<People&>(owner),source.subjectOrigin))

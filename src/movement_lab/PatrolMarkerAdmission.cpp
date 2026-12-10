@@ -61,6 +61,51 @@ void CheckParkingHeading(MotionKind motion,bool enclosed) {
   }
 }
 
+enum class ParkingRowEnd { Open, Wall, DeckEdge };
+void CheckAdjacentParking(ParkingRowEnd end) {
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->identity="occupied-parking-row";
+  scene->bounds={{-20,-8,-12},{16,12,12}};
+  const double deckCenter=end==ParkingRowEnd::DeckEdge ? -8.75 : 0;
+  scene->boxSurfaces.push_back({{{deckCenter,-.25,0},{}},{10,.25,8}});
+  scene->boxSurfaces.push_back({{{0,-3,0},{}},{14,.25,10}});
+  if (end==ParkingRowEnd::Wall) scene->boxSurfaces.push_back({{{2.1,1,0},{}},{.2,1,5}});
+  PhysicsWorld world(scene);
+  SpawnRequest request;
+  auto& body=request.body;
+  body.unit=1; body.motion=MotionKind::Tracked; body.mass=1500; body.dimensions={1,.4,2};
+  body.chassis.axles={{{.85,-.3,-1.5},.3,.2},{{.85,-.3,1.5},.3,.2}};
+  request.supportMinimumY=-4; request.supportMaximumY=1;
+  const auto first=world.Spawn(request);
+  if (first.status!=SpawnStatus::Created) throw std::runtime_error("first parking bay unavailable");
+  body.unit=2;
+  const auto bay=world.CheckLevelPlacement(request);
+  if (world.CheckPlacement(request).status!=SpawnStatus::Occupied || bay.status!=SpawnStatus::Created)
+    throw std::runtime_error("expected a bay occupied only by the first vehicle");
+  const auto next=FindAdjacentParking(world,request,bay.surface);
+  if (end!=ParkingRowEnd::Open) {
+    if (next) throw std::runtime_error("parking row crossed its wall or deck edge");
+    return;
+  }
+  if (!next || next->pose.position.x<=0 || next->pose.position.z!=0)
+    throw std::runtime_error("second vehicle did not use the same row");
+  for (int x=1;x<next->pose.position.x;++x) {
+    auto earlier=request;
+    earlier.pose.position.x=x;
+    if (world.CheckPlacement(earlier).status!=SpawnStatus::Occupied)
+      throw std::runtime_error("parking search skipped an open bay");
+  }
+  const auto second=world.Spawn(*next);
+  if (second.status!=SpawnStatus::Created || second.surface!=first.surface)
+    throw std::runtime_error("parking row changed deck");
+  for (int tick=0;tick<160;++tick) world.Tick();
+  BodyState a,b;
+  if (!world.Read(first.body,a) || !world.Read(second.body,b) ||
+      std::hypot(a.pose.position.x,a.pose.position.z)>.05 ||
+      std::hypot(b.pose.position.x-next->pose.position.x,b.pose.position.z)>.05)
+    throw std::runtime_error("parked vehicles did not hold their separate positions");
+}
+
 void CheckPatrolStart(double edge,bool reachable) {
   auto scene=std::make_shared<WorldDefinition>();
   scene->identity="patrol-start-by-edge";
@@ -182,6 +227,7 @@ int main() {
       CheckParkingHeading(motion,false);
       CheckParkingHeading(motion,true);
     }
+    for (const auto end : {ParkingRowEnd::Open,ParkingRowEnd::Wall,ParkingRowEnd::DeckEdge}) CheckAdjacentParking(end);
     CheckPatrolStart(1.,true);
     CheckPatrolStart(.1,false);
     CheckInfantryStart(false);

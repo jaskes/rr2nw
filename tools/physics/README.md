@@ -153,6 +153,21 @@ actor through its markers and checks the published position against its
 physical body on each tick. Use `--max-ticks <N>` before `--mission` to
 bound the observation. Air patrols support the same mission selection.
 
+To observe a later contract with the preceding actors still on the map,
+repeat the trailing `--mission <center> <project>` arguments in campaign
+order. Runtime route audits, named patrols, point orders and occupied marker
+fits support this. Each preceding contract must support the kill-objective
+hand-in probe with no centre reward. The probe records the number of
+controlled kills and passes through the recruitment centre's eligibility
+and result handling. The last contract runs with its normal objectives.
+
+```powershell
+./tools/physics/Invoke-GameCheck.ps1 -Game $lab -GameArguments @(
+    'E:/Games/The Next Worlds/Level.02N', '--runtime-route-audit=120',
+    '--mod-dir', $pack, '--mission', 'Magician.Recruit.0', 'ProjectA13',
+    '--mission', 'Magician.Recruit.0', 'ProjectA19')
+```
+
 For one mission, the route audit also prints the player's mission counts at
 the final tick. An exit code of zero means the simulation reached that tick.
 Read `active`, `won`, and `failed` to see the gameplay outcome. For example,
