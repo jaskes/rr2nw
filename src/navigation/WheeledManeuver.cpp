@@ -313,6 +313,92 @@ std::optional<WheeledArrival> FindWheeledArrival(const PhysicsWorld& world,BodyH
   return {};
 }
 
+std::vector<VehiclePathPoint> FindWheeledParkingLane(const GroundNavMesh& mesh,GroundEndpoint departure,
+    const GroundQueryLimits& limits,const PhysicsWorld& world,BodyHandle vehicle,const BodyDefinition& body,
+    const VehiclePathPoint& goal,double heading,double rideHeight,bool terrainOnly) {
+  if (body.motion!=MotionKind::Wheeled || !body.chassis.reverseSpeed || !goal.marker) return {};
+  BodyState state;
+  if (!world.Read(vehicle,state)) return {};
+  // A parked chassis can fit closer to an overhang than a vehicle turning
+  // through any heading. Use the mesh up to a lane the real chassis can enter.
+  const auto corridor=[&](const VehiclePathPoint& point,GroundEndpoint& end) -> std::vector<Point3> {
+    SpawnRequest request;
+    request.body=body;
+    request.pose.position=point.center;
+    request.requiredSurface=point.requiredSurface;
+    request.supportMinimumY=point.center.y-rideHeight-3.5;
+    request.supportMaximumY=point.center.y-rideHeight+3.5;
+    if (point.terrainOnly && !world.SelectGroundLayer(request,true)) return {};
+    end=ResolveGroundEndpoint(mesh,world,request,2.,GroundEndpointUse::SurfaceTransit);
+    if (end.reason!=GroundReason::None) return {};
+    auto search=BeginGroundPath(mesh,departure,end,limits);
+    const GroundPathResult* path;
+    do { path=&AdvanceGroundPath(search,256); } while (path->status==GroundPathStatus::Pending);
+    return mesh.PathClearOfMovedSurfaces(*path,world) ? path->corners : std::vector<Point3>{};
+  };
+  WheelArc arc(world,vehicle,body,terrainOnly,true);
+  const double wheelbase=body.chassis.SteeringWheelbase(),length=2*wheelbase;
+  std::vector<VehiclePathPoint> route;
+  const auto addCorners=[&](const std::vector<Point3>& corners,std::size_t end) {
+    for (std::size_t k=1;k<end;++k) {
+      const auto p=corners[k];
+      route.push_back({{p.x,p.y+rideHeight,p.z},.35,.8,0,false,VehiclePathUse::Transit});
+    }
+  };
+  const double dx=goal.center.x-departure.point.x,dz=goal.center.z-departure.point.z,distance=std::hypot(dx,dz);
+  if (distance>3*length) {
+    // From another street, route to the near side of the destination first.
+    // A shortest path from far away can reach the parking lane broadside.
+    auto stage=goal;
+    stage.center.x-=length*dx/distance; stage.center.z-=length*dz/distance;
+    if (const auto y=goal.ArrivalHeight(world.Definition()->terrain,stage.center)) {
+      stage.center.y=*y;
+      GroundEndpoint end;
+      const auto path=corridor(stage,end);
+      if (!path.empty()) { addCorners(path,path.size()); departure=end; }
+    }
+  }
+  constexpr double pi=3.141592653589793;
+  for (unsigned i=0;i<32;++i) {
+    const double yaw=heading+(i%2 ? 1. : -1.)*((i+1)/2)*pi/16;
+    for (const double side:{0.,.7*goal.radius,-.7*goal.radius}) {
+      const auto parked=arc.AtMarker(goal,yaw,side);
+      if (!parked) continue;
+      const auto aligned=arc.Advance(parked->body,0,length);
+      if (!aligned) continue;
+      const bool terrain=world.IsTerrainSurface(aligned->surface);
+      VehiclePathPoint join{aligned->body.position,.35,.8,terrain ? 0 : aligned->surface,terrain,VehiclePathUse::Transit};
+      GroundEndpoint unused;
+      const auto path=corridor(join,unused);
+      if (path.empty()) continue;
+      double incoming=Heading(state.pose.rotation);
+      for (auto it=path.rbegin();it!=path.rend();++it) {
+        const double x=join.center.x-it->x,z=join.center.z-it->z;
+        if (std::hypot(x,z)>=wheelbase) { incoming=std::atan2(x,z); break; }
+      }
+      // Two wheelbases of forward travel straighten a shallow error before
+      // the gear change. A perpendicular funnel exit needs a different lane.
+      if (std::abs(std::remainder(incoming-yaw,2*pi))>=.35) continue;
+      const auto turn=arc.Advance(aligned->body,0,length);
+      if (!turn) continue;
+      const auto end=arc.Advance(turn->body,0,-2*length);
+      if (!end || (goal.requiredSurface && end->surface!=goal.requiredSurface) ||
+          (goal.terrainOnly && !world.IsTerrainSurface(end->surface))) continue;
+      const auto target=goal.CenterAt(end->body.rotation),p=end->body.position;
+      const auto y=goal.ArrivalHeight(world.Definition()->terrain,target);
+      if (!y || !goal.FitsArrivalHeight(world.Definition()->terrain,p,*y) ||
+          std::hypot(target.x-p.x,target.z-p.z)>goal.radius) continue;
+      auto backIn=goal;
+      backIn.use=VehiclePathUse::ReverseArc;
+      backIn.arc=arc.Guide(*end,0);
+      addCorners(path,path.size()-1);
+      route.insert(route.end(),{join,arc.AxlePoint(*turn,true,0),backIn});
+      return route;
+    }
+  }
+  return {};
+}
+
 std::optional<VehiclePathPoint> FindWheeledPassingPlace(const PhysicsWorld& world,BodyHandle handle,
     const GroundObstacle& traffic,const std::vector<Point3>& course,bool forward,bool terrainOnly) {
   BodyState state;

@@ -1273,20 +1273,43 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
       }
       return endpoint;
     };
+    const auto limits=r.pointOrder && (avoid || r.pointFailure==PointMotion::SearchLimit) ?
+        ResidentQueryLimits(mesh) : GroundQueryLimits{};
     std::vector<GroundEndpoint> endpoints;
+    std::vector<VehiclePathPoint> parking;
     try {
       for (std::size_t i=0;i<count;++i) endpoints.push_back(resolve(mesh,i));
     } catch (const GroundNavigationError& error) {
-      if (match!=GroundSectorMatch::MechanismsMoved ||
-          (error.Reason()!=GroundReason::NoPolygon && error.Reason()!=GroundReason::AmbiguousLayer)) throw;
-      queueBake();
-      return;
+      if (error.Reason()==GroundReason::NoPolygon && endpoints.size()==1 && !avoid && !arrival && body.motion==MotionKind::Wheeled) {
+        const auto goal=goals[1].center;
+        const auto next=goals.size()>2 ? goals[2].center : goal;
+        const auto prior=goals.size()>2 ? goal : state.pose.position;
+        parking=FindWheeledParkingLane(mesh,endpoints.front(),limits,world,handle,body,goals[1],
+            std::atan2(next.x-prior.x,next.z-prior.z),rideHeight,r.pointOrder ? goals[1].terrainOnly : binding.terrainOnly);
+      }
+      if (parking.empty()) {
+        if (match!=GroundSectorMatch::MechanismsMoved ||
+            (error.Reason()!=GroundReason::NoPolygon && error.Reason()!=GroundReason::AmbiguousLayer)) throw;
+        queueBake();
+        return;
+      }
     }
     for (std::size_t i=1;i<count+(wholeCourse && repeat ? 1 : 0);++i) {
       const bool wrap=i==goals.size();
       const auto target=wrap ? *repeat : i;
-      const auto limits=r.pointOrder && (avoid || r.pointFailure==PointMotion::SearchLimit) ?
-          ResidentQueryLimits(mesh) : GroundQueryLimits{};
+      if (i==1 && !parking.empty()) {
+        r.path.insert(r.path.end(),parking.begin(),parking.end());
+        r.nodes.insert(r.nodes.end(),parking.size(),std::nullopt);
+        if (repeat && i==*repeat) {
+          // A later lap starts from its own last marker. The approach from
+          // today's departure belongs only to this traversal.
+          r.repeat=r.path.size();
+          r.path.push_back(goals[i]); r.nodes.push_back(nodes[i]);
+        } else r.nodes.back()=nodes[i];
+        if (r.trace) echo("Movement route %s backing into node %d from %.2f %.2f",r.source.name.c_str(),r.Next(),
+            parking[parking.size()-2].center.x,parking[parking.size()-2].center.z);
+        continue;
+      }
       auto search=i==1 && wholeCourse && bypass ? BeginGroundPath(*bypass,resolve(*bypass,0),resolve(*bypass,target)) :
           BeginGroundPath(mesh,endpoints[i-1],endpoints[target],limits);
       const GroundPathResult* path;

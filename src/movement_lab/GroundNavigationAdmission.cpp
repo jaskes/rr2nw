@@ -927,6 +927,62 @@ void TurnAlongQuay() {
   Require(status==VehicleFollowStatus::Arrived,"lorry could not follow its planned entry to the quay");
 }
 
+void WheeledReverseParking(bool mirrored) {
+  auto scene=Scene("wheeled-reverse-parking");
+  scene->bounds={{0,-10,-48},{48,20,0}};
+  Floor(*scene,0,48,-48,0);
+  const double sign=mirrored ? -1. : 1.,yaw=mirrored ? kPi : 0.;
+  const double goalZ=-24-8*sign,nearZ=goalZ-2.5*sign,farZ=goalZ-5*sign;
+  Box(*scene,{8,0,std::min(nearZ,farZ)},{36,5,std::max(nearZ,farZ)});
+  PhysicsWorld world(scene);
+  auto car=Chassis(MotionKind::Wheeled);
+  car.dimensions.x=5.;
+  for (auto& axle:car.chassis.axles) axle.attachment.x=4.;
+  const Point3 start{24,0,goalZ+4*sign};
+  auto initial=Request(car,start);
+  initial.pose.rotation={0,std::sin(.5*yaw),0,std::cos(.5*yaw)};
+  const auto unit=world.Spawn(initial);
+  for (int i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(unit.status==SpawnStatus::Created && world.Read(unit.body,state),"parking car did not spawn");
+  const auto mesh=BakeGroundNavigation(scene,car,{0,0,6,6},Settings(car));
+  auto request=Request(car,start);
+  request.requiredSurface=unit.surface;
+  const auto from=ResolveGroundEndpoint(mesh,world,request,2.,GroundEndpointUse::SurfaceTransit);
+  Require(from.reason==GroundReason::None,"parking departure has no road");
+  const double ride=state.pose.position.y;
+  VehiclePathPoint goal{{24,ride,goalZ},.5,.6,unit.surface};
+  goal.marker=VehicleRouteMarker{{24,0,goalZ},{}};
+  request.pose.position=goal.center;
+  request.pose.rotation=initial.pose.rotation;
+  Require(world.CheckPlacement(request).status==SpawnStatus::Created &&
+      ResolveGroundEndpoint(mesh,world,request,2.,GroundEndpointUse::SurfaceTransit).reason==GroundReason::NoPolygon,
+      "wide parking fixture must fit physically outside the eroded road");
+  const auto plan=[&](const VehiclePathPoint& point) {
+    return FindWheeledParkingLane(mesh,from,{},world,unit.body,car,point,yaw,ride,false);
+  };
+  auto blocked=goal;
+  blocked.marker->position.z=blocked.center.z=(nearZ+farZ)/2;
+  Require(plan(blocked).empty(),"parking route entered solid geometry");
+  auto above=goal;
+  above.center.y+=5;
+  Require(plan(above).empty(),"parking route changed the requested floor");
+  const auto path=plan(goal);
+  Require(path.size()>=3 && path[path.size()-2].use==VehiclePathUse::ForwardArc &&
+      path.back().use==VehiclePathUse::ReverseArc,"parking route lost its gear change");
+  GroundVehicleFollower driver(world,unit.body,path,4.);
+  auto status=VehicleFollowStatus::Driving;
+  double pulledForward=0;
+  for (int i=0;i<1500 && status==VehicleFollowStatus::Driving;++i) {
+    status=driver.Update(); world.Tick();
+    Require(world.Read(unit.body,state),"lost parking car");
+    pulledForward=std::max(pulledForward,sign*(state.pose.position.z-start.z));
+  }
+  Require(status==VehicleFollowStatus::Arrived && pulledForward>car.chassis.SteeringWheelbase() &&
+      std::hypot(state.pose.position.x-goal.center.x,state.pose.position.z-goal.center.z)<=goal.radius,
+      "car failed to back into the original marker");
+}
+
 void WalkerLeavesOccupiedTurningCircle(bool authored) {
   auto scene=Scene("walker-occupied-turning-circle");
   Floor(*scene);
@@ -2668,6 +2724,7 @@ int main(int argc,char** argv) {
     WalkerTurnPastPost();
     StandingMarkerOnGrade(); ReversedMarkerOnGrade();
     WheeledNoseMarker();
+    WheeledReverseParking(false); WheeledReverseParking(true);
     WheelLaneKerb();
     DriveOverPavingBevel(.15,true);
     DriveOverPavingBevel(.85,false);

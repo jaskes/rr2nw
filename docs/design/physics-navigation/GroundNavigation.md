@@ -1716,3 +1716,26 @@ height within 0.125 m. At the same X/Z, `1217 82.5 -3033 .8 hold` selects
 terrain under the slab. The first order reached the slab and held for 160
 ticks. The second also crossed the gate but could not finish on the selected
 floor. The [campaign check](CampaignOpenings.md) records the Win32 replay.
+
+## Reversing into a marker beside an overhang
+
+When a wheeled patrol or point order has a valid departure but its destination
+returns `NoPolygon`, the driver can approach on a nearby street and back in.
+This fallback uses a mesh without temporary obstacle cutouts. A vehicle waiting
+on another driver's lane continues to use the traffic and yielding rules.
+
+`FindWheeledParkingLane` fits the vehicle at the marker on the requested floor.
+For each candidate heading it tests a straight lane with the actual hull and tyre
+widths. The entrance is two wheelbases ahead of the parked pose. The driver must
+be able to reach it on a connected corridor and enter within 0.35 radians of
+the lane heading. For a distant order the search first tries a corridor to the
+near side of the marker. The vehicle drives another two wheelbases along the lane,
+stops for the gear change and reverses along the validated segment. Only the
+original marker can advance the mission or finish the order. Its position, layer,
+height tolerance and arrival radius are carried through the manoeuvre.
+
+`WheeledReverseParking` drives a wide chassis into two mirrored bays. Each
+target passes physical placement and returns `NoPolygon` with the normal 2 m
+projection limit. Both runs check the gear change and final position. A target
+inside the wall and a target above the road must both fail. The populated retail
+case and reproduction commands are in [CampaignOpenings.md](CampaignOpenings.md).

@@ -1,5 +1,6 @@
 #pragma once
 #include "GroundVehicleFollower.h"
+#include "GroundNavigation.h"
 #include <map>
 #include <tuple>
 
@@ -10,6 +11,10 @@ std::optional<VehiclePathPoint> FindWheeledPassingPlace(const physics::PhysicsWo
 struct WheeledArrival {
   VehiclePathPoint entry,turnStart,turnEnd,arrival;
 };
+// Connect a driveable corridor to a wheel-supported marker outside the eroded mesh.
+std::vector<VehiclePathPoint> FindWheeledParkingLane(const GroundNavMesh& mesh,GroundEndpoint departure,
+    const GroundQueryLimits& limits,const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
+    const physics::BodyDefinition& body,const VehiclePathPoint& goal,double heading,double rideHeight,bool terrainOnly);
 // A steering region inside the authored disc, if an offset fits more route headings.
 std::optional<VehiclePathPoint> FitWheeledMarkerRegion(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
     const physics::BodyDefinition& body,const physics::Pose& start,const VehiclePathPoint& goal,physics::Point3 next,
