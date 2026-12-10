@@ -186,7 +186,29 @@ SpawnRequest GroundSpawnForLegacyModel(const LegacyUnitProfile& source,const Leg
   request.supportMaximumY=maximumY;
   return request;
 }
-std::optional<SpawnRequest> FindParkingHeading(const PhysicsWorld& world,const SpawnRequest& request,Point3 origin,SurfaceId support) {
+static std::optional<SpawnRequest> FindAdjacentParking(const PhysicsWorld& world,const SpawnRequest& occupied) {
+  auto candidate=occupied;
+  const double minUp=std::cos(occupied.maximumSlopeRadians);
+  const double risePerMetre=std::tan(occupied.maximumSlopeRadians)+.05;
+  auto& at=candidate.pose.position;
+  const double initialFloor=occupied.centerSupportY.value();
+  double floor=initialFloor;
+  // KR_SET_ATTR scans positive world X in one-metre steps when another
+  // unit occupies the bay. Stop the row at a gap, wall or change of deck.
+  for (int offset=1;offset<=512;++offset) {
+    at.x=occupied.pose.position.x+offset;
+    if (!world.SampleDriveSurface(at.x,at.z,floor-risePerMetre,floor+risePerMetre,
+        floor,nullptr,candidate.requiredSurface,candidate.terrainOnly,minUp)) break;
+    candidate.centerSupportY=floor;
+    candidate.supportMinimumY=occupied.supportMinimumY+(floor-initialFloor);
+    candidate.supportMaximumY=occupied.supportMaximumY+(floor-initialFloor);
+    const auto placement=world.CheckPlacement(candidate);
+    if (placement.status==SpawnStatus::Created) return candidate;
+    if (placement.status!=SpawnStatus::Occupied || !world.PlacementClearOfLevel(candidate)) break;
+  }
+  return {};
+}
+std::optional<SpawnRequest> FindParkingPlace(const PhysicsWorld& world,const SpawnRequest& request,Point3 origin,SurfaceId support) {
   if (!support) return {};
   auto candidate=request;
   candidate.terrainOnly=world.IsTerrainSurface(support);
@@ -199,6 +221,7 @@ std::optional<SpawnRequest> FindParkingHeading(const PhysicsWorld& world,const S
       floor,nullptr,candidate.requiredSurface,candidate.terrainOnly,minUp)) return {};
   const auto forward=RotateVector(request.pose.rotation,{0,0,1});
   const double heading=std::atan2(forward.x,forward.z);
+  std::optional<SpawnRequest> occupied;
   const auto fits=[&](double turn) {
     // Rotate the mass centre around the authored parking spot.
     const Quaternion rotation{0,std::sin(turn/2),0,std::cos(turn/2)};
@@ -211,41 +234,18 @@ std::optional<SpawnRequest> FindParkingHeading(const PhysicsWorld& world,const S
         std::abs(centerFloor-floor)>std::hypot(candidate.pose.position.x-start.x,candidate.pose.position.z-start.z)*
             std::tan(slope)+.10) return false;
     candidate.centerSupportY=centerFloor;
-    return world.CheckPlacement(candidate).status==SpawnStatus::Created;
+    const auto placement=world.CheckPlacement(candidate);
+    if (placement.status==SpawnStatus::Created) return true;
+    // A valid heading against the level can be hidden by earlier vehicles.
+    if (!occupied && placement.status==SpawnStatus::Occupied && world.PlacementClearOfLevel(candidate)) occupied=candidate;
+    return false;
   };
   // Reversing within the same bay preserves the axis of a row of vehicles.
   constexpr double pi=3.14159265358979323846;
-  if (fits(pi)) return candidate;
+  if (fits(0) || fits(pi)) return candidate;
   for (int step=1;step<12;++step)
     if (fits(step*pi/12) || fits(-step*pi/12)) return candidate;
-  return {};
-}
-std::optional<SpawnRequest> FindAdjacentParking(const PhysicsWorld& world,const SpawnRequest& request,SurfaceId support) {
-  if (!support) return {};
-  auto candidate=request;
-  candidate.terrainOnly=world.IsTerrainSurface(support);
-  candidate.requiredSurface=candidate.terrainOnly ? 0 : support;
-  const double minUp=std::cos(request.maximumSlopeRadians);
-  const double risePerMetre=std::tan(request.maximumSlopeRadians)+.05;
-  auto& at=candidate.pose.position;
-  double initialFloor=0;
-  if (!world.SampleDriveSurface(at.x,at.z,request.supportMinimumY,request.supportMaximumY,
-      initialFloor,nullptr,candidate.requiredSurface,candidate.terrainOnly,minUp)) return {};
-  double floor=initialFloor;
-  // KR_SET_ATTR scans positive world X in one-metre steps when another
-  // unit occupies the bay. Stop the row at a gap, wall or change of deck.
-  for (int offset=1;offset<=512;++offset) {
-    at.x=request.pose.position.x+offset;
-    if (!world.SampleDriveSurface(at.x,at.z,floor-risePerMetre,floor+risePerMetre,
-        floor,nullptr,candidate.requiredSurface,candidate.terrainOnly,minUp)) break;
-    candidate.centerSupportY=floor;
-    candidate.supportMinimumY=request.supportMinimumY+(floor-initialFloor);
-    candidate.supportMaximumY=request.supportMaximumY+(floor-initialFloor);
-    const auto placement=world.CheckPlacement(candidate);
-    if (placement.status==SpawnStatus::Created) return candidate;
-    if (placement.status!=SpawnStatus::Occupied || !world.PlacementClearOfLevel(candidate)) break;
-  }
-  return {};
+  return occupied ? FindAdjacentParking(world,*occupied) : std::nullopt;
 }
 std::optional<SpawnRequest> FitPatrolStart(const PhysicsWorld& world,const SpawnRequest& request,Point3 marker,Point3 modelCOM) {
   if (!request.centerSupportY) return {};

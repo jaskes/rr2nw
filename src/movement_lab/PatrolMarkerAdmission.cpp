@@ -37,7 +37,7 @@ void CheckParkingHeading(MotionKind motion,bool enclosed) {
   const auto initial=world.CheckPlacement(request);
   if (initial.status!=SpawnStatus::Occupied || initial.surface!=world.SurfaceForBox(0))
     throw std::runtime_error("parking fixture expected an occupied heading on the upper deck");
-  const auto parked=FindParkingHeading(world,request,source.modelOrigin,initial.surface);
+  const auto parked=FindParkingPlace(world,request,source.modelOrigin,initial.surface);
   if (enclosed) {
     if (parked) throw std::runtime_error("enclosed parking spot accepted a vehicle");
     return;
@@ -58,6 +58,23 @@ void CheckParkingHeading(MotionKind motion,bool enclosed) {
         std::hypot(idle.pose.position.x-fit.pose.position.x,idle.pose.position.z-fit.pose.position.z)>.05 ||
         std::abs(idle.pose.position.y-fit.pose.position.y)>.05)
       throw std::runtime_error("idle aircraft left its parking spot");
+    auto arriving=request;
+    arriving.body.unit++;
+    auto reversed=*parked;
+    reversed.body.unit=arriving.body.unit;
+    if (world.CheckLevelPlacement(arriving).status!=SpawnStatus::Occupied ||
+        world.CheckLevelPlacement(reversed).status!=SpawnStatus::Created ||
+        world.CheckPlacement(reversed).status!=SpawnStatus::Occupied)
+      throw std::runtime_error("expected the level to block one heading and the first aircraft to block its reverse");
+    const auto neighbour=FindParkingPlace(world,arriving,source.modelOrigin,initial.surface);
+    if (!neighbour) throw std::runtime_error("aircraft missed the adjacent bay on a rotated heading");
+    const auto placed=world.Spawn(*neighbour);
+    BodyState second;
+    if (placed.status!=SpawnStatus::Created || placed.surface!=spawned.surface || !world.Read(placed.body,second))
+      throw std::runtime_error("second aircraft did not spawn on the parking deck");
+    const auto nextModel=LegacyModelPlacement(second.pose,profile.modelCOM);
+    if (nextModel.transform[0][3]<1. || std::abs(nextModel.transform[2][3])>.001)
+      throw std::runtime_error("second aircraft left the row or overlapped the occupied spot");
   }
 }
 
@@ -82,7 +99,7 @@ void CheckAdjacentParking(ParkingRowEnd end) {
   const auto bay=world.CheckLevelPlacement(request);
   if (world.CheckPlacement(request).status!=SpawnStatus::Occupied || bay.status!=SpawnStatus::Created)
     throw std::runtime_error("expected a bay occupied only by the first vehicle");
-  const auto next=FindAdjacentParking(world,request,bay.surface);
+  const auto next=FindParkingPlace(world,request,request.pose.position,bay.surface);
   if (end!=ParkingRowEnd::Open) {
     if (next) throw std::runtime_error("parking row crossed its wall or deck edge");
     return;

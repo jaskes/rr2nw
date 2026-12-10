@@ -181,8 +181,7 @@ bool LegacyPhysicsSession::Activate(const LegacyUnitProfile& source,bool waitFor
     bool actorBlocked=bay.status==SpawnStatus::Created;
     std::optional<SpawnRequest> fitted;
     if (result.status==SpawnStatus::Occupied && source.freeParkingHeading && request.mode==SpawnMode::Grounded) {
-      fitted=FindParkingHeading(world_,request,source.modelOrigin,actorBlocked ? bay.surface : result.surface);
-      if (!fitted && actorBlocked) fitted=FindAdjacentParking(world_,request,bay.surface);
+      fitted=FindParkingPlace(world_,request,source.modelOrigin,bay.surface ? bay.surface : result.surface);
     } else if (waitForActor && binding.family==LegacyUnitFamily::People &&
         (IsChassis(request.body.motion) || request.body.motion==MotionKind::Character) &&
         (result.status==SpawnStatus::NoSupport || (result.status==SpawnStatus::Occupied && !actorBlocked)) &&
