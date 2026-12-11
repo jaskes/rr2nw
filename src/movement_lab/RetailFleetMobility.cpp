@@ -262,6 +262,21 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
       break;
     }
   }
+  if (!course.water && IsChassis(body.motion) && !body.chassis.articulatedPads &&
+      !body.chassis.stanceLeanRadians && !body.chassis.uprightOnFeet && std::string_view(result)=="pass") {
+    // Coasting to a stop on the belly can look like a direct arrival even
+    // with an entire axle group off the deck. Check the final native loads
+    // after braking for both inputs, using the driver's support criterion.
+    std::vector<WheelState> wheels;
+    if (!world.ReadWheels(spawn.body,wheels)) throw std::runtime_error("lost ground finish state");
+    std::vector<Point3> loaded;
+    for (const auto& wheel:wheels) if (wheel.bearing && wheel.surface) loaded.push_back(wheel.forceArm);
+    if (!SupportsProjectedCenter(loaded)) {
+      std::cout<<" loaded_stations="<<loaded.size()<<" stations=";
+      for (const auto& wheel:wheels) std::cout<<(wheel.bearing && wheel.surface ? 'B' : wheel.contact ? 'C' : '-');
+      result="no-drive-support";
+    }
+  }
   if (boat && course.water && std::string_view(result)=="pass") {
     // A hull can slide up a bank, brake within the arrival radius and still
     // be aground. Compare the stopped hull with its normal floating trim.
