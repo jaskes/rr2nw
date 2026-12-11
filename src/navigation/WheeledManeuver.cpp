@@ -400,6 +400,21 @@ std::vector<VehiclePathPoint> FindWheeledParkingLane(const GroundNavMesh& mesh,G
   return {};
 }
 
+namespace {
+std::optional<ArcPrefix> ArcToPassingPlace(WheelArc& arc,const Pose& start,const Pose& origin,const GroundObstacle& own,
+    const GroundObstacle& traffic,const std::vector<Point3>& course,bool forward,double curvature,double limit) {
+  auto pose=start;
+  const double yaw=Heading(origin.rotation);
+  for (double distance=.5;distance<=limit;distance+=.5) {
+    const auto step=arc.Advance(pose,curvature,forward ? .5 : -.5);
+    if (!step) break;
+    pose=step->body;
+    if (ClearPassingCourse(own,origin.position,pose.position,traffic,course,Heading(pose.rotation)-yaw))
+      return ArcPrefix{*step,distance};
+  }
+  return {};
+}
+}
 std::optional<VehiclePathPoint> FindWheeledPassingPlace(const PhysicsWorld& world,BodyHandle handle,
     const GroundObstacle& traffic,const std::vector<Point3>& course,bool forward,bool terrainOnly) {
   BodyState state;
@@ -409,21 +424,42 @@ std::optional<VehiclePathPoint> FindWheeledPassingPlace(const PhysicsWorld& worl
       !world.ReadDefinition(handle,body) || body.motion!=MotionKind::Wheeled || (!forward && !body.chassis.reverseSpeed)) return {};
   WheelArc arc(world,handle,body,terrainOnly);
   double shortest=std::min(30.,2.7*arc.Radius());
-  const double initial=Heading(state.pose.rotation);
   std::optional<VehiclePathPoint> result;
   for (double k:{0.,.75/arc.Radius(),-.75/arc.Radius()}) {
-    Pose last=state.pose;
-    for (double d=.5;d<=shortest;d+=.5) {
-      auto step=arc.Advance(last,k,forward ? .5 : -.5);
-      if (!step) break;
-      last=step->body;
-      if (!ClearPassingCourse(footprint,state.pose.position,last.position,traffic,course,Heading(last.rotation)-initial)) continue;
-      result=arc.AxlePoint(*step,forward,k);
-      shortest=d-.5;
-      break;
+    if (const auto berth=ArcToPassingPlace(arc,state.pose,state.pose,footprint,traffic,course,forward,k,shortest)) {
+      result=arc.AxlePoint(berth->end,forward,k);
+      shortest=berth->distance-.5;
     }
   }
   return result;
+}
+
+std::vector<VehiclePathPoint> FindWheeledPassingRetreat(const PhysicsWorld& world,BodyHandle handle,
+    const GroundObstacle& traffic,const std::vector<Point3>& course,bool terrainOnly) {
+  BodyDefinition body;
+  BodyState state;
+  GroundObstacle own;
+  if (course.size()<2 || !world.ReadDefinition(handle,body) || body.motion!=MotionKind::Wheeled ||
+      body.chassis.reverseSpeed<=0 || !world.Read(handle,state) || !world.ReadObstacle(handle,own)) return {};
+  WheelArc arc(world,handle,body,terrainOnly);
+  const double stride=(std::max)(.5,body.chassis.SteeringWheelbase());
+  const double horizon=PassingSightDistance(traffic);
+  std::vector<WheelPose> stations;
+  auto pose=state.pose;
+  for (double distance=stride;distance<=horizon;distance+=stride) {
+    const auto step=arc.Advance(pose,0,-stride);
+    if (!step) break;
+    stations.push_back(*step);
+    pose=step->body;
+  }
+  // Prefer the exit from the bottleneck. If a turn there is obstructed,
+  // check nearer stations on the same already verified reverse lane.
+  for (auto station=stations.rbegin();station!=stations.rend();++station)
+    for (double k:{.75/arc.Radius(),-.75/arc.Radius()})
+      if (const auto berth=ArcToPassingPlace(arc,station->body,state.pose,own,traffic,course,false,k,
+          (std::min)(30.,2.7*arc.Radius())))
+        return {arc.AxlePoint(*station,false,0),arc.AxlePoint(berth->end,false,k)};
+  return {};
 }
 
 namespace {

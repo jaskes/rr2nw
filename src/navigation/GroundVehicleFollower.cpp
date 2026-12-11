@@ -771,6 +771,66 @@ VehicleFollowStatus GroundVehicleFollower::Hold(double steering) {
   if (cursor_.shunting) cursor_.shuntTick=cursor_.progressTick;
   return Submit(0,steering) ? cursor_.status : Stop(VehicleFollowStatus::Invalid);
 }
+std::optional<VehicleRetreatLane> GroundVehicleFollower::RetreatLane(double bodyRadius,BodyHandle priority) const {
+  if (path_->size()!=2 || (*path_)[0].use!=VehiclePathUse::ReverseArc || path_->back().use!=VehiclePathUse::ReverseArc)
+    return {};
+  const auto& first=(*path_)[0];
+  const auto& last=path_->back();
+  if (!first.arc || !last.arc || first.arc->curvature!=0 || last.arc->curvature==0) return {};
+  BodyState state;
+  GroundObstacle footprint,traffic;
+  if (!world_.Read(vehicle_,state) || !world_.ReadObstacle(vehicle_,footprint) || !world_.ReadObstacle(priority,traffic)) return {};
+  // Enclose the turn between its two ends. The fixed axle follows a circle
+  // and the body centre revolves about the same instantaneous turn centre.
+  const double half=.5*std::remainder(last.arc->heading-first.arc->heading,2*3.141592653589793);
+  const double axleZ=chassis_.axles[chassis_.trailingSupportAxles].attachment.z;
+  const double bulge=std::hypot(1/last.arc->curvature,axleZ)*(1-std::cos(half));
+  return VehicleRetreatLane{start_,first.center,last.center,bodyRadius+bulge,
+      footprint.base.front().y-state.pose.position.y,footprint.top-state.pose.position.y,
+      std::hypot(traffic.base[1].x-traffic.base[0].x,traffic.base[1].z-traffic.base[0].z)};
+}
+bool GroundVehicleFollower::Approaches(const VehicleRetreatLane& lane,Point3 destination,double speed) const {
+  BodyState state;
+  if (cursor_.status==VehicleFollowStatus::Invalid || !world_.Read(vehicle_,state)) return false;
+  const auto p=state.pose.position;
+  speed=(std::max)(speed,std::hypot(state.linearVelocity.x,state.linearVelocity.z));
+  const double braking=speed*speed/(2*brakeAcceleration_);
+  // Leave a full chassis diameter for the priority vehicle to exit the lane.
+  const double margin=lane.radius+turnClearance_+(std::max)({2*turnClearance_,lane.exitLength,braking});
+  const auto enters=[&](Point3 a,Point3 b) {
+    const double dx=b.x-a.x,dz=b.z-a.z,lengthSquared=dx*dx+dz*dz;
+    if (lengthSquared<.01) return false;
+    const double t=std::clamp(((p.x-a.x)*dx+(p.z-a.z)*dz)/lengthSquared,0.,1.);
+    const double x=a.x+t*dx-p.x,z=a.z+t*dz-p.z;
+    if (x*x+z*z>=margin*margin || x*(destination.x-p.x)+z*(destination.z-p.z)<=0) return false;
+    GroundObstacle footprint;
+    if (!world_.ReadObstacle(vehicle_,footprint)) return false;
+    const double y=a.y+t*(b.y-a.y);
+    return y+lane.topOffset>=footprint.base.front().y && y+lane.bottomOffset<=footprint.top;
+  };
+  return enters(lane.start,lane.corner) || enters(lane.corner,lane.end);
+}
+bool GroundVehicleFollower::OnRetreatTurn() const {
+  return path_->size()==2 && cursor_.next==1 && (*path_)[0].use==VehiclePathUse::ReverseArc &&
+      path_->back().use==VehiclePathUse::ReverseArc;
+}
+VehicleFollowStatus GroundVehicleFollower::ParkOutside(const GroundObstacle& traffic,const std::vector<Point3>& course) {
+  if (cursor_.status!=VehicleFollowStatus::Driving || !OnRetreatTurn()) return Update();
+  BodyState state;
+  GroundObstacle own;
+  if (!world_.Read(vehicle_,state) || !world_.ReadObstacle(vehicle_,own)) return Stop(VehicleFollowStatus::Invalid);
+  const auto& point=path_->back();
+  const auto p=state.pose.position;
+  if (ClearPassingCourse(own,p,p,traffic,course)) {
+    const auto y=point.ArrivalHeight(world_.Definition()->terrain,point.CenterAt(state.pose.rotation));
+    if (y && Supported(point,state,*y)) {
+      if (std::hypot(state.linearVelocity.x,state.linearVelocity.z)>.05) return Hold();
+      cursor_.previous=cursor_.next++;
+      return Stop(VehicleFollowStatus::Arrived);
+    }
+  }
+  return Update();
+}
 VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weaponAim) {
   if (weaponAim && (!chassis_.articulatedPads || !std::isfinite(weaponAim->steering) || std::abs(weaponAim->steering)>1))
     return Stop(VehicleFollowStatus::Invalid);

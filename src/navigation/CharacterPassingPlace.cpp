@@ -84,6 +84,10 @@ static std::pair<double,double> ProjectFootprint(const GroundObstacle& own,Point
   }
   return span;
 }
+double PassingSightDistance(const GroundObstacle& vehicle) {
+  const auto bounds=vehicle.Envelope();
+  return 4*std::hypot(bounds.maximum.x-bounds.minimum.x,bounds.maximum.z-bounds.minimum.z);
+}
 bool ClearPassingCourse(const GroundObstacle& own,Point3 start,Point3 target,const GroundObstacle& vehicle,
     const std::vector<Point3>& priorityCourse,double yawChange) {
   const auto length=[](Point3 a,Point3 b){return std::hypot(a.x-b.x,a.z-b.z);};

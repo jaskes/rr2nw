@@ -9,6 +9,10 @@ struct VehicleRouteMarker {
 };
 struct WalkerStep { physics::Point3 center; double heading; };
 struct SteeringArc { physics::Point3 axleEnd; double heading,curvature; };
+struct VehicleRetreatLane {
+  physics::Point3 start,corner,end;
+  double radius,bottomOffset,topOffset,exitLength;
+};
 struct VehiclePathPoint {
   physics::Point3 center;
   double radius,verticalTolerance;
@@ -83,6 +87,10 @@ class GroundVehicleFollower {
   GroundVehicleFollower(const GroundVehicleFollower&)=delete;
   VehicleFollowStatus Update(std::optional<WalkerAim> weaponAim={});
   VehicleFollowStatus Hold(double steering=0);
+  std::optional<VehicleRetreatLane> RetreatLane(double bodyRadius,physics::BodyHandle priority) const;
+  bool Approaches(const VehicleRetreatLane& lane,physics::Point3 destination,double speed) const;
+  bool OnRetreatTurn() const;
+  VehicleFollowStatus ParkOutside(const physics::GroundObstacle& traffic,const std::vector<physics::Point3>& course);
   std::size_t Next() const { return cursor_.next; }
   const std::vector<VehiclePathPoint>& Path() const { return *path_; }
   bool AtDestination();

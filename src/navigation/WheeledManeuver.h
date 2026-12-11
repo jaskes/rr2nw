@@ -7,6 +7,9 @@
 namespace rr2nw::navigation {
 std::optional<VehiclePathPoint> FindWheeledPassingPlace(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
     const physics::GroundObstacle& traffic,const std::vector<physics::Point3>& course,bool forward,bool terrainOnly);
+// Leave a confined lane in reverse, then turn into a wheel-supported shoulder.
+std::vector<VehiclePathPoint> FindWheeledPassingRetreat(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
+    const physics::GroundObstacle& traffic,const std::vector<physics::Point3>& course,bool terrainOnly);
 
 struct WheeledArrival {
   VehiclePathPoint entry,turnStart,turnEnd,arrival;

@@ -731,6 +731,27 @@ bool LegacyPeopleMovement::OfferPassingPlace(Route& yielding,BodyHandle handle,R
   return true;
 }
 
+namespace {
+std::vector<Point3> PassingCourse(const LegacyPeopleRoute& source,std::size_t next,const GroundObstacle& footprint) {
+  std::vector<Point3> lane;
+  const auto bounds=footprint.Envelope();
+  lane.push_back({.5*(bounds.minimum.x+bounds.maximum.x),source.nodes.at(next).y,.5*(bounds.minimum.z+bounds.maximum.z)});
+  // Include turns inside the meeting area, even when several short original
+  // markers define one corner. Stop after one circuit or after leaving it.
+  const double horizon=PassingSightDistance(footprint);
+  double distance=0;
+  for (std::size_t i=0;i<source.nodes.size() && distance<horizon;++i) {
+    const auto point=source.nodes[next];
+    distance+=std::hypot(point.x-lane.back().x,point.z-lane.back().z);
+    lane.push_back(point);
+    if (++next==source.nodes.size()) {
+      if (!source.repeatFrom) break;
+      next=*source.repeatFrom;
+    }
+  }
+  return lane;
+}
+}
 void LegacyPeopleMovement::SelectPassingPlace(Route& r,BodyHandle handle,const Route& driver,
     const GroundObstacle& footprint,bool turning) {
   auto& world=session_.World();
@@ -738,25 +759,7 @@ void LegacyPeopleMovement::SelectPassingPlace(Route& r,BodyHandle handle,const R
   const auto from=driver.source.nodes.at(driver.Previous());
   const auto to=driver.source.nodes.at(driver.Next());
   const Point3 direction{to.x-from.x,0,to.z-from.z};
-  std::vector<Point3> lane;
-  if (IsChassis(r.motion)) {
-    const auto bounds=footprint.Envelope();
-    lane.push_back({.5*(bounds.minimum.x+bounds.maximum.x),to.y,.5*(bounds.minimum.z+bounds.maximum.z)});
-    // Include turns inside the meeting area, even when several short original
-    // markers define one corner. Stop after one circuit or after leaving it.
-    const double horizon=4*std::hypot(bounds.maximum.x-bounds.minimum.x,bounds.maximum.z-bounds.minimum.z);
-    auto index=std::size_t(driver.Next());
-    double distance=0;
-    for (std::size_t i=0;i<driver.source.nodes.size() && distance<horizon;++i) {
-      const auto point=driver.source.nodes[index];
-      distance+=std::hypot(point.x-lane.back().x,point.z-lane.back().z);
-      lane.push_back(point);
-      if (++index==driver.source.nodes.size()) {
-        if (!driver.source.repeatFrom) break;
-        index=*driver.source.repeatFrom;
-      }
-    }
-  }
+  const auto lane=IsChassis(r.motion) ? PassingCourse(driver.source,driver.Next(),footprint) : std::vector<Point3>{};
   std::optional<GroundPassingPlace> plan;
   if (IsChassis(r.motion) && !r.walkingChassis) {
     BodyState state;
@@ -770,13 +773,17 @@ void LegacyPeopleMovement::SelectPassingPlace(Route& r,BodyHandle handle,const R
       shoulder=FindWheeledPassingPlace(world,handle,footprint,lane,r.bumper.behind,binding->terrainOnly);
     if (!shoulder)
       shoulder=FindStraightPassingPlace(world,handle,footprint,lane,r.bumper.behind,binding->terrainOnly);
-    if (!shoulder) return;
+    std::vector<VehiclePathPoint> steps;
+    if (shoulder) steps.push_back(*shoulder);
+    else if (r.motion==MotionKind::Wheeled && !r.bumper.behind)
+      steps=FindWheeledPassingRetreat(world,handle,footprint,lane,binding->terrainOnly);
+    if (steps.empty()) return;
     const Point3 forward{direction.x/span,0,direction.z/span};
     double reach=0;
     for (const auto p:own.base)
       reach=(std::max)(reach,std::hypot(p.x-state.pose.position.x,p.z-state.pose.position.z));
-    plan=GroundPassingPlace{state.pose.position,shoulder->center,forward,reach+.35};
-    r.vehicle=std::make_unique<GroundVehicleFollower>(world,handle,std::vector<VehiclePathPoint>{*shoulder},(std::min)(r.speed,2.));
+    plan=GroundPassingPlace{state.pose.position,steps.back().center,forward,reach+.35};
+    r.vehicle=std::make_unique<GroundVehicleFollower>(world,handle,std::move(steps),(std::min)(r.speed,2.));
   } else {
     const auto find=[&](bool pivot) { return r.walkingChassis ? FindWalkerPassingPlace(world,handle,footprint,direction,pivot,lane) :
       FindCharacterPassingPlace(world,handle,footprint,direction,pivot); };
@@ -869,7 +876,8 @@ bool LegacyPeopleMovement::YieldToVehicle(Route& r,BodyHandle handle) {
   };
   if (std::all_of(traffic.base.begin(),traffic.base.end(),passed)) return false;
   if (IsChassis(r.motion)) {
-    const auto status=r.vehicle->Update();
+    const auto status=!manual && r.vehicle->OnRetreatTurn() ?
+        r.vehicle->ParkOutside(traffic,PassingCourse(owner->second.source,owner->second.Next(),traffic)) : r.vehicle->Update();
     if (status==VehicleFollowStatus::Invalid) throw std::runtime_error("yielding chassis lost its drive");
     if (status==VehicleFollowStatus::Stalled && r.trace) {
       const auto p=state.pose.position;
@@ -1520,13 +1528,18 @@ void LegacyPeopleMovement::Update() {
   }
   // Keep the priority vehicle stationary until the yielding chassis is parked.
   std::set<UnitId> waitingForShoulder;
+  struct Reservation { UnitId yielding,priority; VehicleRetreatLane lane; };
+  std::vector<Reservation> retreats;
   std::vector<UnitId> steeringQueue,groundQueue;
   for (const auto& entry:routes_) {
     const auto& route=entry.second;
     if (route.steeringSearch) steeringQueue.push_back(entry.first);
     if (route.groundBake) groundQueue.push_back(entry.first);
-    if (IsChassis(route.motion) && route.passing && route.passingLeg!=2)
-      waitingForShoulder.insert(route.trafficOwner);
+    if (IsChassis(route.motion) && route.passing) {
+      if (route.passingLeg!=2) waitingForShoulder.insert(route.trafficOwner);
+      if (const auto lane=route.vehicle->RetreatLane(route.passing->rearClearance,route.blocker))
+        retreats.push_back({entry.first,route.trafficOwner,*lane});
+    }
   }
   const auto steeringTurn=steeringQueue.empty() ? UnitId{} : steeringQueue[world.TickNumber()%steeringQueue.size()];
   const auto groundTurn=groundQueue.empty() ? UnitId{} : groundQueue[world.TickNumber()%groundQueue.size()];
@@ -1538,6 +1551,15 @@ void LegacyPeopleMovement::Update() {
     const bool waitForCompanion=r.guide && !r.finished && !r.guide->CanAdvance(world,handle);
     if (r.motion==MotionKind::Fixed) continue;
     if (r.tank && r.tank->TurningToFire()) { r.progressTick=world.TickNumber(); continue; }
+    if (!retreats.empty() && !r.passing && !r.finished && r.vehicle &&
+        std::any_of(retreats.begin(),retreats.end(),[&](const Reservation& pass) {
+          return pass.yielding!=entry.first && pass.priority!=entry.first &&
+              r.vehicle->Approaches(pass.lane,r.source.nodes.at(r.Next()),r.speed);
+        })) {
+      if (r.vehicle->Hold()==VehicleFollowStatus::Invalid) throw std::runtime_error("approaching vehicle could not brake");
+      r.progressTick=world.TickNumber();
+      continue;
+    }
     if (!r.passing && waitingForShoulder.count(entry.first)) {
       if (!world.Drive(handle,0,0)) throw std::runtime_error("priority vehicle could not wait for its lane");
       continue;

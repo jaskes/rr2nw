@@ -1151,6 +1151,34 @@ The ground navigation admission covers both gears on an elevated road with
 a turn. It also checks a road that continues straight through the proposed
 waiting area and an upper deck that ends above a lower road.
 
+### Reversing out of a narrow lane
+
+When a wheeled driver meets oncoming traffic, it first tries a short turn
+or a straight move to a shoulder. If both fail, it traces the fixed axle
+backwards and checks for a turning place at wheelbase intervals. The search
+extends over four diagonals of the priority vehicle's footprint, the same
+distance used to inspect its upcoming route. Starting at the farthest
+supported station, the driver tests a reversing turn on each side. The
+wheel fits and hull sweeps must succeed throughout both legs.
+
+The approaching traffic yields room for this manoeuvre. Each simulation
+step derives the occupied lane from the reversing driver's path. The lane
+covers the straight, the bend, the chassis width and the outward sweep of
+the turn. An approaching driver accounts for braking distance and leaves
+room for the priority vehicle to emerge. The test uses physical height
+intervals so traffic on a separate deck can continue.
+
+On the final turn, the driver brakes as soon as its actual footprint
+clears the priority course on supported wheels. Once it stops, the
+oncoming vehicle can pass. After its rear clears the waiting vehicle,
+both drivers continue their original orders. A saved passing manoeuvre
+uses the normal follower path, cursor and traffic owner to reconstruct
+the lane after loading.
+
+The navigation admission runs this manoeuvre with a shoulder on either
+side of a raised road. It checks an approaching vehicle, a departing one
+and a vehicle on the road underneath.
+
 ### Soldier and walker navigation mesh settings
 
 | Setting | Soldier | Walker |

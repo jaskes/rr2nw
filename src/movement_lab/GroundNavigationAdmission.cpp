@@ -1607,6 +1607,54 @@ void OncomingWheeledTraffic() {
       std::hypot(passed.pose.position.x-parked.pose.position.x,passed.pose.position.z-parked.pose.position.z)<.05,
       "passing driver pushed the parked vehicle");
 }
+void BackOutOfNarrowDeck(bool westShoulder) {
+  auto scene=Scene("narrow deck with a passing place behind the driver");
+  scene->bounds={{0,-10,-64},{64,50,0}};
+  Floor(*scene,30.4,33.6,-40,0,4);
+  Floor(*scene,westShoulder ? 16 : 30.4,westShoulder ? 33.6 : 48,-64,-40,4);
+  Floor(*scene,0,64,-64,0,0);
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Wheeled);
+  const auto yielding=world.Spawn(Request(body,{32,4,-32}));
+  ++body.unit;
+  auto opposite=Request(body,{32,4,-26});
+  opposite.pose.rotation={0,1,0,0};
+  const auto priority=world.Spawn(opposite);
+  Require(yielding.status==SpawnStatus::Created && priority.status==SpawnStatus::Created,"could not stage a deck meeting");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  GroundObstacle traffic;
+  Require(world.ReadObstacle(priority.body,traffic),"lost priority vehicle");
+  const std::vector<Point3> course{{32,4,-26},{32,4,-62}};
+  Require(!FindWheeledPassingPlace(world,yielding.body,traffic,course,false,false),"short turn left the narrow deck");
+  const auto retreat=FindWheeledPassingRetreat(world,yielding.body,traffic,course,false);
+  Require(retreat.size()==2,"driver did not find the wide end of the deck");
+  GroundVehicleFollower driver(world,yielding.body,retreat,2.);
+  const auto lane=driver.RetreatLane(2.,priority.body);
+  Require(lane.has_value(),"reverse manoeuvre did not reserve its lane");
+  const auto berth=retreat.back().center;
+  for (double floor:{0.,4.}) {
+    ++body.unit;
+    const auto third=world.Spawn(Request(body,{berth.x,floor,berth.z-4}));
+    Require(third.status==SpawnStatus::Created,"could not stage the approaching car");
+    {
+      GroundVehicleFollower arriving(world,third.body,{{berth,1.,.5}},3.);
+      Require(arriving.Approaches(*lane,berth,3.)==(floor==4.),"lane reservation confused stacked roads");
+      Require(!arriving.Approaches(*lane,{berth.x,floor,berth.z-12},3.),"lane reservation held a departing car");
+    }
+    Require(world.Remove(third.body),"could not clear the approach probe");
+  }
+  auto status=VehicleFollowStatus::Driving;
+  for (unsigned i=0;i<1800 && status==VehicleFollowStatus::Driving;++i) {
+    status=driver.OnRetreatTurn() ? driver.ParkOutside(traffic,course) : driver.Update();
+    world.Tick();
+  }
+  BodyState parked;
+  GroundObstacle own;
+  Require(status==VehicleFollowStatus::Arrived && world.Read(yielding.body,parked) && world.ReadObstacle(yielding.body,own) &&
+      parked.pose.position.y>4 && (parked.pose.position.x<32)==westShoulder &&
+      ClearPassingCourse(own,parked.pose.position,parked.pose.position,traffic,course),
+      "yielding car did not stop clear of the priority lane on the upper deck");
+}
 void ClearOncomingLane(bool deckEnds,bool pullForward=false) {
   auto scene=Scene("passing-before-a-turn");
   scene->bounds={{0,-10,-64},{64,50,0}};
@@ -2925,6 +2973,7 @@ int main(int argc,char** argv) {
     DriveAcrossPavingCorner(false);
     RampOntoBridge();
     OncomingWheeledTraffic();
+    BackOutOfNarrowDeck(false); BackOutOfNarrowDeck(true);
     ClearOncomingLane(false);
     ClearOncomingLane(false,true);
     ClearOncomingLane(true);
