@@ -8,8 +8,10 @@ from run_game_check import run_game_check
 CASES = (
     ("01D-falcon", "FP_Falcon.11", "2058 94 -1042 .4"),
     ("01D-track-deck-bend", "HiwayRace.01", "3863.5 214.25 -2745.2 .75 record-moving"),
+    ("01D-quarry-climb", "Buldoser.03", "3260 40 -2360 1 record-moving"),
     ("01N-falcon", "FP_Falcon.21", "3205 313 -1940 .4"),
     ("01N-fast-track-deck-bend", "HiwayRace.02", "3756 181.25 -3434.35 .75"),
+    ("01N-quarry-climb", "Buldoser.05", "3760 41.25 -3040 1"),
     ("02D-dragon", "k.unit.mdef.ap00", "2860 147 -3335 .4"),
     ("02N-dragon", "k.unit.mdef.ap00", "2890 148 -3337 .4"),
     ("02N-knight-hillside", "KP.02", "2403.501 62.5 -2458.8 1"),
@@ -65,7 +67,7 @@ def main():
         level = args.retail.resolve() / ("Level." + case.split("-")[0])
         pack = ["--mod-dir", str(args.pack.resolve())]
         command = [args.lab.resolve(), level, "--runtime-point-order=" + actor, *pack]
-        checkpoint = case in ("01D-track-deck-bend", "02N-knight-paving-edge", "04D-dock", "04D-follow", "04D-duties", "04D-across-port", "04D-port-hill", "06N-flyer")
+        checkpoint = case in ("01D-track-deck-bend", "01D-quarry-climb", "02N-knight-paving-edge", "04D-dock", "04D-follow", "04D-duties", "04D-across-port", "04D-port-hill", "06N-flyer")
         branch = args.logs.resolve() / (case + ".branch")
         if checkpoint:
             command += ["--record", branch]

@@ -1224,6 +1224,9 @@ bool ExplosionAttributeState_IsKnownPieceReferenceRoster(
     static const unsigned long long known[] = {
         10858579075849477158ull,
         15412155324146565245ull,
+        // The campaign transport pose changes the city Skin bounds.
+        13924594773970074170ull, // Level.01D
+        14024893496938817282ull, // Level.01N
         12088847358046740838ull,
         1447488070421285330ull,
         2283975727666402247ull,
@@ -1410,6 +1413,8 @@ bool ExplosionAttributeState_IsKnownTraceReferenceRoster(
     {
     case 15479875903557427417ull:  // Level.01D
     case 14176899255950351083ull:  // Level.01N
+    case 10536244119141670652ull:  // Level.01D with the transport pose
+    case 7979102308066686127ull:   // Level.01N with the transport pose
     case 8549830335675231037ull:   // Level.02D
     case 7224868523921463240ull:   // Level.02N
     case 2178156965531948188ull:   // Level.03N

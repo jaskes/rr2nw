@@ -647,9 +647,35 @@ bool GroundVehicleFollower::Restore(const Checkpoint& saved) {
   cursor_=saved.cursor_;
   return true;
 }
+namespace {
+// A long chassis can span a hollow. For a terrain-relative model origin,
+// use the same axle equilibrium as spawn at the actual heading and XZ.
+// Explicit heights, steering points and stacked roads keep their own Y.
+bool FitsTerrainStance(const PhysicsWorld& world,BodyHandle vehicle,const VehiclePathPoint& point,const Pose& pose) {
+  if (!point.terrainOnly || point.requiredSurface || point.use!=VehiclePathUse::Destination || !point.marker) return false;
+  double floor=0;
+  if (!SampleTerrainHeight(world.Definition()->terrain,point.center.x,point.center.z,floor) ||
+      std::abs(point.center.y-point.marker->localOffsetToCenter.y-floor)>PhysicsWorld::ContactSkin) return false;
+  const auto forward=RotateVector(pose.rotation,{0,0,1});
+  const double half=.5*std::atan2(forward.x,forward.z);
+  SpawnRequest probe;
+  probe.pose={pose.position,{0,std::sin(half),0,std::cos(half)}};
+  if (!world.ReadDefinition(vehicle,probe.body)) return false;
+  const auto& chassis=probe.body.chassis;
+  const double neutral=chassis.suspensionMaximum-chassis.restCompression;
+  for (const auto& axle:chassis.axles)
+    if (std::abs(neutral+axle.radius-axle.attachment.y-point.marker->localOffsetToCenter.y)>PhysicsWorld::ContactSkin)
+      return false;
+  if (!world.SelectGroundLayer(probe,true)) return false;
+  const auto fit=world.CheckPlacement(probe);
+  return fit.status==SpawnStatus::Created && world.IsTerrainSurface(fit.surface) &&
+      std::abs(fit.pose.position.y-pose.position.y)<=point.verticalTolerance;
+}
+}
 bool GroundVehicleFollower::Supported(const VehiclePathPoint& point,const BodyState& state,double targetHeight) {
   const auto up=chassis_.uprightOnFeet ? RotateVector(state.pose.rotation,{0,1,0}) : Point3{0,1,0};
-  if (!point.FitsArrivalHeight(world_.Definition()->terrain,state.pose.position,targetHeight,up)) return false;
+  const bool heightFits=point.FitsArrivalHeight(world_.Definition()->terrain,state.pose.position,targetHeight,up);
+  if (!heightFits && (!IsChassis(motion_) || chassis_.articulatedPads || chassis_.stanceLeanRadians)) return false;
   const auto allowed=[&](SurfaceId id) {
     return id && (!point.requiredSurface || id==point.requiredSurface) &&
         (!point.terrainOnly || world_.IsTerrainSurface(id));
@@ -704,7 +730,8 @@ bool GroundVehicleFollower::Supported(const VehiclePathPoint& point,const BodySt
     return bearingSide[0] && bearingSide[1] && upY>0 &&
         upY>=std::cos(slopeRadians_+*chassis_.stanceLeanRadians);
   }
-  return SupportsProjectedCenter(std::move(supports));
+  return SupportsProjectedCenter(std::move(supports)) &&
+      (heightFits || FitsTerrainStance(world_,vehicle_,point,state.pose));
 }
 bool GroundVehicleFollower::AtDestination() {
   BodyState state;

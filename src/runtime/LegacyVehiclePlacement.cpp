@@ -852,7 +852,11 @@ LegacyMovementProfile PrepareLegacyHighwayGroundPlacement(SimulationContext& con
   constexpr GroundModel mediumWalker{"walker_medium",2016,35,7363560358041383427ULL,{0,3,.08},5000};
   constexpr GroundModel heavyTank{"tank_havy",2017,26,2940968983262611057ULL,{0,1.7,0},8000};
   constexpr GroundModel mediumTank{"tank_medium",2024,27,16638201189828470907ULL,{0,1.3,0},6000};
-  constexpr GroundModel bulldozer{"bulldozer",2020,23,3401715481052788157ULL,{0,2.8,0},7500};
+  // The campaign overlay lifts both implements for transit. Only that exact
+  // mesh has clearance under the blade. Keep the stock working pose intact.
+  constexpr std::uint64_t transportMesh=17612572227617354487ULL;
+  const bool transport=dozer && source.bounds.vertexFingerprint==transportMesh;
+  const GroundModel bulldozer{"bulldozer",2020,23,transport ? transportMesh : 3401715481052788157ULL,{0,2.8,0},7500};
   const auto& model=robot ? mediumWalker : dozer ? bulldozer : splitTrack ? mediumTank : heavyTank;
   const auto com=model.com;
   const ModelParts points{Baseline(context,source,model.fingerprint,model.parts),com};
@@ -894,6 +898,7 @@ LegacyMovementProfile PrepareLegacyHighwayGroundPlacement(SimulationContext& con
     // Allow the bogies to articulate across the uneven quarry floor.
     c.suspensionMaximum=1.28;
     c.restCompression=.50;
+    if (transport) c.slopeRadians=.7853981633974483; // 1:1 sustained grade, still subject to contact and traction
   }
   // Collect the actual right sole across all its component meshes. The
   // matching left side shares the same fore/aft span and bearing width.
@@ -931,7 +936,7 @@ LegacyMovementProfile PrepareLegacyHighwayGroundPlacement(SimulationContext& con
     c.articulatedPads=true;
     c.holdStraightHeading=true;
     c.uprightOnFeet=true;
-  } else body.vehicleHull=dozer ? PrepareChassisHull(hulls,15) : PrepareVehicleHull(hulls);
+  } else body.vehicleHull=dozer && !transport ? PrepareChassisHull(hulls,15) : PrepareVehicleHull(hulls);
   return result;
 }
 

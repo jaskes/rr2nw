@@ -62,8 +62,44 @@ P1–P3 разрабатываются с ранним подключением 
 Запуск из корня репозитория после сборки `rr2nw_retail_unit_movement_admission` выполняет все проверки последовательно и сохраняет журнал для каждой карты и выборки. Стандартные радиусы дуг составляют 32 и 64 м. Параметры `-ReferenceRadius` и `-Seed` принимают другие целые значения.
 
 ```powershell
-./tools/physics/Test-FleetMobility.ps1 -DataRoot 'E:/Games/The Next Worlds' -PlacementPack 'build/physics-admission/distribution/rr2nw.campaign-placement-1.12.0'
+$retail = 'E:/Games/The Next Worlds'
+$pack = 'build/physics-admission/distribution/rr2nw.campaign-placement-1.21.0'
+python ./tools/physics/build_campaign_placement_pack.py $retail $pack
+$env:RR2NW_RETAIL = $retail
+python -m unittest discover -s tools/physics -p 'test_*.py'
+./tools/physics/Test-FleetMobility.ps1 -DataRoot $retail -PlacementPack $pack
 ```
+
+Путь `RR2NW_RETAIL` включает проверку геометрии на установленной игре.
+Тест считывает обе исходные модели, сравнивает расстояния внутри каждой
+группы поднятых деталей и проверяет, что прочие вершины остались на месте.
+Без этого пути тест с игровыми данными будет пропущен.
+
+С 1.21.0 скрипт передаёт пакет также в заезды всего парка на полигоне
+и на карте. Иначе стенд сравнивал бы с кампанией другую форму машины.
+Вручную можно повторить тот же заезд без `--mod-dir` для исходной формы.
+Для короткой проверки склона на 01D и 01N используются следующие команды.
+Пути `$retail` и `$pack` заданы выше.
+
+```powershell
+$lab = './build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
+foreach ($city in '01D', '01N') {
+    foreach ($mode in '--dozer-footing', '--fleet-mobility=1987') {
+        $code = 0
+        ./tools/physics/Invoke-GameCheck.ps1 -Game $lab -GameArguments @(
+            "$retail/Level.$city", $mode, '--mod-dir', $pack) -ExitCode ([ref]$code)
+        Write-Host $city $mode "exit=$code"
+    }
+}
+python ./tools/physics/check_point_orders.py $retail $pack $lab build/quarry-orders --case 01D-quarry-climb --case 01N-quarry-climb
+```
+
+В выборке 1987 проверять каждую строку `fleet-run`. На каждом варианте
+города ожидались шесть финишей для `Peop.Attr.Car.Buldoser` при двух
+типах управления на трёх участках. У всего парка были и отказы, поэтому
+общий код заезда отличался от нуля. Проверка приказов использует другие
+цели в присутствии трафика. Дневной приказ сохраняется на ходу и
+проверяется в отдельном процессе.
 
 Перед каждым запуском стенд проверяет, свободен ли игровой клиент в текущем сеансе Windows. Если открыта игра или уже идёт другая проверка через `Invoke-GameCheck.ps1`, прогон завершается до запуска следующего процесса. Если сама машина провалила маршрут, журнал сохраняется, а стенд переходит к следующей проверке.
 

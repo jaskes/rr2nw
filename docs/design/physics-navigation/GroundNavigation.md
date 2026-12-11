@@ -724,6 +724,25 @@ actual centre positions. Their elevation difference carries the planned ride
 height over to the arriving heading. This matters when a long vehicle backs
 down a slope. Its centre can be several metres beyond the marker while its
 model origin is already inside the arrival radius.
+
+When both axles span a hollow, neither centre sample describes the floor
+carrying the vehicle. A wheeled or tracked chassis can then enter the disc
+with every tyre loaded and brake until the driver reports a stall. For a
+terrain marker at the model's neutral ride height, the follower can verify
+the parked height against the same static equilibrium used at spawn.
+The query uses the actual horizontal position and yaw. It discards the
+fitted pose after comparing heights and never writes a transform.
+
+This extra query runs only after the normal height checks fail and the
+loaded contacts support the projected centre of mass. The marker offset,
+the planned clearance over the terrain and the neutral height of every
+axle must agree within the contact skin. The original arrival radius and
+vertical tolerance still apply. Explicit centre goals, deck surfaces,
+steering points, drums and articulated feet retain their own checks.
+`StraddleTerrainHollow` exercises both steering types on a one-metre
+depression. It also checks a raised goal, a different ride height, a road
+marker, an absolute centre goal and a marker outside the arrival disc.
+
 At the fifth target of the 04D Actek escort, the floor at the planned centre
 was 45.49 m high. The vehicle backed into the marker with the floor under its
 centre at 43.66 m. Sampling the arriving footprint allowed the ordinary route

@@ -26,10 +26,10 @@ $failed = 0
 foreach ($level in '01D','01N','02D','02N','03N','04D','05D','06N','07N') {
     foreach ($radius in $ReferenceRadius) {
         $name = if ($radius -eq 32) { 'reference' } else { "reference-$radius" }
-        $failed += [int]((Test-Course $level $name @("--fleet-reference=$radius")) -ne 0)
+        $failed += [int]((Test-Course $level $name @("--fleet-reference=$radius", '--mod-dir', $pack)) -ne 0)
     }
     foreach ($value in $Seed) {
-        $failed += [int]((Test-Course $level "survey-$value" @("--fleet-mobility=$value")) -ne 0)
+        $failed += [int]((Test-Course $level "survey-$value" @("--fleet-mobility=$value", '--mod-dir', $pack)) -ne 0)
     }
 }
 $failed += [int]((Test-Course '05D' 'shore' @('--mount-shore', '--mod-dir', $pack)) -ne 0)

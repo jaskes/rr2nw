@@ -16,6 +16,7 @@
 #include "RecoveredFramePreview.h"
 #include "GameEntryRuntimeState.h"
 #include "RecoveredGameServicesRuntime.h"
+#include "RecoveredArenaSeanceRuntime.h"
 #include "RecoveredModRuntime.h"
 #include "ZavShutdownState.h"
 
@@ -1581,7 +1582,12 @@ int main(int argc,char** argv) {
   const std::string fitPrefix="--walker-route-fit=";
   const bool walkerRouteFit=mode.rfind(fitPrefix,0)==0 && mode.size()>fitPrefix.size();
   const bool columns=mode=="--ground-columns";
-  const bool withPack=(argc==5 || argc==7) && (mode=="--parked-ground" || templates || missionFooting || missionCatalog || walkerRouteFit || groundRouteFit || columns || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) && std::string(argv[3])=="--mod-dir";
+  const std::string fleetPrefix="--fleet-mobility=",radiusPrefix="--fleet-reference=",stancePrefix="--crest-stance=";
+  const bool fleet=mode=="--fleet-reference" || mode.rfind(radiusPrefix,0)==0 || mode.rfind(fleetPrefix,0)==0;
+  const bool withPack=(argc==5 || argc==7) && (fleet || mode.rfind(stancePrefix,0)==0 ||
+      mode=="--parked-ground" || templates || missionFooting || missionCatalog || walkerRouteFit || groundRouteFit ||
+      columns || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) &&
+      std::string(argv[3])=="--mod-dir";
   const int previewArg=withPack ? 5 : 3;
   const bool recordPoint=pointOrder && argc==previewArg+2 && std::string(argv[previewArg])=="--record";
   const bool patrolOwner=namedPatrol && argc==previewArg+2 && std::string(argv[previewArg])=="--patrol-owner";
@@ -1589,9 +1595,9 @@ int main(int argc,char** argv) {
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && !routeAudit && !physicsArchive && !saveOwners && std::string(argv[previewArg])=="--preview";
   if ((movementOnly && !nativePatrol && !actek && !portalWalk) || (argc!=3 && !(argc==5 && withPack) && !preview && !atTick && !recordPoint && !patrolOwner)) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
-              << "  --fleet-mobility=<seed> drives the level's mobile ground and water profiles on shared surveyed courses\n"
-              << "  --fleet-reference[=radius_m] drives the level's ground profiles on an empty deck, ramp and two turns\n"
-              << "  --crest-stance=attribute checks grounded placement at a chassis's measured parking position\n"
+              << "  --fleet-mobility=<seed> [--mod-dir path] drives the level's mobile ground and water profiles on shared surveyed courses\n"
+              << "  --fleet-reference[=radius_m] [--mod-dir path] drives the level's ground profiles on an empty deck, ramp and two turns\n"
+              << "  --crest-stance=attribute [--mod-dir path] checks grounded placement at a chassis's measured parking position\n"
               << "  --chassis-order=attribute reads start XYZ, yaw radians, support min/max Y, target XYZ, cruise m/s, tick limit and optional 'hold'\n"
               << "  --chassis-stop=attribute reads start XYZ, yaw radians, support min/max Y, acceleration ticks and maximum tilt degrees\n"
               << "  --rotor-reference compares parked and flown landings with original aircraft on generated slopes\n"
@@ -1686,7 +1692,8 @@ int main(int argc,char** argv) {
     Require(ZAV_InitGraph(nullptr) && ZAV_InitLevel(activeDirectory.c_str()),"Level initialization failed");
     PIN_InitEverything(); SUA_InitEverything(); ZAV_BeginLoop();
     Require(RecoveredGameServices_IsReady() && g_super.m_context,
-        std::string("services not ready: ")+RecoveredGameServices_LastFrameFailure());
+        std::string("services not ready: ")+RecoveredGameServices_LastFrameFailure()+
+        " arena="+RecoveredArenaSeance_LastError());
     if (mode=="--train-profiles") {
       std::vector<KR_ObjectID> ids;
       TrainAttributes().userFind([](KR_ObjectID id,void* out) {
@@ -2287,7 +2294,6 @@ int main(int argc,char** argv) {
     definition->identity=directory.string()+"/real-unit-lab-frozen-authored-pose";
     definition->bounds={{0,-4096,-double(definition->terrain.height)*definition->terrain.cellSize},
         {definition->terrain.width*definition->terrain.cellSize,4096,0}};
-    const std::string fleetPrefix="--fleet-mobility=";
     const std::string stopPrefix="--chassis-stop=";
     if (mode.rfind(stopPrefix,0)==0) {
       CheckRetailChassisStop(*g_super.m_context,definition,mode.substr(stopPrefix.size()));
@@ -2298,13 +2304,11 @@ int main(int argc,char** argv) {
       CheckRetailChassisOrder(*g_super.m_context,definition,mode.substr(chassisOrderPrefix.size()));
       return 0;
     }
-    const std::string stancePrefix="--crest-stance=";
     if (mode.rfind(stancePrefix,0)==0) {
       CheckRetailCrestStance(*g_super.m_context,mode.substr(stancePrefix.size()));
       return 0;
     }
-    const std::string radiusPrefix="--fleet-reference=";
-    if (mode=="--fleet-reference" || mode.rfind(radiusPrefix,0)==0 || mode.rfind(fleetPrefix,0)==0) {
+    if (fleet) {
       const bool survey=mode.rfind(fleetPrefix,0)==0;
       std::uint32_t value=32;
       const auto end=mode.data()+mode.size();

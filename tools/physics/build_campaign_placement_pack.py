@@ -1,5 +1,7 @@
 """Build the local campaign placement overlay from the installed retail data."""
 
+from __future__ import annotations
+
 import argparse
 import hashlib
 import math
@@ -8,6 +10,7 @@ import struct
 from pathlib import Path
 
 from build_03n_placement_pack import placement_03n, write_pack
+from dozer_transport import transport_pose
 
 
 def verified_bytes(path: Path, expected: str) -> bytes:
@@ -70,7 +73,12 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
           encounter_s22: str | None = None, four_legged_corner: bool = False, follow_observer: bool = False,
           *, walker_drive: bool = False, pedestrian_traffic: bool = False, mount_yard: bool = False) -> None:
     manifest, files = placement_03n(retail)
-    manifest.update(id="rr2nw.campaign-placement", version="1.20.0")
+    manifest.update(id="rr2nw.campaign-placement", version="1.21.0")
+    for city in ("01D", "01N"):
+        target = f"Level.{city}/car_buld.vbc"
+        source = f"maps/{city}/car_buld.vbc"
+        files[source] = transport_pose((retail / target).read_bytes())
+        manifest["files"].append({"source": source, "target": target})
     briefing = "scripts/01D/BRIEF.SCI"
     files[briefing] = city_briefing(retail / "Level.01D")
     manifest["files"].append({"source": briefing, "target": "Level.01D/SCINC/BRIEF.SCI"})

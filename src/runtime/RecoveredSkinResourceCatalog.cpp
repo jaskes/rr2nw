@@ -504,6 +504,10 @@ bool RecoveredSkinResourceCatalog_IsKnown(
       250404433711419488ull,
       4365639098974117513ull,
       12242754344231949391ull,
+      // 01D and 01N with the campaign transport pose. The rest of each
+      // roster, including the skin script, is still checked byte for byte.
+      4707203195579957230ull,
+      16487239294465976661ull,
       16730492880719981010ull};
   for (unsigned long long fingerprint : known) {
     if (catalog->fingerprint == fingerprint) return true;

@@ -1280,6 +1280,47 @@ void StandingMarkerOnGrade() {
   point.marker.reset();
   Require(!point.FitsArrivalHeight(terrain,parked,20,up),"stance moved a body-centre destination");
 }
+void StraddleTerrainHollow(MotionKind kind) {
+  auto scene=Scene("axles spanning a hollow at a terrain marker");
+  scene->scene.placements.clear();
+  auto& t=scene->terrain;
+  t.width=9; t.height=5; t.cellSize=4; t.heightRatio=.25;
+  for (unsigned row=0;row<t.height;++row)
+    t.samples.insert(t.samples.end(),t.width,static_cast<unsigned char>(row==2 ? 0 : 1));
+  PhysicsWorld world(scene);
+  auto body=Chassis(kind);
+  body.dimensions.z=5.6;
+  body.chassis.axles.front().attachment.z=-5;
+  body.chassis.axles.back().attachment.z=5;
+  auto request=Request(body,{16,0,-8},2.);
+  request.terrainOnly=true;
+  const auto spawn=world.Spawn(request);
+  Require(spawn.status==SpawnStatus::Created,"could not straddle the terrain hollow");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(spawn.body,state) && std::abs(state.pose.position.y-2.)<.01,"chassis lost the two banks");
+  VehiclePathPoint point{{16,1,-8},.25,.2,0,true};
+  point.marker=VehicleRouteMarker{{16,0,-8},{0,1,0}};
+  const auto arrived=[&](VehiclePathPoint goal) {
+    GroundVehicleFollower driver(world,spawn.body,{goal},3);
+    return driver.Update()==VehicleFollowStatus::Arrived && driver.AtDestination();
+  };
+  auto raised=point;
+  raised.center.y+=.5;
+  Require(!arrived(raised),"footprint fitting changed an explicit height");
+  raised.marker->localOffsetToCenter.y+=.5;
+  Require(!arrived(raised),"footprint fitting accepted a different ride height");
+  auto other=point;
+  other.terrainOnly=false;
+  Require(!arrived(other),"terrain fitting changed a road marker");
+  auto absolute=point;
+  absolute.marker.reset();
+  Require(!arrived(absolute),"footprint fitting changed a centre destination");
+  auto away=point;
+  away.marker->position.x+=.4;
+  Require(!arrived(away),"footprint fitting widened the arrival radius");
+  Require(arrived(point),"a supported chassis spanning a hollow never reached the terrain marker");
+}
 void ReversedMarkerOnGrade() {
   auto scene=Scene("reversed-marker-on-grade");
   scene->scene.placements.clear();
@@ -2955,6 +2996,7 @@ int main(int argc,char** argv) {
     WalkerTurnNearWall();
     WalkerTurnPastPost();
     StandingMarkerOnGrade(); ReversedMarkerOnGrade();
+    StraddleTerrainHollow(MotionKind::Tracked); StraddleTerrainHollow(MotionKind::Wheeled);
     WheeledNoseMarker();
     WheeledReverseParking(false); WheeledReverseParking(true);
     WheelLaneKerb();
