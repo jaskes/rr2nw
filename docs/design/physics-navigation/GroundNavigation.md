@@ -1055,8 +1055,17 @@ shunts than there are points in the path. These are limits for the
 unobstructed test course only.
 
 If the full arc would touch a wall near a mission marker, the search also
-fits a shorter arc ending inside the marker's arrival disc. The same
+tries stopping 0.8 marker radii earlier along that arc. The original
 horizontal tolerance, height and support layer govern the script event.
+Within one call, the two attempts share the last accepted sample at or
+before the shorter endpoint. An obstruction on the common part rules out
+both attempts. A stop between samples needs one more fit from the shared
+pose, including the hull sweep in the exact pass. Both passes measure
+distance from the original axle pose. Each pass discards its samples on
+return. Nothing crosses a change of gear, arc or simulation tick.
+`CheckArrivalClearance` covers both gears, an unobstructed centre, stops
+on and between the 1 m estimate and 0.5 m exact grids, and a blocked approach.
+
 The physics solver supplies every pose. The tracking geometry follows the
 pure pursuit method. [Coulter, CMU-RI-TR-92-01](https://www.ri.cmu.edu/publication_view.html?pub_id=278)
 
