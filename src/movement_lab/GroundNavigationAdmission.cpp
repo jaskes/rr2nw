@@ -835,12 +835,41 @@ void FitThroughMarkerAtQuayEdge(bool mirrored) {
   const auto fit=FitWheeledMarkerRegion(world,unit.body,car,start,corner,end.center);
   Require(fit && fit->radius>0 && fit->requiredSurface==corner.requiredSurface,
       "wheel fit missed supported part of the through marker");
+  // A save can fall between two headings of the same offset. Resume after
+  // each probe to exercise all intermediate scores and the winning offset.
+  auto staged=WheeledMarkerSearch::Begin(scene->terrain,start,corner,end.center,true);
+  Require(bool(staged),"quay marker did not start a steering search");
+  std::optional<VehiclePathPoint> chosen;
+  unsigned probes=0;
+  while (!staged->Finished()) {
+    Require(++probes<=75,"through marker exceeded the heading budget");
+    archive::Writer out;
+    staged->WriteState(out);
+    const auto bytes=out.Seal();
+    auto in=archive::Reader::Open(bytes);
+    staged=WheeledMarkerSearch::ReadState(in);
+    Require(in.pos==in.end,"through marker checkpoint was not fully consumed");
+    chosen=staged->Advance(world,unit.body,car,corner,0);
+    Require(!chosen || staged->Finished(),"unfinished search replaced the steering point");
+  }
+  Require(probes>3,"unsupported approach did not yield between headings");
+  Require(bool(chosen),"through marker search missed the quay after loading");
+  auto batch=WheeledMarkerSearch::Begin(scene->terrain,start,corner,end.center,true);
+  Require(batch && batch->Advance(world,unit.body,car,corner,1536) && batch->Finished(),
+      "an easy turn could not finish within a single suspension budget");
+  archive::Writer continuous,restored;
+  WritePath(continuous,{*fit});
+  WritePath(restored,{*chosen});
+  Require(continuous.bytes==restored.bytes,"staged steering changed the quay approach");
   const double shift=std::hypot(corner.marker->position.x-fit->marker->position.x,corner.marker->position.z-fit->marker->position.z);
   Require(shift+fit->radius<=corner.radius+1.e-9,"steering region exceeds the authored radius");
   auto wrongDeck=corner;
   wrongDeck.center.y+=4;
   Require(!FitWheeledMarkerRegion(world,unit.body,car,start,wrongDeck,end.center),"wheel fit changed the requested deck");
   Require(!FitWheeledMarkerRegion(world,unit.body,car,start,end,corner.center),"flat road marker was displaced");
+  auto clear=WheeledMarkerSearch::Begin(scene->terrain,start,end,corner.center,true);
+  Require(clear && !clear->Advance(world,unit.body,car,end,0) && clear->Finished(),
+      "supported approach did not finish on its first probe");
   SpawnRequest traffic;
   traffic.body.unit=2; traffic.body.profile=2; traffic.body.dimensions={4,.15,4};
   traffic.mode=SpawnMode::Airborne; traffic.pose.position=fit->center;

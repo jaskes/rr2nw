@@ -10,9 +10,13 @@ transition has run in the game. See [level continuation](../../LevelContinuation
 A walker can meet a vehicle which is already waiting for that same walker.
 On the walker's first stall, `LegacyPeopleMovement::Retry` records the live
 body handle of the unit in its way. After retiring the stalled path it
-checks the other driver's current order. The driver must be blocked by
-the same walker, including its handle generation. A finished order,
-another walker or a driver already giving way cannot start this manoeuvre.
+checks the other driver's current order. The driver must have previously
+stalled against this walker, including its handle generation. A driver
+waiting for passage qualifies. A driver that has just started a detour
+qualifies only if its follower still reports this walker as the obstacle
+and its horizontal speed is below 0.15 m/s. The earlier stall alone is
+not evidence that the detour failed. A finished order, another walker
+or a driver already giving way cannot start this manoeuvre.
 
 The walker offers a passing place using the existing checks for shoulder
 support and clearance along the driver's lane. A successful offer starts
@@ -447,11 +451,36 @@ steering disc inside the mission disc. The original marker checks the
 vehicle's position, height and support before advancing the script.
 The game's suspension and steering take the vehicle through both checks.
 
-At each later through marker the driver first tests the authored approach
-heading against level geometry. If the suspension and hull fit, it keeps the
-original marker. Otherwise it searches for a supported approach inside the
-same arrival region. A passing unit can affect braking and detours, but its
-current pose cannot permanently move a steering point on a repeating patrol.
+After a patrol advances to another through marker, the driver keeps moving
+towards the authored destination while checking the turn. The first probe
+tests the incoming heading at the centre. If it fits, the search ends.
+Otherwise the planner checks the remaining headings and offsets against
+level geometry. Equal scores retain the nearer or earlier candidate. A point
+is skipped once it cannot beat that score. A passing unit can affect braking
+and detours, but its current pose cannot permanently move a steering point.
+
+One moving patrol can refine a turn per fixed tick. The world tick selects
+a pending unit in stable ID order. A held unit can leave its turn unused.
+A turn on a level road can take fewer wheel casts than one pose straddling
+a deck edge. The planner therefore yields after the first complete pose
+that brings the total to at least 1536 suspension casts in that tick. The
+counter includes failed fits and resets on each call. It never interrupts
+the solver or uses elapsed time to decide where to steer. A whole search
+examines at most 75 poses (25 points and three headings), even when layer
+selection rejects every pose before a cast. The last pose may overshoot
+the threshold. This is a work limit and gives no hard time guarantee.
+The first leg of a new or resumed direct patrol uses the same queue and
+checks all three centre headings. A detour still needs its entry point to
+build a corridor, so it runs the search synchronously.
+
+Only a completed search can insert a steering point. Entering the original
+disc makes a late correction unnecessary. Changing the target, yielding or
+retrying discards the pending work. An optional `MRK1` section in the route
+archive stores the two leg headings, candidate and heading indices, partial
+score and best result for each pending vehicle. Saves without this section
+start with no pending marker searches. The mirrored quay test in
+`FitThroughMarkerAtQuayEdge` restores before each probe and compares the
+chosen point with the result of uninterrupted fitting.
 
 When another unit obstructs a wheeled patrol, each detour first tests a
 corridor to the original marker with the other unit's live footprint

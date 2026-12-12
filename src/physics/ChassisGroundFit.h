@@ -18,6 +18,7 @@ struct ChassisGroundResult {
 };
 ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
     const SpawnRequest& request,const JPH::Shape& hull,const Bounds& bounds,
-    const JPH::BodyFilter& supportFilter,const JPH::ObjectLayerFilter& occupancy,JPH::BodyID ignoredUnit={},
+    const JPH::BodyFilter& supportFilter,const JPH::ObjectLayerFilter& occupancy,unsigned& wheelCasts,
+    JPH::BodyID ignoredUnit={},
     std::optional<double> waterHeight=std::nullopt);
 }

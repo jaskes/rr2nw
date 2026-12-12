@@ -654,6 +654,7 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
 }
 
 void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
+  r.markerSearch.reset();
   r.steeringSearch.reset();
   auto& world=session_.World();
   r.blocked=true;
@@ -809,6 +810,7 @@ bool LegacyPeopleMovement::BeginPassing(Route& r,BodyHandle handle,const GroundP
     if (steps.empty()) return false;
     r.vehicle=std::make_unique<GroundVehicleFollower>(world,handle,std::move(steps),r.speed);
   }
+  r.markerSearch.reset();
   r.passing=place;
   r.trafficNode=node;
   r.passingLeg=0; r.retryTick=r.progressTick=world.TickNumber();
@@ -913,6 +915,7 @@ bool LegacyPeopleMovement::YieldToVehicle(Route& r,BodyHandle handle) {
 }
 
 void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
+  route.markerSearch.reset();
   route.steeringSearch.reset();
   auto& world=session_.World();
   bool fixedWallStop=false;
@@ -1004,15 +1007,20 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
   route.source.next=route.Next();
   route.path.clear(); route.nodes.clear(); route.repeat.reset(); route.target=1;
   route.retryTick=world.TickNumber()+(fixedWallStop ? 1 : 40);
-  // A driver already waiting for this walker cannot use the same lane
-  // for a detour. Try a supported sidestep on the first reciprocal stall.
-  // If there is no room, keep the walker's normal retry budget.
+  // A fresh detour can still leave the same two vehicles nose to nose.
+  // Only act on a previous stall if the stopped driver still sees this walker.
   if (waitingDriver.unit) {
     const auto it=routes_.find(waitingDriver.unit);
     if (it!=routes_.end()) {
       auto& driver=it->second;
-      if (IsChassis(driver.motion) && !driver.walkingChassis && driver.blocked && !driver.finished && !driver.passing &&
-          driver.blocker.unit==handle.unit && driver.blocker.generation==handle.generation &&
+      BodyState other;
+      const auto waiting=[&] {
+        if (driver.blocked) return true;
+        return driver.vehicle && driver.vehicle->Obstruction().unit==handle.unit &&
+            world.Read(waitingDriver,other) && std::hypot(other.linearVelocity.x,other.linearVelocity.z)<.15;
+      };
+      if (IsChassis(driver.motion) && !driver.walkingChassis && !driver.finished && !driver.passing &&
+          driver.blocker.unit==handle.unit && driver.blocker.generation==handle.generation && waiting() &&
           OfferPassingPlace(route,handle,driver,waitingDriver)) return;
     }
   }
@@ -1146,16 +1154,24 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
     FitWalkingMarker(world,body,state.pose.position,r.path[1]);
   std::optional<VehiclePathPoint> authoredThroughMarker;
   if (body.motion==MotionKind::Wheeled && !r.pointOrder && !directTrafficEntry && r.path.size()>2 && r.path[2].marker) {
-    const RouteWorkTimer regionTimer("marker-fit",r.source.name,world.TickNumber());
-    if (auto region=FitWheeledMarkerRegion(world,handle,body,state.pose,r.path[1],r.path[2].marker->position)) {
-      authoredThroughMarker=r.path[1];
-      r.path[1]=*region;
-      if (r.trace) echo("Movement route %s fitted marker region at %.3f %.3f radius %.3f",
-          r.source.name.c_str(),region->center.x,region->center.z,region->radius);
+    const auto after=r.path[2].marker->position;
+    if (!r.detourAttempts) {
+      // Starting or resuming a direct patrol needs no corridor. The driver
+      // can already use the authored destination while checking the turn.
+      r.markerSearch=WheeledMarkerSearch::Begin(level_->terrain,state.pose,r.path[1],after,false);
+    } else {
+      const RouteWorkTimer regionTimer("marker-fit",r.source.name,world.TickNumber());
+      if (auto region=FitWheeledMarkerRegion(world,handle,body,state.pose,r.path[1],after)) {
+        authoredThroughMarker=r.path[1];
+        r.path[1]=*region;
+        if (r.trace) echo("Movement route %s fitted marker region at %.3f %.3f radius %.3f",
+            r.source.name.c_str(),region->center.x,region->center.z,region->radius);
+      }
     }
   }
   std::optional<WalkerWallApproach> approach;
   if (body.chassis.articulatedPads && r.detourAttempts && r.detourAttempts<3 && r.path.size()>1) {
+    const RouteWorkTimer wallTimer("wall-fit",r.source.name,world.TickNumber());
     const auto began=std::chrono::steady_clock::now();
     approach=FindWalkerWallApproach(world,handle,body,state,r.path[1]);
     if (r.trace) echo("Movement route %s walker approach node %d found %d time_ms %.2f",r.source.name.c_str(),
@@ -1466,7 +1482,7 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
   r.prepared=true;
 }
 
-void LegacyPeopleMovement::FitNextThroughMarker(Route& r,BodyHandle handle) {
+void LegacyPeopleMovement::BeginThroughMarker(Route& r,BodyHandle handle) {
   // Only direct authored legs need fitting here. A detour or a previously
   // fitted steering point already guides the vehicle to its original marker.
   if (!r.nodes[r.target] || r.path[r.target].use!=VehiclePathUse::Destination) return;
@@ -1478,11 +1494,30 @@ void LegacyPeopleMovement::FitNextThroughMarker(Route& r,BodyHandle handle) {
   }
   auto& world=session_.World();
   BodyState state;
+  if (!world.Read(handle,state)) throw std::runtime_error("lost wheeled route owner");
+  r.markerSearch=WheeledMarkerSearch::Begin(level_->terrain,state.pose,r.path[r.target],r.source.nodes[after],true);
+}
+
+void LegacyPeopleMovement::AdvanceThroughMarker(Route& r,BodyHandle handle) {
+  auto& world=session_.World();
   BodyDefinition body;
-  if (!world.Read(handle,state) || !world.ReadDefinition(handle,body)) throw std::runtime_error("lost wheeled route owner");
+  if (!world.ReadDefinition(handle,body)) throw std::runtime_error("lost wheeled route owner");
   const auto original=r.path[r.target];
-  const auto region=FitWheeledMarkerRegion(world,handle,body,state.pose,original,r.source.nodes[after],true);
+  const RouteWorkTimer timer("through-fit",r.source.name,world.TickNumber());
+  // One easy turn can take fewer casts than a single pose at a deck edge.
+  // Count suspension queries so flat roads keep their immediate response.
+  constexpr unsigned castBudget=1536;
+  const auto region=r.markerSearch->Advance(world,handle,body,original,castBudget);
+  if (!r.markerSearch->Finished()) return;
+  r.markerSearch.reset();
   if (!region) return;
+  // The driver kept moving during the search. Never pull it back into a
+  // smaller steering disc after it has already entered the mission disc.
+  BodyState state;
+  if (!world.Read(handle,state)) throw std::runtime_error("lost wheeled route owner");
+  const auto here=original.CenterAt(state.pose.rotation);
+  if (std::hypot(state.pose.position.x-here.x,state.pose.position.z-here.z)<=original.radius) return;
+  const auto node=*r.nodes[r.target];
   r.path[r.target]=*region;
   r.KeepAuthoredMarker(r.target,original);
   r.vehicle=std::make_unique<GroundVehicleFollower>(world,handle,r.path,r.speed,VehiclePathTraversal{r.target,r.repeat});
@@ -1557,10 +1592,11 @@ void LegacyPeopleMovement::Update() {
   std::set<UnitId> waitingForShoulder;
   struct Reservation { UnitId yielding,priority; VehicleRetreatLane lane; };
   std::vector<Reservation> retreats;
-  std::vector<UnitId> steeringQueue,groundQueue;
+  std::vector<UnitId> steeringQueue,groundQueue,markerQueue;
   for (const auto& entry:routes_) {
     const auto& route=entry.second;
     if (route.steeringSearch) steeringQueue.push_back(entry.first);
+    if (route.markerSearch) markerQueue.push_back(entry.first);
     if (route.groundBake) groundQueue.push_back(entry.first);
     if (IsChassis(route.motion) && route.passing) {
       if (route.passingLeg!=2) waitingForShoulder.insert(route.trafficOwner);
@@ -1570,8 +1606,10 @@ void LegacyPeopleMovement::Update() {
   }
   const auto steeringTurn=steeringQueue.empty() ? UnitId{} : steeringQueue[world.TickNumber()%steeringQueue.size()];
   const auto groundTurn=groundQueue.empty() ? UnitId{} : groundQueue[world.TickNumber()%groundQueue.size()];
+  const auto markerTurn=markerQueue.empty() ? UnitId{} : markerQueue[world.TickNumber()%markerQueue.size()];
   for (auto& entry:routes_) {
     auto& r=entry.second;
+    const RouteWorkTimer unitTimer("update",r.source.name,world.TickNumber());
     const auto* binding=session_.Binding(r.Owner().id);
     if (!binding || binding->unit!=entry.first) throw std::logic_error("route lost its physical binding");
     const auto handle=world.Find(entry.first);
@@ -1712,6 +1750,7 @@ void LegacyPeopleMovement::Update() {
       if (!world.Drive(handle,0,0)) throw std::runtime_error("steering search could not stop its vehicle");
       if (entry.first!=steeringTurn || !AdvanceSteeringSearch(r,*binding,handle)) continue;
     }
+    if (r.markerSearch && entry.first==markerTurn) AdvanceThroughMarker(r,handle);
     const auto before=r.target;
     const auto advance=[&] {
       if (r.target+1<r.path.size()) ++r.target;
@@ -1886,6 +1925,7 @@ void LegacyPeopleMovement::Update() {
       if (!world.MoveCharacter(handle,{ax*speed,0,az*speed})) throw std::runtime_error("walking route command refused");
     }
     if (before!=r.target || r.finished) {
+      r.markerSearch.reset();
       if (r.nodes[before]) {
         if (r.Patrol()) r.actor->m_previousRouteNode=int(*r.nodes[before]);
         if (r.blocker.unit) echo("Movement route %s reached node %d after obstruction by unit %llu",
@@ -1913,7 +1953,7 @@ void LegacyPeopleMovement::Update() {
           if (++next==r.nodes.size()) next=r.repeat.value();
         }
         r.SetNextPatrolNode(*r.nodes[next]);
-        if (r.motion==MotionKind::Wheeled && r.nodes[before]) FitNextThroughMarker(r,handle);
+        if (r.motion==MotionKind::Wheeled && r.nodes[before]) BeginThroughMarker(r,handle);
       }
     }
   }

@@ -1135,7 +1135,8 @@ struct PhysicsWorld::Impl {
     }
     return SpawnStatus::Created;
   }
-  SpawnStatus Ground(const SpawnRequest& request,const JPH::Shape& shape,Pose& pose,SurfaceId& surface,const JPH::ObjectLayerFilter& occupancy) const {
+  SpawnStatus Ground(const SpawnRequest& request,const JPH::Shape& shape,Pose& pose,SurfaceId& surface,
+      const JPH::ObjectLayerFilter& occupancy,unsigned& wheelCasts) const {
     if (request.requiredSurface && SurfaceBody(request.requiredSurface).IsInvalid()) return SpawnStatus::NoSupport;
     const OnlySurface filter(SurfaceBody(request.requiredSurface),statics,request.terrainOnly ? firstTerrainSurface : 0);
     if (IsChassis(request.body.motion)) {
@@ -1146,7 +1147,7 @@ struct PhysicsWorld::Impl {
       if (request.body.swim.enabled && definition->scene.waterHeight &&
           SampleTerrainHeight(definition->terrain,pose.position.x,pose.position.z,floor)) water=definition->scene.waterHeight;
       const auto result=FitChassisGround(physics,request,shape,definition->bounds,
-          filter,occupancy,ignored,water);
+          filter,occupancy,wheelCasts,ignored,water);
       pose=result.pose; surface=Surface(result.support);
       return result.status;
     }
@@ -1288,7 +1289,7 @@ PlacementResult PhysicsWorld::PlacementIgnoring(const SpawnRequest& request,Unit
   auto pose=request.pose;
   const auto shape=Shape(request.body);
   if (request.mode==SpawnMode::Grounded) {
-    result.status=world.Ground(request,*shape,pose,result.surface,occupancy);
+    result.status=world.Ground(request,*shape,pose,result.surface,occupancy,result.wheelCasts);
     if (result.status!=SpawnStatus::Created) return result;
   }
   if (request.mode==SpawnMode::Waterborne) {

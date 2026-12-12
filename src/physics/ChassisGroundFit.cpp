@@ -98,6 +98,7 @@ struct Fit {
   const SpawnRequest& request;
   const JPH::Shape& hull;
   const JPH::BodyFilter& filter;
+  unsigned& wheelCasts;
   std::optional<double> water;
   JPH::Quat heading;
   std::array<JPH::Vec3,kMaximumWheels> attachments;
@@ -116,8 +117,8 @@ struct Fit {
   mutable std::vector<SpringSample> seedSamples;
 
   Fit(const JPH::PhysicsSystem& world,const SpawnRequest& input,const JPH::Shape& shape,
-      const JPH::BodyFilter& required,std::optional<double> height)
-      :physics(world),request(input),hull(shape),filter(required),water(height),heading(Q(input.pose.rotation).Normalized()) {
+      const JPH::BodyFilter& required,unsigned& casts,std::optional<double> height)
+      :physics(world),request(input),hull(shape),filter(required),wheelCasts(casts),water(height),heading(Q(input.pose.rotation).Normalized()) {
     for (const auto& axle:input.body.chassis.axles) for (unsigned i=0;i<axle.WheelCount();++i) {
       const auto point=axle.attachment;
       axles[count]=&axle;
@@ -203,6 +204,7 @@ struct Fit {
     // Choose the same nearest static hit as the native runtime tester BEFORE
     // applying spawn policy. Filtering an earlier ledge out of the cast would
     // admit a pose whose actual initial suspension rests on another surface.
+    ++wheelCasts;
     physics.GetNarrowPhaseQuery().CastShape(cast,settings,start,hit,{},StaticOnly{});
     if (!hit.HadHit()) return true;
     const auto& found=hit.mHit;
@@ -655,13 +657,14 @@ ChassisGroundResult ValidatePose(const Fit& fit,const Evaluation& state,const Bo
 
 ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
     const SpawnRequest& request,const JPH::Shape& hull,const Bounds& bounds,
-    const JPH::BodyFilter& supportFilter,const JPH::ObjectLayerFilter& occupancy,JPH::BodyID ignoredUnit,std::optional<double> waterHeight) {
+    const JPH::BodyFilter& supportFilter,const JPH::ObjectLayerFilter& occupancy,unsigned& wheelCasts,
+    JPH::BodyID ignoredUnit,std::optional<double> waterHeight) {
   ChassisGroundResult result;
   if (!IsChassis(request.body.motion) || !ValidChassis(request.body) ||
       (Q(request.pose.rotation).Normalized()*JPH::Vec3::sAxisY()).GetY()<0.99999f) {
     result.status=SpawnStatus::Invalid; return result;
   }
-  Fit fit(physics,request,hull,supportFilter,waterHeight);
+  Fit fit(physics,request,hull,supportFilter,wheelCasts,waterHeight);
   double seed[3];
   if (!fit.Seed(seed)) return result;
   const auto standingStance=[&]() {

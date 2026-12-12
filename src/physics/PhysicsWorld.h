@@ -223,6 +223,7 @@ struct PlacementResult {
   Pose pose;
   SurfaceId surface=0;
   UnitId blockingUnit=0; // A live unit occupying the fitted hull, when identified.
+  unsigned wheelCasts=0; // Suspension queries spent on this fit, including failed attempts.
 };
 // Rigid velocities are instantaneous native values. Character linearVelocity
 // is observed world displacement / TickSeconds for the last completed tick,

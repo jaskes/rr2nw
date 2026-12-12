@@ -18,7 +18,25 @@ struct WheeledArrival {
 std::vector<VehiclePathPoint> FindWheeledParkingLane(const GroundNavMesh& mesh,GroundEndpoint departure,
     const GroundQueryLimits& limits,const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
     const physics::BodyDefinition& body,const VehiclePathPoint& goal,double heading,double rideHeight,bool terrainOnly);
-// A steering region inside the authored disc, if an offset fits more route headings.
+// Finish a heading before yielding at the wheel cast budget. The route owns
+// the original marker throughout the search, including across a checkpoint.
+class WheeledMarkerSearch {
+ public:
+  static std::optional<WheeledMarkerSearch> Begin(const physics::LegacyTerrain& terrain,const physics::Pose& start,
+      const VehiclePathPoint& goal,physics::Point3 next,bool keepClearApproach);
+  // Always test one pose, even with a zero budget or no support layer.
+  std::optional<VehiclePathPoint> Advance(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
+      const physics::BodyDefinition& body,const VehiclePathPoint& goal,unsigned castBudget);
+  bool Finished() const { return point_==pointCount; }
+  void WriteState(physics::archive::Writer& out) const;
+  static WheeledMarkerSearch ReadState(physics::archive::Reader& in);
+ private:
+  static constexpr unsigned pointCount=1+3*8;
+  double incoming_=0,outgoing_=0;
+  unsigned point_=0,heading_=0,hits_=0,best_=0,winner_=0;
+  bool keepClear_=false;
+};
+// A stopped vehicle needs the entry point before building its detour.
 std::optional<VehiclePathPoint> FitWheeledMarkerRegion(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
     const physics::BodyDefinition& body,const physics::Pose& start,const VehiclePathPoint& goal,physics::Point3 next,
     bool keepClearApproach=false);
