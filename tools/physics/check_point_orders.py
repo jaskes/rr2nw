@@ -16,6 +16,7 @@ CASES = (
     ("02N-dragon", "k.unit.mdef.ap00", "2890 148 -3337 .4"),
     ("02N-knight-hillside", "KP.02", "2403.501 62.5 -2458.8 1"),
     ("02N-knight-paving-edge", "KP.09", "1961.55 68.75 -3531.57 .35 record-moving"),
+    ("02N-paving-junction", "PP.95", "2265.71 65.15822 -2140.57 .35 record-moving"),
     ("02N-walk-off-paving", "PP.10", "1275 82.5 -3043 .6"),
     ("02N-walk-onto-paving", "PP.10", "1289 82.65822 -3047 .6"),
     ("03N-walker", "r.unit.rb00", "2492 60.25 -2438 .85"),
@@ -67,7 +68,9 @@ def main():
         level = args.retail.resolve() / ("Level." + case.split("-")[0])
         pack = ["--mod-dir", str(args.pack.resolve())]
         command = [args.lab.resolve(), level, "--runtime-point-order=" + actor, *pack]
-        checkpoint = case in ("01D-track-deck-bend", "01D-quarry-climb", "02N-knight-paving-edge", "04D-dock", "04D-follow", "04D-duties", "04D-across-port", "04D-port-hill", "06N-flyer")
+        checkpoint = point.endswith(" record-moving") or case in (
+            "04D-dock", "04D-follow", "04D-duties", "04D-across-port", "06N-flyer"
+        )
         branch = args.logs.resolve() / (case + ".branch")
         if checkpoint:
             command += ["--record", branch]

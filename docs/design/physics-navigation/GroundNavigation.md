@@ -270,11 +270,20 @@ itself is steeper than the walking limit. When the braking check meets a steep
 face, it samples the landing across the bevel within one capsule radius,
 on the side toward which the character is travelling. This measures the
 width of the bevel even when the route crosses a joint diagonally.
-The landing must have a walkable normal and fit the character's step-up and
-step-down limits. For a recessed joint, a separate downward query checks for
-a walkable bottom within reach of both sides. A character that cannot swim
-also needs dry support there. The same check serves patrols and point orders.
+If that sample hits another steep face, the horizontal normals must be
+closer to perpendicular than parallel. The controller tries one diagonal
+sample toward travel at the same radius. A parallel ridge fails this check.
+The landing must be walkable and within the step-up and step-down limits.
+Both a transverse seam and a recessed joint need a walkable bottom within
+reach of both sides. Non-swimmers need dry footing there.
+
+At a shallow angle, the side probe may see the lower floor several samples
+before the forward probe leaves the bevel. During descent the braking check
+keeps the upper reference height until the forward probe finds walkable
+ground. Only this local test uses the reference. The live capsule still
+moves under contact control. Patrols and point orders use the same check.
 [Retail paving cross-sections](CampaignOpenings.md#пешеходы-на-стыках-мостовой-02n)
+and [oblique descent](CampaignOpenings.md#косой-спуск-и-стык-четырёх-плит).
 
 ### Stopping on the selected floor at an edge
 
@@ -285,9 +294,18 @@ the waypoint. If it does not fit there, the controller samples eight
 directions at one half and seven eighths of the arrival radius, beginning
 on the approach side. Candidates must fit on the requested floor, within
 its height band. A character without a swimming profile needs dry footing.
-The search is bounded to 17 static placement queries per fit. A narrower
-opening between samples can be missed. Route planning and live movement
-check the approach to the selected stance. Traffic uses live contacts.
+This costs at most 17 static placement queries on the requested layer.
+A narrower opening between samples can be missed.
+
+An `ON_OBJ` patrol may infer terrain through a seam. If the centre is
+occupied and all 16 alternatives on that layer fail, `ObjectPatrol` can
+retry the same positions on nearby paving (at most 34 placements in total).
+The rise must fit both directions of a step and the marker's vertical
+tolerance. The capsule must fit on that specific surface. The chosen
+layer and height survive saving and revisiting the marker. Explicit
+orders, terrain-only patrols and markers already bound to an object keep
+their layer. Route planning and live movement check the approach to the
+selected stance. Traffic uses live contacts.
 
 The fitted X/Z guides steering. The original centre and radius still
 govern the script event, and the live capsule must be grounded on the
