@@ -19,6 +19,39 @@
 
 namespace rr2nw::physics {
 namespace {
+// The driver's angle is for the centre of the steering axle. All
+// contact patches must roll about the same point on the fixed axle.
+// Jolt normally gives both tyres the same angle, which widens the turn.
+class SteeringController final : public JPH::WheeledVehicleController {
+ public:
+  SteeringController(const JPH::WheeledVehicleControllerSettings& settings,JPH::VehicleConstraint& car,const ChassisProfile& p)
+      : WheeledVehicleController(settings,car),base_(p.SteeringWheelbase()),
+        fixed_(float(p.axles[p.trailingSupportAxles].attachment.z)),angle_(p.SteeringLimit()) {}
+  void PreCollide(float dt,JPH::PhysicsSystem& system) override {
+    WheeledVehicleController::PreCollide(dt,system);
+    if (GetRightInput()) ApplySteering();
+  }
+  void ApplySteering() {
+    // Ackermann geometry in the local XZ plane, valid in both gears.
+    // A wheel at (x,z) travels tangent to (x - 1/k, z - fixedZ).
+    const double bend=std::tan(-GetRightInput()*angle_)/base_;
+    for (auto* w:GetConstraint().GetWheels()) {
+      const auto p=w->GetSettings()->mPosition;
+      w->SetSteerAngle(float(std::atan2((p.GetZ()-fixed_)*bend,1-p.GetX()*bend)));
+    }
+  }
+ private:
+  const double base_,fixed_,angle_;
+};
+class SteeringSettings final : public JPH::WheeledVehicleControllerSettings {
+ public:
+  explicit SteeringSettings(const ChassisProfile& p):chassis_(p) {}
+  JPH::VehicleController* ConstructController(JPH::VehicleConstraint& car) const override {
+    return new SteeringController(*this,car,chassis_);
+  }
+ private:
+  const ChassisProfile& chassis_;
+};
 struct UnitsOnly final : JPH::ObjectLayerFilter {
   bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer!=0; }
 };
@@ -151,7 +184,7 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
   settings.mUserData=profile.unit;
   settings.mMaxPitchRollAngle=JPH::DegreesToRadians(80);
   auto* tv=tracked ? new JPH::TrackedVehicleControllerSettings : nullptr;
-  auto* wv=tracked ? nullptr : new JPH::WheeledVehicleControllerSettings;
+  auto* wv=tracked ? nullptr : new SteeringSettings(p);
   settings.mController=tracked ? static_cast<JPH::VehicleControllerSettings*>(tv) : wv;
   auto& engine=tracked ? tv->mEngine : wv->mEngine;
   // Wheel gearing below converts tyre surface speed to the speed of the
@@ -500,10 +533,13 @@ void ChassisMotion::UpdateTiltLimit() {
   } else if (normal.GetY()>0) {
     const auto up=rotation*JPH::Vec3::sAxisY();
     const auto lean=JPH::Vec3(up.GetX(),0,up.GetZ()).NormalizedOr(JPH::Vec3::sZero());
-    // A bank allows additional lean toward its normal. A chassis tipping
-    // across that bank gets only its own stability margin.
+    // The footprint's tipping angle is measured from gravity. The road
+    // already uses part of it. Permit the road attitude itself even on
+    // a steeper bank. Powered feet have a separate slope-relative allowance.
     const auto grade=std::atan2(std::max(0.f,normal.Dot(lean)),normal.GetY());
-    limit=std::min(limit,grade+(tippingAngle_ ? *tippingAngle_ : float(*profile.chassis.stanceLeanRadians)));
+    const float boundary=tippingAngle_ ? std::max(grade,*tippingAngle_) :
+        grade+float(*profile.chassis.stanceLeanRadians);
+    limit=std::min(limit,boundary);
   }
   vehicle->SetMaxPitchRollAngle(limit);
 }
@@ -701,11 +737,7 @@ void ChassisMotion::RestoreWheelSteering() {
   if (profile.motion!=MotionKind::Wheeled) return;
   // Jolt saves the controller input but derives wheel angles in PreCollide.
   // Navigation sweeps the tyres before the first solver step after a load.
-  const auto* controller=static_cast<const JPH::WheeledVehicleController*>(vehicle->GetController());
-  for (auto* base:vehicle->GetWheels()) {
-    auto* wheel=static_cast<JPH::WheelWV*>(base);
-    wheel->SetSteerAngle(-controller->GetRightInput()*wheel->GetSettings()->mMaxSteerAngle);
-  }
+  static_cast<SteeringController*>(vehicle->GetController())->ApplySteering();
 }
 
 void ChassisMotion::PrepareStep(bool groundDrive,float seconds,std::optional<double>& straightHeading) {
@@ -751,7 +783,11 @@ void ChassisMotion::PrepareStep(bool groundDrive,float seconds,std::optional<dou
   const float uphill=std::max(0.f,float(p.gravity)*forward.GetY()*sign);
   const float acceleration=(float(target)-velocity)*4*sign+uphill;
   float throttle=pivot ? 1.0f : std::clamp(acceleration/float(p.acceleration*driveFactor_),0.0f,1.0f);
-  float brake=(!pivot && (target==0 || velocity*sign<-0.1f)) || pivotLimit ? 1.0f :
+  // A hill start can roll downhill while the brakes release and the
+  // tyres take up drive. Allow two ticks of downhill acceleration before
+  // treating rollback as a gear reversal. A stop still applies full brake.
+  const float rollback=0.1f+(tracked ? 0.f : 2.f*uphill*seconds);
+  float brake=(!pivot && (target==0 || velocity*sign < -rollback)) || pivotLimit ? 1.0f :
       pivot ? 0.0f : std::clamp(-acceleration/float(p.brakeAcceleration),0.0f,1.0f);
   if (brake>0) throttle=0;
   if (tracked) {

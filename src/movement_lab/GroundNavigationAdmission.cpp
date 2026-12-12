@@ -177,6 +177,67 @@ BodyDefinition Chassis(MotionKind kind) {
   body.chassis.axles={{{.9,-.25,-1},.45,.2},{{.9,-.25,1},.45,.2}};
   return body;
 }
+void WheeledDeckJoint() {
+  for (double side:{-1.,1.}) {
+    auto scene=Scene("wheeled-deck-joint");
+    scene->bounds={{0,-5,-40},{32,10,0}};
+    const double low=side<0 ? 14.85 : 0, high=side>0 ? 17.15 : 32;
+    scene->scene.models.resize(3);
+    // Two road sections and a narrow filler between them. With the axles
+    // astride the filler no tyre touches it, even when the centre is above it.
+    const double edges[]={-40,-20.1,-19.9,0};
+    for (unsigned i=0;i<3;++i) {
+      if (i) {
+        auto deck=Identity();
+        deck.model=i;
+        scene->scene.placements.push_back(deck);
+      }
+      Quad(scene->scene.models[i].mesh,{low,0,edges[i]},{low,0,edges[i+1]},
+          {high,0,edges[i+1]},{high,0,edges[i]});
+    }
+    PhysicsWorld world(scene);
+    const auto car=Chassis(MotionKind::Wheeled);
+    const auto approach=world.SurfaceForPlacement(0),joint=world.SurfaceForPlacement(1),exit=world.SurfaceForPlacement(2);
+    auto request=Request(car,{16,0,-19.6});
+    for (bool reverse:{false,true}) {
+      request.pose.rotation=reverse ? Quaternion{0,1,0,0} : Quaternion{0,0,0,1};
+      for (double z:{-19.6,-20.,-20.4}) {
+        request.pose.position.z=z;
+        request.supportMaximumY=.1;
+        Require(world.SelectGroundLayer(request,false),"missing deck under the body centre");
+        const auto fit=world.CheckLevelPlacement(request);
+        Require(fit.status==SpawnStatus::Created,"failed to straddle a flat road joint");
+        if (z==-20.) Require(fit.surface!=joint,"reported a filler carrying no tyres");
+        else Require(fit.surface==(z>-20. ? exit : approach),"deck selection depended on the first axle");
+      }
+    }
+    const auto vehicle=world.Spawn(Request(car,{16,0,-32}));
+    BodyState start;
+    Require(vehicle.status==SpawnStatus::Created && world.Read(vehicle.body,start),"joint departure failed");
+    VehiclePathPoint marker{{16,start.pose.position.y,-19.6},1.,.6,exit};
+    marker.marker=VehicleRouteMarker{marker.center,{}};
+    VehiclePathPoint finish{{16-2*side,start.pose.position.y,-6},1.,.6,exit};
+    const auto lane=FitWheeledMarkerRegion(world,vehicle.body,car,start.pose,marker,finish.center);
+    Require(lane && (marker.center.x-lane->center.x)*side>0 && lane->requiredSurface==exit,
+        "joint did not leave room for the outside tyre");
+    GroundVehicleFollower driver(world,vehicle.body,{*lane,marker,finish},4.);
+    auto status=VehicleFollowStatus::Driving;
+    for (unsigned i=0;i<1200 && status==VehicleFollowStatus::Driving;++i) {
+      const auto before=driver.Next();
+      status=driver.Update();
+      if (!before && driver.Next()) {
+        BodyState at;
+        SurfaceId road=0;
+        double height=0;
+        Require(world.Read(vehicle.body,at) &&
+            world.SampleDriveSurface(at.pose.position.x,at.pose.position.z,-.1,.1,height,&road) && road==exit,
+            "joint marker accepted before the body centre reached the exit deck");
+      }
+      world.Tick();
+    }
+    Require(status==VehicleFollowStatus::Arrived && driver.AtDestination(),"vehicle stranded at a deck joint");
+  }
+}
 void VehicleDeckLayers(bool lowerRoad) {
   auto scene=Scene("vehicle-deck-layers");
   Floor(*scene,0,32,-16,0,4);
@@ -671,6 +732,56 @@ void TrackAtDeckEdge(bool corner) {
   else Require(status==VehicleFollowStatus::Stalled && state.pose.position.x<12. && std::abs(state.linearVelocity.x)<.2,
       "track failed to brake before losing support under its mass centre");
 }
+void DriveAcrossBank(double side,double speed) {
+  auto scene=Scene("three-axle-bank");
+  scene->bounds={{-32,-10,-48},{32,24,32}};
+  // The diagonal climb has grade 3/8 in both axes. At Z=0 the
+  // longitudinal grade falls to 1/8 while the cross slope continues.
+  auto& mesh=scene->scene.models.front().mesh;
+  mesh.vertices={{-16,0,-40},{-16,0,0},{-4,0,0},{16,0,-20},{16,0,-40},
+                 {16,7.5,0},{-16,3,24},{-4,3,24},{16,10.5,24}};
+  mesh.triangles={{0,1,2},{0,2,3},{0,3,4},{2,5,3},{1,6,7},{1,7,2},{2,7,8},{2,8,5}};
+  if (side<0) {
+    for (auto& p:mesh.vertices) p.x=-p.x;
+    for (auto& t:mesh.triangles) std::swap(t.b,t.c);
+  }
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Wheeled);
+  body.mass=750;
+  body.dimensions={.75,.45,3.75};
+  body.chassis.speed=9;
+  body.chassis.axles={{{1.1,-.15,-3.8},.7,.2},{{.625,-.7,-.212},.15,.25},{{.625,-.7,3.4},.15,.25}};
+  const double yaw=-side*.2;
+  const double x=std::sin(yaw),z=std::cos(yaw);
+  auto request=Request(body,{-24*x,0,-24*z});
+  request.pose.rotation={0,std::sin(yaw/2),0,std::cos(yaw/2)};
+  const auto unit=world.Spawn(request);
+  Require(unit.status==SpawnStatus::Created,"bank approach spawn failed");
+  for (int i=0;i<60;++i) world.Tick();
+  const Point3 end{18*x,1.15+.375*(4+side*18*x)+.125*18*z,18*z};
+  GroundVehicleFollower driver(world,unit.body,{{end,1.,.8}},speed);
+  auto status=VehicleFollowStatus::Driving;
+  BodyState state;
+  std::vector<WheelState> wheels;
+  unsigned held=0;
+  for (unsigned tick=0;tick<900 && held<40;++tick) {
+    if (status==VehicleFollowStatus::Driving) status=driver.Update();
+    if (status==VehicleFollowStatus::Arrived) ++held;
+    else Require(status==VehicleFollowStatus::Driving,"driver stalled on the bank");
+    world.Tick();
+    Require(world.Read(unit.body,state) && world.ReadWheels(unit.body,wheels),"lost bank chassis");
+    Require(RotateVector(state.pose.rotation,{0,1,0}).y>=std::cos(body.chassis.slopeRadians),
+        "chassis tipped beyond the allowed slope");
+    Require(std::any_of(wheels.begin(),wheels.end(),[](const auto& w){return w.bearing;}),
+        "lost suspension support on the bank");
+  }
+  const auto p=state.pose.position;
+  std::vector<Point3> supports;
+  for (const auto& wheel:wheels) if (wheel.bearing) supports.push_back(wheel.forceArm);
+  Require(held==40 && std::hypot(p.x-end.x,p.z-end.z)<=1. && std::abs(p.y-end.y)<=.8 &&
+      SupportsProjectedCenter(supports),"chassis did not stay supported at the end of the bank");
+}
+
 void DriveAlongBevel(MotionKind kind,bool narrowSlopeLimit=false) {
   auto scene=Scene("deck-with-bevel");
   auto& mesh=scene->scene.models.front().mesh;
@@ -1725,6 +1836,502 @@ void OncomingWheeledTraffic() {
   Require(world.Read(yield.body,passed) &&
       std::hypot(passed.pose.position.x-parked.pose.position.x,passed.pose.position.z-parked.pose.position.z)<.05,
       "passing driver pushed the parked vehicle");
+}
+VehicleFollowStatus DriveUntilStopped(PhysicsWorld& world,GroundVehicleFollower& driver) {
+  for (unsigned i=0;i<1600;++i) {
+    const auto status=driver.Update();
+    if (status!=VehicleFollowStatus::Driving) return status;
+    world.Tick();
+  }
+  return VehicleFollowStatus::Driving;
+}
+std::shared_ptr<WorldDefinition> ConstantGrade(double grade) {
+  auto scene=Scene("wheeled manoeuvres on a grade");
+  scene->bounds={{-32,-50,-32},{32,50,32}};
+  const auto at=[&](double x,double z){return Point3{x,z*grade,z};};
+  Quad(scene->scene.models.front().mesh,at(-32,-32),at(-32,32),at(32,32),at(32,-32));
+  return scene;
+}
+void HillStart(double gear,double steering) {
+  PhysicsWorld world(ConstantGrade(.68*gear));
+  const auto car=world.Spawn(Request(Chassis(MotionKind::Wheeled),{0,0,0},4.));
+  Require(car.status==SpawnStatus::Created,"failed to place car for hill start");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  const auto drive=[&](unsigned ticks,double speed,double turn) {
+    for (unsigned i=0;i<ticks;++i) {
+      Require(world.Drive(car.body,speed,turn),"lost hill start controls");
+      world.Tick();
+    }
+    BodyState state;
+    Require(world.Read(car.body,state),"lost hill start vehicle");
+    return state;
+  };
+  drive(28,3.*gear,steering);
+  const auto stopped=drive(17,0,0);
+  Require(std::hypot(stopped.linearVelocity.x,stopped.linearVelocity.z)<.15,"car failed to brake on hill");
+  const auto moving=drive(60,3.*gear,steering);
+  Require((moving.pose.position.z-stopped.pose.position.z)*gear>.75 &&
+      moving.pose.position.y>stopped.pose.position.y,"brakes stayed engaged during hill start");
+}
+void WheeledReentry() {
+  for (double scale:{.5,1.,3.5}) for (double yaw:{0.,1.4,-2.9}) for (double side:{-1.,1.}) {
+    auto chassis=Chassis(MotionKind::Wheeled).chassis;
+    for (auto& axle:chassis.axles) axle.attachment.z*=scale;
+    const Pose start{{30,7,-18},{0,std::sin(yaw/2),0,std::cos(yaw/2)}};
+    const auto corner=[&](double x,double z) {
+      const auto d=RotateVector(start.rotation,{x*scale,0,z*scale});
+      return VehiclePathPoint{{30+d.x,7,-18+d.z},.2,.8,0,false,VehiclePathUse::Transit};
+    };
+    std::vector<VehiclePathPoint> path{corner(0,0),corner(side,-.25),corner(0,-4),corner(0,-5)};
+    const auto target=[&] { return WheeledApproachTarget(chassis,start,path,1,2); };
+    Require(target()==2u,"corner beside chassis hid the exit or skipped a marker");
+    path[1]=corner(side,-2);
+    Require(target()==1u,"reverse entry skipped the first turn behind the axle");
+    path[1]=corner(side,-.25);
+    path[2].arc=SteeringArc{};
+    Require(target()==1u,"shortcut crossed the start of a fitted arc");
+    path[1].use=VehiclePathUse::Retreat;
+    Require(!target(),"planned steering before completing the retreat");
+    path[1]=corner(0,12);
+    Require(!target(),"steering search exceeded its local horizon");
+  }
+}
+void StraightArcOnGrade(double grade,double travel) {
+  PhysicsWorld world(ConstantGrade(grade));
+  auto car=Chassis(MotionKind::Wheeled);
+  // In reverse the two centre positions are equidistant from the
+  // starting rear axle. There is still a valid straight solution.
+  car.dimensions.z*=3;
+  for (auto& axle:car.chassis.axles) axle.attachment.z*=3;
+  const auto unit=world.Spawn(Request(car,{0,0,0},4.));
+  Require(unit.status==SpawnStatus::Created,"failed to place long chassis on grade");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(unit.body,state),"lost chassis on grade");
+  const auto p=state.pose.position;
+  VehiclePathPoint goal{{p.x,p.y+grade*travel,p.z+travel},.3,.45,0,false,VehiclePathUse::Transit};
+  WheeledApproachSearch search(world,unit.body,state,1);
+  const auto steps=search.Advance(world,unit.body,car,goal,false,1);
+  Require(steps && steps->size()==1 && steps->front().arc && steps->front().arc->curvature==0 &&
+      steps->front().use==(travel>0 ? VehiclePathUse::ForwardArc : VehiclePathUse::ReverseArc),
+      "straight grade required an unnecessary turn");
+  GroundVehicleFollower driver(world,unit.body,*steps,2.);
+  Require(DriveUntilStopped(world,driver)==VehicleFollowStatus::Arrived,"failed to brake inside grade target");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  Require(world.Read(unit.body,state),"lost parked chassis on grade");
+  const auto q=state.pose.position;
+  Require(std::hypot(q.x-goal.center.x,q.z-goal.center.z)<=goal.radius &&
+      std::abs(q.y-goal.center.y)<=goal.verticalTolerance,"chassis rolled out of grade target");
+}
+BodyDefinition LongWheeledChassis(double mass) {
+  auto car=Chassis(MotionKind::Wheeled);
+  car.mass=mass;
+  car.dimensions={.75,.45,3.75};
+  car.chassis.axles={{{1.1,-.1,-3.8},.75,.2},{{.625,-.70,-.212},.15,.25},{{.625,-.70,3.4},.15,.25}};
+  return car;
+}
+BodyDefinition WideWheeledChassis() {
+  auto car=Chassis(MotionKind::Wheeled);
+  car.mass=2000;
+  car.dimensions={2.2,1.,2.6};
+  car.chassis.axles={{{2.5,-.5,-2.15},1.,.225},{{2.5,-.5,2.15},1.,.225}};
+  return car;
+}
+void WheeledBankArrival(double side) {
+  auto scene=Scene("loaded tyres on opposite sides of a terrain crease");
+  scene->bounds={{0,-10,-40},{40,40,0}};
+  scene->scene.placements.clear();
+  auto& terrain=scene->terrain;
+  terrain.width=10; terrain.height=10; terrain.cellSize=4; terrain.heightRatio=.125;
+  // Flat approach, then a bank with a gentle grade along the road.
+  for (int row=0;row<10;++row) for (int column=0;column<10;++column) {
+    const int across=int(side*(column-5));
+    const int height=std::max(0,std::min(9*across,2*(7-row)));
+    terrain.samples.push_back(static_cast<unsigned char>(height));
+  }
+  PhysicsWorld world(scene);
+  const auto car=WideWheeledChassis();
+  auto request=Request(car,{20-side,0,-33});
+  request.terrainOnly=true;
+  const auto spawn=world.Spawn(request);
+  Require(spawn.status==SpawnStatus::Created,"flat departure before terrain crease failed");
+  const auto h=spawn.body;
+  BodyState state;
+  for (int i=0;i<600;++i) {
+    Require(world.Read(h,state),"lost chassis on approach to bank");
+    Require(world.Drive(h,state.pose.position.z< -9 ? 3.:0.,0.),"bank drive failed");
+    world.Tick();
+  }
+  Require(world.Read(h,state),"lost parked chassis");
+  const auto p=state.pose.position,up=RotateVector(state.pose.rotation,{0,1,0});
+  const auto v=state.linearVelocity;
+  Require(p.z>=-9 && std::hypot(v.x,v.z)<.15 && up.y>=std::cos(car.chassis.slopeRadians),
+      "chassis did not settle across the bank");
+  double floor=0;
+  Require(SampleTerrainHeight(terrain,p.x,p.z,floor),"bank exit outside terrain");
+  constexpr double ride=1.8;
+  VehiclePathPoint point{{p.x,floor+ride,p.z},.25,.35,0,true};
+  point.marker=VehicleRouteMarker{{p.x-ride*up.x,floor,p.z-ride*up.z},{0,ride,0}};
+  Require(!point.FitsArrivalHeight(terrain,p,point.center.y),"bank did not exercise the rolling footprint");
+  const auto arrived=[&](VehiclePathPoint goal) {
+    GroundVehicleFollower driver(world,h,{goal},3.);
+    return driver.Update()==VehicleFollowStatus::Arrived && driver.AtDestination();
+  };
+  auto other=point;
+  other.marker.reset();
+  Require(!arrived(other),"absolute height replaced by the wheel footprint");
+  other=point;
+  other.verticalTolerance=.001;
+  Require(!arrived(other),"bank ignored vertical tolerance");
+  other=point;
+  other.marker->position.x+=1.;
+  Require(!arrived(other),"bank widened marker radius");
+  other=point;
+  other.center.y+=4.;
+  Require(!arrived(other),"bank accepted explicit height");
+  Require(arrived(point),"bank rejected supported terrain marker");
+  point.use=VehiclePathUse::PlannedDestination;
+  Require(arrived(point),"bank rejected planned terrain marker");
+}
+
+void CloseTransitTurns(double side,bool reverse,double speed) {
+  auto scene=Scene("adjacent transit corners");
+  scene->bounds={{0,-10,-96},{96,20,0}};
+  Floor(*scene,0,96,-96,0);
+  PhysicsWorld world(scene);
+  const auto car=reverse ? WideWheeledChassis() : LongWheeledChassis(750);
+  const auto unit=world.Spawn(Request(car,{32,0,-64},4.)).body;
+  Require(unit.unit,"could not place turning chassis");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(unit,state),"lost turning chassis");
+  const auto p=state.pose.position;
+  std::vector<VehiclePathPoint> path;
+  const auto waypoint=[&](double x,double z) {
+    path.push_back({{p.x+side*x,p.y,p.z+z},.35,.8,0,false,VehiclePathUse::Transit});
+  };
+  if (reverse) {
+    // The centre already passes inside both discs in a straight reverse.
+    waypoint(.30,-2.);
+    waypoint(.30,-4.);
+    waypoint(.30,-18.);
+  } else {
+    // Two turns over less than half a wheelbase before the long exit.
+    waypoint(0.,16.);
+    waypoint(1.5,18.6);
+    waypoint(22.5,32.1);
+  }
+  auto& end=path.back();
+  end.use=VehiclePathUse::PlannedDestination;
+  end.marker=VehicleRouteMarker{end.center,{}};
+  end.radius=1.;
+  GroundVehicleFollower driver(world,unit,path,speed);
+  for (unsigned i=0;i<1200;++i) {
+    const auto status=driver.Update();
+    if (status!=VehicleFollowStatus::Driving) break;
+    Require(!driver.Shunting(),"driver changed direction at a reachable transit corner");
+    world.Tick();
+  }
+  Require(world.Read(unit,state),"lost chassis after close turns");
+  const auto stop=state.pose.position;
+  const auto error=std::hypot(stop.x-end.center.x,stop.z-end.center.z);
+  Require(driver.AtDestination() && error<=end.radius,"driver missed marker after close turns");
+}
+void SideEntryTurns(const BodyDefinition& car,double side,double grade,double yaw) {
+  PhysicsWorld world(ConstantGrade(grade));
+  auto start=Request(car,{0,0,0},6.);
+  start.pose.rotation={0,-side*std::sin(yaw/2),0,std::cos(yaw/2)};
+  const auto unit=world.Spawn(start).body;
+  Require(unit.unit,"could not place car beside a turn");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(unit,state),"lost car before side entry");
+  // The first corner is behind the driver and outside the steering
+  // circle's usable arc. The following corners are less than a car apart.
+  const auto p=state.pose.position;
+  std::vector<VehiclePathPoint> path;
+  double length=0;
+  const auto add=[&](double x,double z) {
+    const auto from=path.empty() ? p : path.back().center;
+    const Point3 to{p.x+side*x,p.y+grade*z,p.z+z};
+    length+=std::hypot(to.x-from.x,to.z-from.z);
+    path.push_back({to,.35,.8,0,false,VehiclePathUse::Transit});
+  };
+  add(5.5,0); add(6.5,1); add(8.5,4); add(9.5,6); add(9.5,9); add(7,14);
+  add(-1,25);
+  auto& end=path.back();
+  end.use=VehiclePathUse::PlannedDestination;
+  end.marker=VehicleRouteMarker{end.center,{}};
+  end.radius=1.;
+  GroundVehicleFollower driver(world,unit,path,9.);
+  bool shunting=false;
+  unsigned manoeuvres=0;
+  double travel=0;
+  for (unsigned i=0;i<1600;++i) {
+    if (driver.Update()!=VehicleFollowStatus::Driving) break;
+    if (driver.Shunting() && !shunting) ++manoeuvres;
+    shunting=driver.Shunting();
+    const auto from=state.pose.position;
+    world.Tick();
+    Require(world.Read(unit,state),"lost car in side entry");
+    const auto to=state.pose.position;
+    travel+=std::hypot(to.x-from.x,to.z-from.z);
+  }
+  Require(driver.AtDestination(),"side entry failed to reach the supported destination");
+  Require(travel<=2*length && manoeuvres<=path.size(),"side entry took repeated unnecessary shunts");
+}
+void CrossingBank(double side,bool steep) {
+  auto scene=Scene("wide chassis crossing the foot of a bank");
+  scene->bounds={{-40,-10,-40},{40,40,40}};
+  auto& mesh=scene->scene.models.front().mesh;
+  // One side of the front axle runs up a bank while the other
+  // briefly loses load over the flat lane.
+  const double grade=steep ? .3 : .18,bank=steep ? 1.25 : .9;
+  const double a=2.5+grade*24,b=2.5-grade*20;
+  Quad(mesh,{-28,0,-24},{-28,0,20},{b,0,20},{a,0,-24});
+  Quad(mesh,{a,0,-24},{b,0,20},{b+12,bank*12,20},{a+12,bank*12,-24});
+  if (side<0) {
+    for (auto& p:mesh.vertices) p.x=-p.x;
+    for (auto& t:mesh.triangles) std::swap(t.b,t.c);
+  }
+  PhysicsWorld world(scene);
+  const auto car=WideWheeledChassis();
+  const auto h=world.Spawn(Request(car,{0,0,-13}));
+  Require(h.status==SpawnStatus::Created,"bank approach spawn");
+  for (int i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(h.body,state),"bank approach pose");
+  const Point3 end{0,state.pose.position.y+4*grade*bank,8};
+  GroundVehicleFollower driver(world,h.body,{{end,1.,.8}},1.5);
+  const double up=std::cos(car.chassis.slopeRadians);
+  std::vector<WheelState> wheels;
+  bool unloaded=false;
+  for (int tick=0;tick<1800;++tick) {
+    const auto status=driver.Update();
+    world.Tick();
+    Require(world.Read(h.body,state) && world.ReadWheels(h.body,wheels) && wheels.size()==4,
+        "lost chassis crossing a bank");
+    Require(RotateVector(state.pose.rotation,{0,1,0}).y>=up,"excessive tilt on bank");
+    if (wheels[2].bearing!=wheels[3].bearing &&
+        wheels[wheels[2].bearing ? 2 : 3].contactNormal.y<up) unloaded=true;
+    Require(status!=VehicleFollowStatus::Invalid,"invalid bank manoeuvre");
+    if (status!=VehicleFollowStatus::Driving) break;
+  }
+  Require(unloaded,"bank did not unload the opposite front tyre");
+  if (steep) Require(!driver.AtDestination() && state.pose.position.z<5,"drove through an excessive bank");
+  else Require(driver.AtDestination(),"stopped despite road beneath the unloaded tyre");
+}
+void CrossingBesideTruck(double side,double offset,double yaw,bool clear) {
+  auto scene=Scene("oblique exit beside a truck");
+  scene->bounds={{0,-10,-80},{64,20,0}};
+  Floor(*scene,0,64,-80,0);
+  PhysicsWorld world(scene);
+  const auto car=LongWheeledChassis(1450);
+  const auto lead=world.Spawn(Request(car,{32,0,-60}));
+  auto truck=WideWheeledChassis();
+  ++truck.unit;
+  auto bay=Request(truck,{32+side*offset,0,-40});
+  bay.pose.rotation={0,std::sin(.5*side*yaw),0,std::cos(.5*side*yaw)};
+  const auto peer=world.Spawn(bay);
+  Require(lead.body.unit && peer.body.unit,"cannot set up parked truck");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(lead.body,state),"lost the driver beside the truck");
+  const Point3 target{32-side*6.,state.pose.position.y,-20};
+  VehiclePathPoint goal{target,1.,.8,0,false,VehiclePathUse::Destination,VehicleRouteMarker{target,{}}};
+  GroundVehicleFollower driver(world,lead.body,{goal},8.);
+  Require(driver.HasClearApproach(goal)==clear,"incorrect lane beside the parked truck");
+  if (!clear) return;
+  BodyContacts contacts;
+  auto status=VehicleFollowStatus::Driving;
+  for (unsigned tick=0;tick<900 && status==VehicleFollowStatus::Driving;++tick) {
+    status=driver.Update();
+    world.Tick();
+    Require(world.ReadContacts(lead.body,contacts,false) && contacts.units.empty(),
+        "contact while passing the parked truck");
+  }
+  Require(driver.AtDestination(),"mistook the parked truck for a queue in the same lane");
+}
+void TurningBetweenPosts(double side,bool second) {
+  auto scene=Scene("turn between posts");
+  scene->bounds={{0,-10,-64},{64,50,0}};
+  Floor(*scene,0,64,-64,0);
+  // There is room for a straight exit. Turning at full lock instead
+  // swings the side of the chassis into the second post.
+  scene->boxSurfaces.push_back({{{32,1,-34.3},{}},{.45,1,.5}});
+  if (second) scene->boxSurfaces.push_back({{{32+side*1.75,1,-31},{}},{.5,1,.5}});
+  const auto car=Chassis(MotionKind::Wheeled);
+  PhysicsWorld world(scene);
+  const auto unit=world.Spawn(Request(car,{32,0,-32},3.));
+  Require(unit.status==SpawnStatus::Created,"failed to place car between posts");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(unit.body,state),"lost car between posts");
+  const Point3 end{32+side*(second ? 4.5 : 1.5),state.pose.position.y,-36};
+  VehiclePathPoint goal{end,.5,.8,unit.surface,false,VehiclePathUse::PlannedDestination,VehicleRouteMarker{end,{}}};
+  GroundVehicleFollower driver(world,unit.body,{goal},6.);
+  if (!second) {
+    Require(DriveUntilStopped(world,driver)==VehicleFollowStatus::Arrived && driver.AtDestination(),
+        "a single rear post stopped an ordinary turn");
+    return;
+  }
+  Require(DriveUntilStopped(world,driver)==VehicleFollowStatus::Stalled && world.Read(unit.body,state),
+      "blocked turn did not return control to the planner");
+  const auto hit=driver.Obstruction();
+  const auto exit=FindVehicleRetreat(world,unit.body,car,state,hit);
+  Require(hit.behind && hit.surface && exit && exit->use==VehiclePathUse::PullForward,
+      "steering between posts closed the only straight exit");
+  GroundVehicleFollower leave(world,unit.body,{*exit},2.);
+  Require(DriveUntilStopped(world,leave)==VehicleFollowStatus::Arrived && leave.AtDestination() &&
+      world.Read(unit.body,state) && state.pose.position.z>-32+car.chassis.SteeringWheelbase(),
+      "driver could not pull forward past the post");
+  WheeledApproachSearch plan(world,unit.body,state,1);
+  const auto path=plan.Advance(world,unit.body,car,goal,false,2048);
+  Require(path && !path->empty(),"could not plan beyond the second post");
+  GroundVehicleFollower finish(world,unit.body,*path,3.);
+  Require(DriveUntilStopped(world,finish)==VehicleFollowStatus::Arrived &&
+      world.Read(unit.body,state) && std::hypot(state.pose.position.x-end.x,state.pose.position.z-end.z)<=goal.radius,
+      "failed to reach the original marker beyond the second post");
+}
+void PassingOnStackedRoads(double grade,bool upper) {
+  auto scene=Scene("two independent roads after passing");
+  scene->bounds={{0,-32,-64},{64,50,0}};
+  scene->scene.models.emplace_back();
+  auto bridge=Identity();
+  bridge.model=1;
+  scene->scene.placements.push_back(bridge);
+  for (unsigned layer:{0u,1u}) {
+    const auto at=[&](double x,double z) { return Point3{x,10.*layer+(z+48)*grade,z}; };
+    Quad(scene->scene.models[layer].mesh,at(0,-64),at(0,0),at(64,0),at(64,-64));
+  }
+  PhysicsWorld world(scene);
+  const auto car=Chassis(MotionKind::Wheeled);
+  auto start=Request(car,{32,upper ? 10. : 0.,-48},2.);
+  start.maximumSlopeRadians=car.chassis.slopeRadians;
+  const auto unit=world.Spawn(start);
+  Require(unit.body.unit && unit.surface,"failed to place car on requested deck");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(unit.body,state),"lost car on deck");
+  const auto p=state.pose.position;
+  const Point3 end{p.x,p.y+28*grade,p.z+28};
+  VehiclePathPoint goal{end,.85,.8,unit.surface,false,VehiclePathUse::PlannedDestination,VehicleRouteMarker{end,{}}};
+  GroundVehicleFollower driver(world,unit.body,{goal},7.);
+  Require(driver.HasClearApproach(goal),"driver missed the clear lane on its own deck");
+  auto other=goal;
+  other.requiredSurface=0;
+  other.center.y+=upper ? -10. : 10.;
+  other.marker->position=other.center;
+  Require(!driver.HasClearApproach(other),"shortcut between stacked roads ignored marker height");
+  // A large height band must still respect the requested surface.
+  other=goal;
+  other.verticalTolerance=12.;
+  double floor=0;
+  const double otherY=(upper ? 0. : 10.)+(end.z+48)*grade;
+  Require(world.SampleDriveSurface(end.x,end.z,otherY-.5,otherY+.5,floor,&other.requiredSurface) &&
+      other.requiredSurface!=unit.surface,"missing other deck");
+  Require(!driver.HasClearApproach(other),"shortcut between stacked roads ignored marker surface");
+  Require(DriveUntilStopped(world,driver)==VehicleFollowStatus::Arrived,"could not reach same-deck marker");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  Require(driver.AtDestination(),"vehicle did not stay on its own deck");
+}
+void RearAxleAtExit(double side,bool narrow) {
+  auto scene=Scene("rear axle at the exit of a turn");
+  scene->bounds={{0,-10,-64},{64,20,0}};
+  Floor(*scene,0,64,-64,0);
+  // At the post the course is 5 m away from the starting centreline.
+  const double post=32+side*((narrow ? 2. : 2.5)-5);
+  Box(*scene,{post-.1,0,-31.1},{post+.1,3,-30.9});
+  PhysicsWorld world(scene);
+  auto car=Chassis(MotionKind::Wheeled);
+  car.chassis.axles.front().attachment={1.65,-.25,-1.8};
+  const auto lead=world.Spawn(Request(car,{32,0,-46})).body;
+  Require(lead.unit,"could not place wide rear axle");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(lead,state),"lost wide rear axle");
+  const Point3 target{32-side*10,state.pose.position.y,-16};
+  VehiclePathPoint goal{target,1.,.8,0,false,VehiclePathUse::Destination,VehicleRouteMarker{target,{}}};
+  GroundVehicleFollower driver(world,lead,{goal},6.);
+  Require(driver.HasClearApproach(goal)==!narrow,"rear axle clearance after aligning with the road");
+}
+void RejoinAfterRetreat(double side,bool oncoming,bool roadGap=false) {
+  auto scene=Scene("passing a wide parked vehicle");
+  scene->bounds={{0,-10,-80},{64,20,0}};
+  Floor(*scene,0,64,-80,roadGap ? -28 : 0);
+  if (roadGap) Floor(*scene,0,64,-22,0);
+  PhysicsWorld world(scene);
+  const auto car=LongWheeledChassis(1450);
+  const auto lead=world.Spawn(Request(car,{32,0,-46}));
+  auto parked=Chassis(MotionKind::Wheeled);
+  ++parked.unit;
+  parked.dimensions={2.8,.45,4};
+  auto shoulder=Request(parked,{32+side*1.1,0,-35});
+  if (oncoming) shoulder.pose.rotation={0,1,0,0};
+  const auto peer=world.Spawn(shoulder);
+  ++parked.unit;
+  const auto rear=world.Spawn(Request(parked,{32,0,-69}));
+  Require(lead.body.unit && peer.body.unit && rear.body.unit,"could not place passing queue");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(lead.body,state),"lost priority driver");
+  const Point3 target{32-side*10,state.pose.position.y,-16};
+  VehiclePathPoint goal{target,1.,.8,0,false,VehiclePathUse::Destination,VehicleRouteMarker{target,{}}};
+  VehiclePathPoint back{{32,target.y,-56},.25,.6,0,false,VehiclePathUse::Retreat};
+  GroundVehicleFollower driver(world,lead.body,{back},2.);
+  Require(!driver.HasClearApproach(goal),"parked vehicle still blocks the direct departure");
+  Require(DriveUntilStopped(world,driver)==VehicleFollowStatus::Arrived,"could not retreat past the corner");
+  if (roadGap) {
+    Require(!driver.HasClearApproach(goal),"free space above a gap replaced a supported detour");
+    return;
+  }
+  Require(driver.HasClearApproach(goal),"driver failed to notice the freed lane");
+  GroundVehicleFollower through(world,lead.body,{goal},6.);
+  BodyContacts contacts;
+  auto status=VehicleFollowStatus::Driving;
+  for (unsigned tick=0;tick<1600 && status==VehicleFollowStatus::Driving;++tick) {
+    status=through.Update();
+    world.Tick();
+    Require(world.ReadContacts(lead.body,contacts,false) && contacts.units.empty(),"driver clipped a neighbour after retreat");
+  }
+  Require(status==VehicleFollowStatus::Arrived,"driver could not pass after retreat");
+}
+void QueueBeforeTurn(bool park,double side) {
+  auto scene=Scene("wheeled traffic on a narrow approach to a T junction");
+  scene->bounds={{0,-10,-64},{64,50,0}};
+  Floor(*scene,30.4,33.6,-64,-32);
+  Floor(*scene,0,64,-32,-24.4);
+  Box(*scene,{0,0,-27.9},{64,6,-24.4});
+  PhysicsWorld world(scene);
+  const auto car=Chassis(MotionKind::Wheeled);
+  auto second=car;
+  ++second.unit;
+  const auto lead=world.Spawn(Request(car,{32,0,-30}));
+  const auto rear=world.Spawn(Request(second,{32,0,-51}));
+  Require(lead.status==SpawnStatus::Created && rear.status==SpawnStatus::Created,"could not place queue");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(lead.body,state),"lost first driver");
+  auto above=state.pose;
+  above.position.y+=4.;
+  Require(world.ChassisTrafficAt(rear.body,state.pose)==car.unit && !world.ChassisTrafficAt(rear.body,above) &&
+      !world.ChassisTrafficAt(lead.body,state.pose),"traffic check confused height or own body");
+  const auto p=state.pose.position;
+  const Point3 target{p.x,p.y,p.z-(park ? 3.85 : 1.6)};
+  VehiclePathPoint goal{target,.35,.6,0,false,VehiclePathUse::Destination,VehicleRouteMarker{target,{}}};
+  GroundVehicleFollower follower(world,rear.body,{goal},6.);
+  const auto status=DriveUntilStopped(world,follower);
+  if (park) {
+    Require(status==VehicleFollowStatus::Arrived,"room for a turn prevented parking in a free spot");
+    return;
+  }
+  Require(status==VehicleFollowStatus::Stalled && world.Read(lead.body,state),"rear driver ignored occupied target");
+  VehiclePathPoint turn{{p.x+side,p.y,p.z},.35,.6,0,false,VehiclePathUse::Transit};
+  WheeledApproachSearch search(world,lead.body,state,1);
+  const auto steps=search.Advance(world,lead.body,car,turn,false,2000);
+  Require(steps && !steps->empty(),"traffic boxed in the driver at the junction");
+  GroundVehicleFollower driver(world,lead.body,*steps,2.);
+  Require(DriveUntilStopped(world,driver)==VehicleFollowStatus::Arrived,"lead driver could not clear the queue");
 }
 void BackOutOfNarrowDeck(bool westShoulder) {
   auto scene=Scene("narrow deck with a passing place behind the driver");
@@ -3152,6 +3759,7 @@ int main(int argc,char** argv) {
     SwimOntoSteepBank(); EmptyMemory();
     FailureAndLifetimeCases(); EmptyMemory();
     PhysicalFollowerCases(); EmptyMemory();
+    WheeledDeckJoint(); EmptyMemory();
     VehicleDeckLayers(false); VehicleDeckLayers(true); EmptyMemory();
     ChassisWallDetour(MotionKind::Wheeled); ChassisWallDetour(MotionKind::Tracked); EmptyMemory();
     ChassisWallDetour(MotionKind::Wheeled,true); ChassisWallDetour(MotionKind::Tracked,true); EmptyMemory();
@@ -3169,6 +3777,10 @@ int main(int argc,char** argv) {
       TyreWidthOnBridge(true,authored);
     }
     LeaveSteepContact();
+    for (double side:{-1.,1.}) {
+      DriveAcrossBank(side,2.5);
+      DriveAcrossBank(side,9.);
+    }
     DriveAlongBevel(MotionKind::Wheeled);
     DriveAlongBevel(MotionKind::Tracked);
     DriveAlongBevel(MotionKind::Wheeled,true);
@@ -3209,6 +3821,7 @@ int main(int argc,char** argv) {
     WalkerTurnPastPost();
     StandingMarkerOnGrade(); ReversedMarkerOnGrade();
     StraddleTerrainHollow(MotionKind::Tracked); StraddleTerrainHollow(MotionKind::Wheeled);
+    WheeledBankArrival(-1.); WheeledBankArrival(1.);
     WheeledNoseMarker();
     WheeledReverseParking(false); WheeledReverseParking(true);
     WheelLaneKerb();
@@ -3227,6 +3840,35 @@ int main(int argc,char** argv) {
     DriveAcrossPavingCorner(false);
     RampOntoBridge();
     OncomingWheeledTraffic();
+    for (double gear:{-1.,1.}) for (double steering:{0.,.5,1.}) HillStart(gear,steering);
+    for (double grade:{-.55,0.,.55}) for (double travel:{-6.,6.}) StraightArcOnGrade(grade,travel);
+    WheeledReentry();
+    for (double side:{-1.,1.}) {
+      for (bool second:{false,true}) TurningBetweenPosts(side,second);
+      CrossingBank(side,false);
+      CrossingBank(side,true);
+      CrossingBesideTruck(side,1.,0.,false);
+      CrossingBesideTruck(side,1.6,0.,true);
+      CrossingBesideTruck(side,2.2,.25,true);
+    }
+    for (double grade:{-.2,0.,.2}) for (bool upper:{false,true}) PassingOnStackedRoads(grade,upper);
+    for (double side:{-1.,1.}) {
+      for (double speed:{3.,7.}) {
+        CloseTransitTurns(side,false,speed);
+        CloseTransitTurns(side,true,speed);
+      }
+      RearAxleAtExit(side,true);
+      RearAxleAtExit(side,false);
+      SideEntryTurns(LongWheeledChassis(750),side,0.,.06);
+      SideEntryTurns(LongWheeledChassis(750),side,-.18,.55);
+      SideEntryTurns(WideWheeledChassis(),side,.25,1.);
+      RejoinAfterRetreat(side,false);
+      RejoinAfterRetreat(side,true);
+      RejoinAfterRetreat(side,true,true);
+    }
+    QueueBeforeTurn(false,-8.);
+    QueueBeforeTurn(false,8.);
+    QueueBeforeTurn(true,0.);
     BackOutOfNarrowDeck(false); BackOutOfNarrowDeck(true);
     ClearOncomingLane(false);
     ClearOncomingLane(false,true);

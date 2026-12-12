@@ -15,6 +15,51 @@ using namespace rr2nw::physics;
 double Difference(Point3 a,const CFVector3& b) {
   return std::hypot(a.x-b.x,a.y-b.y,a.z-b.z);
 }
+
+template<class Actor>
+double RenderPoseError(Actor& actor,double time,const StaticPlacement& model,Point3 origin) {
+  CViewDynamicList list;
+  actor.render(list,time);
+  const bool linked=list.Contains(&actor.m_viewDynObj)!=0;
+  list.Clear(FALSE);
+  if (!linked) throw std::runtime_error("active unit absent from the renderer list");
+  const auto& matrix=actor.m_skin.GetDir();
+  double error=Difference(origin,matrix.Offset());
+  for (int c=0;c<3;++c) {
+    const double column=Difference({model.transform[0][c],model.transform[1][c],model.transform[2][c]},matrix.Column(c));
+    if (!std::isfinite(column)) throw std::runtime_error("non-finite rendered orientation");
+    error=(std::max)(error,column);
+  }
+  if (!std::isfinite(error)) throw std::runtime_error("non-finite rendered origin");
+  return error;
+}
+}
+
+// Observe the first visible pose in the scheduled loop. Publishing or
+// ticking here would hide any gap between activation and the first draw.
+void CheckRetailRollerAtRest(const LegacyPhysicsSession& session,People& actor) {
+  const auto* binding=session.Binding(actor.getObjectID().id);
+  if (!binding || !binding->published || !binding->drumSkin || actor.m_vehicleAnimation.source!=binding->drumSkin)
+    throw std::runtime_error("visible Roller lacks its published drum skin");
+  const auto& world=session.World();
+  const auto handle=world.Find(binding->unit);
+  BodyState state;
+  std::array<DrumSupport,2> support;
+  std::array<double,2> angle;
+  if (!world.Read(handle,state) || !world.ReadDrumSupports(handle,support) || !world.ReadDrumRotation(handle,angle))
+    throw std::runtime_error("visible Roller lacks a physical axle");
+  for (unsigned i=0;i<2;++i) {
+    if (!support[i].lowestId) throw std::runtime_error("idle Roller drum lost ground support");
+    if (!(std::abs(angle[i])<=.002)) throw std::runtime_error("Roller spun before departure");
+  }
+  const auto model=LegacyModelPlacement(state.pose,binding->modelCOM);
+  const auto origin=TransformPoint(model,{0,0,0});
+  for (double fraction:{0.,.5,1.}) {
+    const double time=actor.m_lastMoveTimeStamp+fraction*PhysicsWorld::TickSeconds;
+    if (RenderPoseError(actor,time,model,origin)>1e-5)
+      throw std::runtime_error("idle Roller render differs from its physical pose");
+    CheckRetailIdleDrums(actor,time);
+  }
 }
 
 void CheckRetailPublishedPoses(LegacyPhysicsSession& session,SimulationContext& context,
@@ -62,21 +107,15 @@ void CheckRetailPublishedPoses(LegacyPhysicsSession& session,SimulationContext& 
       // Call the actual family renderer at both interpolation endpoints and
       // halfway between. Inspect the matrix submitted to its dynamic list.
       for (double fraction:{0.,.5,1.}) {
-        CViewDynamicList list;
         const double renderTime=now+fraction*PhysicsWorld::TickSeconds;
-        if (people) people->render(list,renderTime); else taxi->render(list,renderTime);
-        const auto& matrix=people ? people->m_skin.GetDir() : taxi->m_skin.GetDir();
-        const bool linked=list.Contains(people ? &people->m_viewDynObj : &taxi->m_viewDynObj)!=0;
-        list.Clear(FALSE);
-        if (!linked) throw std::runtime_error("active unit absent from the renderer list");
         Point3 expected=origin;
         if (people && tick) {
           const auto old=lastOrigin.at(source.liveOwner);
           expected={old.x+(origin.x-old.x)*fraction,old.y+(origin.y-old.y)*fraction,old.z+(origin.z-old.z)*fraction};
         }
-        worst=(std::max)(worst,Difference(expected,matrix.Offset()));
-        for (int c=0;c<3;++c) worst=(std::max)(worst,Difference(
-            {model.transform[0][c],model.transform[1][c],model.transform[2][c]},matrix.Column(c)));
+        const double error=people ? RenderPoseError(*people,renderTime,model,expected) :
+            RenderPoseError(*taxi,renderTime,model,expected);
+        worst=(std::max)(worst,error);
         ++drawn;
       }
       lastOrigin[source.liveOwner]=origin;

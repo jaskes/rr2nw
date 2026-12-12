@@ -22,6 +22,7 @@ struct Patrol {
   Point3 start{},end{};
   double minimumUp=1;
   unsigned lastSeen=0,lastMotion=0,lastMarker=0,markerChanges=0;
+  unsigned longestCompletedTicks=0;
   int previous=-1,next=-1;
   bool finished=false,blocked=false,yielding=false;
   UnitId blocker=0;
@@ -78,7 +79,12 @@ void AuditRetailRoutes(SimulationContext& context,unsigned ticks) {
         patrol.lastMotion=tick;
       }
       if (!continuous || r.previous!=patrol.previous) {
-        if (continuous) ++patrol.markerChanges;
+        if (continuous) {
+          // The last sample alone hides a long wait followed by a late
+          // arrival. Never bridge a period when the actor was not observed.
+          patrol.longestCompletedTicks=(std::max)(patrol.longestCompletedTicks,tick-patrol.lastMarker);
+          ++patrol.markerChanges;
+        }
         patrol.lastMarker=tick;
       }
       patrol.previous=r.previous; patrol.next=r.next; patrol.lastSeen=tick;
@@ -100,6 +106,7 @@ void AuditRetailRoutes(SimulationContext& context,unsigned ticks) {
     std::cout<<"route-audit actor="<<p.actor<<" unit="<<unit<<" route="<<route
         <<" state="<<(p.lastSeen!=ticks ? "released" : p.finished ? "finished" : p.yielding ? "yielding" : p.blocked ? "blocked" : "active")
         <<" previous="<<p.previous<<" next="<<p.next<<" marker_changes="<<p.markerChanges
+        <<" longest_completed_ticks="<<p.longestCompletedTicks
         <<" since_marker_ticks="<<p.lastSeen-p.lastMarker<<" stationary_ticks="<<p.lastSeen-p.lastMotion
         <<" last_seen="<<p.lastSeen<<" blocker="<<p.blocker<<" surface="<<p.surface
         <<" first_center="<<p.start.x<<','<<p.start.y<<','<<p.start.z

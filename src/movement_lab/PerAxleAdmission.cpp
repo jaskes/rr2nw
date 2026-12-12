@@ -193,6 +193,72 @@ void RigidImplementPlacement() {
   for (unsigned i=0;i<100;++i) world.Tick();
   Require(Read(world).pose.position.z-parked.pose.position.z>4,"blade prevented traction on flat ground");
 }
+void CommonTurnCentre() {
+  for (double steering:{-1.,-.5,.5,1.}) {
+    auto request=Mixed(MotionKind::Wheeled);
+    auto& c=request.body.chassis;
+    c.axles.insert(c.axles.begin()+1,{{.75,-.25,-.5},.3,.2});
+    PhysicsWorld world(Scene());
+    auto car=world.Spawn(request);
+    Require(car.status==SpawnStatus::Created,"turn centre fixture placement failed");
+    Require(world.Drive(car.body,0,steering),"stationary steering rejected");
+    world.Tick();
+    const auto wheels=Wheels(world);
+    const auto bend=std::tan(c.steeringRadians*steering)/c.SteeringWheelbase();
+    std::size_t i=0;
+    for (const auto& a:c.axles) for (unsigned side=0;side<a.WheelCount();++side) {
+      // Rolling direction must be perpendicular to the radius at this tyre.
+      const auto angle=wheels.at(i++).steering;
+      const double x=a.WheelX(side==0)-1/bend,z=a.attachment.z-c.axles.front().attachment.z;
+      Require(std::abs(x*std::sin(angle)+z*std::cos(angle))<1e-5,"wheels disagree on the turn centre");
+    }
+    const auto saved=world.Capture();
+    Require(world.Drive(car.body,0,-steering),"opposite steering rejected");
+    world.Tick();
+    Require(world.Restore(saved),"steering checkpoint restore failed");
+    const auto restored=Wheels(world);
+    for (i=0;i<wheels.size();++i)
+      Require(wheels[i].steering==restored.at(i).steering,"steering changed before the first restored tick");
+  }
+}
+void SteeringRadius() {
+  // Measure the chord traced by the fixed axle, independently of the
+  // steering controller. The centre of mass follows a different circle.
+  for (double gear:{-1.,1.}) for (double side:{-1.,1.}) {
+    PhysicsWorld world(Scene());
+    auto request=Mixed(MotionKind::Wheeled);
+    const auto& c=request.body.chassis;
+    const auto car=world.Spawn(request);
+    Require(car.status==SpawnStatus::Created,"turn radius fixture placement failed");
+    for (unsigned i=0;i<40;++i) world.Tick();
+    const auto start=Read(world);
+    Require(world.Drive(car.body,gear*2,side),"turn radius drive failed");
+    for (unsigned i=0;i<80;++i) world.Tick();
+    const auto end=Read(world);
+    const Point3 axle{0,0,c.axles.front().attachment.z};
+    const auto p=At(start,axle),q=At(end,axle);
+    const auto a=Rotate(start.pose.rotation,{0,0,1}),b=Rotate(end.pose.rotation,{0,0,1});
+    const double yaw=std::atan2(a.z*b.x-a.x*b.z,a.x*b.x+a.z*b.z);
+    const double chord=std::hypot(q.x-p.x,q.z-p.z);
+    const double expected=c.SteeringWheelbase()/std::tan(c.steeringRadians);
+    Require(chord>2 && yaw*gear*side>0,"wrong turn direction or no travel");
+    Require(std::abs(chord/(2*std::sin(.5*std::abs(yaw)))-expected)<.03*expected,
+        "fixed axle missed its full-lock radius");
+  }
+  auto wide=Mixed(MotionKind::Wheeled);
+  auto& c=wide.body.chassis;
+  for (auto& axle:c.axles) axle.attachment.x=6.;
+  const double tread=6.+c.axles.back().width*.5;
+  Require(c.MinimumTurnRadius()==tread && c.SteeringLimit()<c.steeringRadians,
+      "turn centre inside the tread on a wide chassis");
+  PhysicsWorld world(Scene());
+  const auto car=world.Spawn(wide);
+  Require(car.status==SpawnStatus::Created && world.Drive(car.body,0,1),"wide chassis steering refused");
+  world.Tick();
+  const auto wheels=Wheels(world);
+  Require(std::abs(wheels.at(2).steering-std::atan2(c.SteeringWheelbase(),tread-6.))<1e-5 &&
+      wheels.at(3).steering>0,"inner tyre exceeded the wide chassis steering limit");
+}
 void SteeringVolume() {
   PhysicsWorld world(Scene()); const auto request=Mixed(MotionKind::Wheeled);
   Require(world.Spawn(request).status==SpawnStatus::Created,"steering footprint fixture failed");
@@ -343,6 +409,7 @@ void CheckPerAxleChassis() {
   for (const auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) {
     MixedMotion(kind); DriveBoost(kind); OverhangPlacement(kind); NeighbourWheels(kind);
   }
-  SingleWheel(); SteeringVolume(); UnloadedTrackTurn(); ArticulatedPadTraction(); RigidImplementPlacement(); ProfileRefusals();
+  SingleWheel(); CommonTurnCentre(); SteeringRadius(); SteeringVolume();
+  UnloadedTrackTurn(); ArticulatedPadTraction(); RigidImplementPlacement(); ProfileRefusals();
   std::cout << "PASS per-axle independent radius-height-width asymmetric-support bounds occupancy steering neighbours\n";
 }

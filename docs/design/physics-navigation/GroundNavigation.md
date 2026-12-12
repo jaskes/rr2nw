@@ -451,6 +451,22 @@ steering disc inside the mission disc. The original marker checks the
 vehicle's position, height and support before advancing the script.
 The game's suspension and steering take the vehicle through both checks.
 
+For a marker tied to a particular road section, the planner first casts
+down from each tyre centre in the proposed heading, within the selected
+height band. This rejects wheel paths over a void before a suspension
+solve. The fitted pose must still leave room for the tread, 0.25 m of
+lateral tracking error and 0.35 m of forward travel. Adjacent sections
+can carry different axles.
+
+Inside a destination disc, a wheeled vehicle can straddle the joint
+before its centre reaches the requested section. If the height fits,
+the support polygon covers the centre and a loaded wheel already bears
+on that section, the driver can approach the closest point on its
+current heading. The remaining longitudinal distance limits speed in
+either gear. The usual braking and clearance checks apply. This applies
+only to destination markers without a prescribed arc. The driver
+rechecks support before advancing the route.
+
 After a patrol advances to another through marker, the driver keeps moving
 towards the authored destination while checking the turn. The first probe
 tests the incoming heading at the centre. If it fits, the search ends.
@@ -482,26 +498,47 @@ start with no pending marker searches. The mirrored quay test in
 `FitThroughMarkerAtQuayEdge` restores before each probe and compares the
 chosen point with the result of uninterrupted fitting.
 
-When another unit obstructs a wheeled patrol, each detour first tests a
-corridor to the original marker with the other unit's live footprint
-carved out. The bumper and blocker must identify the same live unit.
+The last segment of a detour can approach a marker from a different
+heading than the direct road. `LegacyPeopleMovement::Prepare` chooses
+how to request a corridor for a wheeled patrol.
+
+| Entry | When | Goal used by the corridor |
+| --- | --- | --- |
+| `Marker` | The bumper and blocker identify the same live unit | Original marker, with the unit's footprint carved out |
+| `MarkerRegion` | First detour with no blocking unit | A supported point within the marker, or the original marker if no better point was found |
+| `FitTurn` | A failed corridor with a usable departure, subsequent detours without a live traffic match, or a point order | Also try a wheel-supported turning approach |
+
 The departure is the end of a physically checked retreat if available,
-otherwise the current position.
+otherwise the current position. A patrol trying the region keeps the
+original marker for its mission event. Only the steering target moves.
 
 If this departure has no polygon, moving the destination cannot put the
-vehicle on the road. The driver skips both destination fits for this
-attempt. The usual retry still refreshes the footprint, checks the retreat
+vehicle on the road. The driver skips the remaining arrival search for
+this attempt. The usual retry still refreshes the footprint, checks the retreat
 and widens the search. After three failures the driver waits for passage.
 The distinction between a missing departure and a missing destination is
 local to the query. No failure flag survives a tick or a save.
 
-A missing destination or an incomplete corridor still triggers the entry
-search during the same retry. The planner repeats the corridor search
-only if the fitted marker or its approach changed. A complete corridor on
-any attempt goes to the normal driver, which checks tyre support, clearance
-and physical arrival. From the second attempt the driver can also fit a
-steering arc to a nearby corner after completing the retreat. Point orders
-and detours around static geometry retain their own entry searches.
+A missing destination or an incomplete corridor can trigger `FitTurn`
+during the same retry. Both attempts in one `Prepare` call use the same
+pose and marker. They share the region fit, including a failed fit. A
+later call starts fresh. If a fitted turn requires additional tiles, the
+deferred bake covers both the marker region and the new entry. On the
+next tick that finishes a bake, preparation starts at the marker again.
+Keeping both endpoints in the same sector avoids alternating requests
+for incompatible coverage. No new search state is saved. The driver
+still checks tyre support, clearance and physical arrival on every
+accepted corridor. From the second attempt it can also fit a steering
+arc to a nearby corner after completing the retreat.
+
+When one patrol leg exceeds the rectangular tile budget, the deferred
+search uses the same strip along the leg as a point order. For a dense
+rectangle, a partial path reaching an unloaded edge (`UnknownCoverage`)
+can trigger one wider bake on the third attempt. Try two extra tiles per
+side, then one if the larger area exceeds the budget. The completed mesh
+already covers the original request. Its extra tiles prevent another
+expansion. This rule leaves multi-marker drum courses and traffic bakes
+alone. A partial path by itself never advances the patrol marker.
 
 At tick 10000 on the populated 04D map, both builds had observed the same
 118 route owners. From `e3746017` to `62c0d53c`, the number blocked at that
@@ -805,6 +842,17 @@ steering points, drums and articulated feet retain their own checks.
 depression. It also checks a raised goal, a different ride height, a road
 marker, an absolute centre goal and a marker outside the arrival disc.
 
+On a bank, the tyres can carry a stable chassis across two slopes even
+when the static fit rejects one face. For ordinary and planned wheeled
+destinations, `FitsLoadedTyres` first checks the live stance. The chassis
+must stay within its slope limit. Every loaded tyre must touch upward-facing
+terrain at the neutral ride height within the goal tolerance, measured
+along the suspension axis. Both the force arms and the contact patches
+must surround the projected centre of mass. Only ordinary destinations
+can fall back to the static fit. `WheeledBankArrival` drives onto mirrored
+banks and checks arrival, height, tolerance and radius without changing
+the spawn rules.
+
 At the fifth target of the 04D Actek escort, the floor at the planned centre
 was 45.49 m high. The vehicle backed into the marker with the floor under its
 centre at 43.66 m. Sampling the arriving footprint allowed the ordinary route
@@ -820,6 +868,28 @@ subtracting the smaller reserve. A model-origin marker uses the remaining
 radial distance because turning the chassis can also carry its offset origin
 into the disc. A blocking unit or an active shunting manoeuvre keeps the usual
 reserve. The arrival radius, height tolerance and stopping speed still apply.
+
+When a wheeled driver follows another wheeled vehicle into occupied space,
+it allows an extra turning radius for the leader to back out. The driver
+projects both footprints onto the course to measure the bumper gap. It also
+projects them across the course. When the lateral intervals are more than
+0.25 m apart, a driver turning out of the lane keeps the usual braking
+distance without reserving space for the other vehicle to reverse. On a
+rise a straight sweep can pass below the leader, so the driver also checks
+the destination hull at its actual height. A free parking spot short of
+the queue needs no extra room. `QueueBeforeTurn` exercises both exits of
+a T junction, a close parking order and the height filter.
+
+The projected boxes can overlap when there is still a lane beside the
+leader. For a forward order beyond the leader, `FitsTrafficLane` checks
+the chassis along the sloping chord with 0.25 m tracking allowance.
+It tests the initial and aligned headings. Only a unit beyond both the
+turning radius and the departure clearance can be discounted in the
+initial sweep, and then the half-turn heading must also fit. This test
+can release the extra reversing space. The braking sweep still runs
+on each tick. Cancelling a detour also requires continuous support to
+the correct level. `CrossingBesideTruck` exercises both sides, including a
+blocked lane and two clear lanes with different initial headings.
 
 Near a wheeled vehicle's destination the steering arc passes through its model
 origin and the marker. The turn centre lies on the line of the fixed wheel axle.
@@ -844,10 +914,19 @@ pitch along the direction of travel from the triangle normal and bank between
 both tyre heights, correcting for longitudinal stagger. Both wheels must
 have dry support, the partner must be on a legal face, and the resulting grade
 must satisfy the chassis limit. The destination and braking probes use this
-same rule. Without paired support, a loaded tyre on a steep face may leave along a continuously
-supported lane that regains legal grade within one wheelbase. This also
-requires clearance for the tyre, chassis and other units. A vehicle with a swim drive can enter water when its surface is
-within suspension and grade reach from the previous sample.
+same rule. A loaded tyre on a steep face may also leave along a continuously
+supported lane that regains legal grade within one wheelbase.
+
+If the opposite tyre has unloaded, a wheeled driver moving below 1 m/s
+can probe the road at the projected axle width within suspension reach.
+The braking probe then covers at most 0.5 m and checks both lanes again
+on the next tick. The opposite surface must satisfy the slope limit,
+and the combined pitch and bank test still applies at the bevel.
+This estimate cannot supply physical load or certify a shortcut to the
+destination. `CrossingBank` checks progress on a shallow crossing and
+refusal on a steep one, mirrored left and right. Tyre and chassis clearance
+still apply. A vehicle with a swim drive can enter water when its surface
+is within suspension and grade reach from the previous sample.
 
 The wheeled follower samples elevations ahead of the leading axle over
 the braking distance. For a raised road it follows the ramp and deck at
@@ -902,13 +981,79 @@ exploring. Before issuing controls it fits the suspension along the chosen
 path from the current vehicle pose at intervals of at most 0.5 m, sweeps the
 hull and checks the tyre lanes. If the bumper is touching a wall and the
 driver must back up, the search starts after the retreat from its measured
-stopped pose. A failed search returns control to the
-existing corridor follower. Saving during a search retains the candidate
-poses, costs, parent links and next operation.
+stopped pose. `WheeledApproachTarget` prefers the first corner when it
+lies behind the fixed axle in the yaw plane. A vertex beside the chassis
+can lie behind the body centre but ahead of the axle. In this case the
+search can connect to a later point on the same leg. A connection never
+skips an authored marker, retreat or fitted arc. `WheeledReentry` checks
+this decision from both sides at three chassis scales and three headings.
+If a shortcut fails, the driver can try the first pending
+transit corner once using the same queue and per-tick budget. A failed
+retry returns control to the corridor follower. Saving during a search
+retains the selected corner, candidate poses, costs, parent links and
+next operation.
 
-The driver follows the fitted arc by steering towards a point ahead of the
-fixed axle in the selected gear. It reserves steering travel to correct tyre
-slip, brakes before reversing and measures arrival at the original marker.
+The local search, speed planner and driver use the same
+`ChassisProfile::MinimumTurnRadius()`. It is the larger of the nominal
+fixed-axle radius and the outermost tread offset. The normalised steering
+command uses the corresponding virtual front-wheel angle. The physics
+controller then turns each tyre about the same centre. This distinction
+matters on short, wide chassis even when the body fits in the corridor.
+
+When the next planned arc changes gear, the driver brakes at the end of
+the current curve using the fixed axle's remaining distance projected
+onto the final tangent. Entering the arrival disc early would leave a
+heading error for the return leg. The radius still bounds lateral error.
+Straight legs keep their original stopping rule.
+
+A free reversing manoeuvre can back against a wall with a second post
+beside the steering axle. Before changing lock at rest, the driver checks
+the lateral swing over one wheelbase. If a different static obstacle
+blocks that swing and a supported straight exit of one wheelbase is open,
+the driver reports the stall with its original obstruction. The route
+planner can then pull forward before the chassis is wedged.
+`TurningBetweenPosts` covers the same manoeuvre with the post removed.
+
+The search uses horizontal coordinates for both ends of the fixed axle.
+Projecting a pitched axle at only one end would introduce a position error
+on every subdivision of a straight grade. An aligned reverse remains valid
+even when both body centres are equally far from the initial axle. On uneven
+ground the search tries full lock and adds the turning radius times the
+heading error in radians to the distance estimate, using the closer of the
+forward and reverse headings. The level-road estimate keeps its original
+steering range and distance ranking.
+
+The driver tracks a fitted arc from the fixed axle in the selected gear.
+It brakes ahead of a downhill stop or gear change. `StraightArcOnGrade`
+checks both gears and a full second of rest after arrival.
+
+On a forward transit leg the driver starts looking into the bend one
+wheelbase before the vertex. The preview extends beyond that vertex by
+at most the chassis half-width and stops at a marker or before a planned
+manoeuvre. A long wheelbase otherwise lets the vehicle cut the corner so
+far that it never straddles the vertex. On a short reverse leg, steering
+stays straight if the current line crosses the target disc. Otherwise
+the fixed-axle solution can replace centre pursuit when it needs less
+steering and is within lock. The preview affects steering only. The
+current waypoint still owns arrival and its height and support checks.
+`CloseTransitTurns` exercises both sides and two speeds for each gear.
+
+For an unmarked interior turn behind the car, the driver compares
+centre pursuit and fixed-axle curvature with the steering limit. If
+both demand too much lock and a supported forward lane is clear, it
+selects a forward approach. It may first have to back up to make room.
+Preview into the next segment stays off during that shunt. Otherwise
+crossing the local axle plane can cancel the manoeuvre before the
+steering fits. When backing through an interior turn, the driver
+checks lateral alignment before ending a shunt. Planned arcs, authored
+markers and stops keep their approach and braking rules.
+
+`SideEntryTurns` covers mirrored entries on long and wide chassis on
+flat ground, uphill and downhill. Each run must reach a supported stop
+in 40 seconds, cover at most twice the route length and enter no more
+shunts than there are points in the path. These are limits for the
+unobstructed test course only.
+
 If the full arc would touch a wall near a mission marker, the search also
 fits a shorter arc ending inside the marker's arrival disc. The same
 horizontal tolerance, height and support layer govern the script event.
@@ -1329,14 +1474,45 @@ intervals so traffic on a separate deck can continue.
 
 On the final turn, the driver brakes as soon as its actual footprint
 clears the priority course on supported wheels. Once it stops, the
-oncoming vehicle can pass. After its rear clears the waiting vehicle,
+oncoming vehicle can pass. A wheeled patrol may already be detouring around
+the old footprint. It can discard that approach if the same neighbour has
+parked for the same leg and the original marker lies ahead within steering
+lock. The driver casts its hull and tyres toward the marker with 0.25 m
+clearance, first at its current heading and then aligned with the road.
+Both casts use the same chord in the chassis plane. The rear axle can
+swing into the gap as the body lines up. The driver also checks the road
+under the current wheel tracks. Each loaded tyre must reach the expected
+rise within the marker's vertical tolerance. If the marker specifies
+a surface or terrain, the surface at the projected contact has to match.
+On stacked roads the lower lane may be clear all the way under the goal.
+In that case the existing detour must survive. Swimming provides no wheel
+support for this shortcut. The first check runs on parking.
+If there was too little room to turn, the original manoeuvre remains in
+force. The next opportunity is the end of a straight retreat or pull-forward.
+The driver retains the mission leg and any other known obstacles. This
+pair of sweeps tests a shortcut. Actual steering, traction and braking
+still run every tick and can encounter new obstructions.
+After its rear clears the waiting vehicle,
 both drivers continue their original orders. A saved passing manoeuvre
 uses the normal follower path, cursor and traffic owner to reconstruct
 the lane after loading.
 
 The navigation admission runs this manoeuvre with a shoulder on either
 side of a raised road. It checks an approaching vehicle, a departing one
-and a vehicle on the road underneath.
+and a vehicle on the road underneath. `PassingOnStackedRoads` repeats
+the approach on each of two decks 10 m apart at grades of −20%, 0% and
++20%. It checks a height mismatch and a surface mismatch independently,
+then drives to the marker on the current deck and checks the stop again
+after 40 ticks.
+
+`RejoinAfterRetreat` places a wide vehicle on either side, facing either way,
+and a third vehicle behind the driver. It checks that the retreat is kept
+when the turn is still obstructed, then drives to the original marker and
+checks for contact with other units after every step. A missing section of
+road in either direction must prevent the shortcut. `RearAxleAtExit`
+checks both turns past a narrow post. A wide rear axle on the outside
+needs more space after steering. Moving the post out by 0.5 m must let
+the vehicle take the shortcut.
 
 ### Soldier and walker navigation mesh settings
 

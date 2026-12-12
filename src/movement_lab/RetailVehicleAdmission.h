@@ -38,6 +38,8 @@ void CheckRetailActekRelations(SimulationContext& context);
 void CheckRetailActekBridge(SimulationContext& context);
 void CheckRetailActekGunnery(SimulationContext& context,bool covered,bool checkpoint=false);
 void CheckRetailGunSight(SimulationContext& context,bool covered);
+void CheckRetailRollerAtRest(const rr2nw::physics::LegacyPhysicsSession& session,People& actor);
+void CheckRetailIdleDrums(People& actor,double renderTime);
 void CheckRetailRollerAnimation(rr2nw::physics::LegacyPhysicsSession& session,People& actor,double start);
 
 void CheckRetailHeavyWalker(rr2nw::physics::LegacyPhysicsSession& session,

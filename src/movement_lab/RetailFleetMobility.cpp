@@ -127,7 +127,7 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
     const double axleRadiusSquared=course.radius*course.radius-axleZ*axleZ;
     if (axleRadiusSquared<=0) return "outside-steering-envelope";
     const double axleRadius=std::sqrt(axleRadiusSquared);
-    steering=course.turn*std::atan(chassis.SteeringWheelbase()/axleRadius)/chassis.steeringRadians;
+    steering=course.turn*std::atan(chassis.SteeringWheelbase()/axleRadius)/chassis.SteeringLimit();
     if (std::abs(steering)>1.) return "outside-steering-envelope";
     yaw+=course.turn*std::atan2(axleZ,axleRadius);
   }
@@ -299,7 +299,7 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
     std::cout<<" start_heading_error_deg="<<courseHeadingError(initial)<<" peak_heading_error_deg="<<peakHeadingError
         <<" start_lateral_m="<<dz*(at.x-course.start.x)-dx*(at.z-course.start.z);
   if (course.turn && body.motion==MotionKind::Wheeled)
-    std::cout<<" min_radius_m="<<body.chassis.SteeringWheelbase()/std::tan(body.chassis.steeringRadians);
+    std::cout<<" min_radius_m="<<body.chassis.MinimumTurnRadius();
   return result;
 }
 BodyDefinition ChassisFromLevel(SimulationContext& context,const std::string& attribute) {

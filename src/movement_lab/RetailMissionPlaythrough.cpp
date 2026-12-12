@@ -983,6 +983,7 @@ void PlayS22Sortie(SimulationContext& context,const std::vector<KR_ObjectID>* pr
   std::size_t corner=0;
   unsigned stalled=0;
   unsigned stoppedOnSide=0;
+  unsigned previousSupport=0;
   CFVector3 lastProgress=Inspect(context,player).position;
   BodyDefinition profile;
   Check(world.ReadDefinition(roller,profile),"S22 lost the occupied roller profile");
@@ -1084,12 +1085,17 @@ void PlayS22Sortie(SimulationContext& context,const std::vector<KR_ObjectID>* pr
     const auto vertical=RotateVector(body.pose.rotation,{0,1,0}).y;
     const auto v=body.linearVelocity;
     stoppedOnSide=vertical<.35 && std::hypot(v.x,v.y,v.z)<.25 ? stoppedOnSide+1 : 0;
-    if ((vertical<.9 && tick%10==0) || stoppedOnSide==80) {
-      std::array<DrumSupport,2> drums;
+    // A drum can lose and regain traction between two sampled poses.
+    // Log each transition, including on level ground and after a restore.
+    std::array<DrumSupport,2> drums;
+    Check(world.ReadDrumSupports(roller,drums),"S22 lost drum supports");
+    const unsigned support=(drums[0].lowestId ? 1u : 0u) | (drums[1].lowestId ? 2u : 0u);
+    if (!tick || support!=previousSupport || (vertical<.9 && tick%10==0) || stoppedOnSide==80) {
+      previousSupport=support;
       BodyContacts contacts;
-      Check(world.ReadDrumSupports(roller,drums) && world.ReadContacts(roller,contacts),"S22 lost chassis contacts");
+      Check(world.ReadContacts(roller,contacts),"S22 lost chassis contacts");
       const auto q=body.pose.rotation;
-      log<<"S22 chassis tick="<<tick<<" center="<<center.x<<','<<center.y<<','<<center.z
+      log<<"S22 chassis tick="<<tick<<" world_tick="<<world.TickNumber()<<" center="<<center.x<<','<<center.y<<','<<center.z
           <<" rotation_xyzw="<<q.x<<','<<q.y<<','<<q.z<<','<<q.w<<" velocity="<<v.x<<','<<v.y<<','<<v.z
           <<" up_y="<<vertical<<" drive="<<drive<<" turn_input="<<turn
           <<" rear="<<drums[0].lowestId<<','<<drums[0].highestId<<" front="<<drums[1].lowestId<<','<<drums[1].highestId;
@@ -1121,6 +1127,7 @@ void PlayS22Sortie(SimulationContext& context,const std::vector<KR_ObjectID>* pr
     Check(alive==0 && shots.dynamicImpacts>0,"S22 success lacks four defeated targets or projectile impacts");
     ApplyInput(context,FIRE_PRIMARY,0); ApplyInput(context,MOVE_FORWARD,0);
     ApplyInput(context,LOOK_DOWN,0); ApplyInput(context,TURN_RIGHT,0);
+    log<<"S22 support end_tick="<<tick+1<<" world_tick="<<world.TickNumber()<<std::endl;
     log<<"S22 four robot objectives complete"<<std::endl;
     Check(!save || saved,"S22 ended without the requested mid-battle save");
     Check(!context.isExist("Artifact"),"S22 reward present before reporting to the centre");

@@ -1396,7 +1396,7 @@ void CheckGroundTemplates(const LegacyBodyTemplates& profiles) {
       Require(world.ReadWheels(placed.body,wheels),"lost steering contacts");
       const double yaw=std::atan2(turned.x*heading.z-turned.z*heading.x,turned.x*heading.x+turned.z*heading.z);
       const double travel=Length(Sub(turn.pose.position,end.pose.position));
-      const double radius=body.chassis.SteeringWheelbase()/std::tan(body.chassis.steeringRadians);
+      const double radius=body.chassis.MinimumTurnRadius();
       if (travel<2 || yaw<.5*travel/radius ||
           !std::all_of(wheels.begin(),wheels.end(),[](const WheelState& w){return w.bearing;})) ++failed;
       std::cout<<"ground-steering "<<attribute<<" yaw_rad="<<yaw<<" travel_m="<<travel<<" radius_m="<<radius<<'\n';
@@ -2154,7 +2154,7 @@ int main(int argc,char** argv) {
       Point3 start{};
       double distance=0;
       const unsigned ticks=longPatrol ? 18000 : detour ? 6000 : jeep ? 1680 : 960;
-      unsigned lastVisits=0,completed=0,lastAdvance=0;
+      unsigned lastVisits=0,completed=0,lastAdvance=0,idleSamples=0;
       int lastNode=-1;
       bool crossedWall=false,visitedDetourGoal=false;
       Point3 previous{};
@@ -2168,6 +2168,17 @@ int main(int argc,char** argv) {
           throw std::runtime_error("scheduled presentation "+std::to_string(tick)+": "+RecoveredGameServices_LastFrameFailure());
         Require(std::abs(Session::m_viewTime-origin-tick*kTick)<1e-7,"presentation lost simulation time");
         completed=tick;
+        if (mode=="--runtime-s22" && tick<=120) {
+          auto id=context.searchObject(guide.name.c_str());
+          auto* roller=id.isNUL() ? nullptr : dynamic_cast<People*>(static_cast<KR_Object*>(context.queryInterface(id,IUnknownIID)));
+          if (roller && !roller->m_isNotCreate) {
+            CheckRetailRollerAtRest(movement.PhysicsSession(),*roller);
+            ++idleSamples;
+          } else {
+            Require(!idleSamples && tick<40,"idle Roller missing after activation");
+          }
+          if (tick==120) std::cout<<"Roller arrival PASS visible_ticks="<<idleSamples<<'\n';
+        }
         if (tick==40) {
           unsigned active=0;
           for (const auto& unit:BuildLegacyUnitProfiles(context)) {

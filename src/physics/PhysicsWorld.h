@@ -98,6 +98,10 @@ struct ChassisProfile {
   double SteeringWheelbase() const {
     return axles.back().attachment.z-axles.at(trailingSupportAxles).attachment.z;
   }
+  // The planner and wheel controller refer to the midpoint of the fixed
+  // axle and a virtual front wheel on the vehicle centreline.
+  double MinimumTurnRadius() const;
+  double SteeringLimit() const;
   double AxleSteerAngle(std::size_t index) const;
   double PadDriveAcceleration() const;
   double suspensionMinimum=0.15, suspensionMaximum=0.45, restCompression=0.15;
@@ -398,6 +402,9 @@ class PhysicsWorld {
   bool ReadContacts(BodyHandle handle,BodyContacts& contacts,bool includeSurfaces=true) const;
   // Inspect a proposed pose using the same solid-body test as hover navigation.
   bool InspectHullOverlaps(BodyHandle handle,const Pose& pose,std::vector<HullOverlap>& contacts) const;
+  // Lowest unit ID occupying the proposed chassis envelope, excluding self.
+  // Zero means no known traffic. This does not certify the road or the pose.
+  UnitId ChassisTrafficAt(BodyHandle handle,const Pose& pose) const;
   bool SetBoatImmersion(BodyHandle handle,double depth);
   // Neutral underwater motion for amphibious chassis. Character swimmers use
   // MoveCharacter in world coordinates. Commands never move the body directly.

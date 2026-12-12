@@ -45,6 +45,11 @@ std::optional<WheeledArrival> FindWheeledArrival(const physics::PhysicsWorld& wo
     const physics::BodyDefinition& body,physics::Point3 from,const VehiclePathPoint& goal,
     std::optional<physics::Point3> next,bool terrainOnly);
 
+// Select a steering target within the current route leg. The last point
+// is the next mandatory marker (inclusive), or the end of the path.
+std::optional<std::size_t> WheeledApproachTarget(const physics::ChassisProfile& chassis,
+    const physics::Pose& start,const std::vector<VehiclePathPoint>& path,std::size_t first,std::size_t last);
+
 class WheeledApproachSearch {
  public:
   WheeledApproachSearch(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,

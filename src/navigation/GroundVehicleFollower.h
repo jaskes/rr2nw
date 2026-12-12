@@ -116,6 +116,7 @@ class GroundVehicleFollower {
   VehicleFollowStatus Hold(double steering=0);
   std::optional<VehicleRetreatLane> RetreatLane(double bodyRadius,physics::BodyHandle priority) const;
   bool Approaches(const VehicleRetreatLane& lane,physics::Point3 destination,double speed) const;
+  bool HasClearApproach(const VehiclePathPoint& marker);
   bool OnRetreatTurn() const;
   VehicleFollowStatus ParkOutside(const physics::GroundObstacle& traffic,const std::vector<physics::Point3>& course);
   std::size_t Next() const { return cursor_.next; }
@@ -158,9 +159,15 @@ class GroundVehicleFollower {
   Cursor cursor_;
   VehicleFollowStatus Stop(VehicleFollowStatus status);
   bool CheckDepartureRoad(const physics::BodyState& state,const VehiclePathPoint& point);
-  double SupportedStepDistance(const physics::BodyState& state,physics::Point3 tangent,double distance);
+  double SupportedStepDistance(const physics::BodyState& state,physics::Point3 tangent,double distance,
+      const VehiclePathPoint* arrival=nullptr);
+  void ReserveTurningRoom(const physics::Pose& pose,physics::Point3 goal,double reach,double headway,
+      double& clearance,VehicleObstruction& obstacle) const;
   VehicleFollowStatus Drive(const physics::BodyState& state,double target,double steering,double speed,double sideTarget=0);
-  bool Supported(const VehiclePathPoint& point,const physics::BodyState& state,double targetHeight);
+  enum class ArrivalSupport { Missing, Approach, Ready };
+  ArrivalSupport CheckArrivalSupport(const VehiclePathPoint& point,const physics::BodyState& state,double targetHeight);
+  bool FitsLoadedTyres(const physics::Pose& pose,double ride,double tolerance) const;
+  bool FitsTerrainStance(const VehiclePathPoint& point,const physics::Pose& pose) const;
   bool BeginPivotDeparture(const physics::BodyState& state,physics::Point3 goal);
   double PivotDepartureSpeed(const physics::BodyState& state);
 };

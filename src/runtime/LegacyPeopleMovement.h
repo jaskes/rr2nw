@@ -78,6 +78,7 @@ private:
     int Previous() const;
     int Next() const;
     void SetNextPatrolNode(std::size_t node);
+    void RestartLeg();
     void KeepAuthoredMarker(std::size_t approach,const navigation::VehiclePathPoint& original);
     LegacyPeopleRoute source;
     std::vector<navigation::VehiclePathPoint> path;
@@ -141,8 +142,13 @@ private:
   void UpdateFollowing(Route& route,BodyHandle handle);
   void Prepare(Route& route,const LegacyBodyBinding& binding,BodyHandle handle,const navigation::GroundNavMesh* ready);
   void BuildWaypoints(Route& route,const LegacyBodyBinding& binding,const BodyDefinition& body,const BodyState& state);
+  enum class Entry { Marker, MarkerRegion, FitTurn };
+  struct MarkerFit {
+    bool checked=false;
+    std::optional<navigation::VehiclePathPoint> region;
+  };
   void BuildRoute(Route& route,const LegacyBodyBinding& binding,BodyHandle handle,const navigation::GroundNavMesh* ready,
-      bool directTrafficEntry,const navigation::GroundNavigationError* failedCorridor=nullptr);
+      Entry entry,MarkerFit& fit,const navigation::GroundNavigationError* failedCorridor=nullptr);
   void BeginThroughMarker(Route& route,BodyHandle handle);
   void AdvanceThroughMarker(Route& route,BodyHandle handle);
   void BeginSteeringSearch(Route& route,BodyHandle handle);
@@ -155,6 +161,7 @@ private:
   bool BeginPassing(Route& route,BodyHandle handle,const navigation::GroundPassingPlace& place,int node,const char* driver);
   void SelectPassingPlace(Route& route,BodyHandle handle,const Route& driver,const GroundObstacle& footprint,bool turning);
   bool YieldToVehicle(Route& route,BodyHandle handle);
+  bool TryResumeAfterPassing(Route& driver,BodyHandle vehicle,const Route& yielding,BodyHandle peer);
   const navigation::GroundNavMesh& RouteMesh(const BodyDefinition& body,navigation::GroundTileRect area,
       const navigation::GroundBakeSettings& settings);
   std::shared_ptr<const WorldDefinition> level_;

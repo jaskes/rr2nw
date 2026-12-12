@@ -288,6 +288,11 @@ void CheckRetailHeavyWalker(LegacyPhysicsSession& session,const LegacyUnitProfil
   drive();
   if (!world.SamePhysicalState(end)) throw std::runtime_error("heavy walker restore changed the populated world");
   const auto handle=world.Find(id);
+  LegacyMovementProfile other{};
+  other.modelCOM=binding->modelCOM;
+  other.soleY=binding->soleY;
+  if (!world.ReadDefinition(handle,other.body)) throw std::runtime_error("missing walker profile");
+  other.body.unit=probe.body.unit;
   if (!session.Remove(source.liveOwner) || session.Binding(source.liveOwner) || world.Read(handle,initial))
     throw std::runtime_error("despawn retained a binding or a usable body handle");
   const auto empty=world.Capture();
@@ -297,13 +302,33 @@ void CheckRetailHeavyWalker(LegacyPhysicsSession& session,const LegacyUnitProfil
   try { session.Activate(wrongSlot); } catch (const std::runtime_error&) { staleRejected=true; }
   if (!staleRejected || session.Binding(source.liveOwner) || !world.SamePhysicalState(empty))
     throw std::runtime_error("stale Arena slot acquired a physics body");
+  const auto checkRefusal=[&](const LegacyUnitProfile& candidate,SpawnStatus reason) {
+    const auto unchanged=world.Capture();
+    try { session.Activate(candidate); }
+    catch (const LegacySpawnFailure& failure) {
+      if (failure.status!=reason) throw;
+      if (session.Binding(source.liveOwner) || !world.SamePhysicalState(unchanged))
+        throw std::runtime_error("refused respawn changed the world or reserved an owner");
+      return;
+    }
+    throw std::runtime_error("invalid respawn was accepted");
+  };
+  // A marker below solid terrain may still be fitted to the native ground.
+  // Move both the subject and the model beyond any support on the level.
   auto invalid=source;
-  invalid.modelOrigin.y-=1000;
-  bool rejected=false;
-  try { session.Activate(invalid); }
-  catch (const LegacySpawnFailure& failure) { rejected=failure.status==SpawnStatus::NoSupport; }
-  if (!rejected || session.Binding(source.liveOwner) || !world.SamePhysicalState(empty))
-    throw std::runtime_error("refused respawn changed the world or reserved an owner");
+  const auto& bounds=world.WorldBounds();
+  const double shift=bounds.maximum.x-bounds.minimum.x;
+  invalid.modelOrigin.x+=shift;
+  invalid.subjectOrigin.x+=shift;
+  checkRefusal(invalid,SpawnStatus::NoSupport);
+  // The scripted actor may have moved since the initial pose was captured.
+  // Occupy its actual return pose to test rollback after owner registration.
+  const auto site=GroundSpawnAtLegacyMarker(world,source,other);
+  if (!site) throw std::runtime_error("missing walker return site");
+  const auto occupied=world.Spawn(*site);
+  if (occupied.status!=SpawnStatus::Created) throw std::runtime_error("could not occupy the walker return site");
+  checkRefusal(source,SpawnStatus::Occupied);
+  if (!world.Remove(occupied.body)) throw std::runtime_error("walker blocker was not removed");
   session.Activate(source);
   const auto* replacement=session.Binding(source.liveOwner);
   if (!replacement || replacement->unit<=id || !world.Read(world.Find(replacement->unit),initial))

@@ -12,6 +12,25 @@ constexpr double roadBrakingDeceleration=3;
 constexpr double crestAcceleration=1.5;
 // Leave time for the native transmission and tyres to reach the target speed.
 constexpr double approachDeceleration=1.5;
+// Follow the outgoing lane through closely spaced corners. This changes
+// only the steering reference. The current corner still owns arrival.
+Point3 LookAhead(const std::vector<VehiclePathPoint>& path,std::size_t next,
+    Point3 aim,Quaternion orientation,double remaining) {
+  for (;next<path.size() && remaining>0;++next) {
+    const auto& point=path[next];
+    if (point.arc || point.use==VehiclePathUse::Retreat || point.use==VehiclePathUse::PullForward) break;
+    const auto end=point.CenterAt(orientation);
+    const double dx=end.x-aim.x,dz=end.z-aim.z,length=std::hypot(dx,dz);
+    if (length>.01) {
+      const double scale=std::min(1.,remaining/length);
+      aim.x+=dx*scale;
+      aim.z+=dz*scale;
+      remaining-=length;
+    }
+    if (point.marker || point.use!=VehiclePathUse::Transit) break;
+  }
+  return aim;
+}
 // Compare the time to drive the leg with the time to turn and drive forward.
 bool ShorterInReverse(const ChassisProfile& chassis,double cruise,double distance,double angle) {
   const double reverse=std::min(cruise,chassis.reverseSpeed);
@@ -131,7 +150,7 @@ double CurvatureOnArc(const SteeringArc& arc,const Pose& pose,const ChassisProfi
   return 2*(std::cos(yaw)*x-std::sin(yaw)*z)/(std::max)(.01,x*x+z*z);
 }
 double SteeringForCurvature(const ChassisProfile& chassis,double curvature) {
-  return std::clamp(std::atan(chassis.SteeringWheelbase()*curvature)/chassis.steeringRadians,-1.,1.);
+  return std::clamp(std::atan(chassis.SteeringWheelbase()*curvature)/chassis.SteeringLimit(),-1.,1.);
 }
 double RoadSpeed(const PhysicsWorld& world,const ChassisProfile& chassis,const BodyState& state,double target,bool terrainOnly) {
   const auto definition=world.Definition();
@@ -193,8 +212,7 @@ double ApproachLimit(const VehiclePathPoint& point,const VehiclePathPoint& next,
 // pass around the loop. The first traversal can enter at a different angle.
 void PlanSpeeds(const std::vector<VehiclePathPoint>& path,Point3 start,VehiclePathTraversal traversal,
     const ChassisProfile& chassis,double cruise,std::vector<double>& first,std::vector<double>& repeat) {
-  const double wheelbase=chassis.SteeringWheelbase();
-  const double radius=wheelbase/std::tan(chassis.steeringRadians),cap=std::min(cruise,chassis.speed);
+  const double radius=chassis.MinimumTurnRadius(),cap=std::min(cruise,chassis.speed);
   const auto last=path.size()-1;
   first.resize(path.size());
   if (traversal.repeatFrom) {
@@ -255,7 +273,7 @@ std::optional<VehiclePathPoint> FindVehicleRetreat(const PhysicsWorld& world,Bod
   const double slope=drum ? body.drum.slopeRadians : body.chassis.slopeRadians;
   double room=std::max(-bounds->minimum.z,bounds->maximum.z);
   if (body.motion==MotionKind::Wheeled)
-    room=std::max(room,body.chassis.SteeringWheelbase()/std::tan(body.chassis.steeringRadians));
+    room=std::max(room,body.chassis.MinimumTurnRadius());
   room=std::min(room,12.);
   const double sign=blocker.behind ? -1. : 1.;
   UnitId ahead=0; SurfaceId surface=0; double gap=0,back=0;
@@ -472,9 +490,17 @@ bool GroundVehicleFollower::CheckDepartureRoad(const BodyState& state,const Vehi
   }
   return true;
 }
-double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point3 tangent,double distance) {
+double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point3 tangent,double distance,
+    const VehiclePathPoint* arrival) {
   bool swimming=false;
-  if (amphibious_ && world_.ReadSwimming(vehicle_,swimming) && swimming) return distance;
+  if (amphibious_ && world_.ReadSwimming(vehicle_,swimming) && swimming) return arrival ? 0. : distance;
+  double rise=0;
+  if (arrival) {
+    const auto end=arrival->CenterAt(state.pose.rotation);
+    const auto height=arrival->ArrivalHeight(world_.Definition()->terrain,end);
+    if (!height) return 0;
+    rise=*height-state.pose.position.y;
+  }
   if (!world_.ReadWheels(vehicle_,wheels_)) return 0;
   const auto direction=RotateVector(state.pose.rotation,tangent);
   // Check the road beneath loaded tyres, tracks or feet along the braking
@@ -505,6 +531,19 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
       const auto& other=wheels_[firstWheel+(i==firstWheel ? 1 : 0)];
       if (other.bearing && other.surface)
         across=Point3{other.contactPoint.x-x,other.contactPoint.y-contactY,other.contactPoint.z-z};
+      // A tyre can unload over a bevel even with road beneath it. At
+      // walking speed allow half a metre of lookahead, rechecking both
+      // lanes and the effective grade on every tick. A projected contact
+      // never certifies an entire approach or changes the physical load.
+      else if (tyre && !other.bearing && !arrival && foot.contactNormal.y<minimumUp &&
+          std::hypot(state.linearVelocity.x,state.linearVelocity.z)<1.) {
+        const auto edge=RotateVector(state.pose.rotation,{-2*geometry.WheelX(i==firstWheel),0,0});
+        double floor=contactY+edge.y;
+        if (AdvanceRoadSurface(world_,waterline_,false,x+edge.x,z+edge.z,chassis_.suspensionMaximum,floor,minimumUp)) {
+          across=Point3{edge.x,floor-contactY,edge.z};
+          distance=std::min(distance,.5);
+        }
+      }
     }
     double floor=contactY;
     if (tracks) rollerTravel_[i]=distance;
@@ -512,7 +551,7 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
       const double next=std::min(d+1.,distance);
       // A road may be built from separate slabs. Follow the loaded foot's
       // height band across their joints and onto adjoining terrain.
-      // Supported() checks the requested layer at the destination.
+      // CheckArrivalSupport() checks the requested layer at the destination.
       const auto sample=[&](double at,double previous,double& y) {
         return AdvanceAxleSurface(world_,waterline_,amphibious_,x+at*direction.x,z+at*direction.z,
             chassis_.suspensionMaximum+(at-previous)*grade,y,minimumUp,direction,across,tyre ? &*tyre : nullptr);
@@ -544,10 +583,102 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
       floor=y;
       d=next;
     }
+    // A road directly below the intended deck can be clear to the end.
+    // Only discard an existing detour when the loaded tyres actually
+    // reach the marker's height band and surface on this approach.
+    if (arrival) {
+      if (std::abs((floor-contactY)-rise)>arrival->verticalTolerance) return 0;
+      double y=0;
+      if ((arrival->requiredSurface || arrival->terrainOnly) &&
+          !world_.SampleDriveSurface(x+distance*direction.x,z+distance*direction.z,
+              floor-.02,floor+.02,y,nullptr,arrival->requiredSurface,arrival->terrainOnly)) return 0;
+    }
     supported[i%2]=true;
   }
   if (!supported[0] || !supported[1]) return 0;
   return tracks && common<distance ? TrackSupportDistance(wheels_,rollerTravel_,common,distance) : distance;
+}
+namespace {
+bool FitsTrafficLane(const PhysicsWorld& world,BodyHandle vehicle,const Pose& pose,Point3 travel,
+    double slope,double departure) {
+  const auto p=pose.position;
+  const auto q=pose.rotation;
+  const double distance=std::hypot(travel.x,travel.z);
+  double clear=0;
+  UnitId peer=0;
+  if (!world.ChassisHullClearance(vehicle,travel,slope,clear,&peer,nullptr,nullptr,nullptr,.25))
+    return false;
+  const bool oblique=clear<distance;
+  if (oblique && (!peer || clear<departure)) return false;
+  // The vehicle starts oblique to the lane. Beyond the first turn a
+  // parked unit can intersect the initial silhouette even when the
+  // aligned car fits. Check the intermediate heading as well in that
+  // case. All sweeps share the sloping chord and tracking allowance.
+  const double angle=std::atan2(travel.x,travel.z);
+  const auto fits=[&](double yaw) {
+    const double c=std::cos(yaw*.5),s=std::sin(yaw*.5);
+    const Pose facing{p,{c*q.x-s*q.z,c*q.y+s*q.w,c*q.z+s*q.x,c*q.w-s*q.y}};
+    const Point3 delta{std::sin(angle-yaw)*distance,0,std::cos(angle-yaw)*distance};
+    double room=0;
+    return world.ChassisHullClearance(vehicle,delta,slope,room,nullptr,nullptr,nullptr,&facing,.25) &&
+        room>=std::hypot(delta.x,delta.z);
+  };
+  return fits(angle) && (!oblique || fits(.5*angle));
+}
+}
+void GroundVehicleFollower::ReserveTurningRoom(const Pose& pose,Point3 goal,double reach,double headway,
+    double& clearance,VehicleObstruction& obstacle) const {
+  const auto p=pose.position,forward=RotateVector(pose.rotation,{0,0,1});
+  const double dx=goal.x-p.x,dz=goal.z-p.z,length=std::hypot(dx,dz);
+  if (length<.01 || dx*forward.x+dz*forward.z<=.8*length) return;
+
+  // A straight sweep can go under a vehicle stopped uphill. Check the
+  // actual destination envelope on its own layer as it comes into range.
+  UnitId other=obstacle.unit;
+  if (!other && !obstacle.surface && length<=reach+2*turnClearance_)
+    other=world_.ChassisTrafficAt(vehicle_,{goal,pose.rotation});
+  if (!other) return;
+  const auto leader=world_.Find(other);
+  BodyDefinition body;
+  BodyState state;
+  if (!world_.ReadDefinition(leader,body) || body.motion!=MotionKind::Wheeled || !world_.Read(leader,state)) return;
+  const auto axis=RotateVector(state.pose.rotation,{0,0,1});
+  if (forward.x*axis.x+forward.y*axis.y+forward.z*axis.z<.8) return;
+  const auto along=[&](Point3 t){return (t.x*dx+t.z*dz)/length;};
+  if (along(state.pose.position)<=along(p)) return;
+
+  // Keep a turning radius behind traffic on the same course. The ordinary
+  // sweep still governs an order to park in the free space before the queue.
+  GroundObstacle own,traffic;
+  if (!world_.ReadObstacle(vehicle_,own) || !world_.ReadObstacle(leader,traffic)) return;
+  // The nose can still point at the queue while the next leg leads
+  // beside it. In that case keep ordinary braking, without the extra
+  // setback that would prevent the driver from turning out.
+  const auto across=[&](Point3 t){return (t.x*dz-t.z*dx)/length;};
+  const auto span=[](const GroundObstacle& car,const auto& project) {
+    double low=project(car.base.front()),high=low;
+    for (const auto corner:car.base) {
+      const auto d=project(corner);
+      low=std::min(low,d); high=std::max(high,d);
+    }
+    return std::pair{low,high};
+  };
+  const auto lane=span(own,across),otherLane=span(traffic,across);
+  if (lane.second+.25<otherLane.first || otherLane.second+.25<lane.first) return;
+  const double gap=span(traffic,along).first-span(own,along).second;
+  if (gap>=length || gap-headway>=clearance) return;
+  // Bounding boxes can overlap across the road even when the actual
+  // wheel guards leave a lane beside a parked vehicle. Keep the ordinary
+  // stopping distance when the whole approach fits that lane.
+  if (obstacle.unit && length>headway && length<=100. && span(traffic,along).second<along(goal)) {
+    const auto q=pose.rotation;
+    auto travel=RotateVector({-q.x,-q.y,-q.z,q.w},{dx,goal.y-p.y,dz});
+    travel.y=0;
+    if (travel.z>=std::hypot(travel.x,travel.z)*std::cos(chassis_.SteeringLimit()) &&
+        FitsTrafficLane(world_,vehicle_,pose,travel,slopeRadians_,std::max(2*turnClearance_,headway))) return;
+  }
+  clearance=std::max(0.,gap-headway);
+  obstacle={other,0,false};
 }
 VehicleFollowStatus GroundVehicleFollower::Drive(const BodyState& state,double target,double steering,double speed,double sideTarget) {
   // Probe at least a reaction interval plus braking distance at the current
@@ -559,13 +690,27 @@ VehicleFollowStatus GroundVehicleFollower::Drive(const BodyState& state,double t
   const double horizon=std::min(100.,reserve+.5+speed*speed/(2*deceleration));
   double clearance=0;
   double requested=std::hypot(target,sideTarget);
-  const auto sweep=sideTarget==0 ? Point3{0,0,std::copysign(horizon,target)} :
+  const bool following=motion_==MotionKind::Wheeled && target>0 && sideTarget==0 && !cursor_.shunting &&
+      (point.marker || point.use==VehiclePathUse::Transit) && !point.arc;
+  const double headway=following ? chassis_.MinimumTurnRadius() : 0.;
+  const double reach=std::min(100.,horizon+headway);
+  const auto sweep=sideTarget==0 ? Point3{0,0,std::copysign(reach,target)} :
       Point3{horizon*sideTarget/requested,0,horizon*target/requested};
   VehicleObstruction obstacle;
   Point3 normal{};
   if (!world_.ChassisHullClearance(vehicle_,sweep,slopeRadians_,clearance,&obstacle.unit,&obstacle.surface,
       chassis_.articulatedPads ? &normal : nullptr))
     return Stop(VehicleFollowStatus::Invalid);
+  if (following) {
+    // A longer shape cast can change the contact fraction at a close
+    // obstacle. Keep the same braking distance as a short cast when
+    // the extended sweep has already found a hazard in stopping range.
+    if (reach>horizon && clearance<horizon &&
+        !world_.ChassisHullClearance(vehicle_,horizon,slopeRadians_,clearance,&obstacle.unit,&obstacle.surface))
+      return Stop(VehicleFollowStatus::Invalid);
+    ReserveTurningRoom(state.pose,point.CenterAt(state.pose.rotation),reach,headway,clearance,obstacle);
+    if (clearance>=horizon) { clearance=horizon; obstacle={}; }
+  }
   // A walking chassis can keep its heading and step along a wall. Use only
   // the component of the requested velocity tangent to the contacted face.
   const double horizontalNormal=normal.x*normal.x+normal.z*normal.z;
@@ -621,6 +766,23 @@ VehicleFollowStatus GroundVehicleFollower::Drive(const BodyState& state,double t
       }
     }
   }
+  // Backed against a wall, the next shunt pulls forward on opposite
+  // lock. A second post beside the steering axle can trap both ends.
+  // Keep the straight exit for the planner while it is still supported.
+  if (motion_==MotionKind::Wheeled && cursor_.shunting && point.marker && !point.arc &&
+      obstacle.behind && obstacle.surface && !world_.IsTerrainSurface(obstacle.surface) &&
+      speed<.15 && clearance<=reserve) {
+    const double length=chassis_.SteeringWheelbase();
+    // Lateral swing from yaw alone over one wheelbase at the new lock.
+    const double swing=length*std::sin(std::tan(-steering*chassis_.SteeringLimit()));
+    double space=0,exit=0;
+    SurfaceId beside=0;
+    if (swing && world_.ChassisHullClearance(vehicle_,{swing,0,0},slopeRadians_,space,nullptr,&beside) &&
+        beside && beside!=obstacle.surface && !world_.IsTerrainSurface(beside) &&
+        world_.ChassisHullClearance(vehicle_,length,slopeRadians_,exit) && exit>=length &&
+        SupportedStepDistance(state,{0,0,1},length)>=length)
+      return Stop(VehicleFollowStatus::Stalled);
+  }
   if (chassis_.articulatedPads && point.marker && !plannedStep && speed<.15 && clearance<=reserve &&
       cursor_.obstacle.surface && !world_.IsTerrainSurface(cursor_.obstacle.surface))
     return Stop(VehicleFollowStatus::Stalled);
@@ -647,47 +809,68 @@ bool GroundVehicleFollower::Restore(const Checkpoint& saved) {
   cursor_=saved.cursor_;
   return true;
 }
-namespace {
-// A long chassis can span a hollow. For a terrain-relative model origin,
-// use the same axle equilibrium as spawn at the actual heading and XZ.
-// Explicit heights, steering points and stacked roads keep their own Y.
-bool FitsTerrainStance(const PhysicsWorld& world,BodyHandle vehicle,const VehiclePathPoint& point,const Pose& pose) {
-  if (!point.terrainOnly || point.requiredSurface || point.use!=VehiclePathUse::Destination || !point.marker) return false;
+// The live tyre footprint can span two grades. A static spawn on
+// either face in isolation need not be possible at the current heading.
+bool GroundVehicleFollower::FitsLoadedTyres(const Pose& pose,double ride,double tolerance) const {
+  const auto up=RotateVector(pose.rotation,{0,1,0});
+  if (up.y<std::cos(slopeRadians_)) return false;
+  std::vector<Point3> contacts;
+  for (const auto& wheel:wheels_) if (wheel.bearing) {
+    if (!world_.IsTerrainSurface(wheel.surface) || wheel.contactNormal.y<=0) return false;
+    const auto c=wheel.contactPoint,p=pose.position;
+    const Point3 arm{c.x-p.x,c.y-p.y,c.z-p.z};
+    // Measure the distance along the suspension axis, not world Y.
+    const double height=-(arm.x*up.x+arm.y*up.y+arm.z*up.z);
+    if (std::abs(height-ride)>tolerance) return false;
+    contacts.push_back(arm);
+  }
+  return SupportsProjectedCenter(std::move(contacts));
+}
+
+bool GroundVehicleFollower::FitsTerrainStance(const VehiclePathPoint& point,const Pose& pose) const {
+  const bool wheeled=motion_==MotionKind::Wheeled;
+  if (!point.terrainOnly || point.requiredSurface || !point.marker ||
+      (point.use!=VehiclePathUse::Destination && !(wheeled && point.use==VehiclePathUse::PlannedDestination))) return false;
+  // Preserve explicit heights and non-standard offsets.
+  const double ride=point.marker->localOffsetToCenter.y;
   double floor=0;
-  if (!SampleTerrainHeight(world.Definition()->terrain,point.center.x,point.center.z,floor) ||
-      std::abs(point.center.y-point.marker->localOffsetToCenter.y-floor)>PhysicsWorld::ContactSkin) return false;
+  if (!SampleTerrainHeight(world_.Definition()->terrain,point.center.x,point.center.z,floor) ||
+      std::abs(point.center.y-ride-floor)>PhysicsWorld::ContactSkin) return false;
+  const double neutral=chassis_.suspensionMaximum-chassis_.restCompression;
+  for (const auto& axle:chassis_.axles)
+    if (std::abs(neutral+axle.radius-axle.attachment.y-ride)>PhysicsWorld::ContactSkin) return false;
+  if (wheeled && FitsLoadedTyres(pose,ride,point.verticalTolerance)) return true;
+
+  // A long chassis can also bridge a hollow in static equilibrium.
+  if (point.use!=VehiclePathUse::Destination) return false;
   const auto forward=RotateVector(pose.rotation,{0,0,1});
   const double half=.5*std::atan2(forward.x,forward.z);
   SpawnRequest probe;
   probe.pose={pose.position,{0,std::sin(half),0,std::cos(half)}};
-  if (!world.ReadDefinition(vehicle,probe.body)) return false;
-  const auto& chassis=probe.body.chassis;
-  const double neutral=chassis.suspensionMaximum-chassis.restCompression;
-  for (const auto& axle:chassis.axles)
-    if (std::abs(neutral+axle.radius-axle.attachment.y-point.marker->localOffsetToCenter.y)>PhysicsWorld::ContactSkin)
-      return false;
-  if (!world.SelectGroundLayer(probe,true)) return false;
-  const auto fit=world.CheckPlacement(probe);
-  return fit.status==SpawnStatus::Created && world.IsTerrainSurface(fit.surface) &&
+  if (!world_.ReadDefinition(vehicle_,probe.body)) return false;
+  if (!world_.SelectGroundLayer(probe,true)) return false;
+  const auto fit=world_.CheckPlacement(probe);
+  return fit.status==SpawnStatus::Created && world_.IsTerrainSurface(fit.surface) &&
       std::abs(fit.pose.position.y-pose.position.y)<=point.verticalTolerance;
 }
-}
-bool GroundVehicleFollower::Supported(const VehiclePathPoint& point,const BodyState& state,double targetHeight) {
+GroundVehicleFollower::ArrivalSupport GroundVehicleFollower::CheckArrivalSupport(
+    const VehiclePathPoint& point,const BodyState& state,double targetHeight) {
   const auto up=chassis_.uprightOnFeet ? RotateVector(state.pose.rotation,{0,1,0}) : Point3{0,1,0};
   const bool heightFits=point.FitsArrivalHeight(world_.Definition()->terrain,state.pose.position,targetHeight,up);
-  if (!heightFits && (!IsChassis(motion_) || chassis_.articulatedPads || chassis_.stanceLeanRadians)) return false;
+  if (!heightFits && (!IsChassis(motion_) || chassis_.articulatedPads || chassis_.stanceLeanRadians)) return ArrivalSupport::Missing;
   const auto allowed=[&](SurfaceId id) {
     return id && (!point.requiredSurface || id==point.requiredSurface) &&
         (!point.terrainOnly || world_.IsTerrainSurface(id));
   };
   if (motion_==MotionKind::Drum) {
     std::array<DrumSupport,2> supports;
-    if (!world_.ReadDrumSupports(vehicle_,supports)) return false;
-    return std::all_of(supports.begin(),supports.end(),[&](const auto& contact) {
+    if (!world_.ReadDrumSupports(vehicle_,supports)) return ArrivalSupport::Missing;
+    const bool stable=std::all_of(supports.begin(),supports.end(),[&](const auto& contact) {
       return allowed(contact.lowestId) && allowed(contact.highestId);
     });
+    return stable ? ArrivalSupport::Ready : ArrivalSupport::Missing;
   }
-  if (!world_.ReadWheels(vehicle_,wheels_)) return false;
+  if (!world_.ReadWheels(vehicle_,wheels_)) return ArrivalSupport::Missing;
   std::vector<Point3> supports;
   std::array<bool,2> bearingSide{};
   double lowest=std::numeric_limits<double>::infinity(),highest=-lowest;
@@ -695,7 +878,7 @@ bool GroundVehicleFollower::Supported(const VehiclePathPoint& point,const BodySt
   for (std::size_t i=0;i<wheels_.size();++i) {
     const auto& wheel=wheels_[i];
     if (!wheel.bearing) continue;
-    if (!wheel.surface) return false;
+    if (!wheel.surface) return ArrivalSupport::Missing;
     if (allowed(wheel.surface)) onLayer=true;
     else otherLayer=true;
     lowest=std::min(lowest,wheel.contactPoint.y);
@@ -703,14 +886,23 @@ bool GroundVehicleFollower::Supported(const VehiclePathPoint& point,const BodySt
     bearingSide[i%2]=true;
     supports.push_back(wheel.forceArm);
   }
-  if (!onLayer) return false;
+  if (!onLayer) return ArrivalSupport::Missing;
   if (otherLayer) {
     // At a road joint, axles can carry weight on different native bodies.
     // Confirm the course layer under the mass centre at the loaded deck.
     double height=0;
     SurfaceId center=0;
     const auto p=state.pose.position;
-    if (!world_.SampleDriveSurface(p.x,p.z,lowest-.02,highest+.02,height,&center) || !allowed(center)) return false;
+    if (!world_.SampleDriveSurface(p.x,p.z,lowest-.02,highest+.02,height,&center)) return ArrivalSupport::Missing;
+    if (!allowed(center)) {
+      // The front and rear axles straddle a joint. Rolling further into
+      // the disc is safe only on a stable chassis already bearing on the
+      // requested deck. The centre must still cross before arrival.
+      if (motion_==MotionKind::Wheeled && heightFits && point.requiredSurface && point.marker && !point.arc &&
+          (point.use==VehiclePathUse::Destination || point.use==VehiclePathUse::PlannedDestination) &&
+          SupportsProjectedCenter(std::move(supports))) return ArrivalSupport::Approach;
+      return ArrivalSupport::Missing;
+    }
   }
   if (chassis_.uprightOnFeet) {
     const auto q=state.pose.rotation;
@@ -720,7 +912,8 @@ bool GroundVehicleFollower::Supported(const VehiclePathPoint& point,const BodySt
       const auto local=RotateVector({-q.x,-q.y,-q.z,q.w},foot.forceArm);
       stance.Include(local.x,local.z);
     }
-    return stance.SpansBody() && 1-2*(q.x*q.x+q.z*q.z)>=minimumUp;
+    return stance.SpansBody() && 1-2*(q.x*q.x+q.z*q.z)>=minimumUp ?
+        ArrivalSupport::Ready : ArrivalSupport::Missing;
   }
   if (chassis_.stanceLeanRadians) {
     // The native balance constraint can brace a walker on two feet across
@@ -728,10 +921,11 @@ bool GroundVehicleFollower::Supported(const VehiclePathPoint& point,const BodySt
     const auto q=state.pose.rotation;
     const double upY=1-2*(q.x*q.x+q.z*q.z);
     return bearingSide[0] && bearingSide[1] && upY>0 &&
-        upY>=std::cos(slopeRadians_+*chassis_.stanceLeanRadians);
+        upY>=std::cos(slopeRadians_+*chassis_.stanceLeanRadians) ? ArrivalSupport::Ready : ArrivalSupport::Missing;
   }
   return SupportsProjectedCenter(std::move(supports)) &&
-      (heightFits || FitsTerrainStance(world_,vehicle_,point,state.pose));
+      (heightFits || FitsTerrainStance(point,state.pose)) ?
+      ArrivalSupport::Ready : ArrivalSupport::Missing;
 }
 bool GroundVehicleFollower::AtDestination() {
   BodyState state;
@@ -740,7 +934,7 @@ bool GroundVehicleFollower::AtDestination() {
   const auto goal=point.CenterAt(state.pose.rotation),p=state.pose.position;
   const auto y=point.ArrivalHeight(world_.Definition()->terrain,goal);
   return y && std::hypot(p.x-goal.x,p.z-goal.z)<=point.radius &&
-      Supported(point,state,*y);
+      CheckArrivalSupport(point,state,*y)==ArrivalSupport::Ready;
 }
 bool GroundVehicleFollower::BeginPivotDeparture(const BodyState& state,Point3 goal) {
   if (motion_!=MotionKind::Tracked || chassis_.articulatedPads || !cursor_.chooseGear ||
@@ -837,6 +1031,24 @@ bool GroundVehicleFollower::Approaches(const VehicleRetreatLane& lane,Point3 des
   };
   return enters(lane.start,lane.corner) || enters(lane.corner,lane.end);
 }
+bool GroundVehicleFollower::HasClearApproach(const VehiclePathPoint& point) {
+  if (motion_!=MotionKind::Wheeled || !point.marker || point.arc) return false;
+  BodyState state;
+  if (!world_.Read(vehicle_,state)) return false;
+  const auto p=state.pose.position;
+  const auto q=state.pose.rotation;
+  const auto end=point.CenterAt(q);
+  auto travel=RotateVector({-q.x,-q.y,-q.z,q.w},{end.x-p.x,end.y-p.y,end.z-p.z});
+  travel.y=0;
+  const double distance=std::hypot(travel.x,travel.z);
+  // Only discard a bypass for a forward leg within steering lock. Check
+  // every tyre as well as the hull, leaving the same tracking margin as
+  // the arc planner. The driver still steers and brakes on every tick.
+  if (distance<=point.radius || travel.z<distance*std::cos(chassis_.SteeringLimit())) return false;
+  if (!FitsTrafficLane(world_,vehicle_,state.pose,travel,slopeRadians_,
+      std::max(2*turnClearance_,chassis_.MinimumTurnRadius()))) return false;
+  return SupportedStepDistance(state,{travel.x/distance,0,travel.z/distance},distance,&point)>=distance;
+}
 bool GroundVehicleFollower::OnRetreatTurn() const {
   return path_->size()==2 && cursor_.next==1 && (*path_)[0].use==VehiclePathUse::ReverseArc &&
       path_->back().use==VehiclePathUse::ReverseArc;
@@ -850,7 +1062,7 @@ VehicleFollowStatus GroundVehicleFollower::ParkOutside(const GroundObstacle& tra
   const auto p=state.pose.position;
   if (ClearPassingCourse(own,p,p,traffic,course)) {
     const auto y=point.ArrivalHeight(world_.Definition()->terrain,point.CenterAt(state.pose.rotation));
-    if (y && Supported(point,state,*y)) {
+    if (y && CheckArrivalSupport(point,state,*y)==ArrivalSupport::Ready) {
       if (std::hypot(state.linearVelocity.x,state.linearVelocity.z)>.05) return Hold();
       cursor_.previous=cursor_.next++;
       return Stop(VehicleFollowStatus::Arrived);
@@ -892,12 +1104,26 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     const auto next=(*path_)[cursor_.next+1].center;
     passedTurn=(p.x-goal.x)*(next.x-goal.x)+(p.z-goal.z)*(next.z-goal.z)>0;
   }
-  if (distance<=point.radius || passedTurn) {
+  const bool changeGear=!last && point.arc && (*path_)[cursor_.next+1].arc &&
+      point.use!=(*path_)[cursor_.next+1].use;
+  // Entering a turn's capture disc early leaves a heading error that
+  // grows on the reverse leg. Brake for the tangent at the gear change
+  // while preserving the lateral tolerance of the axle target.
+  double brakingRoom=distance-.5*point.radius;
+  bool finishTurn=false;
+  if (changeGear && point.arc->curvature!=0.) {
+    const double a=point.arc->heading;
+    const double along=(goal.x-p.x)*std::sin(a)+(goal.z-p.z)*std::cos(a);
+    const double remaining=point.use==VehiclePathUse::ReverseArc ? -along : along;
+    const double braking=.5*speed*speed/brakeAcceleration_+speed*PhysicsWorld::TickSeconds;
+    finishTurn=remaining>std::max(.02,braking);
+    brakingRoom=std::max(.01,remaining);
+  }
+  if ((distance<=point.radius && !finishTurn) || passedTurn) {
     const auto targetY=point.ArrivalHeight(world_.Definition()->terrain,goal);
     if (!targetY) return Stop(VehicleFollowStatus::Invalid);
-    if (Supported(point,state,*targetY)) {
-      const bool changeGear=!last && ((point.use==VehiclePathUse::ForwardArc && (*path_)[cursor_.next+1].use==VehiclePathUse::ReverseArc) ||
-          (point.use==VehiclePathUse::ReverseArc && (*path_)[cursor_.next+1].use==VehiclePathUse::ForwardArc));
+    const auto support=CheckArrivalSupport(point,state,*targetY);
+    if (support==ArrivalSupport::Ready) {
       const bool terminal=last && !traversal_.repeatFrom;
       // Start braking on entering the disc. Keep the order until the remaining
       // velocity response fits inside it, so a settling foot can be corrected.
@@ -919,6 +1145,19 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
       cursor_.bestDistance=std::numeric_limits<double>::infinity();
       cursor_.progressTick=now;
       return cursor_.status;
+    }
+    if (support==ArrivalSupport::Approach) {
+      // Inside the disc a turn could swing the chassis out of it. Advance
+      // straight only up to the closest point, with the usual road checks.
+      const auto forward=RotateVector(state.pose.rotation,{0,0,1});
+      const double along=(goal.x-p.x)*forward.x+(goal.z-p.z)*forward.z;
+      if (std::abs(along)>PhysicsWorld::ContactSkin) {
+        const double limit=std::sqrt(2*std::min(approachDeceleration,brakeAcceleration_)*std::abs(along));
+        constexpr double approachSeconds=1.;
+        const double gear=along<0 ? chassis_.reverseSpeed : chassis_.speed;
+        const double target=std::min({std::abs(along)/approachSeconds,limit,cruise_,gear});
+        return Drive(state,std::copysign(target,along),0,speed);
+      }
     }
     // Steering is undefined at the horizontal goal. Let a falling vehicle
     // settle; a persistent layer mismatch returns Stalled to the planner.
@@ -1042,9 +1281,17 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   }
   if (point.arc) {
     const bool reverse=point.use==VehiclePathUse::ReverseArc;
-    const double limit=std::min({cruise_,2.,std::sqrt(2*approachDeceleration*(distance-.5*point.radius))});
+    const double limit=std::min({cruise_,2.,std::sqrt(2*approachDeceleration*brakingRoom)});
     const double curvature=CurvatureOnArc(*point.arc,state.pose,chassis_,reverse);
-    return Drive(state,reverse ? -limit : limit,SteeringForCurvature(chassis_,curvature),speed);
+    const auto steer=SteeringForCurvature(chassis_,curvature);
+    const bool stop=last ? !traversal_.repeatFrom :
+        (*path_)[cursor_.next+1].use==(reverse ? VehiclePathUse::ForwardArc : VehiclePathUse::ReverseArc);
+    // A downhill coast can carry the chassis out of the disc before it
+    // comes to rest. Brake while there is still room for the gear change.
+    const double rise=RotateVector(q,{0,0,reverse ? -1. : 1.}).y;
+    if (stop && rise<0 && speed*speed>2*std::min(approachDeceleration,brakeAcceleration_)*brakingRoom)
+      return Submit(0,steer) ? cursor_.status : Stop(VehicleFollowStatus::Invalid);
+    return Drive(state,reverse ? -limit : limit,steer,speed);
   }
   const auto segmentStart=cursor_.previous ? (*path_)[*cursor_.previous].center : start_;
   const double sx=goal.x-segmentStart.x,sz=goal.z-segmentStart.z;
@@ -1065,6 +1312,10 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     const double t=std::clamp((along+wheelbase+.35*speed)/length,0.,1.);
     aim.x=segmentStart.x+t*sx; aim.z=segmentStart.z+t*sz;
   }
+  const double radius=chassis_.MinimumTurnRadius();
+  const double required=std::min(std::abs(pursuit),std::abs(targetCurvature));
+  const bool overLock=required*radius>1.05;
+  const bool corner=point.use==VehiclePathUse::Transit && !point.marker && !last;
   if (cursor_.chooseGear) {
     cursor_.reverse=ahead<0 && chassis_.reverseSpeed>0;
     if (cursor_.reverse) {
@@ -1076,11 +1327,13 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
         if (!world_.ChassisHullClearance(vehicle_,sign*reach,slopeRadians_,clear)) return 0.;
         return SupportedStepDistance(state,{0,0,sign},clear);
       };
-      if (room(-1)<reach && room(1)>=reach) cursor_.reverse=false;
+      // If neither steering arc can reach a corner in reverse, make
+      // room by backing up and take the bend nose first.
+      if ((room(-1)<reach || (corner && overLock)) && room(1)>=reach)
+        cursor_.reverse=false;
     }
     cursor_.chooseGear=false;
   }
-  const double radius=wheelbase/std::tan(chassis_.steeringRadians);
   // A car crossing a shallow funnel corner can keep tracking its fixed
   // axle along the incoming lane. Chasing the corner with the body centre
   // demands unbounded curvature as it passes, especially in reverse.
@@ -1099,14 +1352,33 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
       laneCurvature=CurvatureOnArc(line,state.pose,chassis_,cursor_.reverse);
     }
   }
+  if (corner && !cursor_.reverse && !cursor_.shunting && ahead>0 && distance<wheelbase) {
+    // Looking a long wheelbase beyond the corner can steer the whole body
+    // past it. Keep the preview inside the same reach used by passedTurn.
+    const auto dest=LookAhead(*path_,cursor_.next+1,goal,q,std::min(wheelbase-distance,halfWidth_));
+    const double x=dest.x-p.x,z=dest.z-p.z;
+    const double u=(x*fz-z*fx)/horizontal,v=(x*fx+z*fz)/horizontal;
+    const double denominator=x*x+z*z+2*(armSide*u+armAhead*v);
+    if (v>0 && denominator>.01) laneCurvature=2*u/denominator;
+  }
+  if (corner && cursor_.reverse && !cursor_.shunting && ahead<0 && distance<=wheelbase) {
+    // A straight reverse already crosses the disc if the lateral error
+    // fits. Near the fixed axle the body centre can swing the other way.
+    // Use the axle solution when it needs less lock and fits the steering.
+    if (std::abs(side)<=point.radius) laneCurvature=0.;
+    else if (std::abs(targetCurvature)*radius<=1. && std::abs(targetCurvature)<std::abs(pursuit))
+      laneCurvature=targetCurvature;
+  }
   // A feedback approach can change curvature as the car advances. Shunt
   // only when it saturates the steering and the fixed-axle arc cannot fit.
-  const double required=std::min(std::abs(pursuit),std::abs(targetCurvature));
   const double alignment=(cursor_.reverse ? -ahead : ahead)/(std::max)(.01,distance);
-  const bool aligned=alignment>.65 && (required*radius<.75 || std::abs(side)<point.radius*.6);
-  if (laneCurvature || (cursor_.shunting && aligned && distance>=1.25*wheelbase)) cursor_.shunting=false;
+  // In reverse the centreline through a close corner can miss the
+  // turn even when the steering angle at the fixed axle looks small.
+  const bool aligned=alignment>.65 && (std::abs(side)<point.radius*.6 ||
+      (!(corner && cursor_.reverse) && required*radius<.75));
+  if (laneCurvature || (cursor_.shunting && aligned && (corner || distance>=1.25*wheelbase))) cursor_.shunting=false;
   if (!laneCurvature && !cursor_.shunting && chassis_.reverseSpeed>0 && distance<2.5*radius &&
-      (alignment<-.1 || (required*radius>1.05 && std::abs(side)>point.radius*.8))) {
+      (alignment<-.1 || (overLock && std::abs(side)>point.radius*.8))) {
     cursor_.shunting=true;
     cursor_.shuntSteer=side>=0 ? -1. : 1.;
     cursor_.shuntPosition=p; cursor_.shuntTick=now;

@@ -19,7 +19,7 @@ class WheelArc {
   WheelArc(const PhysicsWorld& world,BodyHandle handle,const BodyDefinition& body,bool terrainOnly,bool fitLane=false)
       :world_(world),handle_(handle),terrainOnly_(terrainOnly),fitLane_(fitLane),
        axleZ_(body.chassis.axles[body.chassis.trailingSupportAxles].attachment.z),
-       radius_(body.chassis.SteeringWheelbase()/std::tan(body.chassis.steeringRadians)) {
+       radius_(body.chassis.MinimumTurnRadius()) {
     request_.body=body;
     request_.maximumSlopeRadians=body.chassis.slopeRadians;
   }
@@ -51,7 +51,10 @@ class WheelArc {
     if (!world_.ChassisHullClearance(handle_,bumper,request_.maximumSlopeRadians,initialRoom,
         nullptr,nullptr,nullptr,&from) || initialRoom<room) return {};
     const double yaw=Heading(from.rotation);
-    const auto fixed=RotateVector(from.rotation,{0,0,axleZ_});
+    // Integrate in the yaw plane at both ends. Projecting a pitched axle
+    // only at the start adds a displacement on every subdivision, even
+    // on a straight grade. Fit() then solves pitch, roll and support.
+    const Point3 fixed{axleZ_*std::sin(yaw),0,axleZ_*std::cos(yaw)};
     const auto start=from.position;
     for (double done=0;done<std::abs(distance);) {
       const double next=std::min(std::abs(distance),done+(flatFloor_ ? 1. : .5));
@@ -102,15 +105,18 @@ class WheelArc {
     const double dx=endpoint.x-p.x,dz=endpoint.z-p.z;
     const double side=c*dx-s*dz,along=s*dx+c*dz;
     const auto offset=goal.marker ? goal.marker->localOffsetToCenter : Point3{};
-    const auto arm=RotateVector(q,{-offset.x,-offset.y,-offset.z-axleZ_});
-    const double x=c*arm.x-s*arm.z,z=s*arm.x+c*arm.z;
+    const auto arm=RotateVector(q,{-offset.x,-offset.y,-offset.z});
+    const double x=c*arm.x-s*arm.z,z=s*arm.x+c*arm.z-axleZ_;
     const double denominator=side*side+along*along+2*(x*side+z*along);
-    if (std::abs(denominator)<1.e-8) return {};
     // The centre of the arrival disc can demand more lock than the tyres
     // have. The closest point on a feasible circle may still lie inside it.
     const double limit=.65/radius_;
-    const double curvature=std::clamp(2*side/denominator,-limit,limit);
-    const double tolerance=goal.marker ? goal.radius : .5*goal.radius;
+    const double tolerance=goal.marker || goal.use==VehiclePathUse::Transit ? goal.radius : .5*goal.radius;
+    // A straight reverse across the fixed axle can put the two points
+    // at equal radii. Avoid turning centimetres of drift into full lock.
+    const bool straight=std::abs(side)<=std::min(.01,tolerance) && std::abs(along)>tolerance;
+    if (!straight && std::abs(denominator)<1.e-8) return {};
+    const double curvature=straight ? 0. : std::clamp(2*side/denominator,-limit,limit);
     double travel=along;
     if (std::abs(curvature)>1.e-6) {
       const double a=x-1/curvature;
@@ -149,12 +155,16 @@ class WheelArc {
       double y=0;
       if (world_.SampleDriveSurface(pose.position.x,pose.position.z,*flatFloor_-.025,
           request_.supportMaximumY,y,&surface,0,terrainOnly_) && std::abs(y-*flatFloor_)<=.02 &&
-          WheelsOnPlane(pose,y)) {
+          TyreCentresSupported(pose,y-.025,y+.025,y)) {
         pose.position.y=y+rideHeight_;
         return {SpawnStatus::Created,pose,surface};
       }
     }
     if (!world_.SelectGroundLayer(request_,terrainOnly_)) return {};
+    // A through marker needs an approach lane as well as a resting pose.
+    // Discard overhanging wheel paths before solving spring equilibrium.
+    if (levelOnly && fitLane_ && !TyreCentresSupported(request_.pose,request_.supportMinimumY,
+        request_.supportMaximumY)) return {};
     const auto fit=levelOnly ? world_.CheckLevelPlacement(request_) : world_.CheckPlacement(request_);
     wheelCasts_+=fit.wheelCasts;
     if (fitLane_ && fit.status==SpawnStatus::Created && !HasTyreLane(fit.pose)) return {};
@@ -182,14 +192,14 @@ class WheelArc {
     }
     return true;
   }
-  bool WheelsOnPlane(const Pose& pose,double floor) const {
+  bool TyreCentresSupported(const Pose& pose,double low,double high,std::optional<double> floor={}) const {
     // The centre can still be over flat ground when a front wheel projects
     // beyond a quay. Only use the level estimate while it fits every axle.
     for (const auto& axle:request_.body.chassis.axles) for (unsigned i=0;i<axle.WheelCount();++i) {
       const auto arm=RotateVector(pose.rotation,{axle.WheelX(i!=0),0,axle.attachment.z});
       double y=0;
-      if (!world_.SampleDriveSurface(pose.position.x+arm.x,pose.position.z+arm.z,floor-.025,floor+.025,
-          y,nullptr,0,terrainOnly_) || std::abs(y-floor)>.02) return false;
+      if (!world_.SampleDriveSurface(pose.position.x+arm.x,pose.position.z+arm.z,low,high,
+          y,nullptr,0,terrainOnly_) || (floor && std::abs(y-*floor)>.02)) return false;
     }
     return true;
   }
@@ -244,7 +254,8 @@ std::optional<VehiclePathPoint> WheeledMarkerSearch::Advance(const PhysicsWorld&
     candidate.radius-=length;
     return candidate;
   };
-  WheelArc arc(world,vehicle,body,goal.terrainOnly);
+  // A fitted stop on a deck still needs a tyre lane to leave the marker.
+  WheelArc arc(world,vehicle,body,goal.terrainOnly,goal.requiredSurface!=0);
   do {
     const auto candidate=at(point_);
     if (candidate) {
@@ -308,6 +319,17 @@ std::optional<WheeledArrival> FindWheeledArrival(const PhysicsWorld& world,BodyH
       if (!end) continue;
       // Finish straight to keep the outside front tyre inland while turning.
       const double run=2*wheelbase;
+      // The entry tangent and the exit straight point along the two
+      // headings of an arc of at most pi. Project the displacement onto
+      // their bisector. Even without the entry straight the projection is
+      // run*cos(turn/2) + 2*R*sin(turn/2) >= min(run, 2*R).
+      // Advance walks back along the fitted heading. Allow the full axle
+      // offset and any heading difference before doing the suspension casts.
+      const auto p=end->body.position;
+      const double fixed=std::abs(body.chassis.axles[body.chassis.trailingSupportAxles].attachment.z);
+      const double drift=2*run*std::abs(std::sin(.5*(Heading(end->body.rotation)-yaw)));
+      if (std::hypot(p.x-from.x,p.z-from.z)+fixed+drift+PhysicsWorld::ContactSkin <
+          std::min(run,2*std::abs(signedRadius))) continue;
       const auto tangent=arc.Advance(end->body,0,-run);
       if (!tangent) continue;
       // The incoming straight is tangent to the fixed axle's turn circle.
@@ -502,6 +524,34 @@ constexpr unsigned transitExpansions=64,arrivalExpansions=256;
 constexpr unsigned actionsPerPose=7;
 }
 
+std::optional<std::size_t> WheeledApproachTarget(const ChassisProfile& chassis,const Pose& start,
+    const std::vector<VehiclePathPoint>& path,std::size_t first,std::size_t last) {
+  const double radius=chassis.MinimumTurnRadius();
+  auto previous=start.position;
+  double walked=0;
+  std::optional<std::size_t> via;
+  for (auto i=first;i<path.size() && i<=last;++i) {
+    const auto& point=path[i];
+    if (point.arc || point.use==VehiclePathUse::Retreat || point.use==VehiclePathUse::PullForward) break;
+    const auto p=point.center;
+    const double dx=p.x-previous.x,dz=p.z-previous.z;
+    walked+=std::hypot(dx,dz);
+    if (walked>3*radius) break;
+    via=i;
+    if (point.use!=VehiclePathUse::Transit || point.marker) break;
+    if (i==first) {
+      // Only a corner behind the fixed axle calls for a reverse entry.
+      // A nearby vertex beside the chassis can lie behind its centre
+      // while the turn into the outgoing lane still needs a longer arc.
+      const double yaw=Heading(start.rotation);
+      const double along=dx*std::sin(yaw)+dz*std::cos(yaw);
+      if (along<chassis.axles[chassis.trailingSupportAxles].attachment.z) break;
+    }
+    previous=p;
+  }
+  return via;
+}
+
 WheeledApproachSearch::WheeledApproachSearch(const PhysicsWorld& world,BodyHandle vehicle,const BodyState& state,std::size_t target)
     :target_(target) {
   nodes_.push_back({state.pose,0,0,0,0,0,0,true,false});
@@ -585,7 +635,10 @@ std::optional<std::vector<VehiclePathPoint>> WheeledApproachSearch::Advance(cons
     }
     const bool forward=action<=3;
     if (!forward && !body.chassis.reverseSpeed) continue;
-    constexpr double bends[3]{0,.55,-.55};
+    // The level-road estimate keeps steering in reserve for tracking.
+    // With a full suspension fit, also search the tightest supported turn.
+    const double lock=flatFloor_ ? .55 : 1.;
+    const double bends[3]{0,lock,-lock};
     const double k=bends[(action-1)%3]/exact.Radius();
     ArcPrefix prefix{};
     auto end=proposal.Advance(node.pose,k,forward ? stride : -stride,&prefix);
@@ -593,7 +646,15 @@ std::optional<std::vector<VehiclePathPoint>> WheeledApproachSearch::Advance(cons
     if (!end) continue;
     const double cost=node.cost+prefix.distance+(current_ && node.forward!=forward ? stride : 0.);
     const auto to=goal.CenterAt(end->body.rotation),p=end->body.position;
-    Node next{end->body,end->surface,cost,cost+std::hypot(p.x-to.x,p.z-to.z),k,prefix.distance,current_,forward,false};
+    const double dx=to.x-p.x,dz=to.z-p.z;
+    double estimate=std::hypot(dx,dz);
+    if (!flatFloor_) {
+      // Backing away from a bank initially increases the distance. Prefer
+      // poses that also bring the target in line with either gear.
+      const double yaw=Heading(end->body.rotation),s=std::sin(yaw),c=std::cos(yaw);
+      estimate+=exact.Radius()*std::atan2(std::abs(dx*c-dz*s),std::abs(dx*s+dz*c));
+    }
+    Node next{end->body,end->surface,cost,cost+estimate,k,prefix.distance,current_,forward,false};
     auto [record,added]=cheapest_.try_emplace(key(next),cost);
     if (!added && record->second<=cost) continue;
     record->second=cost;

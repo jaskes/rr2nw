@@ -33,6 +33,10 @@ void CheckDrums(CViewObjectRef& reference,ISkin& skin,double front,double rear,d
 }
 }
 
+void CheckRetailIdleDrums(People& actor,double renderTime) {
+  CheckDrums(actor.m_skin,*actor.m_askin,0,0,renderTime);
+}
+
 void CheckRetailRollerAnimation(rr2nw::physics::LegacyPhysicsSession& session,People& actor,double start) {
   using namespace rr2nw::physics;
   auto& world=session.World();

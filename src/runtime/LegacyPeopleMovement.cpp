@@ -256,6 +256,16 @@ void LegacyPeopleMovement::Route::SetNextPatrolNode(std::size_t node) {
   const auto p=source.nodes[node];
   actor->m_stateNextNode[0]=actor->m_nextNode=CFVector3(p.x,p.y,p.z);
 }
+void LegacyPeopleMovement::Route::RestartLeg() {
+  // The actor owns progress through the mission. Only the disposable
+  // approach from the current pose belongs to the motion planner.
+  CancelSearches();
+  vehicle.reset();
+  prepared=false;
+  source.previous=Previous();
+  source.next=Next();
+  path.clear(); nodes.clear(); repeat.reset(); target=1;
+}
 void LegacyPeopleMovement::Route::KeepAuthoredMarker(std::size_t approach,const VehiclePathPoint& original) {
   const auto node=nodes.at(approach);
   nodes[approach].reset();
@@ -837,6 +847,27 @@ bool LegacyPeopleMovement::YieldToDrivenChassis(Route& r,BodyHandle handle) {
   return true;
 }
 
+bool LegacyPeopleMovement::TryResumeAfterPassing(Route& driver,BodyHandle vehicle,const Route& yielding,BodyHandle peer) {
+  if (!yielding.passing || yielding.passingLeg!=2 || yielding.trafficOwner!=vehicle.unit ||
+      yielding.trafficNode!=driver.Next() || driver.blocked || driver.passing || driver.finished ||
+      !driver.detourAttempts || !driver.prepared || !driver.vehicle || !driver.Patrol() ||
+      driver.blocker.unit!=peer.unit || driver.blocker.generation!=peer.generation) return false;
+  const auto marker=std::find_if(driver.nodes.begin()+driver.target,driver.nodes.end(),
+      [](const auto& node){return node.has_value();});
+  if (marker==driver.nodes.end() || **marker!=std::size_t(driver.Next()) ||
+      !driver.vehicle->HasClearApproach(driver.path[marker-driver.nodes.begin()])) return false;
+  auto& world=session_.World();
+  if (!world.Drive(vehicle,0,0)) throw std::runtime_error("passing driver could not hold position");
+  driver.RestartLeg();
+  driver.blockedBy.erase(peer.unit);
+  driver.blocker={}; driver.bumper={};
+  driver.detourAttempts=0;
+  driver.retryTick=world.TickNumber()+1;
+  echo("Movement route %s resuming node %d after unit %llu parked tick %llu",driver.source.name.c_str(),
+      driver.Next(),static_cast<unsigned long long>(peer.unit),static_cast<unsigned long long>(world.TickNumber()));
+  return true;
+}
+
 bool LegacyPeopleMovement::YieldToVehicle(Route& r,BodyHandle handle) {
   auto& world=session_.World();
   BodyState state;
@@ -889,7 +920,10 @@ bool LegacyPeopleMovement::YieldToVehicle(Route& r,BodyHandle handle) {
           static_cast<unsigned long long>(hit.unit),hit.surface);
     }
     if (status==VehicleFollowStatus::Arrived) {
-      r.passingLeg=2;
+      if (r.passingLeg!=2) {
+        r.passingLeg=2;
+        if (!manual) TryResumeAfterPassing(owner->second,r.blocker,r,handle);
+      }
       // Our lane is clear. A queue behind another stopped vehicle cannot
       // discharge by holding this shoulder indefinitely.
       if (manual || (owner->second.blocked && owner->second.blocker.unit && owner->second.blocker.unit!=handle.unit)) return false;
@@ -915,7 +949,6 @@ bool LegacyPeopleMovement::YieldToVehicle(Route& r,BodyHandle handle) {
 }
 
 void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
-  route.CancelSearches();
   auto& world=session_.World();
   bool fixedWallStop=false;
   BodyHandle waitingDriver;
@@ -999,12 +1032,8 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
       }
     }
   }
-  route.vehicle.reset();
+  route.RestartLeg();
   if (route.motion==MotionKind::Character) world.MoveCharacter(handle,{});
-  route.prepared=false;
-  route.source.previous=route.Previous();
-  route.source.next=route.Next();
-  route.path.clear(); route.nodes.clear(); route.repeat.reset(); route.target=1;
   route.retryTick=world.TickNumber()+(fixedWallStop ? 1 : 40);
   // A fresh detour can still leave the same two vehicles nose to nose.
   // Only act on a previous stall if the stopped driver still sees this walker.
@@ -1036,15 +1065,21 @@ struct UnmappedDeparture final:GroundNavigationError {
 }
 
 void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,BodyHandle handle,const GroundNavMesh* ready) {
+  // The corridor and its fallback start at the same pose in this call.
+  // A rejected fit is also final until the next preparation.
+  MarkerFit fit;
   const auto blocker=r.blocker;
-  if (r.motion==MotionKind::Wheeled && r.Patrol() && r.detourAttempts && blocker.unit &&
-      r.bumper.unit==blocker.unit && session_.World().Find(blocker.unit).generation==blocker.generation) {
-    // Traffic changes the corridor. Try reaching the original marker around
-    // the live obstacle before searching for a different wheel-supported entry.
-    if (r.trace) echo("Movement route %s trying original marker %d past unit %llu",r.source.name.c_str(),r.Next(),
+  const bool patrol=r.motion==MotionKind::Wheeled && r.Patrol() && r.detourAttempts;
+  const bool traffic=patrol && blocker.unit && r.bumper.unit==blocker.unit &&
+      session_.World().Find(blocker.unit).generation==blocker.generation;
+  if (traffic || (patrol && r.detourAttempts==1 && !blocker.unit)) {
+    // A corridor can approach the marker from a better heading than
+    // the direct road. Try it before fitting a separate arrival turn.
+    // With live traffic, keep the original marker on every retry.
+    if (r.trace) echo("Movement route %s trying corridor to marker %d blocker %llu",r.source.name.c_str(),r.Next(),
         static_cast<unsigned long long>(blocker.unit));
     try {
-      BuildRoute(r,binding,handle,ready,true);
+      BuildRoute(r,binding,handle,ready,traffic ? Entry::Marker : Entry::MarkerRegion,fit);
       return;
     } catch (const UnmappedDeparture&) {
       // Refitting the destination cannot move the start or the retreat
@@ -1056,14 +1091,14 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
           reason!=GroundReason::Occupied && reason!=GroundReason::UnknownCoverage && reason!=GroundReason::None) throw;
       // Discard the partial path and keep any newly identified blocker.
       // Fit the entry from the same physical pose, without spending a retry.
-      if (r.trace) echo("Movement route %s fitting entry after traffic corridor failed (%s)",
+      if (r.trace) echo("Movement route %s fitting entry after corridor failed (%s)",
           r.source.name.c_str(),GroundReasonName(reason));
       r.path.clear(); r.nodes.clear(); r.repeat.reset();
-      BuildRoute(r,binding,handle,ready,false,&error);
+      BuildRoute(r,binding,handle,ready,Entry::FitTurn,fit,&error);
       return;
     }
   }
-  BuildRoute(r,binding,handle,ready,false);
+  BuildRoute(r,binding,handle,ready,Entry::FitTurn,fit);
 }
 
 void LegacyPeopleMovement::BuildWaypoints(Route& r,const LegacyBodyBinding& binding,const BodyDefinition& body,const BodyState& state) {
@@ -1141,7 +1176,7 @@ void LegacyPeopleMovement::BuildWaypoints(Route& r,const LegacyBodyBinding& bind
 }
 
 void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,BodyHandle handle,
-    const GroundNavMesh* ready,bool directTrafficEntry,const GroundNavigationError* failedCorridor) {
+    const GroundNavMesh* ready,Entry entry,MarkerFit& fit,const GroundNavigationError* failedCorridor) {
   auto& world=session_.World();
   const RouteWorkTimer timer("prepare",r.source.name,world.TickNumber());
   BodyDefinition body;
@@ -1160,15 +1195,19 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
   const auto com=binding.modelCOM;
   const double rideHeight=com.y-binding.soleY;
   std::optional<VehiclePathPoint> authoredThroughMarker;
-  if (body.motion==MotionKind::Wheeled && !r.pointOrder && !directTrafficEntry && r.path.size()>2 && r.path[2].marker) {
+  if (body.motion==MotionKind::Wheeled && !r.pointOrder && entry!=Entry::Marker && r.path.size()>2 && r.path[2].marker) {
     const auto after=r.path[2].marker->position;
     if (!r.detourAttempts) {
       // Starting or resuming a direct patrol needs no corridor. The driver
       // can already use the authored destination while checking the turn.
       r.markerSearch=WheeledMarkerSearch::Begin(level_->terrain,state.pose,r.path[1],after,false);
     } else {
-      const RouteWorkTimer regionTimer("marker-fit",r.source.name,world.TickNumber());
-      if (auto region=FitWheeledMarkerRegion(world,handle,body,state.pose,r.path[1],after)) {
+      if (!fit.checked) {
+        const RouteWorkTimer regionTimer("marker-fit",r.source.name,world.TickNumber());
+        fit.region=FitWheeledMarkerRegion(world,handle,body,state.pose,r.path[1],after);
+        fit.checked=true;
+      }
+      if (const auto& region=fit.region) {
         authoredThroughMarker=r.path[1];
         r.path[1]=*region;
         if (r.trace) echo("Movement route %s fitted marker region at %.3f %.3f radius %.3f",
@@ -1215,7 +1254,7 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
     const bool wholeCourse=body.motion==MotionKind::Drum;
     const std::size_t count=wholeCourse ? r.path.size() : 2;
     std::optional<WheeledArrival> arrival;
-    if (body.motion==MotionKind::Wheeled && !directTrafficEntry) {
+    if (body.motion==MotionKind::Wheeled && entry==Entry::FitTurn) {
       std::optional<Point3> after;
       const RouteWorkTimer arrivalTimer("arrival-fit",r.source.name,world.TickNumber());
       if (r.path.size()>2) after=r.path[2].marker->position;
@@ -1300,8 +1339,16 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
         FindVehicleRetreat(world,handle,body,state,obstruction,!r.pointOrder && binding.terrainOnly) : std::nullopt;
     auto area=RouteTiles(*level_,r.path,count,bake.tileSize,wholeCourse ? bake.tileSize : margin);
     const bool sliced=!avoid;
+    // After a deferred bake the patrol tests the marker again. Include
+    // both the marker region and the fitted entry so the two searches
+    // cannot keep invalidating each other's coverage.
+    if (sliced && failedCorridor && arrival)
+      area=RouteTiles(*level_,{r.path.front(),arrival->arrival,arrival->entry},3,bake.tileSize,margin);
     bake.triangulateDenseContours=sliced;
-    if (r.pointOrder && std::uint64_t(area.width)*area.height>bake.maximumTiles) {
+    // Like a point order, a single patrol leg need not bake the entire
+    // rectangle on a long diagonal. Keep all drum markers in one mesh.
+    const bool patrolLeg=r.Patrol() && sliced && !wholeCourse;
+    if ((r.pointOrder || patrolLeg) && std::uint64_t(area.width)*area.height>bake.maximumTiles) {
       const bool walk=body.motion==MotionKind::Character;
       const auto guided=walk && sliced && r.detourAttempts && r.pointFailure==PointMotion::SearchLimit ?
           SelectTerrainCorridor(*level_,body,r.path.front().center,r.path[1].center,bake,r.detourAttempts>=2) : std::nullopt;
@@ -1381,7 +1428,7 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
         const auto message=std::string(i ? "destination " : "current position ")+std::to_string(nodes[i].value())+
             " at "+std::to_string(point.center.x)+","+std::to_string(point.center.y)+","+std::to_string(point.center.z)+
             " surface "+std::to_string(request.requiredSurface);
-        if (directTrafficEntry && !i && endpoint.reason==GroundReason::NoPolygon)
+        if (entry!=Entry::FitTurn && !i && endpoint.reason==GroundReason::NoPolygon)
           throw UnmappedDeparture(message.c_str());
         throw GroundNavigationError(endpoint.reason,message.c_str());
       }
@@ -1442,6 +1489,20 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
         echo("Movement route trace %s partial from %.2f %.2f %.2f surface %u to %.2f %.2f %.2f surface %u; reached %.2f %.2f %.2f after %u expansions",
             r.source.name.c_str(),start.point.x,start.point.y,start.point.z,start.surface,goal.point.x,goal.point.y,goal.point.z,
             goal.surface,end.x,end.y,end.z,path->expansions);
+      }
+      // An unloaded edge is not a dead end. On the last attempt, try
+      // neighbouring tiles once before parking. A resumed, wider mesh
+      // already contains the original rectangle, including after a load.
+      if (patrolLeg && r.detourAttempts==3 && path->status==GroundPathStatus::Partial &&
+          path->reason==GroundReason::UnknownCoverage && bake.selectedTiles.empty() &&
+          mesh.Report().tiles==std::uint64_t(area.width)*area.height) {
+        for (unsigned extra:{2u,1u}) {
+          const auto wider=RouteTiles(*level_,goals,2,bake.tileSize,margin+extra*bake.tileSize);
+          if (std::uint64_t(wider.width)*wider.height>bake.maximumTiles || mesh.Covers(body,wider,bake,&world)) continue;
+          area=wider;
+          queueBake();
+          return;
+        }
       }
       if (i==1 && bypass && path->status==GroundPathStatus::Partial && path->reason==GroundReason::None)
         throw GroundNavigationError(GroundReason::Occupied,"obstruction disconnects the route");
@@ -1560,20 +1621,9 @@ void LegacyPeopleMovement::BeginSteeringSearch(Route& r,BodyHandle handle) {
   BodyState state;
   BodyDefinition body;
   if (!world.Read(handle,state) || !world.ReadDefinition(handle,body)) throw std::runtime_error("steering search lost its vehicle");
-  const double radius=body.chassis.SteeringWheelbase()/std::tan(body.chassis.steeringRadians);
-  auto previous=state.pose.position;
-  std::size_t via=0;
-  double walked=0;
-  for (std::size_t i=r.target;i<r.path.size();++i) {
-    if (r.path[i].arc) break; // Keep the fitted entry pose of the following arc.
-    const auto b=r.path[i].center;
-    walked+=std::hypot(b.x-previous.x,b.z-previous.z);
-    if (walked>3*radius) break;
-    via=i;
-    previous=b;
-    if (r.nodes[i]) break;
-  }
-  if (via) r.steeringSearch.emplace(world,handle,state,via);
+  const auto marker=std::find_if(r.nodes.begin()+r.target,r.nodes.end(),[](const auto& n){return n.has_value();});
+  const auto via=WheeledApproachTarget(body.chassis,state.pose,r.path,r.target,marker-r.nodes.begin());
+  if (via) r.steeringSearch.emplace(world,handle,state,*via);
 }
 bool LegacyPeopleMovement::AdvanceSteeringSearch(Route& r,const LegacyBodyBinding& binding,BodyHandle handle) {
   auto& world=session_.World();
@@ -1590,6 +1640,14 @@ bool LegacyPeopleMovement::AdvanceSteeringSearch(Route& r,const LegacyBodyBindin
   r.steeringSearch.reset();
   if (r.trace) echo("Movement route %s fitted %u steering arcs to corner %u at %.2f %.2f",
       r.source.name.c_str(),unsigned(arcs->size()),unsigned(via),r.path[via].center.x,r.path[via].center.z);
+  // A shortcut over a bend can be impossible even when the first
+  // waypoint is reachable. Retry once through the existing tick queue.
+  if (arcs->empty() && via>r.target && !r.nodes[r.target] && r.path[r.target].use==VehiclePathUse::Transit) {
+    BodyState state;
+    if (!world.Read(handle,state)) throw std::runtime_error("steering retry lost its vehicle");
+    r.steeringSearch.emplace(world,handle,state,r.target);
+    return false;
+  }
   if (!arcs->empty()) {
     if (r.nodes[r.target]) ++r.detours;
     r.path.erase(r.path.begin()+r.target,r.path.begin()+via);
@@ -1725,11 +1783,9 @@ void LegacyPeopleMovement::Update() {
               (r.pointOrder && r.motion==MotionKind::Hover) ? binding->unit : 0);
       if (!wasYielding && !carMoved && !obstacleMoved) { r.retryTick=world.TickNumber()+40; continue; }
       r.waitingObstacles.clear();
-      r.blocked=false; r.prepared=false; r.detourAttempts=(carMoved || wasYielding || r.motion==MotionKind::Boat) ? 0 : 1;
+      r.blocked=false; r.detourAttempts=(carMoved || wasYielding || r.motion==MotionKind::Boat) ? 0 : 1;
       if (carMoved || wasYielding) { r.blocker={}; r.bumper={}; }
-      r.source.previous=r.Previous();
-      r.source.next=r.Next();
-      r.path.clear(); r.nodes.clear(); r.repeat.reset(); r.target=1;
+      r.RestartLeg();
     }
     if (!r.prepared) {
       try {
@@ -1821,8 +1877,13 @@ void LegacyPeopleMovement::Update() {
       r.finished=status==VehicleFollowStatus::Arrived;
       r.target=r.vehicle->Next();
       if (before!=r.target && !r.finished &&
-          (r.path[before].use==VehiclePathUse::Retreat || r.path[before].use==VehiclePathUse::PullForward))
+          (r.path[before].use==VehiclePathUse::Retreat || r.path[before].use==VehiclePathUse::PullForward)) {
+        // Parking can free the road while leaving too little space for
+        // the turn. Recheck once from the actual end of the retreat.
+        const auto peer=routes_.find(r.blocker.unit);
+        if (peer!=routes_.end() && TryResumeAfterPassing(r,handle,peer->second,world.Find(peer->first))) continue;
         BeginSteeringSearch(r,handle);
+      }
     } else if (r.motion==MotionKind::Plane) {
       BodyState aircraft;
       if (!world.Read(handle,aircraft)) throw std::runtime_error("lost patrol aircraft");

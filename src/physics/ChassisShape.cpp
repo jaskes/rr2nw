@@ -25,12 +25,23 @@ double ChassisProfile::PadDriveAcceleration() const {
   // At a/g = lever/height the opposite end can no longer carry load.
   return std::min(acceleration,gravity*lever/height);
 }
+double ChassisProfile::MinimumTurnRadius() const {
+  double radius=SteeringWheelbase()/std::tan(steeringRadians);
+  // Keep the turn centre outside the tyre tread, even for a short,
+  // exceptionally wide vehicle whose centre angle would reverse one side.
+  for (const auto& axle:axles)
+    radius=std::max(radius,std::abs(axle.attachment.x)+.5*axle.width);
+  return radius;
+}
+double ChassisProfile::SteeringLimit() const {
+  return std::atan(SteeringWheelbase()/MinimumTurnRadius());
+}
 double ChassisProfile::AxleSteerAngle(std::size_t index) const {
-  if (index+1==axles.size()) return steeringRadians;
-  // Each station rolls tangent to the turn about the same fixed axle.
-  // A second straight axle at another Z would scrub against the turn.
-  const double lever=axles[index].attachment.z-axles[trailingSupportAxles].attachment.z;
-  return std::atan(lever*std::tan(steeringRadians)/SteeringWheelbase());
+  // The inner tyre has the largest deflection. The fixed collision
+  // envelope must contain it whichever side is inside the turn.
+  const auto& p=axles[index].attachment;
+  const double radius=MinimumTurnRadius();
+  return std::atan2(p.z-axles[trailingSupportAxles].attachment.z,radius-std::abs(p.x));
 }
 Point3 ChassisWheelSweptExtent(const BodyDefinition& definition,std::size_t index) {
   const auto& p=definition.chassis;

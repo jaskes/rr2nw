@@ -123,6 +123,30 @@ no load-bearing wheel. Stalls, timeouts and refused spawns return a nonzero
 exit code. The original static level geometry is present. Use the populated
 route and mission checks for traffic interactions.
 
+## Compare fleet results
+
+Run `python tools/physics/compare_fleet_mobility.py BEFORE AFTER` on the
+two output directories from `Test-FleetMobility.ps1`. Keep the log names
+and use the same courses, profiles and control inputs in both runs.
+Exit code 1 means at least one previously successful drive failed or
+became ineligible. Exit code 2 indicates incompatible or malformed data,
+including duplicate fields and non-finite course coordinates or motion
+measurements. Exit code 0 allows pre-existing failures. Review `outcomes`
+for the complete breakdown.
+
+## Drum contact during the S22 drive
+
+Run `python tools/physics/drum_support.py <diagnostics-dir>/s22-encounter.log`
+after a full `--s22-encounter-smoke sortie` or its resumed drive. The client
+records the initial support, each change and the exclusive end tick. Older
+logs with only occasional tilt samples cannot determine these durations.
+
+Each interval includes its first tick and excludes its end. Each tick spans
+25 ms. The rear and front totals each include the time with both drums
+unsupported. The last interval can end at the observation boundary, so
+the end of the log alone does not establish renewed contact. These readings
+describe registered drive contacts. The chassis can still rest on a crest.
+
 ## Ordinary startup without destructive self-tests
 
 ### Survey the campaign opening on every installed map

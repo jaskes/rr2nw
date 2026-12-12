@@ -534,7 +534,7 @@ GroundBake::Impl::Impl(std::shared_ptr<const WorldDefinition> definition,const B
     const double length=std::max(-vehicle->minimum.z,vehicle->maximum.z);
     double extra=std::hypot(mesh->radius,length)-mesh->radius;
     if (profile.motion==MotionKind::Wheeled)
-      extra=std::max(extra,profile.chassis.SteeringWheelbase()/std::tan(profile.chassis.steeringRadians));
+      extra=std::max(extra,profile.chassis.MinimumTurnRadius());
     turnCells=static_cast<unsigned>(std::min(127.,std::ceil(extra/settings.cellSize)));
   }
   report.borderCells=report.radiusCells+turnCells+3;

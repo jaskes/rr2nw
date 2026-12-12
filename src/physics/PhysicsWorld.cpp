@@ -2302,6 +2302,15 @@ bool PhysicsWorld::InspectHullOverlaps(BodyHandle handle,const Pose& pose,std::v
   }
   return true;
 }
+UnitId PhysicsWorld::ChassisTrafficAt(BodyHandle handle,const Pose& pose) const {
+  const auto* record=impl_->Resolve(handle);
+  if (!record || !IsChassis(record->definition.motion) || record->body.IsInvalid() ||
+      !Finite(pose.position) || !Valid(pose.rotation)) return 0;
+  const auto shape=impl_->physics.GetBodyInterface().GetShape(record->body);
+  UnitId unit=0;
+  impl_->Occupied(*shape,pose,handle.unit,UnitsOnly{},0,nullptr,&unit);
+  return unit;
+}
 bool PhysicsWorld::Swim(BodyHandle handle,Point3 localVelocity,double steering) {
   const auto* record=impl_->Resolve(handle);
   if (!record || impl_->failed || !IsChassis(record->definition.motion) || !record->definition.swim.enabled ||

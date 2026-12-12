@@ -127,6 +127,16 @@ struct Fit {
       halfBase=(std::max)(halfBase,std::abs(point.z));
     }
   }
+  JPH::BodyID CenterSurface() const {
+    if (!request.centerSupportY) return {};
+    const auto p=request.pose.position;
+    const double floor=*request.centerSupportY;
+    constexpr double skin=PhysicsWorld::ContactSkin;
+    const JPH::RRayCast ray({p.x,floor+skin,p.z},JPH::Vec3(0,float(-2*skin),0));
+    JPH::RayCastResult center;
+    if (!physics.GetNarrowPhaseQuery().CastRay(ray,center,{},StaticOnly{},filter)) return {};
+    return center.mBodyID;
+  }
   bool Seed(double parameters[3],JPH::BodyID seedSurface={}) const {
     double matrix[3][3]={},rhs[3]={};
     unsigned contacts=0,otherSurfaces=0;
@@ -609,6 +619,7 @@ ChassisGroundResult ValidatePose(const Fit& fit,const Evaluation& state,const Bo
   const auto& request=fit.request;
   const auto& physics=fit.physics;
   const auto& hull=fit.hull;
+  std::optional<JPH::BodyID> center;
   const auto& p=request.body.chassis;
   for (unsigned i=0; i<fit.count; ++i) {
     const auto& wheel=state.wheels[i];
@@ -622,6 +633,12 @@ ChassisGroundResult ValidatePose(const Fit& fit,const Evaluation& state,const Bo
       if (std::min(wheel.length,runtime.length)<p.suspensionMinimum-0.0001 ||
           std::max(wheel.length,runtime.length)>p.suspensionMaximum+0.0001) return result;
       if (result.support.IsInvalid()) result.support=runtime.body;
+      else if (runtime.body!=result.support && wheel.load>0 && request.centerSupportY) {
+        // On a joint, prefer the road beneath the body centre only if a
+        // loaded tyre also reaches it. Never promote a deck by ray alone.
+        if (!center) center=fit.CenterSurface();
+        if (runtime.body==*center) result.support=runtime.body;
+      }
     }
   }
   if (result.support.IsInvalid()) {
@@ -712,14 +729,9 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
   // Try an attitude seeded only from the deck under the centre. The actual
   // spring, support polygon, clearance and occupancy checks still see both.
   if (result.status==SpawnStatus::NoSupport && request.centerSupportY && !request.requiredSurface) {
-    const auto p=request.pose.position;
-    const double floor=*request.centerSupportY;
-    constexpr double skin=PhysicsWorld::ContactSkin;
-    const JPH::RRayCast ray({p.x,floor+skin,p.z},JPH::Vec3(0,float(-2*skin),0));
-    JPH::RayCastResult center;
+    const auto center=fit.CenterSurface();
     double deck[3];
-    if (physics.GetNarrowPhaseQuery().CastRay(ray,center,{},StaticOnly{},supportFilter) &&
-        fit.Seed(deck,center.mBodyID)) {
+    if (!center.IsInvalid() && fit.Seed(deck,center)) {
       Evaluation state;
       double fitted[3];
       if (Balance(fit,deck,0,state,fitted)) {
