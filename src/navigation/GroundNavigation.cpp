@@ -672,16 +672,20 @@ void GroundBake::Impl::BuildTile(unsigned x,unsigned z) {
       [&](const Bounds& b){return Overlap(b,paddedTile);});
   auto* tileArchive=carve || hasMover ? nullptr : archive;
   const GroundTileArchive::Tile key{x,z,settings.maximumPolygonsPerTile,cookKey};
+  using TileData=Owner<void,dtFree>;
+  const auto install=[&](TileData tileData,int bytes,unsigned polys) {
+    auto* data=static_cast<unsigned char*>(tileData.get());
+    if (data) {
+      Hash(report.contentHash,data,std::size_t(bytes));
+      backend(dtStatusSucceed(mesh->nav->addTile(data,bytes,DT_TILE_FREE_DATA,0,nullptr)),"cooked tile insertion");
+      tileData.release();
+      report.polygons+=polys; report.maximumTilePolygons=std::max(report.maximumTilePolygons,polys);
+    } else ++report.emptyTiles;
+  };
   if (tileArchive) {
     unsigned char* data=nullptr; int bytes=0; unsigned polys=0;
     if (tileArchive->Read(key,data,bytes,polys)) {
-      Owner<void,dtFree> tileData(data,dtFree);
-      if (data) {
-        Hash(report.contentHash,data,std::size_t(bytes));
-        backend(dtStatusSucceed(mesh->nav->addTile(data,bytes,DT_TILE_FREE_DATA,0,nullptr)),"cooked tile insertion");
-        tileData.release();
-        report.polygons+=polys; report.maximumTilePolygons=std::max(report.maximumTilePolygons,polys);
-      } else ++report.emptyTiles;
+      install(TileData(data,dtFree),bytes,polys);
       ++report.loadedTiles;
       return;
     }
@@ -840,6 +844,21 @@ void GroundBake::Impl::BuildTile(unsigned x,unsigned z) {
     const float top[]={float(b.maximum.x+padding),float(high),float(b.maximum.z+padding)};
     rcMarkBoxArea(&context,bottom,top,RC_NULL_AREA,*compact);
   }
+  // The immutable scene and cook key determine the compact span layout.
+  // Compare every area byte, including stacked floors, before erosion or
+  // region building can change it. Even sub-cell motion can close a lane.
+  std::vector<unsigned char> traffic;
+  if (archive && carve && !settings.triangulateDenseContours && compact->spanCount>0 &&
+      unsigned(compact->spanCount)<=GroundTileArchive::trafficTileLimit) {
+    unsigned char* data=nullptr; int bytes=0; unsigned polygons=0;
+    if (archive->ReadTraffic(key,compact->areas,compact->spanCount,data,bytes,polygons)) {
+      install(TileData(data,dtFree),bytes,polygons);
+      ++report.reusedTrafficTiles;
+      return;
+    }
+    try { traffic.assign(compact->areas,compact->areas+compact->spanCount); }
+    catch (const std::bad_alloc&) { /* Optional. Finish the uncached tile. */ }
+  }
   backend(rcErodeWalkableArea(&context,config.walkableRadius,*compact),"walkable erosion");
   backend(rcBuildDistanceField(&context,*compact),"distance field");
   // Recast chamfer distances increase by two per cell along an axis.
@@ -906,6 +925,7 @@ void GroundBake::Impl::BuildTile(unsigned x,unsigned z) {
   }
   if (!polys->npolys) {
     if (tileArchive) tileArchive->Write(key,nullptr,0);
+    if (!traffic.empty()) archive->WriteTraffic(key,std::move(traffic),nullptr,0,0);
     ++report.emptyTiles; return;
   }
   backend(rcBuildPolyMeshDetail(&context,*polys,*compact,config.detailSampleDist,config.detailSampleMaxError,*detail),"detail mesh build");
@@ -921,13 +941,10 @@ void GroundBake::Impl::BuildTile(unsigned x,unsigned z) {
   std::copy(polys->bmin,polys->bmin+3,params.bmin); std::copy(polys->bmax,polys->bmax+3,params.bmax);
   unsigned char* data=nullptr; int bytes=0;
   backend(dtCreateNavMeshData(&params,&data,&bytes),"Detour tile data build");
-  Owner<void,dtFree> tileData(data,dtFree);
+  TileData tileData(data,dtFree);
   if (tileArchive) tileArchive->Write(key,data,bytes);
-  Hash(report.contentHash,data,std::size_t(bytes));
-  backend(dtStatusSucceed(mesh->nav->addTile(data,bytes,DT_TILE_FREE_DATA,0,nullptr)),"Detour tile insertion");
-  tileData.release();
-  report.polygons+=unsigned(polys->npolys);
-  report.maximumTilePolygons=(std::max)(report.maximumTilePolygons,unsigned(polys->npolys));
+  if (!traffic.empty()) archive->WriteTraffic(key,std::move(traffic),data,bytes,unsigned(polys->npolys));
+  install(std::move(tileData),bytes,unsigned(polys->npolys));
 }
 
 GroundBake::GroundBake(std::shared_ptr<const WorldDefinition> definition,const BodyDefinition& profile,

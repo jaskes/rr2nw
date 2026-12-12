@@ -54,7 +54,7 @@ struct GroundBakeReport {
   std::uint64_t rasterizedTriangles=0,columns=0;
   std::uint64_t walkableBeforeLedges=0,ledgeFilteredSpans=0;
   std::uint32_t tiles=0,emptyTiles=0,polygons=0,maximumTilePolygons=0;
-  std::uint32_t loadedTiles=0,triangulatedTiles=0;
+  std::uint32_t loadedTiles=0,triangulatedTiles=0,reusedTrafficTiles=0;
   std::uint32_t radiusCells=0,heightCells=0,climbCells=0,borderCells=0;
   std::uint32_t nativeReferenceBytes=0;
   std::size_t scratchPeakBytes=0,residentBytes=0;

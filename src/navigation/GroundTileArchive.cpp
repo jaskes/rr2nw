@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <cstdlib>
 #include <fstream>
 
@@ -137,6 +138,39 @@ bool GroundTileArchive::Read(Tile tile,unsigned char*& data,int& bytes,unsigned&
   if (!in.read(reinterpret_cast<char*>(p),h.bytes) || Checksum(p,h.bytes)!=h.checksum ||
       !Valid(p,int(h.bytes),tile,polygons)) { dtFree(p); return false; }
   data=p; bytes=int(h.bytes); return true;
+}
+bool GroundTileArchive::ReadTraffic(Tile tile,const unsigned char* areas,std::size_t spans,
+    unsigned char*& data,int& bytes,unsigned& polygons) const {
+  if (!spans || spans>trafficTileLimit) return false;
+  const std::lock_guard<std::mutex> lock(trafficLock_);
+  for (const auto& entry:traffic_) {
+    const auto& key=entry.key;
+    if (key.x!=tile.x || key.z!=tile.z || key.profile!=tile.profile || key.polygonLimit!=tile.polygonLimit ||
+        entry.areas.size()!=spans || std::memcmp(areas,entry.areas.data(),spans)!=0) continue;
+    // Detour patches links in place. Each mesh owns an independent copy.
+    bytes=int(entry.data.size());
+    polygons=entry.polygons;
+    data=nullptr;
+    if (bytes) {
+      data=static_cast<unsigned char*>(dtAlloc(bytes,DT_ALLOC_PERM));
+      if (!data) return false;
+      std::memcpy(data,entry.data.data(),bytes);
+    }
+    return true;
+  }
+  return false;
+}
+void GroundTileArchive::WriteTraffic(Tile tile,std::vector<unsigned char> areas,const unsigned char* data,
+    int bytes,unsigned polygons) const {
+  if (areas.empty() || bytes<0 || std::size_t(bytes)>trafficTileLimit ||
+      areas.size()>trafficTileLimit-std::size_t(bytes)) return;
+  TrafficTile entry{tile,std::move(areas),{},polygons};
+  try {
+    if (bytes) entry.data.assign(data,data+bytes);
+  } catch (const std::bad_alloc&) { return; }
+  const std::lock_guard<std::mutex> lock(trafficLock_);
+  traffic_[nextTraffic_]=std::move(entry);
+  nextTraffic_=(nextTraffic_+1)%traffic_.size();
 }
 void GroundTileArchive::Write(Tile tile,const unsigned char* data,int bytes) const {
   if (bytes<0 || unsigned(bytes)>maxTileBytes) return;

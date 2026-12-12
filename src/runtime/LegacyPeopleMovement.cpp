@@ -1322,6 +1322,12 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
       // a traffic footprint, including on a long diagonal across the map.
       const auto localArea=r.pointOrder ? area : RouteTiles(*level_,r.path,2,bake.tileSize,margin);
       bypass=BakeGroundNavigation(level_,body,localArea,local,{},&archive_,&world);
+      if (std::getenv("RR2NW_PROFILE_ROUTES")) {
+        const auto& report=bypass->Report();
+        echo("Movement traffic tiles %s tick %llu total %u disk %u reused %u time_ms %.2f",
+            r.source.name.c_str(),static_cast<unsigned long long>(world.TickNumber()),
+            report.tiles,report.loadedTiles,report.reusedTrafficTiles,report.milliseconds);
+      }
     }
     const auto queueBake=[&] {
       r.groundBake.emplace(level_,body,area,bake,&archive_,&world);

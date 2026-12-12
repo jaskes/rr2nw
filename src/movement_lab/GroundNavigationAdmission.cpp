@@ -2032,14 +2032,139 @@ void SubmergedRoad(const std::filesystem::path& root,bool gap,double waterDepth=
   }
 }
 
-void CookedTileCases() {
-  const auto root=std::filesystem::temp_directory_path()/("rr2nw-ground-admission-"+
+void TrafficOnTwoDecks(const std::filesystem::path& root) {
+  auto scene=Scene("traffic on two decks");
+  Floor(*scene);
+  Floor(*scene,0,32,-16,0,6);
+  const auto body=Soldier();
+  auto settings=Settings(body);
+  PhysicsWorld world(scene);
+  GroundTileArchive archive(scene,root);
+  const GroundTileRect area{0,0,4,2};
+  const auto crossing=[&](const GroundNavMesh& mesh,double y) {
+    return Route(mesh,world,body,{4,y,-8},{24,y,-8});
+  };
+  const auto barrier=[&](double x,double y) {
+    GroundObstacle box;
+    box.base={Point3{x,y,-16},Point3{x,y,0},Point3{x+2,y,0},Point3{x+2,y,-16}};
+    box.top=y+2;
+    settings.obstacles={box};
+  };
+  const auto check=[&](double y,bool repeat) {
+    auto mesh=BakeGroundNavigation(scene,body,area,settings,{},&archive);
+    const auto full=BakeGroundNavigation(scene,body,area,settings);
+    Require(mesh.Report().contentHash==full.Report().contentHash &&
+        mesh.Report().polygons==full.Report().polygons,"traffic cache changed the tile bytes");
+    Require((mesh.Report().reusedTrafficTiles>0)==repeat,"unexpected traffic tile reuse");
+    for (double deck:{0.,6.}) {
+      const auto a=crossing(mesh,deck),b=crossing(full,deck);
+      Require(a.status==(deck==y ? GroundPathStatus::Partial : GroundPathStatus::Full) &&
+          a.status==b.status && a.corridor==b.corridor && a.corners.size()==b.corners.size(),
+          "traffic leaked between stacked roads");
+      for (std::size_t i=0;i<a.corners.size();++i) {
+        const auto p=a.corners[i],q=b.corners[i];
+        Require(p.x==q.x && p.y==q.y && p.z==q.z,"traffic cache changed a turn");
+      }
+    }
+    return mesh;
+  };
+  barrier(15.01,0);
+  const auto original=check(0,false);
+  barrier(15.011,0);
+  check(0,true); // same occupied spans
+  barrier(15.011,6);
+  check(6,false);
+  check(6,true);
+  // A change of less than one cell can still change the raster.
+  barrier(15.13,6);
+  check(6,false);
+  settings.obstacles.clear();
+  check(-1,false);
+  Require(crossing(original,0).status==GroundPathStatus::Partial,"later bakes changed a live corridor");
+}
+
+struct TileTestDirectory {
+  const std::filesystem::path path=std::filesystem::temp_directory_path()/("rr2nw-ground-admission-"+
       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-  Require(std::filesystem::create_directory(root),"cache fixture directory already exists");
-  struct Cleanup {
-    std::filesystem::path directory;
-    ~Cleanup() { std::error_code ec; std::filesystem::remove_all(directory,ec); }
-  } cleanup{root};
+  TileTestDirectory() { Require(std::filesystem::create_directory(path),"cache fixture directory already exists"); }
+  TileTestDirectory(const TileTestDirectory&)=delete;
+  ~TileTestDirectory() { std::error_code ec; std::filesystem::remove_all(path,ec); }
+};
+
+// Exercise each raster profile against the same terrain without loading
+// the campaign or constructing game objects. Compare every bake with a
+// fresh one, including the return to the first site after cache churn.
+void TrafficTerrain(const std::filesystem::path& levels) {
+  const TileTestDirectory root;
+  unsigned compared=0,reused=0,changed=0;
+  for (const char* name:{"01D","01N","02D","02N","03N","04D","05D","06N","07N"}) {
+    auto scene=Scene(name);
+    const auto directory=levels/(std::string("Level.")+name);
+    auto& terrain=scene->terrain;
+    terrain=LoadLegacyTerrain(directory/"1.sce",directory/"covh7.spr");
+    const double width=terrain.width*terrain.cellSize,depth=terrain.height*terrain.cellSize;
+    scene->bounds={{0,-4096,-depth},{width,4096,0}};
+    GroundTileArchive archive(scene,root.path);
+    for (const auto kind:{MotionKind::Character,MotionKind::Wheeled,MotionKind::Tracked}) {
+      const unsigned mode=kind==MotionKind::Character ? 0 : kind==MotionKind::Wheeled ? 1 : 2;
+      auto body=mode ? Chassis(kind) : Soldier();
+      if (mode) {
+        body.dimensions={1.1,.65,2.};
+        body.chassis.axles={{{1.,-.4,-1.5},.55,.4},{{1.,-.4,1.5},.55,.4}};
+      }
+      auto grid=Settings(body);
+      grid.cellSize=mode==0 ? .125 : mode==1 ? .25 : .5;
+      grid.cellHeight=.1;
+      grid.tileSize=16;
+      const unsigned nx=unsigned(width/grid.tileSize),nz=unsigned(depth/grid.tileSize);
+      Require(nx>2 && nz>2,"terrain too small for traffic samples");
+      for (unsigned site:{1,2,3,4,5,6,1}) {
+        // Spread the samples over each map and straddle a four-tile corner.
+        const unsigned tx=1+(nx-2)*(site*37%97)/97,tz=1+(nz-2)*(site*23%67)/67;
+        const double x=tx*grid.tileSize,z=tz*grid.tileSize-depth;
+        const GroundTileRect area{tx-1,tz-1,2,2};
+        double y=0;
+        Require(SampleTerrainHeight(terrain,x,z,y),"missing terrain under traffic sample");
+        std::uint64_t first=0;
+        for (unsigned step=0;step<6;++step) {
+          // Original footprint, repeat, sub-cell shift, rotation, raised body, removal.
+          const double heading=(site+mode)*.23+(step==3 ? .16 : 0.);
+          const double c=std::cos(heading),s=std::sin(heading);
+          const double floor=y-1+(step==4 ? 15. : 0.);
+          GroundObstacle obstacle;
+          obstacle.top=floor+4;
+          const auto corner=[&](double dx,double dz) {
+            return Point3{x+c*dx+s*dz+(step==2 ? .0001 : 0),floor,z-s*dx+c*dz};
+          };
+          obstacle.base={corner(-2,-3),corner(-2,3),corner(2,3),corner(2,-3)};
+          grid.obstacles.clear();
+          if (step!=5) grid.obstacles.push_back(obstacle);
+          const auto full=BakeGroundNavigation(scene,body,area,grid);
+          const auto cached=BakeGroundNavigation(scene,body,area,grid,{},&archive);
+          const auto& a=full.Report();
+          const auto& b=cached.Report();
+          Require(a.contentHash==b.contentHash && a.polygons==b.polygons && a.tiles==b.tiles &&
+              a.emptyTiles==b.emptyTiles && a.maximumTilePolygons==b.maximumTilePolygons,"traffic tile mismatch");
+          if (!step) first=b.contentHash;
+          if (step==5) Require(!b.reusedTrafficTiles,"traffic data survived obstacle removal");
+          if (first!=b.contentHash) ++changed;
+          if (b.reusedTrafficTiles) ++reused;
+          ++compared;
+          std::cout<<"traffic-terrain level="<<name<<" profile="<<mode<<" site="<<site<<" step="<<step
+                   <<" hash="<<b.contentHash<<" reused="<<b.reusedTrafficTiles
+                   <<" full_ms="<<a.milliseconds<<" cached_ms="<<b.milliseconds<<'\n';
+        }
+      }
+    }
+    EmptyMemory();
+  }
+  Require(compared==9*3*7*6 && reused && changed,"missing traffic terrain coverage");
+  std::cout<<"traffic-terrain PASS compared="<<compared<<" with_reuse="<<reused<<" changed="<<changed<<'\n';
+}
+
+void CookedTileCases() {
+  const TileTestDirectory directory;
+  const auto& root=directory.path;
   auto scene=Scene("cooked-wall");
   Floor(*scene,0,24); Box(*scene,{9,0,-11},{11,5,-5});
   const auto body=Soldier(); const auto settings=Settings(body);
@@ -2140,6 +2265,7 @@ void CookedTileCases() {
   const auto clear=run(scene,all);
   Require(clear.report.loadedTiles==8 && clear.report.contentHash==cold.report.contentHash,
       "temporary vehicle obstruction changed persistent navigation");
+  TrafficOnTwoDecks(root);
   SubmergedRoad(root,false);
   SubmergedRoad(root,true);
   SubmergedRoad(root,false,0.);
@@ -3003,7 +3129,13 @@ void AllocatorProof() {
 int main(int argc,char** argv) {
   try {
     static_assert(sizeof(void*)==4,"first ground navigation admission targets the active Win32 ABI");
-    Require(argc==1||(argc==2&&std::string(argv[1])=="--allocator-proof"),"expected no arguments or --allocator-proof");
+    if (argc==3 && std::string(argv[1])=="--traffic-terrain") {
+      Require(*argv[2]!=0,"missing levels directory");
+      TrafficTerrain(argv[2]);
+      return EXIT_SUCCESS;
+    }
+    Require(argc==1||(argc==2&&std::string(argv[1])=="--allocator-proof"),
+        "expected no arguments, --allocator-proof or --traffic-terrain <levels>");
     EmptyMemory();
     AllocatorProof();
     if (argc==2) {

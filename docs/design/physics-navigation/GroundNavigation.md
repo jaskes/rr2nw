@@ -991,6 +991,62 @@ build. Whole-sector cache reuse still requires the original mechanism bounds.
 The stacked-road regression closes a gate on the upper deck while the lower
 road remains usable, then closes a second gate across the ground-level route.
 
+### Reusing a traffic tile
+
+For synchronous detours around another body, the builder still rasterizes
+the terrain and static geometry and marks the spans occupied by current
+vehicles and mechanisms. Each span is a floor in a column, so a bridge
+and a road below it have distinct entries. A tile can reuse its Detour
+data only when its scene, tile coordinates, cooking profile and all area
+bytes match before erosion. The comparison uses the entire padded tile.
+Even a very small translation can change a boundary cell. Whole sectors
+with traffic remain ineligible for reuse. The path query still sees
+the current obstacle geometry.
+
+The level's tile archive keeps the last 16 eligible results in memory.
+Each slot holds up to 128 KiB of area bytes and tile data combined.
+The cache copies the data before Detour attaches inter-tile links and
+gives each new mesh a private copy. Oversized tiles and dense-contour
+triangulation use the full build. Traffic tiles never enter the disk
+archive or saves. The cache only saves work after rasterization. Cold
+tiles can still exceed the fixed-step budget.
+
+`TrafficOnTwoDecks` moves a roadblock between levels, shifts it within
+a cell and across a raster boundary, then removes it. It compares the
+mesh content hash, polygon count, route status, corridor and every
+corner against a fresh build and queries the first mesh again. Run
+`ground-navigation-admission` to repeat it. Set `RR2NW_PROFILE_ROUTES=1`
+to see separate counts for disk reads and traffic reuse in the game log.
+
+For the optional terrain comparison, pass the directory containing
+the nine `Level.*` folders. The laboratory loads each height map directly.
+It uses synthetic bodies and a rectangular obstacle. This isolates the
+tile builder from buildings, mission scripts and live drivers.
+
+```powershell
+& "$build/src/movement_lab/RelWithDebInfo/rr2nw_ground_navigation_admission.exe" --traffic-terrain $retail
+```
+
+Each of the three profiles visits six sites and returns to the first.
+At each site the test places a blocker across four tiles, repeats the
+placement, moves it by 0.1 mm, rotates it, raises it by 15 m, then removes
+it. A full bake precedes each test bake. The reports must agree on tile
+counts, empty tiles, polygon counts, maximum polygons in one tile and a
+hash of the Detour data. Native allocation counters must return to zero.
+
+On the first Win32 run all 1134 comparisons passed. 420 reused at least
+one traffic tile and 361 reused all four. Six sub-cell shifts changed the
+mesh hash. In each case three tiles were reused and one rebuilt. The
+table shows median milliseconds for the cases with four hits. Repeated
+placements are deliberate, so these proportions do not estimate a live
+mission's hit rate.
+
+| Profile | Cell size (m) | Four hits | Full bake (ms) | With reuse (ms) |
+|---|---:|---:|---:|---:|
+| 0 · pedestrian | 0.125 | 109 | 24.03 | 10.26 |
+| 1 · wheeled | 0.25 | 136 | 20.88 | 8.24 |
+| 2 · tracked | 0.5 | 116 | 4.22 | 1.46 |
+
 On retail `01N`, the same 8752-tick on-foot portal crossing with live traffic
 completed before and after this change. Across the vehicles sharing
 `hway_02`, completed sector builds fell from 894 to 35. The cost recorded by
