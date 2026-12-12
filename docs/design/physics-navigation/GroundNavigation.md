@@ -5,6 +5,28 @@ and vehicles. The 03N guides and two original 06N ground patrols have completed
 their scripted routes. Campaign slots retain active routes. A 04D to 01D Portal
 transition has run in the game. See [level continuation](../../LevelContinuation.md).
 
+## Yielding to a stopped vehicle
+
+A walker can meet a vehicle which is already waiting for that same walker.
+On the walker's first stall, `LegacyPeopleMovement::Retry` records the live
+body handle of the unit in its way. After retiring the stalled path it
+checks the other driver's current order. The driver must be blocked by
+the same walker, including its handle generation. A finished order,
+another walker or a driver already giving way cannot start this manoeuvre.
+
+The walker offers a passing place using the existing checks for shoulder
+support and clearance along the driver's lane. A successful offer starts
+the usual step and wait sequence. Without a usable shoulder the walker
+keeps its normal detour budget. A route preparation failure alone cannot
+trigger the early offer. No new state survives the tick beyond the normal
+passing order and the two units' existing traffic records.
+
+The Win32 G0 check exercises this case. In the 1.21.0 quarry build the
+walker tried three detours while the driver waited at marker 32. With
+the earlier offer it yielded on the first stall, then resumed its own
+route. The driver still had to resolve its own approach to the meeting.
+See [the campaign check](CampaignOpenings.md#шагатель-уступает-остановившейся-машине).
+
 ## Giving a player room to pass
 
 A player can hold a drive or strafe control while another chassis blocks the

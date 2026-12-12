@@ -916,6 +916,7 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
   route.steeringSearch.reset();
   auto& world=session_.World();
   bool fixedWallStop=false;
+  BodyHandle waitingDriver;
   if (route.vehicle && route.vehicle->Next()<route.path.size()) {
     BodyState state;
     BodyDefinition body;
@@ -952,6 +953,8 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
       // A kerb encountered during the detour does not remove the parked
       // vehicle from the road. Keep its live footprint until the marker.
       if (route.bumper.unit) route.blocker=world.Find(route.bumper.unit);
+      if (route.walkingChassis && route.bumper.unit && !route.detourAttempts)
+        waitingDriver=route.blocker;
       fixedWallStop=body.chassis.articulatedPads && route.bumper.surface && !route.detourAttempts;
       echo("Movement route %s stalled at %.2f %.2f %.2f aiming %.2f %.2f %.2f forward_gap %.2f blocker %llu surface %u",
           route.source.name.c_str(),p.x,p.y,p.z,t.x,t.y,t.z,gap,static_cast<unsigned long long>(blocker),surface);
@@ -1001,6 +1004,18 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
   route.source.next=route.Next();
   route.path.clear(); route.nodes.clear(); route.repeat.reset(); route.target=1;
   route.retryTick=world.TickNumber()+(fixedWallStop ? 1 : 40);
+  // A driver already waiting for this walker cannot use the same lane
+  // for a detour. Try a supported sidestep on the first reciprocal stall.
+  // If there is no room, keep the walker's normal retry budget.
+  if (waitingDriver.unit) {
+    const auto it=routes_.find(waitingDriver.unit);
+    if (it!=routes_.end()) {
+      auto& driver=it->second;
+      if (IsChassis(driver.motion) && !driver.walkingChassis && driver.blocked && !driver.finished && !driver.passing &&
+          driver.blocker.unit==handle.unit && driver.blocker.generation==handle.generation &&
+          OfferPassingPlace(route,handle,driver,waitingDriver)) return;
+    }
+  }
   if (++route.detourAttempts>3) {
     WaitForPassage(route,handle);
     echo("Movement route %s blocked at node %d after three detours",route.source.name.c_str(),route.Next());
