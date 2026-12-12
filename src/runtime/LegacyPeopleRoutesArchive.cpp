@@ -18,6 +18,7 @@ constexpr std::uint32_t patrolMagic=0x31544552,orderMagic=0x32544552; // RET1, R
 constexpr std::uint32_t pointOrderMagic=0x33544552; // RET3
 constexpr std::uint32_t steeringExtension=0x31435241; // ARC1
 constexpr std::uint32_t markerExtension=0x314b524d; // MRK1
+constexpr std::uint32_t wallExtension=0x314c4157; // WAL1
 constexpr std::uint32_t groundBakeExtension=0x314b4142; // BAK1
 constexpr std::uint32_t selectedBakeExtension=0x324b4142; // BAK2
 constexpr std::uint32_t dutyExtension=0x31595544; // DUY1
@@ -100,6 +101,11 @@ std::vector<std::uint8_t> LegacyPeopleMovement::CaptureRoutes(std::uint64_t aren
   if (markers) {
     out(markerExtension); out.Count(markers);
     for (const auto& [unit,r]:routes_) if (r.markerSearch) { out(unit); r.markerSearch->WriteState(out); }
+  }
+  const auto walls=std::count_if(routes_.begin(),routes_.end(),[](const auto& entry){return bool(entry.second.wallSearch);});
+  if (walls) {
+    out(wallExtension); out.Count(walls);
+    for (const auto& [unit,r]:routes_) if (r.wallSearch) { out(unit); r.wallSearch->WriteState(out); }
   }
   const auto baking=std::count_if(routes_.begin(),routes_.end(),[](const auto& entry){return bool(entry.second.groundBake);});
   if (baking) {
@@ -250,11 +256,12 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
       }
       Expect(result.routes.emplace(unit,std::move(r)).second);
     }
-    bool sawSteering=false,sawMarker=false,sawBake=false,sawDuty=false,sawFollow=false;
+    bool sawSteering=false,sawMarker=false,sawBake=false,sawDuty=false,sawFollow=false,sawWall=false;
     while (in.pos<in.end) {
       const auto extension=in.Scalar<std::uint32_t>();
       if (extension==steeringExtension) { Expect(!sawSteering); sawSteering=true; }
       else if (extension==markerExtension) { Expect(!sawMarker); sawMarker=true; }
+      else if (extension==wallExtension) { Expect(!sawWall); sawWall=true; }
       else if (extension==followExtension) { Expect(!sawFollow); sawFollow=true; }
       else if (extension==dutyExtension) { Expect(!sawDuty); sawDuty=true; }
       else { Expect((extension==groundBakeExtension || extension==selectedBakeExtension) && !sawBake); sawBake=true; }
@@ -292,6 +299,15 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
               !r.blocked && r.vehicle && r.motion==MotionKind::Wheeled && r.target==r.vehicle->Next() &&
               r.nodes[r.target] && r.path[r.target].marker && r.path[r.target].use==VehiclePathUse::Destination);
           r.markerSearch=WheeledMarkerSearch::ReadState(in);
+          continue;
+        }
+        if (extension==wallExtension) {
+          Expect(!r.wallSearch && !r.groundBake && !r.vehicle && !r.prepared && !r.finished && !r.blocked &&
+              r.walkingChassis && r.detourAttempts>0 && r.detourAttempts<3 && r.target==1 &&
+              r.path.size()>1 && r.path.size()==r.nodes.size() && r.nodes[1]==std::size_t(r.source.next));
+          BodyDefinition body;
+          Expect(candidate.ReadDefinition(candidate.Find(found->first),body));
+          r.wallSearch=WalkerWallSearch::ReadState(in,body,r.path[1]);
           continue;
         }
         if (extension!=steeringExtension) {

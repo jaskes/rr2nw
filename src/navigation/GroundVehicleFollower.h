@@ -38,6 +38,33 @@ std::optional<VehiclePathPoint> FindStraightPassingPlace(const physics::PhysicsW
     const physics::GroundObstacle& traffic,const std::vector<physics::Point3>& course,bool forward,bool terrainOnly);
 // A walker can back into a confined marker after turning on a supported patch.
 struct WalkerWallApproach { VehiclePathPoint turnSite; WalkerStep arrival; };
+// Each sample checks at most one stance. A straight hull sweep can
+// defer the attempt before the first support fit at a retreat site.
+// No result can mean either a pending search or an exhausted search.
+class WalkerWallSearch {
+ public:
+  static std::optional<WalkerWallSearch> Begin(const physics::PhysicsWorld& world,physics::BodyHandle handle,
+      const physics::BodyDefinition& body,const physics::BodyState& state,const VehiclePathPoint& point);
+  std::optional<WalkerWallApproach> Advance(const physics::PhysicsWorld& world,physics::BodyHandle handle,
+      const physics::BodyDefinition& body,const VehiclePathPoint& point,unsigned samples);
+  bool Finished() const { return turn_>headings; }
+  void WriteState(physics::archive::Writer& out) const;
+  static WalkerWallSearch ReadState(physics::archive::Reader& in,const physics::BodyDefinition& body,
+      const VehiclePathPoint& point);
+ private:
+  WalkerWallSearch()=default;
+  static constexpr unsigned headings=16;
+  enum class Pass : std::uint8_t { Initial, Deferred, Exhaustive };
+  Pass pass_=Pass::Initial;
+  struct Trial;
+  std::array<double,headings+1> Turns() const;
+  Trial Plan(const VehiclePathPoint& point,double turn) const;
+  physics::Point3 origin_{},away_{};
+  double heading_=0,radius_=0,room_=0;
+  unsigned turn_=0,back_=0,sample_=0;
+  bool checkingArrival_=true,inset_=false;
+  physics::Pose previous_;
+};
 std::optional<WalkerWallApproach> FindWalkerWallApproach(const physics::PhysicsWorld& world,physics::BodyHandle handle,
     const physics::BodyDefinition& body,const physics::BodyState& state,const VehiclePathPoint& point);
 struct VehiclePathTraversal {

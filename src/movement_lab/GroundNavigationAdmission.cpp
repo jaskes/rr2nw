@@ -1262,7 +1262,7 @@ void WalkerSideStepAtEdge(bool connected) {
   std::cout<<"PASS lateral step across two surfaces connected="<<connected<<'\n';
 }
 
-void WalkerTurnNearWall() {
+void WalkerTurnNearWall(bool sealed,bool lowMarker=false) {
   auto scene=Scene("walker-turn-at-wall");
   Floor(*scene);
   Box(*scene,{2,0,-16},{30,5,-12});
@@ -1276,11 +1276,60 @@ void WalkerTurnNearWall() {
   const auto spawn=world.Spawn(request);
   BodyState state;
   Require(spawn.status==SpawnStatus::Created && world.Read(spawn.body,state),"confined marker spawn failed");
-  const Point3 marker{14,state.pose.position.y,-11.6};
-  VehiclePathPoint point{marker,.95,.3,spawn.surface};
+  const Point3 marker{14,state.pose.position.y-(lowMarker ? .55 : 0.),sealed ? -12.5 : -11.6};
+  VehiclePathPoint point{marker,.95,lowMarker ? .8 : .3,spawn.surface};
   point.marker=VehicleRouteMarker{marker,{}};
-  const auto approach=FindWalkerWallApproach(world,spawn.body,body,state,point);
-  Require(bool(approach),"no orientation-aware approach to confined marker");
+  const auto direct=FindWalkerWallApproach(world,spawn.body,body,state,point);
+  Require(bool(direct)!=sealed,"incorrect feasibility at confined marker");
+  auto search=WalkerWallSearch::Begin(world,spawn.body,body,state,point);
+  Require(bool(search),"wall was not detected");
+  const auto saved=[](const WalkerWallSearch& cursor) {
+    archive::Writer out;
+    cursor.WriteState(out);
+    return out.Seal();
+  };
+  const auto first=saved(*search);
+  Require(!search->Advance(world,spawn.body,body,point,0) && saved(*search)==first,
+      "search advanced without a sample");
+  auto wrong=point;
+  wrong.marker.reset();
+  bool rejected=false;
+  try {
+    auto reader=archive::Reader::Open(first);
+    WalkerWallSearch::ReadState(reader,body,wrong);
+  } catch (const archive::BadArchive&) { rejected=true; }
+  Require(rejected,"wall search accepted a waypoint without its marker");
+  std::optional<WalkerWallApproach> approach;
+  unsigned slices=0;
+  // Resume at every boundary, including the last pose before an obstruction.
+  while (!search->Finished() && slices<2000) {
+    const auto bytes=saved(*search);
+    auto reader=archive::Reader::Open(bytes);
+    auto resumed=WalkerWallSearch::ReadState(reader,body,point);
+    Require(reader.pos==reader.end && saved(resumed)==bytes,"wall checkpoint lost its search position");
+    const auto live=search->Advance(world,spawn.body,body,point,1);
+    approach=resumed.Advance(world,spawn.body,body,point,1);
+    Require(bool(live)==bool(approach) && saved(*search)==saved(resumed),"wall search diverged after load");
+    ++slices;
+  }
+  Require(search->Finished() && slices>1 && bool(approach)==bool(direct),"sliced wall search changed feasibility");
+  std::cout<<"wall samples="<<slices<<" sealed="<<sealed<<'\n';
+  if (sealed) return;
+  const auto path=[](const WalkerWallApproach& result) {
+    archive::Writer out;
+    WritePath(out,{result.turnSite});
+    out(result.arrival.center,result.arrival.heading);
+    return out.Seal();
+  };
+  Require(path(*direct)==path(*approach),"slicing changed the selected walker turn");
+  if (lowMarker) {
+    // An estimated hull at the authored height clips the road. Support
+    // fitting must still be allowed to lift it into the arrival volume.
+    const auto yaw=approach->arrival.heading;
+    const Quaternion q{0,std::sin(yaw/2),0,std::cos(yaw/2)};
+    Require(!world.ClearHullMotion(spawn.body,{approach->turnSite.center,q},{approach->arrival.center,q}),
+        "low marker did not exercise the exhaustive search");
+  }
   point.step=approach->arrival;
   GroundVehicleFollower follower(world,spawn.body,{approach->turnSite,point},4);
   VehicleFollowStatus status=VehicleFollowStatus::Driving;
@@ -3022,7 +3071,9 @@ int main(int argc,char** argv) {
     TrackedTurnBesideNeighbour(true,false,kPi/5);
     WalkerCrossesNarrowPassage(VehiclePathUse::Transit);
     WalkerCrossesNarrowPassage(VehiclePathUse::Destination);
-    WalkerTurnNearWall();
+    WalkerTurnNearWall(false);
+    WalkerTurnNearWall(false,true);
+    WalkerTurnNearWall(true);
     WalkerTurnPastPost();
     StandingMarkerOnGrade(); ReversedMarkerOnGrade();
     StraddleTerrainHollow(MotionKind::Tracked); StraddleTerrainHollow(MotionKind::Wheeled);

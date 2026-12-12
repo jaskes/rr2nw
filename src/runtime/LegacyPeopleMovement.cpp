@@ -654,8 +654,7 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
 }
 
 void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
-  r.markerSearch.reset();
-  r.steeringSearch.reset();
+  r.CancelSearches();
   auto& world=session_.World();
   r.blocked=true;
   GroundObstacle vehicle;
@@ -718,7 +717,6 @@ bool LegacyPeopleMovement::OfferPassingPlace(Route& yielding,BodyHandle handle,R
   if (yielding.passing || !session_.World().ReadObstacle(vehicle,footprint)) return false;
   SelectPassingPlace(yielding,handle,driver,footprint,false);
   if (!yielding.passing) return false;
-  yielding.steeringSearch.reset();
   yielding.blocked=true;
   yielding.trafficOwner=vehicle.unit;
   yielding.blocker=vehicle;
@@ -810,7 +808,9 @@ bool LegacyPeopleMovement::BeginPassing(Route& r,BodyHandle handle,const GroundP
     if (steps.empty()) return false;
     r.vehicle=std::make_unique<GroundVehicleFollower>(world,handle,std::move(steps),r.speed);
   }
-  r.markerSearch.reset();
+  // A neighbour can request a passing manoeuvre before our turn in
+  // the search queue. The old departure pose no longer applies.
+  r.CancelSearches();
   r.passing=place;
   r.trafficNode=node;
   r.passingLeg=0; r.retryTick=r.progressTick=world.TickNumber();
@@ -915,8 +915,7 @@ bool LegacyPeopleMovement::YieldToVehicle(Route& r,BodyHandle handle) {
 }
 
 void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
-  route.markerSearch.reset();
-  route.steeringSearch.reset();
+  route.CancelSearches();
   auto& world=session_.World();
   bool fixedWallStop=false;
   BodyHandle waitingDriver;
@@ -1067,21 +1066,8 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
   BuildRoute(r,binding,handle,ready,false);
 }
 
-void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,BodyHandle handle,
-    const GroundNavMesh* ready,bool directTrafficEntry,const GroundNavigationError* failedCorridor) {
+void LegacyPeopleMovement::BuildWaypoints(Route& r,const LegacyBodyBinding& binding,const BodyDefinition& body,const BodyState& state) {
   auto& world=session_.World();
-  const RouteWorkTimer timer("prepare",r.source.name,world.TickNumber());
-  BodyDefinition body;
-  BodyState state;
-  if (!world.ReadDefinition(handle,body) || !world.Read(handle,state))
-    throw std::runtime_error("route owner lost its physical body");
-  r.motion=body.motion;
-  r.flight=body.flight;
-  r.fittedHoverMarker.reset();
-  r.walkingChassis=body.chassis.articulatedPads;
-  if (binding.fixedGuideway) r.hover.SetPassageDirectory(archive_.Directory(),false,LevelGuidewayFiles(level_->identity));
-  if (r.actor) r.speed=r.actor->movementSpeed();
-  if (r.motion==MotionKind::Plane) r.wingCourse=PlanPlaneCourse(r.source.nodes,r.source.repeatFrom,r.flight,r.speed);
   const auto com=binding.modelCOM;
   const double rideHeight=com.y-binding.soleY;
   r.path.push_back({state.pose.position,1,.8});
@@ -1152,6 +1138,27 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
   if (r.repeat && *r.repeat==r.path.size()-1) r.repeat.reset();
   if (body.motion==MotionKind::Character && r.path.size()>1)
     FitWalkingMarker(world,body,state.pose.position,r.path[1]);
+}
+
+void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,BodyHandle handle,
+    const GroundNavMesh* ready,bool directTrafficEntry,const GroundNavigationError* failedCorridor) {
+  auto& world=session_.World();
+  const RouteWorkTimer timer("prepare",r.source.name,world.TickNumber());
+  BodyDefinition body;
+  BodyState state;
+  if (!world.ReadDefinition(handle,body) || !world.Read(handle,state))
+    throw std::runtime_error("route owner lost its physical body");
+  r.motion=body.motion;
+  r.flight=body.flight;
+  r.fittedHoverMarker.reset();
+  r.walkingChassis=body.chassis.articulatedPads;
+  if (binding.fixedGuideway) r.hover.SetPassageDirectory(archive_.Directory(),false,LevelGuidewayFiles(level_->identity));
+  if (r.actor) r.speed=r.actor->movementSpeed();
+  if (r.motion==MotionKind::Plane) r.wingCourse=PlanPlaneCourse(r.source.nodes,r.source.repeatFrom,r.flight,r.speed);
+  if (!r.wallSearch) BuildWaypoints(r,binding,body,state);
+  else r.path.front().center=state.pose.position;
+  const auto com=binding.modelCOM;
+  const double rideHeight=com.y-binding.soleY;
   std::optional<VehiclePathPoint> authoredThroughMarker;
   if (body.motion==MotionKind::Wheeled && !r.pointOrder && !directTrafficEntry && r.path.size()>2 && r.path[2].marker) {
     const auto after=r.path[2].marker->position;
@@ -1170,12 +1177,25 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
     }
   }
   std::optional<WalkerWallApproach> approach;
-  if (body.chassis.articulatedPads && r.detourAttempts && r.detourAttempts<3 && r.path.size()>1) {
+  if (!ready && body.chassis.articulatedPads && r.detourAttempts && r.detourAttempts<3 && r.path.size()>1) {
     const RouteWorkTimer wallTimer("wall-fit",r.source.name,world.TickNumber());
-    const auto began=std::chrono::steady_clock::now();
-    approach=FindWalkerWallApproach(world,handle,body,state,r.path[1]);
-    if (r.trace) echo("Movement route %s walker approach node %d found %d time_ms %.2f",r.source.name.c_str(),
-        r.Next(),int(bool(approach)),std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-began).count());
+    if (!r.wallSearch) {
+      r.wallSearch=WalkerWallSearch::Begin(world,handle,body,state,r.path[1]);
+      if (r.wallSearch) {
+        if (r.trace) echo("Movement route %s walker search node %d tick %llu",r.source.name.c_str(),
+            r.Next(),static_cast<unsigned long long>(world.TickNumber()));
+        if (!world.Drive(handle,0,0)) throw std::runtime_error("wall search could not hold walker");
+        return;
+      }
+    } else {
+      const auto began=std::chrono::steady_clock::now();
+      constexpr unsigned samplesPerTick=8;
+      approach=r.wallSearch->Advance(world,handle,body,r.path[1],samplesPerTick);
+      if (r.trace) echo("Movement route %s walker approach node %d found %d time_ms %.2f",r.source.name.c_str(),
+          r.Next(),int(bool(approach)),std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-began).count());
+      if (!r.wallSearch->Finished()) return;
+      r.wallSearch.reset();
+    }
   }
   if (approach) {
     r.path[1].step=approach->arrival;
@@ -1592,12 +1612,13 @@ void LegacyPeopleMovement::Update() {
   std::set<UnitId> waitingForShoulder;
   struct Reservation { UnitId yielding,priority; VehicleRetreatLane lane; };
   std::vector<Reservation> retreats;
-  std::vector<UnitId> steeringQueue,groundQueue,markerQueue;
+  std::vector<UnitId> steeringQueue,groundQueue,markerQueue,wallQueue;
   for (const auto& entry:routes_) {
     const auto& route=entry.second;
     if (route.steeringSearch) steeringQueue.push_back(entry.first);
     if (route.markerSearch) markerQueue.push_back(entry.first);
     if (route.groundBake) groundQueue.push_back(entry.first);
+    if (route.wallSearch) wallQueue.push_back(entry.first);
     if (IsChassis(route.motion) && route.passing) {
       if (route.passingLeg!=2) waitingForShoulder.insert(route.trafficOwner);
       if (const auto lane=route.vehicle->RetreatLane(route.passing->rearClearance,route.blocker))
@@ -1606,6 +1627,7 @@ void LegacyPeopleMovement::Update() {
   }
   const auto steeringTurn=steeringQueue.empty() ? UnitId{} : steeringQueue[world.TickNumber()%steeringQueue.size()];
   const auto groundTurn=groundQueue.empty() ? UnitId{} : groundQueue[world.TickNumber()%groundQueue.size()];
+  const auto wallTurn=wallQueue.empty() ? UnitId{} : wallQueue[world.TickNumber()%wallQueue.size()];
   const auto markerTurn=markerQueue.empty() ? UnitId{} : markerQueue[world.TickNumber()%markerQueue.size()];
   for (auto& entry:routes_) {
     auto& r=entry.second;
@@ -1705,6 +1727,10 @@ void LegacyPeopleMovement::Update() {
     }
     if (!r.prepared) {
       try {
+        if (r.wallSearch) {
+          if (!world.Drive(handle,0,0)) throw std::runtime_error("wall search could not hold walker");
+          if (entry.first!=wallTurn) continue;
+        }
         std::optional<GroundNavMesh> ready;
         if (r.groundBake) {
           if (entry.first!=groundTurn || !r.groundBake->Advance(1)) continue;
@@ -1718,7 +1744,7 @@ void LegacyPeopleMovement::Update() {
         if (!r.prepared) continue;
         if (r.pointOrder) r.pointFailure=PointMotion::Blocked;
       } catch (const GroundNavigationError& error) {
-        r.groundBake.reset();
+        r.CancelSearches();
         const auto reason=error.Reason();
         if (r.pointOrder) {
           switch (reason) {

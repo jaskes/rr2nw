@@ -85,8 +85,15 @@ private:
     std::optional<std::size_t> repeat;
     std::unique_ptr<navigation::GroundVehicleFollower> vehicle;
     std::optional<navigation::GroundBake> groundBake;
+    std::optional<navigation::WalkerWallSearch> wallSearch;
     std::optional<navigation::WheeledMarkerSearch> markerSearch;
     std::optional<navigation::WheeledApproachSearch> steeringSearch;
+    void CancelSearches() {
+      groundBake.reset();
+      wallSearch.reset();
+      markerSearch.reset();
+      steeringSearch.reset();
+    }
     navigation::HoverFollower hover;
     // Derived from the native heightfield. Archives retain the authored path.
     std::optional<std::size_t> fittedHoverMarker;
@@ -133,6 +140,7 @@ private:
       Point3 destination,double radius,PointDuty duty,std::optional<Route::Follow> follow);
   void UpdateFollowing(Route& route,BodyHandle handle);
   void Prepare(Route& route,const LegacyBodyBinding& binding,BodyHandle handle,const navigation::GroundNavMesh* ready);
+  void BuildWaypoints(Route& route,const LegacyBodyBinding& binding,const BodyDefinition& body,const BodyState& state);
   void BuildRoute(Route& route,const LegacyBodyBinding& binding,BodyHandle handle,const navigation::GroundNavMesh* ready,
       bool directTrafficEntry,const navigation::GroundNavigationError* failedCorridor=nullptr);
   void BeginThroughMarker(Route& route,BodyHandle handle);

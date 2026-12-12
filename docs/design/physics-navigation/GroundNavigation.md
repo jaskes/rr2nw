@@ -1178,6 +1178,28 @@ The follower drives to the site, turns with traction from the loaded pads,
 and steps into the original marker disk. Only physical arrival advances the
 mission cursor.
 
+[WalkerWallSearch](../../../src/navigation/WalkerWallApproach.cpp) first
+checks whether the destination and the current wall justify a search.
+Once queued, the walker holds position. Each fixed tick selects one waiting
+route by tick number modulo queue length in unit ID order. That route can
+test up to eight poses. Before fitting the feet for a pivot it sweeps the
+hull along the proposed exit at the final yaw. This preview uses estimated
+heights and can clip a rise that the walker can climb. A failed preview
+defers that site. If this first pass finds no solution and deferred any
+site, the planner repeats the full search without the preview. Both passes
+require foot support and a hull sweep between successive fitted poses.
+The time per test depends on the geometry.
+An exhausted search releases the route to its normal corridor planner.
+
+The optional `WAL1` route archive section records the starting position,
+heading, wall normal, available retreat, heading index, marker inset, retreat
+step, pass, sample index and last fitted pose when a sweep is pending. The original
+waypoints stay in the route. The body profile supplies the turning radius
+on load. `WalkerTurnNearWall` compares the result with an uninterrupted
+search and restores before each sample for an accessible destination,
+a low marker whose preview hits the floor, and a sealed destination.
+Both reachable cases also drive the physical walker to the marker.
+
 A body-centre `MoveTo` order can also require a lateral step. When the turn
 would sweep into a wall or a neighbouring unit occupies the turning circle,
 the walker holds its heading and steps toward the target on supported feet.
