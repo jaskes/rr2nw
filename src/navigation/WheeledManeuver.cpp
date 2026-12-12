@@ -44,7 +44,8 @@ class WheelArc {
     if (floor) rideHeight_=initialY-*floor;
   }
   // Integrate the fixed axle's horizontal arc. Exact fit samples include the end and are at most 0.5 m apart.
-  std::optional<WheelPose> Advance(Pose from,double curvature,double distance,ArcPrefix* prefix=nullptr) {
+  std::optional<WheelPose> Advance(Pose from,double curvature,double distance,ArcPrefix* prefix=nullptr,
+      double setback=0) {
     constexpr double room=.35;
     double initialRoom=0;
     const Point3 bumper{0,0,std::copysign(room,distance)};
@@ -56,30 +57,44 @@ class WheelArc {
     // on a straight grade. Fit() then solves pitch, roll and support.
     const Point3 fixed{axleZ_*std::sin(yaw),0,axleZ_*std::cos(yaw)};
     const auto start=from.position;
-    for (double done=0;done<std::abs(distance);) {
-      const double next=std::min(std::abs(distance),done+(flatFloor_ ? 1. : .5));
+    const auto sample=[&](const Pose& prior,double done,double next)->std::optional<WheelPose> {
       const double travel=std::copysign(next,distance);
       const double heading=yaw+travel*curvature,s=std::sin(heading),c=std::cos(heading);
       // The chord expression stays accurate for an almost straight arc.
       const double halfTurn=.5*travel*curvature;
       const double chord=halfTurn==0 ? travel : travel*std::sin(halfTurn)/halfTurn;
-      request_.pose={{start.x+fixed.x+chord*std::sin(yaw+halfTurn)-axleZ_*s,from.position.y,
+      request_.pose={{start.x+fixed.x+chord*std::sin(yaw+halfTurn)-axleZ_*s,prior.position.y,
           start.z+fixed.z+chord*std::cos(yaw+halfTurn)-axleZ_*c},{0,std::sin(.5*heading),0,std::cos(.5*heading)}};
-      request_.supportMaximumY=from.position.y;
+      request_.supportMaximumY=prior.position.y;
       const auto fit=Fit();
       const auto& chassis=request_.body.chassis;
       if (fit.status!=SpawnStatus::Created ||
-          std::abs(fit.pose.position.y-from.position.y)>(next-done)*std::tan(chassis.slopeRadians)+chassis.suspensionMaximum ||
-          (!flatFloor_ && !world_.ClearHullMotion(handle_,from,fit.pose))) return {};
+          std::abs(fit.pose.position.y-prior.position.y)>(next-done)*std::tan(chassis.slopeRadians)+chassis.suspensionMaximum ||
+          (!flatFloor_ && !world_.ClearHullMotion(handle_,prior,fit.pose))) return {};
       // The follower can accept a waypoint off centre by its tracking tolerance.
       // Reserve that space beside the tyres as well as the driver's stopping gap.
       double clear=0;
       if (!world_.ChassisHullClearance(handle_,bumper,chassis.slopeRadians,
           clear,nullptr,nullptr,nullptr,&fit.pose,.25) || clear<room) return {};
-      const WheelPose sampled{fit.pose,fit.surface};
-      if (prefix) *prefix={sampled,next};
-      if (next==std::abs(distance)) return sampled;
-      done=next; from=fit.pose;
+      return WheelPose{fit.pose,fit.surface};
+    };
+    const double length=std::abs(distance),step=flatFloor_ ? 1. : .5;
+    // The shorter approach shares every complete interval with the full
+    // arc. Keep the last such pose and fit only its fractional end on failure.
+    const double shorter=length-setback;
+    ArcPrefix common{{from,0},0};
+    for (double done=0;done<length;) {
+      const double next=std::min(length,done+step);
+      const auto end=sample(from,done,next);
+      if (!end) {
+        if (shorter<=0 || shorter>=next) return {};
+        if (shorter==common.distance) return common.end;
+        return sample(common.end.body,common.distance,shorter);
+      }
+      if (prefix) *prefix={*end,next};
+      if (next==length) return end;
+      if (next<=shorter && next+step>shorter) common={*end,next};
+      done=next; from=end->body;
     }
     return {};
   }
@@ -124,14 +139,8 @@ class WheelArc {
       travel=std::atan2(side*z-along*a,a*(a+side)+z*(z+along))/curvature;
     } else if (std::abs(side)>tolerance) return {};
     if (std::abs(travel)>3*radius_ || (travel<0 && !request_.body.chassis.reverseSpeed)) return {};
-    auto end=Advance(from,curvature,travel);
-    if (!end && goal.marker) {
-      // A script tests an arrival disc. A bumper can clear the wall inside
-      // that disc even when the arc to its mathematical centre cannot fit.
-      const double setback=.8*goal.radius;
-      if (std::abs(travel)<=setback) return {};
-      end=Advance(from,curvature,travel-std::copysign(setback,travel));
-    }
+    // A bumper may clear a wall just inside the script's arrival disc.
+    const auto end=Advance(from,curvature,travel,nullptr,goal.marker ? .8*goal.radius : 0.);
     if (!end || (goal.requiredSurface && end->surface!=goal.requiredSurface) ||
         (goal.terrainOnly && !world_.IsTerrainSurface(end->surface))) return {};
     const auto target=goal.CenterAt(end->body.rotation);

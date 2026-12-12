@@ -15,6 +15,7 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -859,6 +860,40 @@ void LeaveSteepContact() {
   }
   Require(status==VehicleFollowStatus::Stalled,"steep lane was accepted without returning to legal grade");
 }
+void CheckArrivalClearance(double direction) {
+  auto scene=Scene("arrival-disc-clearance");
+  Floor(*scene);
+  Box(*scene,{20,0,-16},{21,4,0});
+  PhysicsWorld world(scene);
+  const auto car=Chassis(MotionKind::Wheeled);
+  auto request=Request(car,{10,0,-8});
+  request.pose.rotation={0,direction*std::sin(kPi/4),0,std::cos(kPi/4)};
+  const auto unit=world.Spawn(request);
+  BodyState state;
+  Require(unit.status==SpawnStatus::Created && world.Read(unit.body,state),"approach clearance setup failed");
+  const auto check=[&](double x,double radius,std::optional<double> expected) {
+    VehiclePathPoint goal{{x,state.pose.position.y,-8},radius,.3,unit.surface,false,VehiclePathUse::PlannedDestination};
+    goal.marker=VehicleRouteMarker{goal.center,{}};
+    WheeledApproachSearch search(world,unit.body,state,1);
+    const auto path=search.Advance(world,unit.body,car,goal,false,1);
+    if (!expected) {
+      Require(!path,"a blocked prefix should require another manoeuvre");
+      return;
+    }
+    Require(path && path->size()==1 && path->front().arc,"lost straight approach inside the arrival disc");
+    const auto& end=path->front();
+    const auto axle=car.chassis.axles.front().attachment.z;
+    Require(end.use==(direction>0 ? VehiclePathUse::ForwardArc : VehiclePathUse::ReverseArc) &&
+        std::abs(end.arc->axleEnd.x-(*expected+direction*axle))<1.e-4 &&
+        end.marker && end.marker->position.x==x && end.radius==radius,"incorrect axle stop or changed mission marker");
+  };
+  check(15,1.25,15);             // Free all the way to the centre.
+  check(19,2.5,17);              // Whole steps in both the estimate and the final fit.
+  check(18.5,1.25,17.5);         // Whole half-metre steps only in the final fit.
+  check(18.6,1.2,17.64);         // Requires a shorter last interval.
+  check(19.5,.625,std::nullopt); // The wall also blocks the shorter attempt.
+}
+
 void FitArrivalBeforeWall() {
   auto scene=Scene("arrival-disc-at-wall");
   Floor(*scene);
@@ -3784,6 +3819,7 @@ int main(int argc,char** argv) {
     DriveAlongBevel(MotionKind::Wheeled);
     DriveAlongBevel(MotionKind::Tracked);
     DriveAlongBevel(MotionKind::Wheeled,true);
+    for (double direction:{-1.,1.}) CheckArrivalClearance(direction);
     FitArrivalBeforeWall();
     DriveAroundBankCorner(false); DriveAroundBankCorner(true);
     FitThroughMarkerAtQuayEdge(false); FitThroughMarkerAtQuayEdge(true);
