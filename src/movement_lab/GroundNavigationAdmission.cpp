@@ -1668,6 +1668,129 @@ void DriveAcrossPavingCorner(bool joined) {
 }
 enum class PavingCrossing { Climb,Descent,Joint,DiagonalJoint,UnsupportedJoint,FloodedJoint };
 enum class PavingCheck { PhysicsOnly,Walk,Stop };
+void WalkToPavedPatrolMarker() {
+  auto scene=Scene("patrol-paving-above-terrain");
+  scene->terrain={8,4,4.,.25,{}};
+  scene->terrain.samples.resize(32);
+  Floor(*scene,4,12,-12,-4,.16);
+  Floor(*scene,14,18,-12,-4,.25);
+  Floor(*scene,20,24,-12,-4,3.);
+  Floor(*scene,26,30,-12,-4,.16);
+  Box(*scene,{26,1.6,-12},{30,1.9,-4});
+  PhysicsWorld world(scene);
+  const auto person=Soldier();
+  const double height=person.dimensions.x+person.dimensions.y;
+  const auto from=Point3{6,height+.16,-8};
+  const VehiclePathPoint initial{{10,height,-8},.35,.8,0,true};
+  auto point=initial;
+  Require(!FitWalkingMarker(world,person,from,point) && point.terrainOnly &&
+      point.center.y==height,"explicit foot order under paving changed its layer");
+  Require(FitWalkingMarker(world,person,from,point,WalkingMarkerPolicy::ObjectPatrol) && !point.terrainOnly &&
+      point.requiredSurface==world.SurfaceForPlacement(0) && std::abs(point.center.y-(height+.16))<.001 &&
+      point.center.x==initial.center.x && point.center.z==initial.center.z && point.radius==initial.radius,
+      "patrol did not fit the low pavement over the original marker");
+  auto spawn=Request(person,{from.x,.16,from.z});
+  spawn.requiredSurface=point.requiredSurface;
+  const auto unit=world.Spawn(spawn);
+  Require(unit.status==SpawnStatus::Created,"patrol spawn on paving failed");
+  bool arrived=false;
+  for (unsigned tick=0;tick<120;++tick) {
+    world.Tick();
+    BodyState state;
+    CharacterSupport foot;
+    Require(world.Read(unit.body,state) && world.ReadCharacterSupport(unit.body,foot),"missing patrol support");
+    if (std::hypot(state.pose.position.x-initial.center.x,state.pose.position.z-initial.center.z)<=initial.radius &&
+        foot.grounded && foot.surface==point.requiredSurface) { arrived=true; break; }
+    Require(world.MoveCharacter(unit.body,{person.character.speed,0,0}),"failed to drive patrol on paving");
+  }
+  Require(arrived,"patrol did not reach the original disc on the paving");
+  // Keep a separate high deck, a step too high to descend and an
+  // obstructed landing out of the patrol fallback.
+  for (double x:{16.,22.,28.}) {
+    auto other=initial;
+    other.center.x=x;
+    Require(!FitWalkingMarker(world,person,from,other,WalkingMarkerPolicy::ObjectPatrol) && other.terrainOnly && !other.requiredSurface &&
+        other.center.y==height && other.center.x==x,"patrol switched to an unreachable layer");
+  }
+}
+void WalkToFloodedPatrolMarker() {
+  for (double depth:{0.,.04}) {
+    auto scene=Scene("flooded-pavement-at-marker");
+    scene->terrain={8,4,4.,.25,{}};
+    scene->terrain.samples.resize(32);
+    Floor(*scene,4,11.9,-12,-4,.16);
+    Floor(*scene,12.1,20,-12,-4,.16);
+    scene->scene.waterHeight=.16+depth;
+    PhysicsWorld world(scene);
+    const auto person=Soldier();
+    const double height=person.dimensions.x+person.dimensions.y;
+    const Point3 from{9,height+.16,-8};
+    VehiclePathPoint goal{{12,height,-8},.35,.8,0,true};
+    auto narrow=goal;
+    narrow.verticalTolerance=.1;
+    Require(!FitWalkingMarker(world,person,from,narrow,WalkingMarkerPolicy::ObjectPatrol) && narrow.terrainOnly && !narrow.marker,
+        "paving exceeded the marker's vertical tolerance");
+    if (depth>0) {
+      Require(!FitWalkingMarker(world,person,from,goal,WalkingMarkerPolicy::ObjectPatrol) && goal.terrainOnly && !goal.requiredSurface &&
+          !goal.marker && goal.center.x==12 && goal.center.y==height,"walking patrol accepted submerged paving");
+    } else {
+      Require(FitWalkingMarker(world,person,from,goal,WalkingMarkerPolicy::ObjectPatrol) && goal.marker && !goal.terrainOnly &&
+          goal.requiredSurface==world.SurfaceForPlacement(0),"walking patrol rejected the dry waterline");
+    }
+  }
+}
+void WalkToRecessedPatrolMarker(double side) {
+  auto scene=Scene("walking-marker-in-paving-joint");
+  scene->terrain={8,4,4.,.25,{}};
+  scene->terrain.samples.resize(32);
+  Floor(*scene,4,11.9,-12,-4,.16);
+  Floor(*scene,12.1,20,-12,-4,.16);
+  PhysicsWorld world(scene);
+  const auto person=Soldier();
+  const double height=person.dimensions.x+person.dimensions.y;
+  const Point3 from{12+side*3,height+.16,-8};
+  const VehiclePathPoint marker{{12,height,-8},.35,.8,0,true};
+  double y=-1;
+  SurfaceId floor=0;
+  Require(world.SampleWalkingFloor(12,-8,-.1,.3,person.character.slopeRadians,y,&floor) &&
+      world.IsTerrainSurface(floor),"expected a terrain ray between the paving slabs");
+  auto strict=marker;
+  Require(!FitWalkingMarker(world,person,from,strict) && strict.terrainOnly && !strict.requiredSurface,
+      "explicit terrain order migrated onto a neighbouring slab");
+  auto point=marker;
+  Require(FitWalkingMarker(world,person,from,point,WalkingMarkerPolicy::ObjectPatrol) && point.marker &&
+      point.requiredSurface==world.SurfaceForPlacement(0) && !point.terrainOnly &&
+      point.CenterAt({}).x==marker.center.x && point.CenterAt({}).z==marker.center.z &&
+      point.radius==marker.radius && (point.center.x-12)*side>.1 &&
+      std::abs(point.center.x-12)<marker.radius,"paving joint lost the original patrol arrival disc");
+  archive::Writer snapshot;
+  WritePath(snapshot,{point});
+  const auto bytes=snapshot.Seal();
+  auto reader=archive::Reader::Open(bytes);
+  auto restored=ReadPath(reader);
+  Require(reader.pos==reader.end && restored.size()==1,"incomplete walking marker archive");
+  auto& retry=restored.front();
+  const Point3 back{12-side*3,height+.16,-8};
+  Require(FitWalkingMarker(world,person,back,retry,WalkingMarkerPolicy::ObjectPatrol) && retry.marker &&
+      retry.CenterAt({}).x==marker.center.x && retry.CenterAt({}).z==marker.center.z &&
+      retry.center.y==point.center.y && retry.requiredSurface==point.requiredSurface &&
+      !retry.terrainOnly && (retry.center.x-12)*side<-.1 && retry.radius==marker.radius,
+      "revisiting a saved pavement marker shifted the disc or lost the standing layer");
+  auto request=Request(person,{from.x,.16,from.z});
+  request.requiredSurface=point.requiredSurface;
+  const auto actor=world.Spawn(request);
+  Require(actor.status==SpawnStatus::Created,"could not spawn on the incoming pavement");
+  for (unsigned tick=0;tick<100;++tick) {
+    world.Tick();
+    BodyState state;
+    CharacterSupport foot;
+    Require(world.Read(actor.body,state) && world.ReadCharacterSupport(actor.body,foot),"missing patrol at joint");
+    if (foot.grounded && foot.surface==point.requiredSurface &&
+        std::hypot(state.pose.position.x-12,state.pose.position.z+8)<=marker.radius) return;
+    Require(world.MoveCharacter(actor.body,{-side*person.character.speed,0,0}),"paved approach failed");
+  }
+  Require(false,"patrol failed to reach marker between two slabs");
+}
 void WalkToSlabEdge() {
   auto scene=Scene("walking-marker-at-slab-edge");
   scene->terrain={8,4,4.,.25,{}};
@@ -1716,7 +1839,7 @@ void WalkToSlabEdge() {
   Require(!FitWalkingMarker(world,person,from,covered) && covered.center.y==4+halfHeight && covered.radius==.6,
       "blocked upper-storey marker moved to the road below");
 }
-void WalkOverPavingBevel(double height,PavingCrossing crossing,PavingCheck check) {
+void WalkOverPavingBevel(double height,PavingCrossing crossing,PavingCheck check,double lateral=0) {
   auto scene=Scene("pedestrian-on-a-bevelled-slab");
   if (crossing==PavingCrossing::FloodedJoint) {
     scene->terrain={8,4,4.,.25,{}};
@@ -1738,11 +1861,11 @@ void WalkOverPavingBevel(double height,PavingCrossing crossing,PavingCheck check
   const auto person=Soldier();
   const bool descending=crossing!=PavingCrossing::Climb;
   const bool diagonal=crossing==PavingCrossing::DiagonalJoint;
-  const double startX=diagonal ? 8. : 16.;
+  const double startX=diagonal ? 8. : 16.-lateral*.5;
   const auto unit=world.Spawn(Request(person,{startX,descending ? height : 0.,descending ? -6. : -12.}));
   Require(unit.status==SpawnStatus::Created,"could not place pedestrian beside paving");
   const double direction=descending ? -1. : 1.;
-  const Point3 target{diagonal ? 23.6 : startX,0,descending ? -12. : -6.};
+  const Point3 target{diagonal ? 23.6 : startX+lateral,0,descending ? -12. : -6.};
   const double dx=target.x-startX,dz=direction*6.;
   const double speed=person.character.speed/std::hypot(dx,dz);
   bool arrived=false,blocked=false;
@@ -1766,6 +1889,64 @@ void WalkOverPavingBevel(double height,PavingCrossing crossing,PavingCheck check
       std::to_string(height)+" guarded="+std::to_string(check!=PavingCheck::PhysicsOnly)+" arrived="+std::to_string(arrived)+
       " blocked="+std::to_string(blocked);
   Require(check==PavingCheck::Stop ? blocked && !arrived : arrived,detail.c_str());
+}
+void StopAtParallelBevels() {
+  auto scene=Scene("pedestrian-parallel-bevels");
+  // A strip narrower than the capsule ends over a drop. The two samples
+  // hit opposite flanks. A diagonal sample would land on the strip itself.
+  Floor(*scene,0,32,-16,-9.6);
+  auto& mesh=scene->scene.models.front().mesh;
+  Quad(mesh,{0,0,-9.7},{0,.16,-9.6},{32,.16,-9.6},{32,0,-9.7});
+  Floor(*scene,0,32,-9.6,-9.35,.16);
+  Quad(mesh,{0,.16,-9.35},{0,0,-9.25},{32,0,-9.25},{32,.16,-9.35});
+  PhysicsWorld world(scene);
+  const auto unit=world.Spawn(Request(Soldier(),{16,0,-10}));
+  Require(unit.status==SpawnStatus::Created,"could not spawn by narrow strip");
+  for (int i=0;i<5;++i) world.Tick();
+  BodyState state;
+  CharacterSupport foot;
+  Require(world.Read(unit.body,state) && world.ReadCharacterSupport(unit.body,foot) && foot.grounded,
+      "pedestrian next to narrow strip lost support");
+  Require(!HasWalkingApproach(world,unit.body,state,foot,{16,0,-6}),
+      "opposite flanks of a strip were treated as intersecting seams");
+}
+void WalkAcrossPavingCorner(double side,bool withFloor) {
+  auto scene=Scene("pedestrian-paving-corner");
+  scene->bounds={{-15,-10,-15},{15,20,15}};
+  Floor(*scene,-14,14,-14,withFloor ? 14. : -.1);
+  // The path follows one recessed seam almost lengthwise, then crosses
+  // another at the corner of four slabs. A tread is diagonally ahead.
+  auto& mesh=scene->scene.models.front().mesh;
+  constexpr double height=.16;
+  for (double x:{-5.,0.}) for (double z:{-10.,0.}) {
+    const Point3 a{x,0,z},b{x,0,z+10},c{x+5,0,z+10},d{x+5,0,z};
+    const Point3 e{x+.1,height,z+.1},f{x+.1,height,z+9.9},g{x+4.9,height,z+9.9},h{x+4.9,height,z+.1};
+    Quad(mesh,e,f,g,h); Quad(mesh,a,b,f,e); Quad(mesh,b,c,g,f); Quad(mesh,c,d,h,g); Quad(mesh,d,a,e,h);
+  }
+  PhysicsWorld world(scene);
+  const auto person=Soldier();
+  const auto unit=world.Spawn(Request(person,{-.35*side,height,-8}));
+  Require(unit.status==SpawnStatus::Created,"could not place pedestrian near four slabs");
+  const Point3 goal{.2*side,height,8};
+  for (unsigned tick=0;tick<260;++tick) {
+    world.Tick();
+    BodyState state;
+    CharacterSupport foot;
+    Require(world.Read(unit.body,state) && world.ReadCharacterSupport(unit.body,foot),"lost corner walker");
+    const auto p=state.pose.position;
+    const double dx=goal.x-p.x,dz=goal.z-p.z,distance=std::hypot(dx,dz);
+    if (distance<.15 && foot.grounded) {
+      Require(withFloor,"crossed a corner with no support under the joint");
+      return;
+    }
+    if (foot.grounded && !HasWalkingApproach(world,unit.body,state,foot,goal)) {
+      Require(!withFloor && p.z>-2 && p.z<-.1,"rejected the supported paving corner or crossed a void");
+      return;
+    }
+    const auto scale=person.character.speed/std::max(distance,.001);
+    Require(world.MoveCharacter(unit.body,{dx*scale,0,dz*scale}),"corner walker command failed");
+  }
+  Require(false,"pedestrian timed out at the paving corner");
 }
 void DriveOverPavingBevel(double height,bool traversable) {
   auto scene=Scene("bevel-at-road-entry");
@@ -3260,8 +3441,8 @@ void GeometryCases(const BodyDefinition& body) {
     const auto walker=shore.Spawn(Request(body,{4,0,-8}));
     Require(walker.status==SpawnStatus::Created,"could not place pedestrian at the shoreline");
     for (unsigned tick=0;tick<5;++tick) shore.Tick();
-    const auto mesh=BakeGroundNavigation(terrain,body,{0,0,4,2},Settings(body));
-    GroundCharacterFollower follower(shore,mesh,walker.body);
+    const auto shoreMesh=BakeGroundNavigation(terrain,body,{0,0,4,2},Settings(body));
+    GroundCharacterFollower follower(shore,shoreMesh,walker.body);
     Require(follower.Begin(1,{28,-8,-.1,.1}),"pedestrian rejected a zero-depth destination");
     for (unsigned tick=0;tick<600 && follower.Status()!=FollowStatus::Arrived;++tick) {
       follower.Update(); shore.Tick();
@@ -3866,10 +4047,23 @@ int main(int argc,char** argv) {
       WalkOverPavingBevel(.16,path,PavingCheck::Walk);
       WalkOverPavingBevel(.85,path,PavingCheck::Stop);
     }
+    for (double lateral:{-24.,24.}) {
+      WalkOverPavingBevel(.16,PavingCrossing::Descent,PavingCheck::PhysicsOnly,lateral);
+      WalkOverPavingBevel(.16,PavingCrossing::Descent,PavingCheck::Walk,lateral);
+      WalkOverPavingBevel(.22,PavingCrossing::Descent,PavingCheck::Stop,lateral);
+    }
     WalkOverPavingBevel(.22,PavingCrossing::Descent,PavingCheck::Stop);
     WalkOverPavingBevel(.16,PavingCrossing::UnsupportedJoint,PavingCheck::Stop);
     WalkOverPavingBevel(.16,PavingCrossing::FloodedJoint,PavingCheck::Stop);
+    for (double side:{-1.,1.}) {
+      WalkToRecessedPatrolMarker(side);
+      WalkAcrossPavingCorner(side,true);
+      WalkAcrossPavingCorner(side,false);
+    }
     WalkToSlabEdge();
+    StopAtParallelBevels();
+    WalkToFloodedPatrolMarker();
+    WalkToPavedPatrolMarker();
     DriveOverPavingBevel(.15,true);
     DriveOverPavingBevel(.85,false);
     DriveAcrossPavingCorner(true);

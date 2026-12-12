@@ -1172,7 +1172,8 @@ void LegacyPeopleMovement::BuildWaypoints(Route& r,const LegacyBodyBinding& bind
   }
   if (r.repeat && *r.repeat==r.path.size()-1) r.repeat.reset();
   if (body.motion==MotionKind::Character && r.path.size()>1)
-    FitWalkingMarker(world,body,state.pose.position,r.path[1]);
+    FitWalkingMarker(world,body,state.pose.position,r.path[1],
+        r.Patrol() && !binding.terrainOnly ? WalkingMarkerPolicy::ObjectPatrol : WalkingMarkerPolicy::KeepLayer);
 }
 
 void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,BodyHandle handle,
@@ -1978,7 +1979,8 @@ void LegacyPeopleMovement::Update() {
         if (!r.finished && r.nodes[r.target]) {
           BodyDefinition walker;
           if (!world.ReadDefinition(handle,walker)) throw std::runtime_error("walking route lost its profile");
-          FitWalkingMarker(world,walker,p,r.path[r.target]);
+          FitWalkingMarker(world,walker,p,r.path[r.target],
+              r.Patrol() && !binding->terrainOnly ? WalkingMarkerPolicy::ObjectPatrol : WalkingMarkerPolicy::KeepLayer);
         }
         if (r.trace && r.finished && r.pointOrder)
           echo("Movement walking order %s arrived at %.3f %.3f %.3f error_m %.3f radius %.3f surface %u",

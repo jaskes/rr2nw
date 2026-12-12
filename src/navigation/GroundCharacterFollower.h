@@ -10,9 +10,10 @@ struct GroundDestination {
 enum class FollowStatus { Idle, Planning, Moving, Arrived, Stalled, Blocked, Partial, Rejected };
 
 struct VehiclePathPoint;
+enum class WalkingMarkerPolicy { KeepLayer, ObjectPatrol };
 // Fit a steering point for the capsule. CenterAt retains the original arrival disc.
 bool FitWalkingMarker(const physics::PhysicsWorld& world,const physics::BodyDefinition& body,
-    physics::Point3 from,VehiclePathPoint& point);
+    physics::Point3 from,VehiclePathPoint& point,WalkingMarkerPolicy policy=WalkingMarkerPolicy::KeepLayer);
 double WalkingApproachSpeed(double maximumSpeed,double acceleration,double distance);
 
 bool HasWalkingApproach(const physics::PhysicsWorld& world,physics::BodyHandle walker,const physics::BodyState& state,

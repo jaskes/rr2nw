@@ -19,7 +19,8 @@ double WalkingApproachSpeed(double maximumSpeed,double acceleration,double dista
   return std::min(maximumSpeed,std::sqrt(dv*dv+2*acceleration*distance)-dv);
 }
 
-bool FitWalkingMarker(const PhysicsWorld& world,const BodyDefinition& body,Point3 from,VehiclePathPoint& point) {
+bool FitWalkingMarker(const PhysicsWorld& world,const BodyDefinition& body,
+    Point3 from,VehiclePathPoint& point,WalkingMarkerPolicy policy) {
   if (body.motion!=MotionKind::Character || (!point.terrainOnly && !point.requiredSurface) || point.radius<=0) return false;
   if (point.marker) {
     point.center=point.marker->position;
@@ -37,33 +38,68 @@ bool FitWalkingMarker(const PhysicsWorld& world,const BodyDefinition& body,Point
   request.maximumSlopeRadians=body.character.slopeRadians;
   request.supportMinimumY=floor-band;
   request.supportMaximumY=floor+band;
-  if (world.CheckLevelPlacement(request).status==SpawnStatus::Created) return false;
+  const auto direct=world.CheckLevelPlacement(request).status;
+  if (direct==SpawnStatus::Created) return false;
 
   // A ray can see the requested floor where a standing capsule would overlap
   // the slab beside it. Look for a stance inside the marker, nearest ring first.
   const double bearing=std::atan2(from.z-point.center.z,from.x-point.center.x);
   const auto water=world.Definition()->scene.waterHeight;
-  for (double fraction:{.5,.875}) {
-    const double offset=point.radius*fraction;
-    for (int sector:{0,1,-1,2,-2,3,-3,4}) {
-      const double angle=bearing+sector*.7853981633974483;
-      request.pose.position.x=point.center.x+offset*std::cos(angle);
-      request.pose.position.z=point.center.z+offset*std::sin(angle);
-      const auto fit=world.CheckLevelPlacement(request);
-      if (fit.status!=SpawnStatus::Created || std::abs(fit.pose.position.y-point.center.y)>point.verticalTolerance) continue;
-      if (water && !body.swim.enabled) {
-        double y;
-        if (!world.SampleDriveSurface(request.pose.position.x,request.pose.position.z,request.supportMinimumY,
-            request.supportMaximumY,y,nullptr,point.requiredSurface,point.terrainOnly,std::cos(body.character.slopeRadians)) ||
-            PhysicsWorld::FloorIsSubmerged(y,*water)) continue;
+  auto& p=request.pose.position;
+  const auto searchRings=[&](const auto& accept) {
+    for (double fraction:{.5,.875}) {
+      const double offset=point.radius*fraction;
+      for (int sector:{0,1,-1,2,-2,3,-3,4}) {
+        const double angle=bearing+sector*.7853981633974483;
+        p.x=point.center.x+offset*std::cos(angle);
+        p.z=point.center.z+offset*std::sin(angle);
+        if (!accept()) continue;
+        point.marker=VehicleRouteMarker{point.center,{}};
+        point.center.x=p.x;
+        point.center.z=p.z;
+        return true;
       }
-      point.marker=VehicleRouteMarker{point.center,{}};
-      point.center.x=request.pose.position.x;
-      point.center.z=request.pose.position.z;
-      return true;
     }
-  }
-  return false;
+    return false;
+  };
+  const auto originalLayer=[&]() {
+    const auto fit=world.CheckLevelPlacement(request);
+    if (fit.status!=SpawnStatus::Created || std::abs(fit.pose.position.y-point.center.y)>point.verticalTolerance) return false;
+    if (!water || body.swim.enabled) return true;
+    double y;
+    return world.SampleDriveSurface(p.x,p.z,request.supportMinimumY,request.supportMaximumY,y,nullptr,
+        point.requiredSurface,point.terrainOnly,std::cos(body.character.slopeRadians)) &&
+        !PhysicsWorld::FloorIsSubmerged(y,*water);
+  };
+  if (searchRings(originalLayer)) return true;
+
+  // An ON_OBJ ray can reach terrain through a seam too narrow for a capsule.
+  // Only an inferred layer may move onto a tread within a reversible step.
+  if (policy!=WalkingMarkerPolicy::ObjectPatrol || !point.terrainOnly || point.requiredSurface ||
+      direct!=SpawnStatus::Occupied) return false;
+  const double step=std::min(body.character.stepUp,body.character.stepDown);
+  const double reach=std::min(step,point.verticalTolerance);
+  const auto pavement=[&]() {
+    SurfaceId paving=0;
+    double top=0;
+    if (!world.SampleWalkingFloor(p.x,p.z,floor,floor+reach,body.character.slopeRadians,top,&paving) ||
+        !paving || world.IsTerrainSurface(paving) || top<=floor ||
+        (water && !body.swim.enabled && PhysicsWorld::FloorIsSubmerged(top,*water))) return false;
+    request.terrainOnly=false;
+    request.requiredSurface=paving;
+    request.supportMinimumY=top-band;
+    request.supportMaximumY=top+band;
+    const auto fit=world.CheckLevelPlacement(request);
+    if (fit.status!=SpawnStatus::Created || fit.surface!=paving ||
+        std::abs(fit.pose.position.y-point.center.y)>std::min(step+PhysicsWorld::ContactSkin,point.verticalTolerance))
+      return false;
+    point.center.y+=top-floor;
+    point.terrainOnly=false;
+    point.requiredSurface=paving;
+    return true;
+  };
+  p=point.center;
+  return pavement() || searchRings(pavement);
 }
 bool HasWalkingApproach(const PhysicsWorld& world,BodyHandle walker,const BodyState& state,
     const CharacterSupport& foot,Point3 target) {
@@ -111,17 +147,34 @@ bool HasWalkingApproach(const PhysicsWorld& world,BodyHandle walker,const BodySt
       const double low=floor-gait.stepDown-skin,high=floor+gait.stepUp+skin;
       const double side=forwardX*normal.x+forwardZ*normal.z;
       const double reach=std::copysign(radius/std::hypot(normal.x,normal.z),side);
+      const double nx=normal.x*reach,nz=normal.z*reach;
       double landing;
-      if (!world.SampleDriveSurface(x+normal.x*reach,z+normal.z*reach,low,high,landing,nullptr,0,false,up) ||
-          faceY<low || faceY>std::max(floor,landing)+skin || !canEnter(landing)) return false;
-      if (faceY<std::min(floor,landing)-skin) {
+      Point3 across;
+      if (!world.SampleDriveSurface(x+nx,z+nz,low,high,landing,nullptr,0,false,0,nullptr,&across)) return false;
+      const bool corner=across.y<up;
+      if (corner) {
+        // A transverse seam can hide the tread on the far side. Only
+        // consider a second bevel and stay within the same footprint.
+        const double cross=nx*across.z-nz*across.x,dot=nx*across.x+nz*across.z;
+        if (std::abs(cross)<=std::abs(dot)) return false;
+        const double along=nx*forwardZ-nz*forwardX;
+        const double turn=std::copysign(1.,along);
+        constexpr double diagonal=.7071067811865475;
+        if (!world.SampleDriveSurface(x+(nx-turn*nz)*diagonal,z+(nz+turn*nx)*diagonal,
+            low,high,landing,nullptr,0,false,up)) return false;
+      }
+      if (faceY<low || faceY>std::max(floor,landing)+skin || !canEnter(landing)) return false;
+      if (corner || faceY<std::min(floor,landing)-skin) {
         // Adjacent slabs can have a recessed joint. Its bottom must support
         // both the step down from this side and the step up to the far side.
         double bottom;
         if (!world.SampleWalkingFloor(x,z,std::max(low,landing-gait.stepUp-skin),faceY+skin,gait.slopeRadians,bottom) ||
             !canEnter(bottom)) return false;
       }
-      faceY=landing;
+      // At a shallow crossing angle several forward samples can hit the
+      // same descending bevel. The lower tread beside the path is not yet
+      // under the capsule. Keep the upper reference until the path leaves it.
+      faceY=side>0 ? std::max(floor,landing) : landing;
     }
     floor=faceY;
     at=next;
