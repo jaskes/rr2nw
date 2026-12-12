@@ -453,15 +453,26 @@ original marker. Otherwise it searches for a supported approach inside the
 same arrival region. A passing unit can affect braking and detours, but its
 current pose cannot permanently move a steering point on a repeating patrol.
 
-When another unit obstructs a wheeled patrol, the first detour tests a
-corridor to the original marker with the other unit's current footprint
-carved out. A complete corridor goes to the normal driver, which checks
-tyre support, clearance and physical arrival. If the search cannot connect
-the endpoints on the requested layer, the planner discards the partial path
-and fits a new entry during the same retry. It repeats the corridor search
-only if the fitted marker or its approach changed. A second driving stall also
-enables the full entry search. The saved blocker, bumper and retry count
-determine which search runs after a load.
+When another unit obstructs a wheeled patrol, each detour first tests a
+corridor to the original marker with the other unit's live footprint
+carved out. The bumper and blocker must identify the same live unit.
+The departure is the end of a physically checked retreat if available,
+otherwise the current position.
+
+If this departure has no polygon, moving the destination cannot put the
+vehicle on the road. The driver skips both destination fits for this
+attempt. The usual retry still refreshes the footprint, checks the retreat
+and widens the search. After three failures the driver waits for passage.
+The distinction between a missing departure and a missing destination is
+local to the query. No failure flag survives a tick or a save.
+
+A missing destination or an incomplete corridor still triggers the entry
+search during the same retry. The planner repeats the corridor search
+only if the fitted marker or its approach changed. A complete corridor on
+any attempt goes to the normal driver, which checks tyre support, clearance
+and physical arrival. From the second attempt the driver can also fit a
+steering arc to a nearby corner after completing the retreat. Point orders
+and detours around static geometry retain their own entry searches.
 
 At tick 10000 on the populated 04D map, both builds had observed the same
 118 route owners. From `e3746017` to `62c0d53c`, the number blocked at that

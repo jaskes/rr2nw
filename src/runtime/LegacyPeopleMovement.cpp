@@ -1022,9 +1022,15 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
   }
 }
 
+namespace {
+struct UnmappedDeparture final:GroundNavigationError {
+  explicit UnmappedDeparture(const char* message):GroundNavigationError(GroundReason::NoPolygon,message) {}
+};
+}
+
 void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,BodyHandle handle,const GroundNavMesh* ready) {
   const auto blocker=r.blocker;
-  if (r.motion==MotionKind::Wheeled && r.Patrol() && r.detourAttempts==1 && blocker.unit &&
+  if (r.motion==MotionKind::Wheeled && r.Patrol() && r.detourAttempts && blocker.unit &&
       r.bumper.unit==blocker.unit && session_.World().Find(blocker.unit).generation==blocker.generation) {
     // Traffic changes the corridor. Try reaching the original marker around
     // the live obstacle before searching for a different wheel-supported entry.
@@ -1033,6 +1039,10 @@ void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,Bod
     try {
       BuildRoute(r,binding,handle,ready,true);
       return;
+    } catch (const UnmappedDeparture&) {
+      // Refitting the destination cannot move the start or the retreat
+      // behind the bumper. Recheck live traffic on the next retry.
+      throw;
     } catch (const GroundNavigationError& error) {
       const auto reason=error.Reason();
       if (reason!=GroundReason::NoSupport && reason!=GroundReason::NoPolygon && reason!=GroundReason::AmbiguousLayer &&
@@ -1329,6 +1339,8 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
         const auto message=std::string(i ? "destination " : "current position ")+std::to_string(nodes[i].value())+
             " at "+std::to_string(point.center.x)+","+std::to_string(point.center.y)+","+std::to_string(point.center.z)+
             " surface "+std::to_string(request.requiredSurface);
+        if (directTrafficEntry && !i && endpoint.reason==GroundReason::NoPolygon)
+          throw UnmappedDeparture(message.c_str());
         throw GroundNavigationError(endpoint.reason,message.c_str());
       }
       return endpoint;
