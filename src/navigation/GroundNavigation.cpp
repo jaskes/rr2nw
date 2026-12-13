@@ -1087,10 +1087,11 @@ std::optional<Point3> FitWalkingLeg(const PhysicsWorld& world,BodyHandle walker,
 
 namespace {
 struct WalkingLink {
+  enum class Mode { Ground, Swim, StepOff };
   BodyHandle walker;
   Point3 from;
   unsigned* previewSteps=nullptr;
-  bool swimming=false;
+  Mode mode=Mode::Ground;
 };
 
 bool ReachesWalkingPolygon(const PhysicsWorld& world,const WalkingLink& link,SpawnRequest candidate,
@@ -1098,9 +1099,15 @@ bool ReachesWalkingPolygon(const PhysicsWorld& world,const WalkingLink& link,Spa
   if (!link.previewSteps && std::hypot(fitted.x-link.from.x,fitted.z-link.from.z)<=kPadding) return true;
   const double halfCylinder=candidate.body.dimensions.y,radius=candidate.body.dimensions.x;
   const double slope=candidate.body.character.slopeRadians;
-  candidate.requiredSurface=0; // Flush faces on one deck can have different IDs.
-  candidate.terrainOnly=false;
-  const auto reached=FitWalkingLeg(world,link.walker,std::move(candidate),link.from,fitted);
+  std::optional<Point3> reached;
+  if (link.mode==WalkingLink::Mode::StepOff) {
+    // Reject a solid partition before spending the shared contact budget.
+    if (!world.ClearSegment(link.walker,{},link.from,fitted)) return false;
+  } else {
+    candidate.requiredSurface=0; // Flush faces on one deck can have different IDs.
+    candidate.terrainOnly=false;
+    reached=FitWalkingLeg(world,link.walker,std::move(candidate),link.from,fitted);
+  }
   if (!reached || std::abs(reached->y-fitted.y)>PhysicsWorld::ContactSkin) {
     if (!link.previewSteps || !world.PreviewWalkingApproach(link.walker,fitted,*link.previewSteps)) return false;
   }
@@ -1129,6 +1136,7 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
     if (!mesh.ContainsTile(x,z)) { result.reason=GroundReason::UnknownCoverage; return result; }
   }
   const bool transit=use==GroundEndpointUse::SurfaceTransit;
+  const bool swimming=link && link->mode==WalkingLink::Mode::Swim;
   if (transit) {
     // A rolling vehicle can pass over a terrain crease where a stationary
     // four-point spawn has no equilibrium. The eroded terrain polygon owns
@@ -1136,7 +1144,7 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
     if ((!IsChassis(request.body.motion) && request.body.motion!=MotionKind::Drum) ||
         !Finite(request.pose.position) || !Finite(request.supportMinimumY) || !Finite(request.supportMaximumY) ||
         request.supportMinimumY>=request.supportMaximumY) return result;
-  } else if (!link || (!link->previewSteps && !link->swimming)) {
+  } else if (!link || (!link->previewSteps && !swimming)) {
     const auto original=world.CheckPlacement(request);
     result.blockingUnit=original.blockingUnit;
     result.reason=PlacementReason(original.status); if (result.reason!=GroundReason::None) return result;
@@ -1157,7 +1165,7 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
   const float center[]={float(request.pose.position.x),float((request.supportMinimumY+request.supportMaximumY)*.5),float(request.pose.position.z)};
   // The contact band describes this foot position. A nearby polygon on the
   // same terrain can be uphill or downhill by the grade over the snap distance.
-  const bool walkingOnTerrain=link && !link->swimming && request.terrainOnly;
+  const bool walkingOnTerrain=link && !swimming && request.terrainOnly;
   const double grade=walkingOnTerrain ? std::tan(slope) : 0.;
   const float horizontalExtent=float(snap+mesh.settings.cellSize);
   const float extents[]={horizontalExtent,float((request.supportMaximumY-request.supportMinimumY)*.5+tolerance+snap*grade),horizontalExtent};
@@ -1191,11 +1199,11 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
       // Only an upward face within the vehicle's grade limit supports transit.
       if (!world.SampleDriveSurface(projected[0],projected[2],low,high,y,&surface,request.requiredSurface,request.terrainOnly,std::cos(slope)) ||
           (!request.requiredSurface && !world.IsTerrainSurface(surface))) continue;
-    } else if (link && link->swimming) {
+    } else if (swimming) {
       unsigned char area=0;
-      const Point3 center{projected[0],projected[1]+request.body.dimensions.y+mesh.radius,projected[2]};
+      const Point3 swimCenter{projected[0],projected[1]+request.body.dimensions.y+mesh.radius,projected[2]};
       if (dtStatusFailed(mesh.nav->getPolyArea(refs[i],&area)) || area!=kSwimming ||
-          !world.ClearCharacterSweep(link->walker,link->from,center)) continue;
+          !world.ClearCharacterSweep(link->walker,link->from,swimCenter)) continue;
     } else {
       auto candidate=request;
       candidate.pose.position.x=projected[0]; candidate.pose.position.z=projected[2];
@@ -1208,7 +1216,7 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
         continue;
       surface=placement.surface;
     }
-    if ((!surface && (!link || !link->swimming)) || (request.requiredSurface && request.requiredSurface!=surface)) continue;
+    if ((!surface && !swimming) || (request.requiredSurface && request.requiredSurface!=surface)) continue;
     // Grounded placement proves support in the explicitly intersected band.
     // COM-halfHeight is NOT the surface height on a tilted support plane.
     // The terrain is a height field. Neighbouring projected points can be
@@ -1225,6 +1233,35 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
   return result;
 } catch (const NativeBudgetExceeded&) {
   GroundEndpoint result; result.reason=GroundReason::AllocationCapacity; return result;
+}
+
+// The side of a grounded capsule can rest on a lip too narrow to have
+// a polygon. Test a step away from the contact with the character solver:
+// fitting successive standing poses alone can miss a brief loss of support.
+GroundEndpoint WalkingEdgeExit(const GroundNavMesh::Impl& mesh,const PhysicsWorld& world,SpawnRequest request,
+    WalkingLink link,Point3 contact,double offset,double snap,GroundEndpoint failure) {
+  const auto& body=request.body;
+  const double bottom=link.from.y-body.dimensions.x-body.dimensions.y;
+  request.requiredSurface=0;
+  request.supportMinimumY=bottom-body.character.stepDown-.025;
+  request.supportMaximumY=contact.y+.025;
+  unsigned steps=256;
+  link.previewSteps=&steps;
+  link.mode=WalkingLink::Mode::StepOff;
+  // Reserve a quarter of the snap for polygon projection. A truncated
+  // cell straight ahead can still have a usable neighbour on either side.
+  const double reach=.75*snap;
+  const double dx=reach*(link.from.x-contact.x)/offset,dz=reach*(link.from.z-contact.z)/offset;
+  for (double turn:{0.,-1.,1.}) {
+    const double scale=turn==0 ? 1. : .7071067811865475;
+    request.pose.position.x=link.from.x+(dx-turn*dz)*scale;
+    request.pose.position.z=link.from.z+(dz+turn*dx)*scale;
+    const auto exit=QueryEndpoint(mesh,world,request,snap-reach,GroundEndpointUse::Placement,&link);
+    if (exit.reason==GroundReason::UnknownCoverage) failure=exit;
+    else if (exit.reason!=GroundReason::NoPolygon && exit.reason!=GroundReason::OutOfBounds) return exit;
+    if (!steps) return {GroundReason::WorkBudget};
+  }
+  return failure;
 }
 
 // Probe a small patch beyond each face. A train can be long and the nearest
@@ -1310,7 +1347,7 @@ GroundEndpoint ResolveWalkingDeparture(const GroundNavMesh& mesh,const PhysicsWo
     if (!floor) return {GroundReason::NoSupport};
     request.supportMinimumY=*floor-kPadding;
     request.supportMaximumY=*floor+mesh.impl_->settings.cellHeight;
-    const WalkingLink link{walker,live.pose.position,nullptr,true};
+    const WalkingLink link{walker,live.pose.position,nullptr,WalkingLink::Mode::Swim};
     const auto start=QueryEndpoint(*mesh.impl_,world,request,snap,GroundEndpointUse::Placement,&link);
     if (start.reason==GroundReason::None || !foot.grounded) return start;
   }
@@ -1341,6 +1378,10 @@ GroundEndpoint ResolveWalkingDeparture(const GroundNavMesh& mesh,const PhysicsWo
     toe.supportMaximumY+=offset*std::tan(request.maximumSlopeRadians);
     const auto anchor=locate(toe,snap);
     if (!missing(anchor.reason) && anchor.reason!=GroundReason::Occupied) return anchor;
+    if (!request.terrainOnly && start.reason==GroundReason::NoSupport && snap>kPadding) {
+      const auto exit=WalkingEdgeExit(*mesh.impl_,world,request,link,foot.point,offset,snap,start);
+      if (exit.reason!=GroundReason::NoSupport) return exit;
+    }
   }
   return WalkingTrafficExit(*mesh.impl_,world,std::move(request),link,snap,start);
 }

@@ -3285,6 +3285,99 @@ void DepartNearEndOfGrade() {
   Require(Run(search).status==GroundPathStatus::Full,"terrain crest departure did not connect downhill");
 }
 
+void DepartFromNarrowEdge() {
+  enum class Case { Low, RoundedFoot, Drop, Wall, Water, Clipped, UnderBridge };
+  for (double angle:{0.,kPi/4,3*kPi/8}) for (double side:{-1.,1.}) for (double snap:{1.,2.})
+  for (auto test:{Case::Low,Case::RoundedFoot,Case::Drop,Case::Wall,Case::Water,Case::Clipped,Case::UnderBridge}) {
+    if (test==Case::Clipped && angle!=0.) continue;
+    // On the partial grid only the strip under the foot belongs to a baked tile.
+    const double edge=test==Case::Clipped ? 16+side*.4 : 16.;
+    auto scene=Scene("grounded beside a narrow ledge");
+    scene->terrain={8,4,4.,.25,{}};
+    scene->terrain.samples.resize(32);
+    if (test==Case::Water) scene->scene.waterHeight=.03;
+    constexpr double offset=.18;
+    const double height=test==Case::Drop ? .48 : test==Case::RoundedFoot ? .263 : .19;
+    const double left=side>0 ? edge : edge-.15;
+    Floor(*scene,left,left+.15,-14,-2,height);
+    if (test==Case::Wall) {
+      const double x=edge-side*(offset+.42);
+      Box(*scene,{x-.05,0,-15},{x+.05,3,-1});
+    }
+    const double c=std::cos(angle),s=std::sin(angle);
+    for (auto& p:scene->scene.models.front().mesh.vertices) {
+      const double x=p.x-edge,z=p.z+8;
+      p.x=edge+c*x-s*z; p.z=-8+s*x+c*z;
+    }
+    if (test==Case::UnderBridge) {
+      scene->scene.models.resize(2);
+      auto bridge=Identity();
+      bridge.model=1;
+      scene->scene.placements.push_back(bridge);
+      Quad(scene->scene.models[1].mesh,{0,3,-16},{0,3,0},{32,3,0},{32,3,-16});
+    }
+    auto person=Soldier();
+    person.dimensions={.34,.77,.34};
+    person.character.speed=2;
+    PhysicsWorld world(scene);
+    GroundTileRect tiles{0,0,4,2};
+    if (test==Case::Clipped) tiles={side>0 ? 2u : 0u,0,2,2};
+    const auto mesh=BakeGroundNavigation(scene,person,tiles,Settings(person));
+    // Settle from just above the edge so only the side of the foot touches it.
+    const double r=person.dimensions.x;
+    auto spawn=Request(person,{edge-offset*side*c,height+std::sqrt(r*r-offset*offset)-r+.002,-8-offset*side*s});
+    spawn.mode=SpawnMode::Airborne;
+    const auto actor=world.Spawn(spawn);
+    Require(actor.status==SpawnStatus::Created,"could not place pedestrian over narrow edge");
+    for (int i=0;i<20;++i) world.Tick();
+    BodyState state;
+    CharacterSupport foot;
+    const auto read=[&] {
+      Require(world.Read(actor.body,state) && world.ReadCharacterSupport(actor.body,foot) && foot.grounded,
+          "pedestrian lost contact while leaving the edge");
+    };
+    read();
+    const auto start=state.pose.position;
+    const auto velocity=state.linearVelocity;
+    const auto tick=world.TickNumber();
+    Require(foot.surface==world.SurfaceForPlacement(0),"edge fixture missed the upper support");
+    auto strict=Request(person,start);
+    strict.pose=state.pose;
+    strict.requiredSurface=foot.surface;
+    SetCharacterDepartureBand(strict,foot);
+    Require(ResolveGroundEndpoint(mesh,world,strict,snap).reason==GroundReason::NoSupport,
+        "standing query no longer misses the narrow edge");
+    const auto exit=ResolveWalkingDeparture(mesh,world,actor.body,snap);
+    read();
+    Require(world.TickNumber()==tick && state.pose.position.x==start.x && state.pose.position.y==start.y &&
+        state.pose.position.z==start.z && state.linearVelocity.x==velocity.x && state.linearVelocity.y==velocity.y &&
+        state.linearVelocity.z==velocity.z,"edge departure moved the live body");
+    if (test==Case::Clipped) {
+      Require(exit.reason==GroundReason::UnknownCoverage,"unbaked landing was not reported");
+      continue;
+    }
+    if (test==Case::Drop || test==Case::Wall || test==Case::Water) {
+      Require(exit.reason==GroundReason::NoSupport,"expected no support at a drop, wall or flooded landing");
+      continue;
+    }
+    const double dx=exit.point.x-start.x,dz=exit.point.z-start.z;
+    Require(exit.reason==GroundReason::None && world.IsTerrainSurface(exit.surface) &&
+        std::hypot(dx,dz)<=snap && side*(dx*c+dz*s)<0,"no reachable landing beyond narrow edge");
+    for (int i=0;i<100;++i) {
+      const double x=exit.point.x-state.pose.position.x,z=exit.point.z-state.pose.position.z;
+      const double distance=std::hypot(x,z);
+      if (distance<.04) break;
+      const double gain=std::min(4.,person.character.speed/distance);
+      Require(HasWalkingApproach(world,actor.body,state,foot,exit.point) &&
+          world.MoveCharacter(actor.body,{x*gain,0,z*gain}),"walking controller refused the approved landing");
+      world.Tick();
+      read();
+    }
+    Require(foot.surface==exit.surface && std::hypot(exit.point.x-state.pose.position.x,
+        exit.point.z-state.pose.position.z)<.04,"pedestrian did not walk to the predicted landing");
+  }
+}
+
 void DepartAtRampToe() {
   auto scene=Scene("separate-floor-and-ramp");
   Floor(*scene);
@@ -3967,6 +4060,7 @@ int main(int argc,char** argv) {
     }
     OccupiedFollowingSlot(false); OccupiedFollowingSlot(true);
     DepartAtRampToe(); EmptyMemory();
+    DepartFromNarrowEdge(); EmptyMemory();
     DepartNearEndOfGrade(); EmptyMemory();
     DepartBelowOverhang(); EmptyMemory();
     GeometryCases(Soldier()); EmptyMemory();
