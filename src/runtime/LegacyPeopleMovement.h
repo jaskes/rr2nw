@@ -88,11 +88,13 @@ private:
     std::optional<navigation::GroundBake> groundBake;
     std::optional<navigation::WalkerWallSearch> wallSearch;
     std::optional<navigation::WheeledMarkerSearch> markerSearch;
+    std::optional<navigation::WheeledTurnaround> turnaround;
     std::optional<navigation::WheeledApproachSearch> steeringSearch;
     void CancelSearches() {
       groundBake.reset();
       wallSearch.reset();
       markerSearch.reset();
+      turnaround.reset();
       steeringSearch.reset();
     }
     navigation::HoverFollower hover;
@@ -149,7 +151,7 @@ private:
   };
   void BuildRoute(Route& route,const LegacyBodyBinding& binding,BodyHandle handle,const navigation::GroundNavMesh* ready,
       Entry entry,MarkerFit& fit,const navigation::GroundNavigationError* failedCorridor=nullptr);
-  void BeginThroughMarker(Route& route,BodyHandle handle);
+  void BeginThroughMarker(Route& route,BodyHandle handle,int incoming);
   void AdvanceThroughMarker(Route& route,BodyHandle handle);
   void BeginSteeringSearch(Route& route,BodyHandle handle);
   bool AdvanceSteeringSearch(Route& route,const LegacyBodyBinding& binding,BodyHandle handle);

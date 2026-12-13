@@ -45,6 +45,28 @@ std::optional<WheeledArrival> FindWheeledArrival(const physics::PhysicsWorld& wo
     const physics::BodyDefinition& body,physics::Point3 from,const VehiclePathPoint& goal,
     std::optional<physics::Point3> next,bool terrainOnly);
 
+// Turn before a long return down the same lane. The caller holds the
+// vehicle still while the steering queue checks the three arcs.
+class WheeledTurnaround {
+ public:
+  static std::optional<WheeledTurnaround> Begin(const physics::ChassisProfile& chassis,
+      const physics::Pose& start,physics::Point3 previous,physics::Point3 corner,physics::Point3 next);
+  // False while pending. An empty result on completion leaves ordinary reverse available.
+  bool Advance(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
+      const physics::BodyDefinition& body,physics::Point3 next,double localSide,bool terrainOnly);
+  const std::vector<VehiclePathPoint>& Path() const { return path_; }
+  void WriteState(physics::archive::Writer& out) const;
+  static WheeledTurnaround ReadState(physics::archive::Reader& in);
+ private:
+  static constexpr unsigned maxSlices=64;
+  unsigned slices_=0;
+  bool reverseFirst_=false;
+  std::optional<physics::Pose> origin_;
+  physics::Pose pose_{};
+  double travelled_=0;
+  std::vector<VehiclePathPoint> path_;
+};
+
 // Select a steering target within the current route leg. The last point
 // is the next mandatory marker (inclusive), or the end of the path.
 std::optional<std::size_t> WheeledApproachTarget(const physics::ChassisProfile& chassis,

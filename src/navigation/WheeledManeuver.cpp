@@ -1,5 +1,6 @@
 #include "WheeledManeuver.h"
 #include "GroundCharacterFollower.h"
+#include "NavigationArchive.h"
 #include "PhysicsArchiveIO.h"
 #include <algorithm>
 #include <cmath>
@@ -531,6 +532,97 @@ std::vector<VehiclePathPoint> FindWheeledPassingRetreat(const PhysicsWorld& worl
 namespace {
 constexpr unsigned transitExpansions=64,arrivalExpansions=256;
 constexpr unsigned actionsPerPose=7;
+}
+
+std::optional<WheeledTurnaround> WheeledTurnaround::Begin(const ChassisProfile& chassis,
+    const Pose& start,Point3 previous,Point3 corner,Point3 next) {
+  if (chassis.reverseSpeed<=0 || chassis.axles.size()<=chassis.trailingSupportAxles+1) return {};
+  const double radius=chassis.MinimumTurnRadius();
+  // The *actual* incoming leg matters at a loop entrance. A vehicle facing
+  // the wrong way after a detour is not evidence that the road doubles back.
+  const double dx=previous.x-corner.x,dz=previous.z-corner.z,length=std::hypot(dx,dz);
+  const double x=next.x-corner.x,z=next.z-corner.z;
+  if (length<=2*radius || dx*x+dz*z<=2*radius*length || std::abs(dx*z-dz*x)>=length*radius) return {};
+  const double yaw=Heading(start.rotation),s=std::sin(yaw),c=std::cos(yaw);
+  const double gx=next.x-start.position.x,gz=next.z-start.position.z;
+  const double axle=chassis.axles[chassis.trailingSupportAxles].attachment.z;
+  if (gx*s+gz*c-axle>=-2*radius || std::abs(gx*c-gz*s)>=radius) return {};
+  return WheeledTurnaround{};
+}
+
+bool WheeledTurnaround::Advance(const PhysicsWorld& world,BodyHandle vehicle,
+    const BodyDefinition& body,Point3 next,double localSide,bool terrainOnly) {
+  const auto abandon=[&] { path_.clear(); return true; };
+  BodyState live;
+  if (++slices_>maxSlices || body.motion!=MotionKind::Wheeled || !world.Read(vehicle,live)) return abandon();
+  if (!origin_) {
+    if (std::hypot(live.linearVelocity.x,live.linearVelocity.z)>.15) return false;
+    origin_=pose_=live.pose;
+  }
+  const auto p=origin_->position,q=live.pose.position;
+  const double yaw=Heading(origin_->rotation);
+  const double axle=body.chassis.axles[body.chassis.trailingSupportAxles].attachment.z;
+  // Reject a plan if a moving platform or traffic displaced the fixed axle
+  // by more than the driver's axle waypoint tolerance during the search.
+  const double drift=std::hypot(p.x-q.x,p.y-q.y,p.z-q.z)+
+      2*std::abs(axle*std::sin(.5*(Heading(live.pose.rotation)-yaw)));
+  if (drift>.25) return abandon();
+  const double x=next.x-p.x-axle*std::sin(yaw),z=next.z-p.z-axle*std::cos(yaw);
+  const double span=std::hypot(x,z);
+  if (std::abs(localSide)>=span) return abandon();
+  constexpr double pi=3.141592653589793;
+  const double angle=std::remainder(std::atan2(x,z)+std::asin(localSide/span)-yaw,2*pi);
+  if (std::abs(angle)<=pi/2) return abandon();
+  // Return the fixed axle to its starting point on level ground. The
+  // opposite middle chord cancels the two symmetric outside arcs.
+  const double middle=2*std::asin(.5*std::sin(.5*std::abs(angle)));
+  const double turn=path_.size()==1 ? middle : .5*(std::abs(angle)-middle);
+  const bool reverse=reverseFirst_!=(path_.size()==1);
+  WheelArc arc(world,vehicle,body,terrainOnly);
+  const double curvature=std::copysign(1/arc.Radius(),angle)*(reverse ? -1 : 1);
+  const double remaining=turn*arc.Radius()-travelled_;
+  if (remaining<=0) return abandon();
+  // At most eight half-metre suspension fits per slice, also on a failed arc.
+  const double distance=std::min(4.,remaining);
+  const auto step=arc.Advance(pose_,curvature,reverse ? -distance : distance);
+  if (!step) {
+    if (reverseFirst_) return abandon();
+    reverseFirst_=true;
+    pose_=*origin_; travelled_=0;
+    path_.clear();
+    return false;
+  }
+  pose_=step->body;
+  if (distance<remaining) { travelled_+=distance; return false; }
+  path_.push_back(arc.AxlePoint(*step,!reverse,curvature));
+  travelled_=0;
+  return path_.size()==3;
+}
+
+void WheeledTurnaround::WriteState(archive::Writer& out) const {
+  out(slices_,bool(origin_));
+  if (!origin_) return;
+  out(origin_->position,origin_->rotation,pose_.position,pose_.rotation,travelled_,reverseFirst_);
+  WritePath(out,path_);
+}
+WheeledTurnaround WheeledTurnaround::ReadState(archive::Reader& in) {
+  WheeledTurnaround t;
+  in(t.slices_);
+  archive::Expect(t.slices_<=maxSlices);
+  if (in.Scalar<bool>()) {
+    auto& start=t.origin_.emplace();
+    in(start.position,start.rotation,t.pose_.position,t.pose_.rotation,t.travelled_,t.reverseFirst_);
+    t.path_=ReadPath(in);
+    archive::Expect(t.slices_>0 && t.travelled_>=0 && t.travelled_<=4*t.slices_ &&
+        t.path_.size()<3 && t.path_.size()<=t.slices_);
+    bool reverse=t.reverseFirst_;
+    for (const auto& point:t.path_) {
+      archive::Expect(point.arc && point.marker && !point.step &&
+          point.use==(reverse ? VehiclePathUse::ReverseArc : VehiclePathUse::ForwardArc));
+      reverse=!reverse;
+    }
+  }
+  return t;
 }
 
 std::optional<std::size_t> WheeledApproachTarget(const ChassisProfile& chassis,const Pose& start,

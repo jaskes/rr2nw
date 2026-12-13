@@ -2634,6 +2634,108 @@ void ClearOncomingLane(bool deckEnds,bool pullForward=false) {
       ClearPassingCourse(stopped,berth->center,berth->center,obstacle,bend),
       "tracked chassis failed to give the priority vehicle room for its turn");
 }
+enum class TurnSpace { Open, Narrow, WallAhead, Grade };
+void WheeledTurn(double scale,double yaw,double side,TurnSpace space) {
+  auto scene=Scene("wheeled-turnaround");
+  scene->bounds={{0,-10,-192},{192,50,0}};
+  const double slope=space==TurnSpace::Grade ? side*.08 : 0.;
+  const double rise=96*slope;
+  Quad(scene->scene.models[0].mesh,{0,-rise,-192},{0,rise,0},{192,rise,0},{192,-rise,-192});
+  if (space==TurnSpace::Narrow) for (double x:{94.,98.})
+    scene->boxSurfaces.push_back({{{x,1,-96},{}},{.5,1,94}});
+  if (space==TurnSpace::WallAhead) scene->boxSurfaces.push_back({{{96,1,-93},{}},{12,1,.3}});
+  auto truck=Chassis(MotionKind::Wheeled);
+  for (auto& axle:truck.chassis.axles) axle.attachment.z*=scale;
+  truck.dimensions.z*=scale;
+  PhysicsWorld world(scene);
+  auto request=Request(truck,{96,0,-96});
+  request.pose.rotation={0,std::sin(.5*yaw),0,std::cos(.5*yaw)};
+  const auto car=world.Spawn(request);
+  Require(car.status==SpawnStatus::Created,"could not spawn at the end of the lane");
+  for (int i=0;i<40;++i) world.Tick();
+  BodyState start;
+  Require(world.Read(car.body,start),"lost turning chassis");
+  const auto p=start.pose.position;
+  const auto radius=truck.chassis.MinimumTurnRadius();
+  const auto mark=[&](double x,double z) {
+    const auto d=RotateVector(request.pose.rotation,{x*radius,0,z*radius});
+    return Point3{p.x+d.x,p.y+d.z*slope,p.z+d.z};
+  };
+  const auto previous=mark(0,-4),next=mark(side*.25,-5);
+  const auto begin=[&](Point3 prior,Point3 goal) {return WheeledTurnaround::Begin(truck.chassis,start.pose,prior,p,goal);};
+  Require(!begin(previous,mark(0,-1)) && !begin(previous,mark(0,5)) && !begin(mark(-3,0),next) &&
+      !begin(mark(0,-1),next),"short reverse, through road or cross street became a turnaround");
+  auto search=begin(previous,next);
+  Require(bool(search),"missed a long return down the lane");
+  const auto initial=world.Capture();
+  auto replaySearch=*search;
+  for (unsigned slice=0;;++slice) {
+    Require(slice<=64,"turnaround exceeded planning budget");
+    archive::Writer out;
+    replaySearch.WriteState(out);
+    const auto bytes=out.Seal();
+    auto in=archive::Reader::Open(bytes);
+    replaySearch=WheeledTurnaround::ReadState(in);
+    Require(in.pos==in.end,"turnaround checkpoint has trailing data");
+    const auto advance=[&](WheeledTurnaround& t) {return t.Advance(world,car.body,truck,next,0,false);};
+    const bool done=advance(*search);
+    Require(done==advance(replaySearch),"loaded turn finished on another slice");
+    if (done) break;
+  }
+  Require(world.SamePhysicalState(initial),"turn fitting changed the world");
+  auto path=search->Path();
+  archive::Writer a,b;
+  WritePath(a,path); WritePath(b,replaySearch.Path());
+  Require(a.bytes==b.bytes,"loaded turn chose different arcs");
+  if (space==TurnSpace::Narrow) {
+    Require(path.empty(),"accepted a turn through the corridor walls");
+    return;
+  }
+  const auto first=space==TurnSpace::WallAhead ? VehiclePathUse::ReverseArc : VehiclePathUse::ForwardArc;
+  Require(path.size()==3 && path[0].use==first && path[2].use==first && path[1].use!=first,
+      "expected a three point turn with a clear entry");
+  path.push_back({next,.65,.8,car.surface,false,VehiclePathUse::Destination,VehicleRouteMarker{next,{}}});
+  GroundVehicleFollower follower(world,car.body,path,6.);
+  VehicleFollowStatus status=VehicleFollowStatus::Driving;
+  WorldSnapshot saved;
+  std::vector<std::uint8_t> bytes;
+  bool forward=false;
+  BodyState state;
+  for (int tick=0;tick<2600 && (status=follower.Update())==VehicleFollowStatus::Driving;++tick) {
+    world.Tick();
+    Require(world.Read(car.body,state),"lost vehicle in turn");
+    if (space==TurnSpace::WallAhead) {
+      BodyContacts contacts;
+      Require(world.ReadContacts(car.body,contacts) &&
+          std::find(contacts.surfaces.begin(),contacts.surfaces.end(),world.SurfaceForBox(0))==contacts.surfaces.end(),
+          "vehicle hit the wall during reversal");
+    }
+    if (follower.Next()==1 && bytes.empty()) {
+      saved=world.Capture();
+      archive::Writer out;
+      follower.WriteState(out);
+      bytes=out.Seal();
+    }
+    if (follower.Next()==3) {
+      const auto axis=RotateVector(state.pose.rotation,{0,0,1});
+      if (state.linearVelocity.x*axis.x+state.linearVelocity.z*axis.z>3.) forward=true;
+    }
+  }
+  Require(status==VehicleFollowStatus::Arrived && forward &&
+      std::hypot(state.pose.position.x-next.x,state.pose.position.z-next.z)<=path.back().radius,
+      "failed to depart nose first and reach the marker");
+  PhysicsWorld replay(scene);
+  Require(!bytes.empty() && replay.Restore(saved),"missing middle arc checkpoint");
+  auto in=archive::Reader::Open(bytes);
+  auto loaded=GroundVehicleFollower::ReadState(in,replay,replay,car.body.unit);
+  Require(loaded && loaded->Next()==1 && in.pos==in.end,"failed to load the middle arc");
+  while (replay.TickNumber()<world.TickNumber()) {
+    Require(loaded->Update()==VehicleFollowStatus::Driving,"restored turn ended early");
+    replay.Tick();
+  }
+  Require(loaded->Update()==status && replay.SamePhysicalState(world.Capture()),"loaded turn changed physical arrival");
+}
+
 void WheeledApproachPastWall() {
   auto scene=Scene("reverse-past-a-wall");
   scene->bounds={{0,-10,-64},{64,50,0}};
@@ -4198,6 +4300,14 @@ int main(int argc,char** argv) {
     ClearOncomingLane(false,true);
     ClearOncomingLane(true);
     WheeledApproachPastWall();
+    for (double scale:{1.,2.,3.5}) {
+      WheeledTurn(scale,0,0,TurnSpace::Narrow);
+      for (double side:{-1.,1.}) for (double yaw:{0.,.715,-2.5})
+        WheeledTurn(scale,yaw,side,TurnSpace::Open);
+    }
+    WheeledTurn(1.,0,1.,TurnSpace::WallAhead);
+    for (double side:{-1.,1.}) WheeledTurn(1.,0,side,TurnSpace::Grade);
+    std::cout<<"PASS wheeled turnarounds and loaded departures\n";
     PedestrianPassingPlace();
     WalkerPassingPlace();
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();

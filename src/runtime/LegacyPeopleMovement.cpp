@@ -1180,6 +1180,7 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
     const GroundNavMesh* ready,Entry entry,MarkerFit& fit,const GroundNavigationError* failedCorridor) {
   auto& world=session_.World();
   const RouteWorkTimer timer("prepare",r.source.name,world.TickNumber());
+  const auto turn=std::exchange(r.turnaround,std::nullopt);
   BodyDefinition body;
   BodyState state;
   if (!world.ReadDefinition(handle,body) || !world.Read(handle,state))
@@ -1196,7 +1197,16 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
   const auto com=binding.modelCOM;
   const double rideHeight=com.y-binding.soleY;
   std::optional<VehiclePathPoint> authoredThroughMarker;
-  if (body.motion==MotionKind::Wheeled && !r.pointOrder && entry!=Entry::Marker && r.path.size()>2 && r.path[2].marker) {
+  if (turn && !turn->Path().empty()) {
+    // This prefix belongs to this visit only. Rebuild from the current
+    // marker and keep all three steering targets outside the repeat range.
+    const auto& arcs=turn->Path();
+    r.path.insert(r.path.begin()+1,arcs.begin(),arcs.end());
+    r.nodes.insert(r.nodes.begin()+1,arcs.size(),std::nullopt);
+    if (r.repeat) *r.repeat+=arcs.size();
+    if (r.trace) echo("Movement route %s turnaround to node %d tick %llu",r.source.name.c_str(),
+        r.Next(),static_cast<unsigned long long>(world.TickNumber()));
+  } else if (body.motion==MotionKind::Wheeled && !r.pointOrder && entry!=Entry::Marker && r.path.size()>2 && r.path[2].marker) {
     const auto after=r.path[2].marker->position;
     if (!r.detourAttempts) {
       // Starting or resuming a direct patrol needs no corridor. The driver
@@ -1570,19 +1580,29 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
   r.prepared=true;
 }
 
-void LegacyPeopleMovement::BeginThroughMarker(Route& r,BodyHandle handle) {
+void LegacyPeopleMovement::BeginThroughMarker(Route& r,BodyHandle handle,int incoming) {
   // Only direct authored legs need fitting here. A detour or a previously
   // fitted steering point already guides the vehicle to its original marker.
   if (!r.nodes[r.target] || r.path[r.target].use!=VehiclePathUse::Destination) return;
   const auto node=*r.nodes[r.target];
+  auto& world=session_.World();
+  BodyState state;
+  if (!world.Read(handle,state)) throw std::runtime_error("lost wheeled route owner");
+  if (incoming>=0) {
+    const auto& points=r.source.nodes;
+    auto turn=WheeledTurnaround::Begin(r.vehicle->Chassis(),state.pose,points.at(incoming),
+        points.at(r.Previous()),points.at(node));
+    if (turn) {
+      r.RestartLeg();
+      r.turnaround=std::move(turn);
+      return;
+    }
+  }
   auto after=node+1;
   if (after==r.source.nodes.size()) {
     if (!r.source.repeatFrom) return;
     after=*r.source.repeatFrom;
   }
-  auto& world=session_.World();
-  BodyState state;
-  if (!world.Read(handle,state)) throw std::runtime_error("lost wheeled route owner");
   r.markerSearch=WheeledMarkerSearch::Begin(level_->terrain,state.pose,r.path[r.target],r.source.nodes[after],true);
 }
 
@@ -1680,7 +1700,7 @@ void LegacyPeopleMovement::Update() {
   std::vector<UnitId> steeringQueue,groundQueue,markerQueue,wallQueue;
   for (const auto& entry:routes_) {
     const auto& route=entry.second;
-    if (route.steeringSearch) steeringQueue.push_back(entry.first);
+    if (route.steeringSearch || route.turnaround) steeringQueue.push_back(entry.first);
     if (route.markerSearch) markerQueue.push_back(entry.first);
     if (route.groundBake) groundQueue.push_back(entry.first);
     if (route.wallSearch) wallQueue.push_back(entry.first);
@@ -1790,6 +1810,15 @@ void LegacyPeopleMovement::Update() {
     }
     if (!r.prepared) {
       try {
+        if (r.turnaround) {
+          if (!world.Drive(handle,0,0)) throw std::runtime_error("turnaround could not hold its vehicle");
+          if (entry.first!=steeringTurn) continue;
+          const RouteWorkTimer timer("turnaround",r.source.name,world.TickNumber());
+          BodyDefinition body;
+          if (!world.ReadDefinition(handle,body)) throw std::runtime_error("lost turning vehicle");
+          if (!r.turnaround->Advance(world,handle,body,r.source.nodes.at(r.Next()),
+              LegacyModelToPhysicsLocal(binding->modelCOM).x,binding->terrainOnly)) continue;
+        }
         if (r.wallSearch) {
           if (!world.Drive(handle,0,0)) throw std::runtime_error("wall search could not hold walker");
           if (entry.first!=wallTurn) continue;
@@ -2021,6 +2050,7 @@ void LegacyPeopleMovement::Update() {
     }
     if (before!=r.target || r.finished) {
       r.markerSearch.reset();
+      const int incoming=r.Previous();
       if (r.nodes[before]) {
         if (r.Patrol()) r.actor->m_previousRouteNode=int(*r.nodes[before]);
         if (r.blocker.unit) echo("Movement route %s reached node %d after obstruction by unit %llu",
@@ -2048,7 +2078,10 @@ void LegacyPeopleMovement::Update() {
           if (++next==r.nodes.size()) next=r.repeat.value();
         }
         r.SetNextPatrolNode(*r.nodes[next]);
-        if (r.motion==MotionKind::Wheeled && r.nodes[before]) BeginThroughMarker(r,handle);
+        // Fit the destination from the new heading after a turn. Only a
+        // completed mission leg can request another turnaround.
+        if (r.motion==MotionKind::Wheeled && (r.nodes[before] || (r.path[before].arc && !r.detourAttempts)))
+          BeginThroughMarker(r,handle,r.nodes[before] ? incoming : -1);
       }
     }
   }

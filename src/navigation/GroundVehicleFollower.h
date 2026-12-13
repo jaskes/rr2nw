@@ -120,6 +120,7 @@ class GroundVehicleFollower {
   bool OnRetreatTurn() const;
   VehicleFollowStatus ParkOutside(const physics::GroundObstacle& traffic,const std::vector<physics::Point3>& course);
   std::size_t Next() const { return cursor_.next; }
+  const physics::ChassisProfile& Chassis() const { return chassis_; }
   const std::vector<VehiclePathPoint>& Path() const { return *path_; }
   bool AtDestination();
   bool Shunting() const { return cursor_.shunting; }
