@@ -285,6 +285,37 @@ moves under contact control. Patrols and point orders use the same check.
 [Retail paving cross-sections](CampaignOpenings.md#пешеходы-на-стыках-мостовой-02n)
 and [oblique descent](CampaignOpenings.md#косой-спуск-и-стык-четырёх-плит).
 
+### Stepping off a narrow static edge
+
+A capsule can balance on the side of its lower hemisphere while the
+vertical ray under its centre passes through empty space. The contact can
+also fall on a strip narrower than a navigation cell. The ordinary
+centre and contact queries run first. If the centre returned `NoSupport`,
+the contact failed to yield a usable anchor and the walker is grounded on
+a model, `WalkingEdgeExit` can test nearby landings. It needs a horizontal
+contact offset between 1 mm and one radius plus the contact padding.
+
+The first probe points away from the contact in the horizontal plane.
+Two alternatives turn 45° either way. Each probe consumes three quarters
+of the allowed snap distance, leaving one quarter for projection onto a
+polygon. The search accepts the first direction with a reachable landing.
+Within a direction, candidates are ranked by distance from the live body.
+The height band extends from one step down below the capsule bottom up to
+the contact height, with 25 mm tolerance at each end.
+
+A placement must fit on the projected floor. A blocked centre segment
+rejects obvious walls early. `PreviewWalkingApproach` then walks a local
+copy of the character with its current velocity. All three probes share
+256 simulation steps. The preview requires continuous dry support, and
+the floor under the final stance must match the polygon height. The
+query cannot advance game time, move the live body or authorize a spawn.
+Traffic can still change before the walker actually takes the step.
+
+This finite search can miss narrow exits. A drop, wall or wet landing
+can still leave the original `NoSupport` result. Missing tiles and
+exhausted simulation work are reported separately. See the
+[02N contact section](CampaignOpenings.md#сход-с-узкой-кромки-на-02n).
+
 ### Stopping on the selected floor at an edge
 
 A ray can reach grass beside a raised slab while the character capsule at
