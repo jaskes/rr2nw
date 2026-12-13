@@ -19,6 +19,10 @@
 namespace rr2nw::physics {
 using namespace navigation;
 namespace {
+bool StoppedForTraffic(const PhysicsWorld& world,BodyHandle handle) {
+  BodyState state;
+  return world.Read(handle,state) && std::hypot(state.linearVelocity.x,state.linearVelocity.z)<.15;
+}
 // Diagnostic only. An ordinal and a route name tie a slow search to a fixed
 // tick without using elapsed time to schedule any work.
 class RouteWorkTimer {
@@ -706,11 +710,12 @@ void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
       const bool seesOther=r.blocker.unit==neighbour.unit;
       const bool seesUs=other.blocker.unit==handle.unit;
       if (!(seesOther && seesUs)) {
-        // A neighbour beside stopped feet can occupy the pivot envelope
-        // without appearing in the forward cast. Verify that specific body.
-        if (!other.blocked) continue;
-        const bool blocksTurn=(seesOther && !other.blocker.unit && other.walkingChassis && world.BlocksChassisPivot(handle,neighbour)) ||
-            (seesUs && !r.blocker.unit && r.walkingChassis && world.BlocksChassisPivot(neighbour,handle));
+        // A side neighbour can pin a pivot without appearing in the
+        // forward cast. Check that body when the peer is already waiting
+        // or has tried a detour and is still blocking us.
+        if (!other.blocked && (!seesOther || !other.detourAttempts || !StoppedForTraffic(world,neighbour))) continue;
+        const bool blocksTurn=(seesOther && !other.blocker.unit && other.motion==MotionKind::Tracked && world.BlocksChassisPivot(handle,neighbour)) ||
+            (seesUs && !r.blocker.unit && r.motion==MotionKind::Tracked && world.BlocksChassisPivot(neighbour,handle));
         if (!blocksTurn) continue;
       }
       // A walker can step sideways while a wheeled vehicle needs a turn.
@@ -782,6 +787,8 @@ void LegacyPeopleMovement::SelectPassingPlace(Route& r,BodyHandle handle,const R
       shoulder=FindWheeledPassingPlace(world,handle,footprint,lane,r.bumper.behind,binding->terrainOnly);
     if (!shoulder)
       shoulder=FindStraightPassingPlace(world,handle,footprint,lane,r.bumper.behind,binding->terrainOnly);
+    if (!shoulder && r.motion==MotionKind::Tracked && !r.bumper.behind)
+      shoulder=FindTrackedPassingPlace(world,handle,footprint,lane,binding->terrainOnly);
     std::vector<VehiclePathPoint> steps;
     if (shoulder) steps.push_back(*shoulder);
     else if (r.motion==MotionKind::Wheeled && !r.bumper.behind)
@@ -792,7 +799,11 @@ void LegacyPeopleMovement::SelectPassingPlace(Route& r,BodyHandle handle,const R
     for (const auto p:own.base)
       reach=(std::max)(reach,std::hypot(p.x-state.pose.position.x,p.z-state.pose.position.z));
     plan=GroundPassingPlace{state.pose.position,steps.back().center,forward,reach+.35};
-    r.vehicle=std::make_unique<GroundVehicleFollower>(world,handle,std::move(steps),(std::min)(r.speed,2.));
+    // A belt retreat from a visible bumper can move at manoeuvring
+    // speed. Keep the slower approach when pinned from the side.
+    const bool facing=r.bumper.unit && r.bumper.unit==r.blocker.unit;
+    const double limit=r.motion==MotionKind::Tracked && facing ? 3. : 2.;
+    r.vehicle=std::make_unique<GroundVehicleFollower>(world,handle,std::move(steps),(std::min)(r.speed,limit));
   } else {
     const auto find=[&](bool pivot) { return r.walkingChassis ? FindWalkerPassingPlace(world,handle,footprint,direction,pivot,lane) :
       FindCharacterPassingPlace(world,handle,footprint,direction,pivot); };
@@ -1041,11 +1052,10 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
     const auto it=routes_.find(waitingDriver.unit);
     if (it!=routes_.end()) {
       auto& driver=it->second;
-      BodyState other;
       const auto waiting=[&] {
         if (driver.blocked) return true;
         return driver.vehicle && driver.vehicle->Obstruction().unit==handle.unit &&
-            world.Read(waitingDriver,other) && std::hypot(other.linearVelocity.x,other.linearVelocity.z)<.15;
+            StoppedForTraffic(world,waitingDriver);
       };
       if (IsChassis(driver.motion) && !driver.walkingChassis && !driver.finished && !driver.passing &&
           driver.blocker.unit==handle.unit && driver.blocker.generation==handle.generation && waiting() &&

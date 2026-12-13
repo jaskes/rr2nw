@@ -2068,6 +2068,172 @@ std::shared_ptr<WorldDefinition> ConstantGrade(double grade) {
   Quad(scene->scene.models.front().mesh,at(-32,-32),at(-32,32),at(32,32),at(32,-32));
   return scene;
 }
+void TrackInHollow() {
+  auto scene=Scene("track-hollow");
+  scene->terrain={32,16,1.,.5,{}};
+  scene->terrain.samples.assign(32*16,3);
+  // Both tracks run at 1.5 m. The right one rides a 45-degree bank.
+  // Drive in manually so that only the arrival decision is under test.
+  for (unsigned row=1;row<=9;++row) {
+    auto* h=scene->terrain.samples.data()+row*32;
+    h[16]=0; h[17]=2; h[18]=4;
+  }
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Tracked);
+  for (auto& axle:body.chassis.axles) axle.attachment.x=1.5;
+  const auto spawn=world.Spawn(Request(body,{16,1.5,-13}));
+  Require(spawn.status==SpawnStatus::Created,"track hollow spawn failed");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(spawn.body,state),"track hollow lost chassis");
+  for (unsigned i=0;i<400 && state.pose.position.z<-5.5;++i) {
+    Require(world.Drive(spawn.body,2,0),"track hollow drive failed");
+    world.Tick();
+    Require(world.Read(spawn.body,state),"track hollow lost driver");
+  }
+  Require(world.Drive(spawn.body,0,0),"track hollow brake failed");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  const double ride=1.;
+  VehiclePathPoint point{{16,ride,-5},1.,.35,0,true};
+  point.marker=VehicleRouteMarker{{16,0,-5},{0,ride,0}};
+  GroundVehicleFollower driver(world,spawn.body,{point},2.);
+  const auto result=DriveUntilStopped(world,driver);
+  std::vector<WheelState> contacts;
+  Require(world.ReadWheels(spawn.body,contacts) &&
+      std::count_if(contacts.begin(),contacts.end(),[&](const WheelState& wheel) {
+        return wheel.bearing && wheel.contactNormal.y<std::cos(body.chassis.slopeRadians);
+      })==2,"missing the two contacts on the bank");
+  Require(result==VehicleFollowStatus::Arrived && driver.AtDestination(),"track hollow failed to arrive");
+  point.center.y+=.6;
+  point.marker->localOffsetToCenter.y+=.6;
+  GroundVehicleFollower high(world,spawn.body,{point},2.);
+  Require(high.Update()!=VehicleFollowStatus::Arrived,"track hollow swallowed an explicit height");
+}
+void TrackMarkerApproach(double lateral) {
+  auto scene=Scene("track-marker-approach");
+  scene->terrain={8,4,4.,.25,{}};
+  scene->terrain.samples.resize(32);
+  PhysicsWorld world(scene);
+  const auto spawn=world.Spawn(Request(Chassis(MotionKind::Tracked),{16,0,-10}));
+  Require(spawn.status==SpawnStatus::Created,"track marker spawn failed");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(spawn.body,state),"track marker lost vehicle");
+  const auto p=state.pose.position;
+  VehiclePathPoint point{{p.x+lateral,p.y,p.z+1.4},1.,.6,0,true};
+  point.marker=VehicleRouteMarker{point.center,{}};
+  VehicleDriveDemand demand;
+  GroundVehicleFollower driver(world,spawn.body,{point},3.,{},demand);
+  Require(driver.Update()==VehicleFollowStatus::Driving,"track marker rejected approach");
+  Require(lateral<point.radius ? demand.speed>0 : demand.speed==0 && demand.steering>0,
+      "track marker must roll into the disc or pivot when the approach misses");
+}
+void TrackedDeckJoint(bool reachable) {
+  auto scene=Scene("tracked-deck-joint");
+  Floor(*scene,0,32,-16,-8);
+  scene->scene.models.resize(2);
+  auto deck=Identity();
+  deck.model=1;
+  scene->scene.placements.push_back(deck);
+  Quad(scene->scene.models[1].mesh,{0,0,-8},{0,0,0},{32,0,0},{32,0,-8});
+  PhysicsWorld world(scene);
+  const auto spawn=world.Spawn(Request(Chassis(MotionKind::Tracked),{16,0,-13}));
+  double height=0;
+  SurfaceId exit=0;
+  Require(spawn.status==SpawnStatus::Created && world.SampleDriveSurface(16,-7,-.1,.1,height,&exit) && exit,
+      "missing tracked deck fixture");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(spawn.body,state),"tracked deck lost body");
+  // The model origin reaches the exit before its centre does.
+  const double offset=reachable ? -.25 : -1.25;
+  VehiclePathPoint goal{{16,state.pose.position.y,-7.9+offset},1.,.6,exit};
+  goal.marker=VehicleRouteMarker{{16,0,-7.9},{0,goal.center.y,offset}};
+  GroundVehicleFollower driver(world,spawn.body,{goal},2.);
+  auto status=VehicleFollowStatus::Driving;
+  for (unsigned t=0;t<500 && status==VehicleFollowStatus::Driving;++t) {
+    status=driver.Update();
+    world.Tick();
+  }
+  Require(world.Read(spawn.body,state),"lost chassis while crossing joint");
+  if (reachable) {
+    Require(status==VehicleFollowStatus::Arrived && driver.AtDestination() && state.pose.position.z>-8,
+        "tracked marker did not cross the deck joint");
+  } else {
+    Require(status==VehicleFollowStatus::Stalled && !driver.AtDestination() && state.pose.position.z<-8,
+        "tracked marker admitted on wrong surface");
+  }
+}
+void TrackShoulder(double side) {
+  auto scene=Scene("tracked-shoulder");
+  scene->bounds={{0,-5,-40},{32,10,0}};
+  Floor(*scene,0,32,-40,0);
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Tracked);
+  const auto car=world.Spawn(Request(body,{16,0,-20}));
+  body.unit++;
+  auto other=Request(body,{16+side,0,-15});
+  other.pose.rotation={0,1,0,0};
+  const auto peer=world.Spawn(other);
+  Require(car.status==SpawnStatus::Created && peer.status==SpawnStatus::Created,"tracked meeting setup");
+  for (unsigned t=0;t<40;++t) world.Tick();
+  GroundObstacle traffic,own;
+  const std::vector<Point3> path{{16+side,0,-15},{16+side,0,-35}};
+  Require(world.ReadObstacle(peer.body,traffic),"missing oncoming body");
+  Require(!FindStraightPassingPlace(world,car.body,traffic,path,false,false),"straight lane already clear");
+  const auto stop=FindTrackedPassingPlace(world,car.body,traffic,path,false);
+  Require(stop && stop->center.z<-20 && (stop->center.x-16)*side<0,"tracked reverse did not find the shoulder");
+  GroundVehicleFollower driver(world,car.body,{*stop},3.);
+  auto status=VehicleFollowStatus::Driving;
+  for (unsigned i=0;i<700 && status==VehicleFollowStatus::Driving;++i) {
+    status=driver.Update();
+    world.Tick();
+  }
+  BodyState state;
+  Require(status==VehicleFollowStatus::Arrived && driver.AtDestination() && world.Read(car.body,state) &&
+      world.ReadObstacle(car.body,own) && ClearPassingCourse(own,state.pose.position,state.pose.position,traffic,path),
+      "tracked retreat did not clear opposing lane");
+}
+void TrackBend(double side,double grade,double halfTrack) {
+  // Synthetic four-station belts, with the same command on long and wide hulls.
+  PhysicsWorld world(ConstantGrade(grade));
+  auto body=Chassis(MotionKind::Tracked);
+  body.mass=6400;
+  body.dimensions={halfTrack,1,4};
+  body.chassis.axles.clear();
+  for (double z:{-3.,-1.,1.,3.}) body.chassis.axles.push_back({{halfTrack,-1.,z},.6,.35});
+  const auto spawn=world.Spawn(Request(body,{0,-12*grade,-12},2.));
+  Require(spawn.status==SpawnStatus::Created,"tracked bend spawn failed");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(spawn.body,state),"tracked bend lost hull");
+  const double ride=state.pose.position.y+12*grade;
+  constexpr double radius=24.;
+  std::vector<VehiclePathPoint> path;
+  for (int i=1;i<=8;++i) {
+    const double angle=i*kPi/16;
+    const double z=radius*std::sin(angle)-12;
+    VehiclePathPoint point{{side*radius*(1-std::cos(angle)),ride+z*grade,z},1.,1.};
+    if (i<8) point.use=VehiclePathUse::Transit;
+    path.push_back(point);
+  }
+  GroundVehicleFollower driver(world,spawn.body,path,4);
+  double worst=0;
+  unsigned ticks=0;
+  while (ticks<1000 && driver.Update()==VehicleFollowStatus::Driving) {
+    world.Tick();
+    ++ticks;
+    Require(world.Read(spawn.body,state),"tracked bend lost chassis");
+    const auto p=state.pose.position;
+    worst=std::max(worst,std::abs(std::hypot(p.x-side*radius,p.z+12)-radius));
+  }
+  Require(ticks<1000 && driver.Update()==VehicleFollowStatus::Arrived && worst<=2.,
+      "tracked chassis missed or left the arc");
+  for (unsigned i=0;i<160;++i) {
+    world.Tick();
+    Require(driver.AtDestination(),"tracked chassis rolled out of the goal after braking");
+  }
+}
 void HillStart(double gear,double steering) {
   PhysicsWorld world(ConstantGrade(.68*gear));
   const auto car=world.Spawn(Request(Chassis(MotionKind::Wheeled),{0,0,0},4.));
@@ -4268,6 +4434,12 @@ int main(int argc,char** argv) {
     OncomingWheeledTraffic();
     for (double gear:{-1.,1.}) for (double steering:{0.,.5,1.}) HillStart(gear,steering);
     for (double grade:{-.55,0.,.55}) for (double travel:{-6.,6.}) StraightArcOnGrade(grade,travel);
+    TrackedDeckJoint(false); TrackedDeckJoint(true);
+    TrackShoulder(-1.); TrackShoulder(1.);
+    TrackInHollow();
+    TrackMarkerApproach(.8); TrackMarkerApproach(1.2);
+    for (double width:{1.6,8.}) for (double side:{-1.,1.})
+      for (double grade:{-.16,0.,.16}) TrackBend(side,grade,width);
     WheeledReentry();
     for (double side:{-1.,1.}) {
       for (bool second:{false,true}) TurningBetweenPosts(side,second);

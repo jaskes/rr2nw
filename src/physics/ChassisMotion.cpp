@@ -52,6 +52,62 @@ class SteeringSettings final : public JPH::WheeledVehicleControllerSettings {
  private:
   const ChassisProfile& chassis_;
 };
+// A rigid belt carries load at every roller. Treating each roller as
+// a fixed tyre also constrains yaw at both ends of the belt. During a
+// commanded skid, apply each lateral reaction at the belt midpoint in Z.
+// Leave suspension, longitudinal drive and friction limits at each roller.
+class TrackStation final : public JPH::WheelTV {
+ public:
+  using WheelTV::WheelTV;
+  void CenterLateralForce(JPH::Body& chassis) {
+    if (!mContactBody || !mContactBody->IsStatic()) return;
+    auto arm=GetSettings()->mSuspensionForcePoint;
+    if (arm.GetZ()==0) return;
+    arm.SetZ(0);
+    const auto point=chassis.GetWorldTransform()*arm;
+    mLateralPart.CalculateConstraintProperties(chassis,JPH::Vec3(point-chassis.GetCenterOfMassPosition()),
+        *mContactBody,JPH::Vec3(point-mContactBody->GetCenterOfMassPosition()),-mContactLateral);
+  }
+};
+class TrackController final : public JPH::TrackedVehicleController {
+ public:
+  using TrackedVehicleController::TrackedVehicleController;
+  JPH::Wheel* ConstructWheel(const JPH::WheelSettings& wheel) const override {
+    return new TrackStation(static_cast<const JPH::WheelSettingsTV&>(wheel));
+  }
+};
+class TrackSettings final : public JPH::TrackedVehicleControllerSettings {
+ public:
+  JPH::VehicleController* ConstructController(JPH::VehicleConstraint& vehicle) const override {
+    return new TrackController(*this,vehicle);
+  }
+};
+class TrackConstraint final : public JPH::VehicleConstraint {
+ public:
+  TrackConstraint(JPH::Body& body,const JPH::VehicleConstraintSettings& settings)
+      :VehicleConstraint(body,settings) {
+    // With counter-rotating belts the drive already has a long lever
+    // on a wide base. Keep the full stabilising moment in that stance.
+    wide_=std::all_of(GetWheels().begin(),GetWheels().end(),[](const JPH::Wheel* wheel) {
+      const auto arm=wheel->GetSettings()->mSuspensionForcePoint;
+      return std::abs(arm.GetX())>=std::abs(arm.GetZ());
+    });
+  }
+  void SetupVelocityConstraint(float seconds) override {
+    VehicleConstraint::SetupVelocityConstraint(seconds);
+    const auto* drive=static_cast<const TrackController*>(GetController());
+    const float turn=(drive->GetRightRatio()-drive->GetLeftRatio())*drive->GetTransmission().GetCurrentRatio();
+    if (turn==0 || (wide_ && drive->GetLeftRatio()*drive->GetRightRatio()<0)) return;
+    auto& hull=*GetVehicleBody();
+    const auto up=hull.GetRotation()*JPH::Vec3::sAxisY();
+    // Keep the native resisting moment if a side slope or impact turns
+    // the hull against the requested differential, including in reverse.
+    if (turn*hull.GetAngularVelocity().Dot(up)<0) return;
+    for (auto* wheel:GetWheels()) static_cast<TrackStation*>(wheel)->CenterLateralForce(hull);
+  }
+ private:
+  bool wide_;
+};
 struct UnitsOnly final : JPH::ObjectLayerFilter {
   bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer!=0; }
 };
@@ -183,7 +239,8 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
   JPH::VehicleConstraintSettings settings;
   settings.mUserData=profile.unit;
   settings.mMaxPitchRollAngle=JPH::DegreesToRadians(80);
-  auto* tv=tracked ? new JPH::TrackedVehicleControllerSettings : nullptr;
+  const bool belts=tracked && !p.articulatedPads;
+  auto* tv=tracked ? (belts ? new TrackSettings : new JPH::TrackedVehicleControllerSettings) : nullptr;
   auto* wv=tracked ? nullptr : new SteeringSettings(p);
   settings.mController=tracked ? static_cast<JPH::VehicleControllerSettings*>(tv) : wv;
   auto& engine=tracked ? tv->mEngine : wv->mEngine;
@@ -263,7 +320,8 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
   {
     JPH::BodyLockWrite lock(physics.GetBodyLockInterface(),body);
     if (!lock.Succeeded()) throw std::runtime_error("chassis body unavailable");
-    vehicle=new JPH::VehicleConstraint(lock.GetBody(),settings);
+    vehicle=belts ? new TrackConstraint(lock.GetBody(),settings) :
+        new JPH::VehicleConstraint(lock.GetBody(),settings);
   }
   if (pairedLegs) {
     vehicle->SetPostCollideCallback([this](auto&,const auto&){DistributeLegLoad();});
@@ -681,8 +739,9 @@ void ChassisMotion::ApplyTrackInput(double target,double turn,float velocity,flo
   const auto& p=profile.chassis;
   auto* controller=static_cast<JPH::TrackedVehicleController*>(vehicle->GetController());
   controller->GetTransmission().Set(speed<0 ? -1 : 1,1);
-  const float divisor=1+float(std::abs(turn))*0.8f;
-  float left=(1-float(turn)*0.8f)/divisor,right=(1+float(turn)*0.8f)/divisor;
+  const float split=float(turn)*float(ChassisProfile::TrackSpeedSplit);
+  const float divisor=1+std::abs(split);
+  float left=(1-split)/divisor,right=(1+split)/divisor;
   if (pivot) { left=turn>0 ? -1.0f : 1.0f; right=-left; }
   // Body speed alone cannot regulate an unloaded or slipping track. Its
   // native inertia and sprocket radius determine the largest admissible

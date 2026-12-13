@@ -36,6 +36,10 @@ std::optional<VehiclePathPoint> FindVehicleRetreat(const physics::PhysicsWorld& 
     const physics::BodyDefinition& body,const physics::BodyState& state,VehicleObstruction blocker,bool terrainOnly=false);
 std::optional<VehiclePathPoint> FindStraightPassingPlace(const physics::PhysicsWorld& world,physics::BodyHandle handle,
     const physics::GroundObstacle& traffic,const std::vector<physics::Point3>& course,bool forward,bool terrainOnly);
+// A belt drive may also reverse at an angle if the straight retreat
+// leaves it in the priority lane. The returned point uses normal steering.
+std::optional<VehiclePathPoint> FindTrackedPassingPlace(const physics::PhysicsWorld& world,physics::BodyHandle handle,
+    const physics::GroundObstacle& traffic,const std::vector<physics::Point3>& course,bool terrainOnly);
 // A walker can back into a confined marker after turning on a supported patch.
 struct WalkerWallApproach { VehiclePathPoint turnSite; WalkerStep arrival; };
 // Each sample checks at most one stance. A straight hull sweep can

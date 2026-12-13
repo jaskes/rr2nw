@@ -310,8 +310,8 @@ std::optional<VehiclePathPoint> FindVehicleRetreat(const PhysicsWorld& world,Bod
   }
   return result;
 }
-std::optional<VehiclePathPoint> FindStraightPassingPlace(const PhysicsWorld& world,BodyHandle handle,
-    const GroundObstacle& traffic,const std::vector<Point3>& course,bool forward,bool terrainOnly) {
+static std::optional<VehiclePathPoint> PassingPlace(const PhysicsWorld& world,BodyHandle handle,
+    const GroundObstacle& traffic,const std::vector<Point3>& course,bool forward,bool terrainOnly,bool steer) {
   BodyDefinition body;
   BodyState state;
   GroundObstacle own;
@@ -320,31 +320,70 @@ std::optional<VehiclePathPoint> FindStraightPassingPlace(const PhysicsWorld& wor
   const auto axis=RotateVector(state.pose.rotation,{0,0,1});
   const double yaw=std::atan2(axis.x,axis.z);
   const double step=.5,travel=forward ? step : -step;
-  const double dx=travel*std::sin(yaw),dz=travel*std::cos(yaw);
   const double rise=step*std::tan(body.chassis.slopeRadians)+body.chassis.suspensionMaximum;
   // Stay within the distance inspected ahead of the priority vehicle.
   const auto horizon=4*std::hypot(traffic.base[2].x-traffic.base[0].x,traffic.base[2].z-traffic.base[0].z);
   SpawnRequest probe;
   probe.body=body;
-  probe.pose.rotation={0,std::sin(.5*yaw),0,std::cos(.5*yaw)};
-  auto last=state.pose;
-  for (double d=step;d<=horizon;d+=step) {
-    probe.pose.position={last.position.x+dx,last.position.y,last.position.z+dz};
-    probe.supportMaximumY=last.position.y;
-    if (!world.SelectGroundLayer(probe,terrainOnly)) break;
-    const auto fit=world.CheckPlacement(probe);
-    if (fit.status!=SpawnStatus::Created || std::abs(fit.pose.position.y-last.position.y)>rise ||
-        !world.ClearHullMotion(handle,last,fit.pose)) break;
-    // The follower brakes inside its arrival disc. Keep its near edge clear.
-    if (ClearPassingCourse(own,state.pose.position,last.position,traffic,course) &&
-        ClearPassingCourse(own,state.pose.position,fit.pose.position,traffic,course)) {
-      const bool terrain=world.IsTerrainSurface(fit.surface);
-      return VehiclePathPoint{fit.pose.position,.25,.6,terrain ? 0 : fit.surface,terrain,
-          forward ? VehiclePathUse::PullForward : VehiclePathUse::Retreat};
+  const auto search=[&](double offset)->std::optional<VehiclePathPoint> {
+    const double heading=yaw+offset;
+    const double dx=travel*std::sin(heading),dz=travel*std::cos(heading);
+    // A lane that never clears the opposing footprint needs no ground
+    // fits. This planar check only rejects candidates. Every accepted
+    // step still needs a supported pose and a clear hull sweep.
+    if (offset) {
+      auto at=state.pose.position;
+      bool possible=false;
+      for (double d=step;d<=horizon;d+=step) {
+        at.x+=dx; at.z+=dz;
+        if (ClearPassingCourse(own,state.pose.position,at,traffic,course,offset)) {
+          possible=true;
+          break;
+        }
+      }
+      if (!possible) return {};
     }
-    last=fit.pose;
+    probe.pose.rotation={0,std::sin(.5*heading),0,std::cos(.5*heading)};
+    auto last=state.pose;
+    for (double d=step;d<=horizon;d+=step) {
+      probe.pose.position={last.position.x+dx,last.position.y,last.position.z+dz};
+      probe.supportMaximumY=last.position.y;
+      if (!world.SelectGroundLayer(probe,terrainOnly)) break;
+      const auto fit=world.CheckPlacement(probe);
+      if (fit.status!=SpawnStatus::Created || std::abs(fit.pose.position.y-last.position.y)>rise ||
+          !world.ClearHullMotion(handle,last,fit.pose)) break;
+      // The follower brakes inside its arrival disc. Keep its near edge clear.
+      if (ClearPassingCourse(own,state.pose.position,last.position,traffic,course,offset) &&
+          ClearPassingCourse(own,state.pose.position,fit.pose.position,traffic,course,offset)) {
+        const bool terrain=world.IsTerrainSurface(fit.surface);
+        return VehiclePathPoint{fit.pose.position,.25,.6,terrain ? 0 : fit.surface,terrain,
+            offset ? VehiclePathUse::Destination : forward ? VehiclePathUse::PullForward : VehiclePathUse::Retreat};
+      }
+      last=fit.pose;
+    }
+    return {};
+  };
+  if (!steer) return search(0);
+  // Two parallel lanes never separate by backing along the current heading.
+  // Probe progressively shallower retreats within the reverse steering cone.
+  if (!forward && body.motion==MotionKind::Tracked && !body.chassis.articulatedPads) {
+    const auto p=state.pose.position,a=course.front();
+    const double first=(a.x-p.x)*axis.z-(a.z-p.z)*axis.x<0 ? -1. : 1.;
+    // Start on the near side. A large angle needs less road length,
+    // but a smaller one leaves more room for the nose on a narrow deck.
+    for (double angle:{.32,.16,.12,.08})
+      for (double side:{first,-first})
+        if (auto berth=search(side*angle)) return berth;
   }
   return {};
+}
+std::optional<VehiclePathPoint> FindStraightPassingPlace(const PhysicsWorld& world,BodyHandle handle,
+    const GroundObstacle& traffic,const std::vector<Point3>& course,bool forward,bool terrainOnly) {
+  return PassingPlace(world,handle,traffic,course,forward,terrainOnly,false);
+}
+std::optional<VehiclePathPoint> FindTrackedPassingPlace(const PhysicsWorld& world,BodyHandle handle,
+    const GroundObstacle& traffic,const std::vector<Point3>& course,bool terrainOnly) {
+  return PassingPlace(world,handle,traffic,course,false,terrainOnly,true);
 }
 bool GroundVehicleFollower::Submit(double speed,double steering,double lateralSpeed) {
   if (motor_) return motor_->Drive(vehicle_,speed,steering,lateralSpeed);
@@ -840,6 +879,27 @@ bool GroundVehicleFollower::FitsTerrainStance(const VehiclePathPoint& point,cons
   for (const auto& axle:chassis_.axles)
     if (std::abs(neutral+axle.radius-axle.attachment.y-ride)>PhysicsWorld::ContactSkin) return false;
   if (wheeled && FitsLoadedTyres(pose,ride,point.verticalTolerance)) return true;
+  // A track spanning uneven ground need not rest on every roller.
+  // The caller checks that the loaded polygon carries the mass centre.
+  // All the springs have equal stiffness, so compare their mean loaded
+  // deflection with the normal ride position, along the suspension axis.
+  if (motion_==MotionKind::Tracked && !chassis_.articulatedPads) {
+    const double minimumUp=std::cos(slopeRadians_);
+    // One belt can ride a steep bank while the other is on flatter
+    // ground. Check the loaded footprint as a whole, keeping
+    // every reaction upward and the chassis itself within its limit.
+    double displacement=0,upSum=0;
+    unsigned count=0;
+    const bool stable=RotateVector(pose.rotation,{0,1,0}).y>=minimumUp;
+    for (const auto& wheel:wheels_) if (wheel.bearing) {
+      if (!world_.IsTerrainSurface(wheel.surface) || wheel.contactNormal.y<=0) return false;
+      upSum+=wheel.contactNormal.y;
+      displacement+=wheel.suspensionLength-neutral;
+      ++count;
+    }
+    if (stable && count && upSum>=count*minimumUp &&
+        std::abs(displacement)<=count*point.verticalTolerance) return true;
+  }
 
   // A long chassis can also bridge a hollow in static equilibrium.
   if (point.use!=VehiclePathUse::Destination) return false;
@@ -886,7 +946,19 @@ GroundVehicleFollower::ArrivalSupport GroundVehicleFollower::CheckArrivalSupport
     bearingSide[i%2]=true;
     supports.push_back(wheel.forceArm);
   }
-  if (!onLayer) return ArrivalSupport::Missing;
+  const bool belt=motion_==MotionKind::Tracked && !chassis_.articulatedPads;
+  const bool joint=heightFits && point.requiredSurface && point.marker && !point.arc &&
+      (point.use==VehiclePathUse::Destination || point.use==VehiclePathUse::PlannedDestination);
+  if (!onLayer) {
+    // A short chassis can enter the arrival circle before its front
+    // roller reaches the joint. Verify the requested deck at the marker.
+    double height=0;
+    if (belt && joint && otherLayer && SupportsProjectedCenter(std::move(supports)) &&
+        world_.SampleDriveSurface(point.marker->position.x,point.marker->position.z,
+            lowest-.02,highest+.02,height,nullptr,point.requiredSurface))
+      return ArrivalSupport::Approach;
+    return ArrivalSupport::Missing;
+  }
   if (otherLayer) {
     // At a road joint, axles can carry weight on different native bodies.
     // Confirm the course layer under the mass centre at the loaded deck.
@@ -898,9 +970,8 @@ GroundVehicleFollower::ArrivalSupport GroundVehicleFollower::CheckArrivalSupport
       // The front and rear axles straddle a joint. Rolling further into
       // the disc is safe only on a stable chassis already bearing on the
       // requested deck. The centre must still cross before arrival.
-      if (motion_==MotionKind::Wheeled && heightFits && point.requiredSurface && point.marker && !point.arc &&
-          (point.use==VehiclePathUse::Destination || point.use==VehiclePathUse::PlannedDestination) &&
-          SupportsProjectedCenter(std::move(supports))) return ArrivalSupport::Approach;
+      if (joint && (motion_==MotionKind::Wheeled || belt) && SupportsProjectedCenter(std::move(supports)))
+        return ArrivalSupport::Approach;
       return ArrivalSupport::Missing;
     }
   }
@@ -1125,7 +1196,22 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     const auto support=CheckArrivalSupport(point,state,*targetY);
     if (support==ArrivalSupport::Ready) {
       const bool terminal=last && !traversal_.repeatFrom;
-      // Start braking on entering the disc. Keep the order until the remaining
+      // A tall hull pitches into the disc under braking, then rebounds.
+      // While still closing, brake towards the same half-radius used on
+      // approach. Never restart a stopped vehicle to use up this margin.
+      if (terminal && speed>.15 && !point.marker && motion_==MotionKind::Tracked && !chassis_.articulatedPads) {
+        const auto front=RotateVector(state.pose.rotation,{0,0,1});
+        const auto v=state.linearVelocity;
+        const double along=(goal.x-p.x)*front.x+(goal.z-p.z)*front.z;
+        const double closing=v.x*front.x+v.z*front.z;
+        if (std::abs(along)>.5*point.radius && along*closing>0) {
+          constexpr double approachSeconds=1.;
+          const double gear=along<0 ? chassis_.reverseSpeed : cruise_;
+          const double target=std::min({std::abs(along)/approachSeconds,std::abs(closing),cruise_,gear});
+          if (target>0) return Drive(state,std::copysign(target,along),0,speed);
+        }
+      }
+      // Keep the order while braking until the remaining
       // velocity response fits inside it, so a settling foot can be corrected.
       const bool settling=terminal && chassis_.uprightOnFeet &&
           speed*ChassisProfile::PadVelocityResponseSeconds>point.radius-distance;
@@ -1150,7 +1236,18 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
       // Inside the disc a turn could swing the chassis out of it. Advance
       // straight only up to the closest point, with the usual road checks.
       const auto forward=RotateVector(state.pose.rotation,{0,0,1});
-      const double along=(goal.x-p.x)*forward.x+(goal.z-p.z)*forward.z;
+      double along=(goal.x-p.x)*forward.x+(goal.z-p.z)*forward.z;
+      if (motion_==MotionKind::Tracked) {
+        // A pitched chassis can place its marker exactly at the joint
+        // with the mass centre still on the approach surface. Use the
+        // remaining space in the disc towards the loaded exit stations.
+        double bias=0;
+        for (const auto& wheel:wheels_) if (wheel.bearing && wheel.surface==point.requiredSurface)
+          bias+=wheel.forceArm.x*forward.x+wheel.forceArm.z*forward.z;
+        const double lateral=(goal.x-p.x)*forward.z-(goal.z-p.z)*forward.x;
+        const double room=std::sqrt(std::max(0.,point.radius*point.radius-lateral*lateral));
+        if (bias!=0) along+=std::copysign(.5*room,bias);
+      }
       if (std::abs(along)>PhysicsWorld::ContactSkin) {
         const double limit=std::sqrt(2*std::min(approachDeceleration,brakeAcceleration_)*std::abs(along));
         constexpr double approachSeconds=1.;
@@ -1234,7 +1331,12 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     const bool backing=onTracks && !point.marker && (cursor_.reverseForClearance ||
         (!cursor_.shunting && ShorterInReverse(chassis_,cruise_,distance,angle)));
     const double headingError=backing ? std::atan2(-side,-ahead) : angle;
-    bool pivot=std::abs(headingError)>.45;
+    // The line of travel can still enter the marker disc even when
+    // the bearing of its centre has already swung outside the rolling
+    // cone. Do not start a pivot in the last part of such an approach.
+    const bool intersects=onTracks && point.marker && point.terrainOnly &&
+        ahead>0 && std::abs(side)<point.radius;
+    bool pivot=!intersects && std::abs(headingError)>.45;
     if (motion_==MotionKind::Tracked && !chassis_.articulatedPads && cursor_.shunting) {
       if (cursor_.bestShuntError>0) return Drive(state,PivotDepartureSpeed(state),0,speed);
       if (!world_.CanPivotInTraffic(vehicle_)) return Stop(VehicleFollowStatus::Stalled);
@@ -1257,7 +1359,16 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
         return Drive(state,gain*ahead,0,speed,gain*side);
       }
     }
-    const double steer=std::clamp(2*headingError/turnRate_,-1.,1.);
+    // With both belts rolling, their speed difference is twice the
+    // yaw rate times the sprocket offset. On wide chassis this limits
+    // the available steering response well below the pivot rate.
+    double rate=turnRate_;
+    if (onTracks && !pivot && !cursor_.shunting) {
+      const double travel=backing ? std::min(cruise_,chassis_.reverseSpeed) : cruise_;
+      const double rolling=ChassisProfile::TrackSpeedSplit*travel/chassis_.axles.back().attachment.x;
+      if (rolling>0) rate=std::min(rate,rolling);
+    }
+    const double steer=std::clamp(2*headingError/rate,-1.,1.);
     if (chassis_.uprightOnFeet && chassis_.strafeSpeed) {
       const double gain=std::min({cruise_,limit,distance})/distance;
       const double turn=distance>turnClearance_+point.radius ? steer : 0.;

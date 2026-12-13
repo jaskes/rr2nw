@@ -90,6 +90,9 @@ struct ChassisAxle {
 };
 struct ChassisProfile {
   static constexpr float PadVelocityResponseSeconds=.25f;
+  // Fraction of the mean belt speed added to one side and removed
+  // from the other at full steering lock, except during a pivot.
+  static constexpr double TrackSpeedSplit=.8;
   // Two to six distinct axles, rear to front. Individual height/radius/width;
   // wheels may extend beyond the hull. Placement proves effective COM support.
   std::vector<ChassisAxle> axles;
