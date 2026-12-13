@@ -494,6 +494,66 @@ void ChassisMotionTest() {
   }
   std::cout << "PASS chassis-spawn-equilibrium idle drive brake reverse steer restore\n";
 }
+void SpawnInsideChassis() {
+  const auto rail=[](double left,double right,double back,double front) {
+    std::vector<Point3> corners;
+    for (double x:{left,right}) for (double y:{-.2,.5}) for (double z:{back,front})
+      corners.push_back({x,y,z});
+    return corners;
+  };
+  enum class Exit { Closed, Straight, Side };
+  for (auto motion:{MotionKind::Wheeled,MotionKind::Tracked}) for (double angle:{0.,.37,1.3})
+  for (auto opening:{Exit::Closed,Exit::Straight,Exit::Side}) {
+    PhysicsWorld world(Scene());
+    auto car=Chassis(10,motion);
+    car.body.shape=ShapeKind::VehicleHull;
+    std::vector<std::vector<Point3>> frame{rail(-1.,-.7,-2.,2.),rail(.7,1.,-2.,2.),rail(-.7,.7,-2.,-1.6)};
+    const bool closed=opening==Exit::Closed;
+    const bool side=opening==Exit::Side;
+    if (side) {
+      frame[1]=rail(.7,1.,-2.,.38);
+      frame.push_back(rail(.7,1.,1.46,2.));
+    }
+    if (opening!=Exit::Straight) frame.push_back(rail(-.7,.7,1.6,2.));
+    car.body.vehicleHull=PrepareVehicleHull(frame);
+    car.pose.rotation={0,std::sin(angle*.5),0,std::cos(angle*.5)};
+    const auto vehicle=world.Spawn(car);
+    Require(vehicle.status==SpawnStatus::Created,"could not set a chassis around a pedestrian marker");
+    const auto who=Person(20,0,-8);
+    const auto before=world.Capture();
+    const auto check=world.CheckPlacement(who);
+    Require(world.CheckLevelPlacement(who).status==SpawnStatus::Created,"chassis occupied a level-only spawn");
+    const auto result=world.Spawn(who);
+    if (closed) {
+      Require(check.status==SpawnStatus::Occupied && check.blockingUnit==car.body.unit &&
+          result.status==SpawnStatus::Occupied && !world.Find(who.body.unit).unit,"pedestrian was created inside a closed chassis");
+      auto sphere=who;
+      sphere.body.dimensions.y=0;
+      Require(world.CheckPlacement(sphere).status==SpawnStatus::Created,"frame blocked a sphere that fits beneath it");
+      sphere.body.dimensions={.5,0,.5};
+      Require(world.CheckPlacement(sphere).status==SpawnStatus::Occupied,"spherical pedestrian ignored the frame");
+      Require(world.SamePhysicalState(before),"refused pedestrian spawn changed the world");
+      auto outside=who;
+      outside.pose.position.x=-5;
+      const auto existing=world.Spawn(outside);
+      Require(existing.status==SpawnStatus::Created && world.CheckPlacement(who).status==SpawnStatus::Created,
+          "spawn clearance affected existing pedestrian placement");
+      Require(world.Remove(existing.body),"could not remove test pedestrian");
+      Require(world.Remove(vehicle.body) && world.Spawn(who).status==SpawnStatus::Created,"spawn remained blocked after chassis left");
+    } else {
+      Require(check.status==SpawnStatus::Created && result.status==SpawnStatus::Created,"free passage through chassis was closed");
+      const auto forward=RotateVector(car.pose.rotation,{0,0,1});
+      const auto exit=side ? RotateVector(car.pose.rotation,{1,0,0}) : forward;
+      for (unsigned tick=0;tick<110;++tick) {
+        const auto direction=side && tick<15 ? forward : exit;
+        Require(world.MoveCharacter(result.body,{2*direction.x,0,2*direction.z}),"pedestrian could not leave open chassis");
+        world.Tick();
+      }
+      const auto p=Read(world,result.body).pose.position;
+      Require(p.x*exit.x+(p.z+8)*exit.z>3,"pedestrian stayed inside the open chassis");
+    }
+  }
+}
 void ChassisPlacement() {
   PhysicsWorld world(Scene());
   auto blocker=Ground(100,0.85,-9.5);
@@ -699,6 +759,6 @@ int main(int argc,char** argv) {
     Require(argc==1,"expected --write-archive or --read-archive followed by a path");
     FlatPanelCollision();
     FixedHullOnCrest();
-    ArchiveTest(); CheckPlacementPoses(); CheckCharacterVelocities(); CheckCharacterSupportReadback(); CheckCylinderOccupancyDepth(); CheckChassisGroundFit(); CheckPerAxleChassis(); SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); CharacterSlopeLanding(); CharacterUphillDrive(); Characters(); CharacterSteps(); CharacterUnitSupport(); ChassisMotionTest(); ChassisPlacement(); BipedStanceStop(); ChassisSlopeAndPivot(); StraightHeadingOnGrade(); ChassisNeighboursAndRestore(); CheckChassisUnitContacts(); return 0; }
+    ArchiveTest(); CheckPlacementPoses(); CheckCharacterVelocities(); CheckCharacterSupportReadback(); CheckCylinderOccupancyDepth(); CheckChassisGroundFit(); CheckPerAxleChassis(); SpawnAndHandles(); RestoreTopology(); Capacity(); FutureTopology(); SlopesAndCapsule(); CharacterSlopeLanding(); CharacterUphillDrive(); Characters(); CharacterSteps(); CharacterUnitSupport(); ChassisMotionTest(); SpawnInsideChassis(); ChassisPlacement(); BipedStanceStop(); ChassisSlopeAndPivot(); StraightHeadingOnGrade(); ChassisNeighboursAndRestore(); CheckChassisUnitContacts(); return 0; }
   catch (const std::exception& error) { std::cerr << "physics-owner FAIL " << error.what() << '\n'; return 1; }
 }

@@ -303,6 +303,8 @@ class PhysicsWorld {
   SpawnStatus PlaceAtExit(BodyHandle handle,Point3 center,double supportCeiling);
   // Read-only geometry/support check. Created means feasible, without creating
   // a body or reserving capacity. An existing request.body.unit is ignored.
+  // A new grounded character also waits if one chassis encloses its
+  // stance. Existing characters and level-only fits skip this spawn rule.
   PlacementResult CheckPlacement(const SpawnRequest& request) const;
   // Fit against the level and its mechanisms, independently of traffic.
   PlacementResult CheckLevelPlacement(const SpawnRequest& request) const;

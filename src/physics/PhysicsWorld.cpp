@@ -32,6 +32,7 @@
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
 #include <algorithm>
+#include <array>
 #include <mutex>
 #include <tuple>
 #include <thread>
@@ -226,6 +227,35 @@ struct WalkingPreviewContacts final : JPH::CharacterContactListener {
   void OnContactPersisted(const JPH::CharacterVirtual*,const JPH::CharacterContact&,
       JPH::CharacterContactSettings& settings) override { settings.mCanReceiveImpulses=false; }
 };
+// A half-radius cell has a half-diagonal of 0.354 radii. A capsule of
+// radius 0.6 r at its centre lies inside every standing capsule in that
+// cell at the spawn height. Only an overlap of this core closes the cell.
+// Explore the remaining cells, allowing turns. Reaching the boundary
+// (eight radii) leaves the spawn admissible, even if the exit is uncertain.
+bool EnclosesStance(const JPH::Body& vehicle,Point3 center,double step,const JPH::Shape& core) {
+  const auto solid=vehicle.GetTransformedShape();
+  constexpr int half=16,width=2*half+1;
+  std::array<bool,width*width> seen{};
+  std::array<int,width*width> stack;
+  stack[0]=half*width+half;
+  seen[stack[0]]=true;
+  int pending=1;
+  while (pending) {
+    const int cell=stack[--pending];
+    for (int next:{cell+1,cell-1,cell+width,cell-width}) {
+      if (seen[next]) continue;
+      seen[next]=true;
+      const int x=next%width-half,z=next/width-half;
+      if (std::abs(x)==half || std::abs(z)==half) return false;
+      const auto p=R({center.x+x*step,center.y,center.z+z*step});
+      JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> hit;
+      solid.CollideShape(&core,JPH::Vec3::sOne(),JPH::RMat44::sTranslation(p),{},p,hit);
+      if (!hit.HadHit()) stack[pending++]=next;
+    }
+  }
+  return true;
+}
+
 struct OnlySurface final : JPH::BodyFilter {
   OnlySurface(JPH::BodyID value,const std::vector<JPH::BodyID>& all,SurfaceId terrain) : id(value),statics(all),firstTerrain(terrain) {}
   bool ShouldCollide(const JPH::BodyID& other) const override {
@@ -1038,6 +1068,29 @@ struct PhysicsWorld::Impl {
     physics.GetNarrowPhaseQuery().CastShape(cast,settings,start,hits,{}, {},ignore);
     return !hits.blocked;
   }
+  UnitId EnclosingChassis(const JPH::Shape& shape,Point3 center,Point3 dimensions,UnitId ignore) const {
+    if (chassis.empty()) return 0;
+    const auto bounds=shape.GetWorldSpaceBounds(JPH::RMat44::sTranslation(R(center)),JPH::Vec3::sOne());
+    JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> nearby;
+    physics.GetBroadPhaseQuery().CollideAABox(bounds,nearby,
+        JPH::SpecifiedBroadPhaseLayerFilter(layers.GetBroadPhaseLayer(kUnit)),UnitsOnly{});
+    UnitId enclosed=0;
+    for (const auto id:nearby.mHits) {
+      const auto* vehicle=physics.GetBodyLockInterfaceNoLock().TryGetBody(id);
+      if (!vehicle) continue;
+      const auto unit=vehicle->GetUserData();
+      if (unit==ignore || (enclosed && unit>=enclosed) || !chassis.count(unit)) continue;
+      // Only a single rigid assembly may deny the spawn. Never combine
+      // nearby units into a barrier or depend on broadphase iteration order.
+      const float radius=float(.6*dimensions.x);
+      const auto sealed=[&](const JPH::Shape& core) {
+        return EnclosesStance(*vehicle,center,.5*dimensions.x,core);
+      };
+      if (dimensions.y==0 ? sealed(JPH::SphereShape(radius)) :
+          sealed(JPH::CapsuleShape(float(dimensions.y),radius))) enclosed=unit;
+    }
+    return enclosed;
+  }
   bool WheelsOccupied(const JPH::Shape& shape,JPH::RMat44Arg transform,UnitId ignore=0) const {
     // Every chassis compound bounds the full steering and suspension travel.
     // Its broadphase box selects candidates; only live tyre cylinders can veto.
@@ -1300,6 +1353,13 @@ PlacementResult PhysicsWorld::PlacementIgnoring(const SpawnRequest& request,Unit
   if (!world.Fits(*shape,pose)) { result.status=SpawnStatus::OutOfBounds; return result; }
   if (world.Occupied(*shape,pose,ignore,occupancy,0,nullptr,&result.blockingUnit)) {
     result.status=SpawnStatus::Occupied; return result;
+  }
+  // Keep level-only fitting and movement of an existing body independent
+  // of the extra clearance needed to materialize a new pedestrian.
+  if (!levelOnly && request.mode==SpawnMode::Grounded && request.body.motion==MotionKind::Character &&
+      !world.units.count(request.body.unit)) {
+    result.blockingUnit=world.EnclosingChassis(*shape,pose.position,request.body.dimensions,ignore);
+    if (result.blockingUnit) { result.status=SpawnStatus::Occupied; return result; }
   }
   if (request.mode==SpawnMode::Airborne && IsChassis(request.body.motion)) {
     result.status=world.CheckWheels(request.body,pose,request.body.chassis.suspensionMaximum,occupancy);

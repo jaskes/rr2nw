@@ -2012,6 +2012,17 @@ int main(int argc,char** argv) {
           if (!both) both=tick;
           if (Abs(cart->getPosition()-origin)>6 && Abs(knight->getPosition()-origin)>6) {
             Require(wait>2,"both actors bypassed the occupied marker");
+            // A wagon can carry a pedestrian trapped between its shafts
+            // past the distance threshold without either actor separating.
+            BodyHandle vehicle,walker;
+            BodyState driving,walking;
+            GroundObstacle obstacle;
+            Require(movement.ReadBody(cartID,vehicle,driving) && movement.ReadBody(knightID,walker,walking) &&
+                movement.PhysicsSession().World().ReadObstacle(vehicle,obstacle),"missing shared start bodies");
+            const auto box=obstacle.Envelope();
+            const auto p=walking.pose.position;
+            Require(p.x<box.minimum.x || p.x>box.maximum.x || p.z<box.minimum.z || p.z>box.maximum.z,
+                "departing pedestrian stayed inside the wagon envelope");
             std::cout<<"game-shared-start PASS waiting_ticks="<<wait<<" both_visible_tick="<<both<<" departed_tick="<<tick<<'\n';
             return 0;
           }
