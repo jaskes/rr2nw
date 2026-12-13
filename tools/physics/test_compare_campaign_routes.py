@@ -70,6 +70,25 @@ class MarkerGapReport(unittest.TestCase):
             self.assertEqual(compare(self.before, self.after, 60), 1)
         self.assertIn("before_only=0 after_only=1 both=0", output.getvalue())
 
+    def test_blocked_and_retrying_on_same_leg_still_reports_state_change(self):
+        self.write(self.before, [("active", 60, 5), ("blocked", 90, 20)])
+        self.write(self.after, [("blocked", 60, 10), ("yielding", 90, 0)])
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(compare(self.before, self.after, 60), 1)
+        self.assertIn("entered_blocked=1 left_blocked=1", output.getvalue())
+        self.assertIn("marker_gap_ticks=60 before_only=1 after_only=1 both=0", output.getvalue())
+        self.assertIn("blocked_or_gap before_only=0 after_only=0 both=2", output.getvalue())
+
+    def test_short_blocks_count_but_completed_and_released_routes_drop_out(self):
+        self.write(self.before, [("blocked", 20, 0), ("active", 100, 20), ("active", 59, 0)])
+        self.write(self.after, [("finished", 100, 0), ("released", 100, 0), ("blocked", 30, 0)])
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(compare(self.before, self.after, 60), 1)
+        self.assertIn("blocked_or_gap before_only=2 after_only=1 both=0", output.getvalue())
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(compare(self.before, self.after), 1)
+        self.assertNotIn("blocked_or_gap", output.getvalue())
+
     def test_equal_totals_do_not_hide_a_different_blocked_driver(self):
         self.write(self.before, [("blocked", 50, 20), ("active", 10, 0), ("blocked", 30, 20)])
         self.write(self.after, [("active", 10, 0), ("blocked", 50, 20), ("blocked", 30, 20)])

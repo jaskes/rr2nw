@@ -1006,6 +1006,58 @@ spring length for load balance. The four-wheel regression drives onto the
 edge at an angle, parks, then spawns again at the observed heading and
 position. Moving just the top surface two metres up must reject the pose.
 
+### Turning back along a long road
+
+A patrol can retrace its approach after reaching a marker. Driving in
+reverse for several legs places the wheels on different ground at each
+subsequent model-origin marker. On the [02D descent](LegacyIntegration.md#спуск-после-общего-старта)
+this left the centre of mass outside the loaded support polygon throughout
+one visit to the arrival disc.
+
+`WheeledTurnaround` runs at a change of authored marker. Let R be the
+minimum turning radius. The incoming leg must exceed 2R. Project the
+outgoing leg onto the line back towards the **actual** previous marker.
+It must extend more than 2R along that line and less than R across it.
+Use the same limits behind the fixed axle in the vehicle frame. At the
+entrance to a loop the incoming marker can differ on the first and
+subsequent visits. A temporary heading after a detour alone cannot
+request a turn. Short reverses remain available.
+
+Brake to at most 0.15 m/s in the horizontal plane. Aim from the fixed
+axle at the next marker, accounting for the lateral offset of the model
+origin. For a heading change of magnitude A radians, use three arcs of
+radius R with angles
+
+```text
+middle = 2 asin(sin(A / 2) / 2)
+outer  = (A - middle) / 2
+```
+
+Reverse both steering and travel for the middle arc. The heading keeps
+changing in the same direction. On level ground the displacement of a
+single arc would be a chord of length 2R sin(A/2). Reversing the middle
+arc subtracts twice its chord along the same bisector. The lengths
+cancel, returning the fixed axle to its start. The body centre moves
+around it. Try forward first. If any arc fails, try the opposite gear
+sequence from the original pose.
+
+The steering queue admits one search at a time per tick. Each turn
+slice advances at most 4 m, with suspension fits at intervals of at most
+0.5 m. `WheelArc` checks support, bumper clearance and swept hull.
+Stop after 64 slices including braking, or if translation plus the axle
+offset from yaw exceeds 0.25 m. A rejected plan leaves normal route
+following available. A successful plan adds three temporary targets
+before the repeating part of the route. The mission retains the same
+next marker. The driver checks live obstacles while executing the arcs.
+
+The optional `TRN1` section stores the pending search, including elapsed
+slices, origin, current pose, first gear, distance along the current arc
+and completed targets. Once the driver takes over, its existing path
+archive carries the arcs. `WheeledTurn` in `ground-navigation-admission`
+covers both directions at three headings on three wheelbases, a wall
+requiring reverse first, narrow corridors and grades of ±8%. It reloads
+the search between slices and the driver on the middle arc.
+
 ### Manoeuvring around a blocked corner
 
 The asymmetric-wall regression drives two corridors from the same saved pose.

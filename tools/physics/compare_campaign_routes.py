@@ -87,6 +87,14 @@ def marker_gap(row, threshold):
     return row["state"] in ("active", "yielding") and int(row["since_marker_ticks"]) >= threshold
 
 
+def membership(before, after):
+    if before and after:
+        return "both"
+    if before or after:
+        return "before" if before else "after"
+    return None
+
+
 def compare(before, after, marker_gap_ticks=None):
     if marker_gap_ticks is not None and marker_gap_ticks <= 0:
         raise ValueError("marker gap threshold must be positive")
@@ -99,6 +107,7 @@ def compare(before, after, marker_gap_ticks=None):
     states = Counter()
     changed_fields = Counter()
     gaps = Counter()
+    blocked_or_gap = Counter()
     markers_before = markers_after = more = fewer = 0
     entered_blocked = left_blocked = 0
     largest, furthest = 0.0, ()
@@ -156,8 +165,13 @@ def compare(before, after, marker_gap_ticks=None):
                           f"longest_completed_ticks={old_legs.get(unit, '?')}->{new_legs.get(unit, '?')}")
                 was = marker_gap(a, marker_gap_ticks)
                 now = marker_gap(b, marker_gap_ticks)
-                if was or now:
-                    trend = "both" if was and now else "after" if now else "before"
+                # A blocked driver can start another attempt without reaching a
+                # marker. Keep the state counts and also compare the union.
+                combined = membership(was or a["state"] == "blocked", now or b["state"] == "blocked")
+                if combined:
+                    blocked_or_gap[combined] += 1
+                trend = membership(was, now)
+                if trend:
                     gaps[trend] += 1
                     print("marker-gap", trend, *scenario, *unit,
                           f"state={a['state']}->{b['state']}",
@@ -176,6 +190,8 @@ def compare(before, after, marker_gap_ticks=None):
     if marker_gap_ticks is not None:
         print(f"marker_gap_ticks={marker_gap_ticks} before_only={gaps['before']} "
               f"after_only={gaps['after']} both={gaps['both']}")
+        print(f"blocked_or_gap before_only={blocked_or_gap['before']} "
+              f"after_only={blocked_or_gap['after']} both={blocked_or_gap['both']}")
     return int(outcomes != 0)
 
 
