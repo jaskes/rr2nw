@@ -166,6 +166,8 @@ std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string
   const auto player=context.searchObject("Vehicle.Default");
   Require(context.movement && context.movement->Owns(player),"centre walk requires the physical player");
   const auto advance=[&]{AdvanceEncounterFrame(context,runFrame);};
+  const auto initialVisits=RecruitCenterSubjectState_AdmissionCount();
+  const auto initialStaged=RecruitCenterSubjectState_StagedMissionCount();
   for (unsigned tick=0;tick<40;++tick) advance();
   if (centre.empty()) {
     Require(!actor.empty(),"expected a point order for a live level actor");
@@ -180,7 +182,17 @@ std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string
   if (!taxi.empty())
     Require(TaxiSubjectState_ObjectIDs(&context,&previousTaxis),"could not record parked vehicles before the briefing");
   const auto visits=RecruitCenterSubjectState_AdmissionCount(),exits=RecruitCenterSubjectState_EjectionCount();
+  // Some levels start inside the centre. The walk then tests a return to the
+  // active mission. A stale summary alone cannot prove either kind of visit.
+  const auto staged=RecruitCenterSubjectState_StagedMissionCount();
+  const auto existing=RecruitCenterSubjectState_ExistingMissionVisitCount();
+  const bool assignedAtStart=visits==initialVisits+1 && staged==initialStaged+1;
+  Require(assignedAtStart || (visits==initialVisits && staged==initialStaged),
+      "unexpected recruitment during initial movement");
   const auto ticks=WalkToRecruitment(context,centre.c_str(),advance,&report);
+  Require(RecruitCenterSubjectState_StagedMissionCount()==initialStaged+1 &&
+      RecruitCenterSubjectState_ExistingMissionVisitCount()==existing+(assignedAtStart ? 1 : 0),
+      "expected one mission and a matching recruitment visit");
   RecruitCenterMissionProbeSummary mission{};
   Require(RecruitCenterSubjectState_AdmissionCount()==visits+1 && RecruitCenterSubjectState_EjectionCount()==exits+1 &&
       RecruitCenterSubjectState_LastMissionSummary(&mission) && centre==mission.centerName &&
@@ -189,6 +201,7 @@ std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string
       mission.presentedCenterFlicks+mission.presentedHostilityBriefings+mission.omittedCenterVideos==1,
       "centre walk did not present a mission and release the player");
   auto result="success centre="+centre+" project="+mission.projectName+" walk_ticks="+std::to_string(ticks);
+  if (assignedAtStart) result+=" assigned_at_start=1 revisit=1";
   report<<result<<std::endl;
   if (!actor.empty()) {
     PlayMissionPointOrder(context,actor,goal,radius,advance,report);

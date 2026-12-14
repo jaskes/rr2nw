@@ -752,9 +752,10 @@ bool Vehicle::MasterBumpCallBack( ct_Subject  * master, SBumpDef &def )
                      oPos,    // позиция объекта
                      oRadius,
                      oSpeed,
-                     s_curTime );
+                     s_curTime, veh->publishDynamicContacts );
 
-     veh->carrierOnCollision(veh->getObjectID(), oID);
+    if (veh->publishDynamicContacts)
+        veh->carrierOnCollision(veh->getObjectID(), oID);
 //	nBump = 0;
     /*if(nBump) {
         def.fTime = clzTime;

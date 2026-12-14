@@ -42,7 +42,8 @@ int checkDynamicCollision(
                      CFVector3       &oPos,    // позиция объекта
                      double          &oRadius,
                      CFVector3       &oSpeed,
-                     double           ds
+                     double           ds,
+                     bool             notifyContacts = true
                          );
 
 int checkStaticCollision(

@@ -161,7 +161,8 @@ int checkDynamicCollision(
                      CFVector3       &oPos,    // позиция объекта
                      double          &oRadius,
                      CFVector3       &oSpeed,
-                     double           ts
+                     double           ts,
+                     bool             notifyContacts
                          )
 {
     def.fMass = 0;
@@ -215,6 +216,7 @@ int checkDynamicCollision(
                         oSpeed = def1.vel;
                         oRadius= def1.fRadius;
 
+                        if (!notifyContacts) continue;
                         KR_Event event;
                         event.timeStamp   = ts + def.fTime;
                         event.label       = t_EV_ONCOLLISION;

@@ -72,6 +72,7 @@
 #include "TimeRuntimeState.h"
 #include "VehicleControlJournal.h"
 #include "VehicleControlReplayProbe.h"
+#include "message/unitmsg.h"
 #include "ZavOverallInfoState.h"
 #include "ZavSceneState.h"
 #include "obase/bullet/BulletSubjectState.h"
@@ -5347,6 +5348,19 @@ void InitializePlatform() {
 bool RunVehicleStartupDiagnostics(SimulationContext* context,
                                  KR_ObjectID vehicle,
                                  const CFVector3& position,double startTime) {
+  auto* player=static_cast<Vehicle*>(context->queryInterface(vehicle,IVehicleIID));
+  if (!player) {
+    Report(RECOVERED_GAME_SERVICES_VEHICLE_MOVEMENT_FAILURE);
+    return false;
+  }
+  // These simulated trips share the live arena. Leave its pending contacts intact.
+  struct ProbeContacts {
+    bool& enabled;
+    bool previous=std::exchange(enabled,false);
+    ~ProbeContacts() { enabled=previous; }
+  } probeContacts{player->publishDynamicContacts};
+  const auto contacts=[&]{return context->copyEvents(t_EV_ONCOLLISION,vehicle,nullptr,0);};
+  const int pending=contacts();
   if (!VehicleRuntimeState_ProbeMovement(context,vehicle,position,startTime,
                                         &g_vehicleMovementProbe) ||
       !VehicleRuntimeState_IsClean(context)) {
@@ -5374,6 +5388,10 @@ bool RunVehicleStartupDiagnostics(SimulationContext* context,
     return false;
   }
   g_taxiVehicleTransitionReady=true;
+  if (contacts()!=pending) {
+    Report(RECOVERED_GAME_SERVICES_VEHICLE_MOVEMENT_FAILURE);
+    return false;
+  }
   return true;
 }
 
