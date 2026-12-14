@@ -187,6 +187,50 @@ void CheckInfantryStart(bool covered) {
     throw std::runtime_error("infantry start did not hold its authored waypoint");
 }
 
+enum class DeckSeam { Joint, Edge, Step, Gap, Crossing, Corners };
+void CheckPatrolSeam(DeckSeam kind) {
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->identity="patrol along a road joint";
+  scene->bounds={{-2,-5,-45},{45,70,2}};
+  scene->terrain={4,4,10.,.125,std::vector<std::uint8_t>(16,2)};
+  // Two road sections with a shared grade along the patrol.
+  constexpr double split=15;
+  const auto slab=[&](double lo,double hi,double start,double end,double rise=0.) {
+    StaticPlacement placed{};
+    placed.model=static_cast<unsigned>(scene->scene.models.size());
+    for (unsigned i=0;i<3;++i) placed.transform[i][i]=1;
+    StaticModel model;
+    const auto y=[&](double z){return 8.+.2*(z+15.)+rise;};
+    model.mesh.vertices={{lo,y(start),start},{lo,y(end),end},{hi,y(end),end},{hi,y(start),start}};
+    model.mesh.triangles={{0,1,2},{0,2,3}};
+    scene->scene.models.push_back(model);
+    scene->scene.placements.push_back(placed);
+  };
+  const double gap=kind==DeckSeam::Gap ? .01 : .25*PhysicsWorld::ContactSkin;
+  if (kind==DeckSeam::Crossing || kind==DeckSeam::Corners) {
+    slab(10,split-gap,-20,-15-gap);
+    slab(split+gap,20,-15+gap,-10);
+    if (kind==DeckSeam::Crossing) {
+      slab(10,split-gap,-15+gap,-10);
+      slab(split+gap,20,-20,-15-gap);
+    }
+  } else {
+    slab(10,split-gap,-20,-10);
+    if (kind!=DeckSeam::Edge) slab(split+gap,20,-20,-10,kind==DeckSeam::Step ? .1 : 0.);
+  }
+  PhysicsWorld world(scene);
+  double floor=0;
+  SurfaceId layer=0;
+  const auto check=[&](double top,bool deck) {
+    const Point3 marker{split,top,-15},center{split,top,-14};
+    if (!SampleLegacyPatrolFloor(world,marker,center,.6,floor,&layer) ||
+        (deck ? world.IsTerrainSurface(layer) || std::abs(floor-8.2)>.001 : !world.IsTerrainSurface(layer)))
+      throw std::runtime_error("patrol chose the wrong level at a deck seam");
+  };
+  check(10.,kind==DeckSeam::Joint || kind==DeckSeam::Crossing);
+  check(4.,false);
+}
+
 void CheckMarker(double grade,bool roof,bool split) {
   auto scene=std::make_shared<WorldDefinition>();
   scene->identity="two-level-patrol";
@@ -264,6 +308,8 @@ int main() {
     CheckPatrolStart(.1,false);
     CheckInfantryStart(false);
     CheckInfantryStart(true);
+    for (auto seam:{DeckSeam::Joint,DeckSeam::Edge,DeckSeam::Step,DeckSeam::Gap,DeckSeam::Crossing,DeckSeam::Corners})
+      CheckPatrolSeam(seam);
     for (double grade:{-.25,0.,.25}) for (bool roof:{false,true})
       for (bool split:{false,true}) CheckMarker(grade,roof,split);
     std::cout<<"PASS parking heading and patrol marker on graded deck, lower floor and overhead ledge\n";

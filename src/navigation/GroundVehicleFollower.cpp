@@ -1,4 +1,5 @@
 #include "GroundVehicleFollower.h"
+#include "DeckJoint.h"
 #include "GroundCharacterFollower.h"
 #include <algorithm>
 #include <cmath>
@@ -959,23 +960,7 @@ GroundVehicleFollower::ArrivalSupport GroundVehicleFollower::CheckArrivalSupport
       return ArrivalSupport::Approach;
     return ArrivalSupport::Missing;
   }
-  if (otherLayer) {
-    // At a road joint, axles can carry weight on different native bodies.
-    // Confirm the course layer under the mass centre at the loaded deck.
-    double height=0;
-    SurfaceId center=0;
-    const auto p=state.pose.position;
-    if (!world_.SampleDriveSurface(p.x,p.z,lowest-.02,highest+.02,height,&center)) return ArrivalSupport::Missing;
-    if (!allowed(center)) {
-      // The front and rear axles straddle a joint. Rolling further into
-      // the disc is safe only on a stable chassis already bearing on the
-      // requested deck. The centre must still cross before arrival.
-      if (joint && (motion_==MotionKind::Wheeled || belt) && SupportsProjectedCenter(std::move(supports)))
-        return ArrivalSupport::Approach;
-      return ArrivalSupport::Missing;
-    }
-  }
-  if (chassis_.uprightOnFeet) {
+  const auto feetLoaded=[&]() {
     const auto q=state.pose.rotation;
     FootStance stance;
     const double minimumUp=std::cos(slopeRadians_);
@@ -983,9 +968,31 @@ GroundVehicleFollower::ArrivalSupport GroundVehicleFollower::CheckArrivalSupport
       const auto local=RotateVector({-q.x,-q.y,-q.z,q.w},foot.forceArm);
       stance.Include(local.x,local.z);
     }
-    return stance.SpansBody() && 1-2*(q.x*q.x+q.z*q.z)>=minimumUp ?
-        ArrivalSupport::Ready : ArrivalSupport::Missing;
+    return stance.SpansBody() && 1-2*(q.x*q.x+q.z*q.z)>=minimumUp;
+  };
+  if (otherLayer) {
+    // At a road joint, axles can carry weight on different native bodies.
+    // Confirm the course layer under the mass centre at the loaded deck.
+    double height=0;
+    SurfaceId center=0;
+    const auto p=state.pose.position;
+    const bool underCenter=world_.SampleDriveSurface(p.x,p.z,lowest-.02,highest+.02,height,&center);
+    if (!underCenter || !allowed(center)) {
+      // Loaded feet or axles straddle a joint. Keep advancing inside
+      // the disc, but require the centre to cross before arrival.
+      if (!joint) return ArrivalSupport::Missing;
+      if (chassis_.uprightOnFeet && feetLoaded()) {
+        // A walker can travel along a seam with a foot on either side.
+        if (SampleDeckJoint(world_,p.x,p.z,lowest-.02,highest+.02,std::cos(slopeRadians_),point.requiredSurface))
+          return ArrivalSupport::Ready;
+        if (underCenter) return ArrivalSupport::Approach;
+      }
+      if (underCenter && (motion_==MotionKind::Wheeled || belt) && SupportsProjectedCenter(std::move(supports)))
+        return ArrivalSupport::Approach;
+      return ArrivalSupport::Missing;
+    }
   }
+  if (chassis_.uprightOnFeet) return feetLoaded() ? ArrivalSupport::Ready : ArrivalSupport::Missing;
   if (chassis_.stanceLeanRadians) {
     // The native balance constraint can brace a walker on two feet across
     // a crest. Static placement still requires a support polygon.
@@ -1369,22 +1376,38 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
       if (rolling>0) rate=std::min(rate,rolling);
     }
     const double steer=std::clamp(2*headingError/rate,-1.,1.);
+    // A walker can take steps throughout a U-turn. While braking it
+    // may still be getting farther from the next marker. Count a new
+    // best heading just as for a stationary pivot.
+    if (pivot && std::abs(headingError)+.04<cursor_.bestPivotError) {
+      cursor_.bestPivotError=std::abs(headingError);
+      cursor_.progressTick=now;
+    }
     // Follow a bend through its last leg without waiting for the torso
     // to turn. A lone destination leaves the approach free unless the
     // chassis has a dedicated strafe speed.
     const bool transitLeg=point.use==VehiclePathUse::Transit ||
         (cursor_.previous && (*path_)[*cursor_.previous].use==VehiclePathUse::Transit);
     if (chassis_.uprightOnFeet && (chassis_.strafeSpeed || transitLeg)) {
-      const double gain=std::min({cruise_,limit,distance})/distance;
-      const double turn=distance>turnClearance_+point.radius ? steer : 0.;
+      const bool far=distance>turnClearance_+point.radius;
+      double turn=far ? steer : 0.;
+      double step=std::min({cruise_,limit,distance});
+      // On a reversal, full stride and yaw compete for the same foot
+      // traction. Brake the outgoing motion, then increase closing speed
+      // by one pad response interval. Reserve half the deceleration for
+      // translation when limiting the speed of the outside of the hull.
+      if (!transitLeg && far && (pivot || std::abs(state.angularVelocity.y)*turnClearance_>.15)) {
+        const double closing=(gx*state.linearVelocity.x+gz*state.linearVelocity.z)/distance;
+        if (closing<-.15) return Drive(state,0.,0.,speed);
+        step=std::min(step,std::max(0.,closing)+brakeAcceleration_*ChassisProfile::PadVelocityResponseSeconds);
+        const double maxTurn=std::sqrt(brakeAcceleration_*std::abs(angle)/turnClearance_)/rate;
+        turn=std::clamp(steer,-maxTurn,maxTurn);
+      }
+      const double gain=step/distance;
       return Drive(state,gain*ahead,turn,speed,gain*side);
     }
     const double cruise=backing ? -std::min({cruise_,chassis_.reverseSpeed,limit}) : std::min(cruise_,limit);
     double target=pivot ? 0. : cruise*std::cos(headingError);
-    if (!target && std::abs(headingError)+.04<cursor_.bestPivotError) {
-      cursor_.bestPivotError=std::abs(headingError);
-      cursor_.progressTick=now;
-    }
     if (motion_==MotionKind::Drum && target>0) {
       std::array<DrumSupport,2> contacts;
       if (!world_.ReadDrumSupports(vehicle_,contacts)) return Stop(VehicleFollowStatus::Invalid);

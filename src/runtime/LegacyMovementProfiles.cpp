@@ -1,4 +1,5 @@
 #include "LegacyMovementProfiles.h"
+#include "DeckJoint.h"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -301,8 +302,17 @@ bool SampleLegacyPatrolFloor(const PhysicsWorld& world,Point3 marker,Point3 cent
   double atMarker=0;
   SurfaceId layer=0;
   Point3 normal;
-  if (!world.SampleDriveSurface(marker.x,marker.z,world.WorldBounds().minimum.y,marker.y+tolerance,
-      atMarker,&layer,0,false,minUp,nullptr,&normal)) return false;
+  const double low=world.WorldBounds().minimum.y,high=marker.y+tolerance;
+  const bool hit=world.SampleDriveSurface(marker.x,marker.z,low,high,atMarker,&layer,0,false,minUp,nullptr,&normal);
+  if (!hit || world.IsTerrainSurface(layer)) {
+    // An object marker may sit exactly on a crack above the terrain.
+    const auto joint=SampleDeckJoint(world,marker.x,marker.z,hit ? atMarker+tolerance : low,high,minUp);
+    if (joint) {
+      atMarker=joint->height;
+      layer=joint->surface;
+      normal=joint->normal;
+    } else if (!hit) return false;
+  }
   if (dx==0 && dz==0) {
     floor=atMarker;
     if (surface) *surface=layer;
@@ -311,6 +321,11 @@ bool SampleLegacyPatrolFloor(const PhysicsWorld& world,Point3 marker,Point3 cent
   const double projected=atMarker-(normal.x*dx+normal.z*dz)/normal.y;
   if (world.SampleDriveSurface(center.x,center.z,projected-tolerance,projected+tolerance,floor,surface,0,false,minUp))
     return true;
+  if (const auto joint=SampleDeckJoint(world,center.x,center.z,projected-tolerance,projected+tolerance,minUp)) {
+    floor=joint->height;
+    if (surface) *surface=joint->surface;
+    return true;
+  }
   const bool terrain=world.IsTerrainSurface(layer);
   const double rise=std::hypot(dx,dz)*std::tan(slope)+tolerance;
   return world.SampleDriveSurface(center.x,center.z,atMarker-rise,atMarker+rise,floor,surface,terrain ? 0 : layer,terrain,minUp);

@@ -2128,7 +2128,37 @@ void TrackMarkerApproach(double lateral) {
   Require(lateral<point.radius ? demand.speed>0 : demand.speed==0 && demand.steering>0,
       "track marker must roll into the disc or pivot when the approach misses");
 }
-void TrackedDeckJoint(bool reachable) {
+void WalkerAlongJoint(double offset,bool withinSkin) {
+  auto scene=Scene("walker standing astride a seam");
+  Floor(*scene,0,16,-16,0);
+  scene->scene.models.resize(2);
+  auto deck=Identity();
+  deck.model=1;
+  scene->scene.placements.push_back(deck);
+  Quad(scene->scene.models[1].mesh,{16,0,-16},{16,0,0},{32,0,0},{32,0,-16});
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Tracked);
+  body.chassis.articulatedPads=body.chassis.uprightOnFeet=true;
+  const auto walker=world.Spawn(Request(body,{16+offset,0,-8}));
+  Require(walker.status==SpawnStatus::Created,"walker seam spawn failed");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(walker.body,state),"walker lost support at a seam");
+  const auto p=state.pose.position;
+  const auto required=world.SurfaceForPlacement(offset<0 ? 1 : 0);
+  SurfaceId surface=0;
+  double floor=0;
+  Require(world.SampleDriveSurface(p.x,p.z,-.1,.1,floor,&surface) && surface!=required,
+      "walker must start on the opposite side of the seam");
+  VehiclePathPoint goal{{16,p.y,-8},1.,.6,required};
+  goal.marker=VehicleRouteMarker{goal.center,{}};
+  GroundVehicleFollower driver(world,walker.body,{goal},2.);
+  const auto status=driver.Update();
+  Require(status==(withinSkin ? VehicleFollowStatus::Arrived : VehicleFollowStatus::Driving) &&
+      driver.AtDestination()==withinSkin,"walker lost the requested side of a shared edge");
+}
+
+void TrackedDeckJoint(bool reachable,bool walker) {
   auto scene=Scene("tracked-deck-joint");
   Floor(*scene,0,32,-16,-8);
   scene->scene.models.resize(2);
@@ -2137,7 +2167,9 @@ void TrackedDeckJoint(bool reachable) {
   scene->scene.placements.push_back(deck);
   Quad(scene->scene.models[1].mesh,{0,0,-8},{0,0,0},{32,0,0},{32,0,-8});
   PhysicsWorld world(scene);
-  const auto spawn=world.Spawn(Request(Chassis(MotionKind::Tracked),{16,0,-13}));
+  auto body=Chassis(MotionKind::Tracked);
+  if (walker) body.chassis.articulatedPads=body.chassis.uprightOnFeet=true;
+  const auto spawn=world.Spawn(Request(body,{16,0,-13}));
   double height=0;
   SurfaceId exit=0;
   Require(spawn.status==SpawnStatus::Created && world.SampleDriveSurface(16,-7,-.1,.1,height,&exit) && exit,
@@ -2194,6 +2226,45 @@ void TrackShoulder(double side) {
       world.ReadObstacle(car.body,own) && ClearPassingCourse(own,state.pose.position,state.pose.position,traffic,path),
       "tracked retreat did not clear opposing lane");
 }
+void BipedReturn() {
+  auto scene=Scene("biped out and back");
+  scene->bounds={{0,-10,-160},{32,10,0}};
+  Floor(*scene,0,32,-160,0);
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Tracked);
+  body.dimensions={2.5,2.8,1.6};
+  auto& c=body.chassis;
+  c.articulatedPads=c.uprightOnFeet=c.holdStraightHeading=true;
+  c.suspensionMinimum=.02; c.suspensionMaximum=.28; c.restCompression=.13;
+  c.axles={{{2.,-2.8,-.36},.05,.04},{{2.,-2.8,.36},.05,.04}};
+  c.speed=c.reverseSpeed=15.;
+  c.strafeSpeed=15.;
+  c.pivotTurnRate=3.5;
+  const auto spawn=world.Spawn(Request(body,{16,0,-120},4.));
+  Require(spawn.status==SpawnStatus::Created,"return patrol spawn failed");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(spawn.body,state),"lost return patrol");
+  const auto marker=[&](double z) {
+    VehiclePathPoint goal{{16,state.pose.position.y,z},1.,.6,world.SurfaceForPlacement(0)};
+    goal.marker=VehicleRouteMarker{goal.center,{}};
+    return goal;
+  };
+  GroundVehicleFollower driver(world,spawn.body,{marker(-20),marker(-120)},15.);
+  double yaw=0,rotation=0;
+  for (unsigned i=0;i<3600 && driver.Update()==VehicleFollowStatus::Driving;++i) {
+    world.Tick();
+    Require(world.Read(spawn.body,state),"lost biped during patrol reversal");
+    const auto p=state.pose.position;
+    Require(std::abs(p.x-16)<.25 && p.z<=-19.75,"biped drifted out of its patrol lane");
+    const auto forward=RotateVector(state.pose.rotation,{0,0,1});
+    const double heading=std::atan2(forward.x,forward.z);
+    rotation+=std::abs(std::remainder(heading-yaw,2*kPi));
+    yaw=heading;
+  }
+  Require(driver.AtDestination() && rotation<1.2*kPi,"biped stalled or spun during patrol reversal");
+}
+
 void BipedBend(double side) {
   auto scene=Scene("narrow feet on a long bend");
   scene->bounds={{-80,-10,-80},{80,10,80}};
@@ -4509,10 +4580,15 @@ int main(int argc,char** argv) {
     OncomingWheeledTraffic();
     for (double gear:{-1.,1.}) for (double steering:{0.,.5,1.}) HillStart(gear,steering);
     for (double grade:{-.55,0.,.55}) for (double travel:{-6.,6.}) StraightArcOnGrade(grade,travel);
-    TrackedDeckJoint(false); TrackedDeckJoint(true);
+    for (bool walker:{false,true}) for (bool reachable:{false,true}) TrackedDeckJoint(reachable,walker);
+    for (double side:{-1.,1.}) {
+      WalkerAlongJoint(.25*side*PhysicsWorld::ContactSkin,true);
+      WalkerAlongJoint(2.*side*PhysicsWorld::ContactSkin,false);
+    }
     TrackShoulder(-1.); TrackShoulder(1.);
     TrackInHollow();
     BipedBend(-1.); BipedBend(1.);
+    BipedReturn();
     TrackMarkerApproach(.8); TrackMarkerApproach(1.2);
     for (double width:{1.6,8.}) for (double side:{-1.,1.})
       for (double grade:{-.16,0.,.16}) TrackBend(side,grade,width);
