@@ -4464,6 +4464,13 @@ bool RecruitCenterSubjectState_ListProjects(
     return true;
 }
 
+int RecruitCenterSubjectState_AdmissionCountForCenter(
+    SimulationContext *context, const char *centerName)
+{
+    const RecruitCenter *center = FindRecruitCenter(context, centerName);
+    return center ? center->admissions() : -1;
+}
+
 bool RecruitCenterSubjectState_ReadEjectionPosition(
     SimulationContext *context, const char *centerName, CFVector3 &position)
 {

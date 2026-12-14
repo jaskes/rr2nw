@@ -4493,7 +4493,12 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
       ((!saveAfterMission && !saveDuringEncounter && options.startupSaveSlot >= 0) ||
        options.startupLoadSlot >= 0))
     loopFailed = !runCompleteFrame();
-  if (!loopFailed && options.runtimeSmoke &&
+  // A synthetic map objective would occupy a real mission slot while the
+  // first physical frame can already put the player inside a recruit centre.
+  const bool walkOrOrder=!options.walkToCentre.empty() || !options.unitOrder.empty();
+  const bool physicalEncounter=options.followUnitSmoke || options.actekEscortSmoke ||
+      !options.s22Encounter.empty() || walkOrOrder;
+  if (!loopFailed && options.runtimeSmoke && !physicalEncounter &&
       options.startupSaveSlot < 0 && options.startupLoadSlot < 0) {
     const auto checkMap=[&](bool ok,const char* step) {
       if (!ok) log.Line(std::string("mission_map_probe_failure=")+step);
@@ -4645,8 +4650,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                PortalActiveWorldState_LastFailure());
     loopFailed = !portalTransitionCompleted;
   }
-  const bool walkOrOrder=!options.walkToCentre.empty() || !options.unitOrder.empty();
-  if (!loopFailed && (options.followUnitSmoke || options.actekEscortSmoke || !options.s22Encounter.empty() || walkOrOrder)) {
+  if (!loopFailed && physicalEncounter) {
     const std::wstring artifact=options.followUnitSmoke ? L"follow-unit" : options.actekEscortSmoke ? L"actek-escort" :
         !options.walkToCentre.empty() ? L"walk-to-centre" : !options.unitOrder.empty() ? L"unit-order" : L"s22-encounter";
     auto key=WideToUtf8(artifact);

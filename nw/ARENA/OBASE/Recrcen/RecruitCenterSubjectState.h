@@ -259,6 +259,8 @@ int RecruitCenterSubjectState_DictionaryCount();
 int RecruitCenterSubjectState_RejectedCollisionCount();
 int RecruitCenterSubjectState_PlayerCollisionCount();
 int RecruitCenterSubjectState_AdmissionCount();
+int RecruitCenterSubjectState_AdmissionCountForCenter(
+    SimulationContext *context, const char *centerName);
 int RecruitCenterSubjectState_StagedMissionCount();
 int RecruitCenterSubjectState_ExistingMissionVisitCount();
 int RecruitCenterSubjectState_NoProjectVisitCount();

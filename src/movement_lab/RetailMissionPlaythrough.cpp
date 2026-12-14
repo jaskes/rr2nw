@@ -649,10 +649,11 @@ unsigned WalkToRecruitment(SimulationContext& context,const char* name,const std
   const auto player=context.searchObject("Vehicle.Default");
   auto* center=static_cast<IDynamicObject*>(context.queryInterface(context.searchObject(name),IDynamicObjectIID));
   Check(center!=nullptr,"missing recruitment centre "+std::string(name));
-  const auto visits=RecruitCenterSubjectState_AdmissionCount();
+  const auto admissions=[&]{return RecruitCenterSubjectState_AdmissionCountForCenter(&context,name);};
+  const int visits=admissions();
   CFVector3 outside;
-  Check(RecruitCenterSubjectState_ReadEjectionPosition(&context,name,outside),"missing recruiter's exit");
-  return Walk(context,player,center->getPos(),center->getRadius(),advance,[&]{return RecruitCenterSubjectState_AdmissionCount()>visits;},report,&outside);
+  Check(visits>=0 && RecruitCenterSubjectState_ReadEjectionPosition(&context,name,outside),"missing recruiter's exit");
+  return Walk(context,player,center->getPos(),center->getRadius(),advance,[&]{return admissions()>visits;},report,&outside);
 }
 unsigned WalkThroughPortal(SimulationContext& context,bool full,const std::function<void()>& advance) {
   const auto id=context.searchObject("PortalObj"),player=context.searchObject("Vehicle.Default");
