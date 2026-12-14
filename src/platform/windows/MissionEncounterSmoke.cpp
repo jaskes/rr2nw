@@ -150,8 +150,16 @@ std::string ObserveLethalFire(SimulationContext& context,const KR_ObjectID& play
 
 }
 
+RecruitmentBaseline BeginPhysicalEncounter(SimulationContext& context,bool runInitialFrame,const std::function<bool()>& runFrame) {
+  const RecruitmentBaseline baseline{RecruitCenterSubjectState_AdmissionCount(),RecruitCenterSubjectState_StagedMissionCount()};
+  // Keep the initial simulation frame that preceded the paused map display.
+  // The player can already meet a recruiter during that frame.
+  if (runInitialFrame) AdvanceEncounterFrame(context,runFrame);
+  return baseline;
+}
+
 std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string& centre,const std::string& taxi,IssuedTaxiCheck check,
-    const std::string& unitOrder,const std::function<bool()>& runFrame,std::ostream& report) {
+    const std::string& unitOrder,RecruitmentBaseline initial,const std::function<bool()>& runFrame,std::ostream& report) {
 #ifdef RR2NW_GAME_MOVEMENT
   std::string actor;
   CFVector3 goal;
@@ -166,8 +174,6 @@ std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string
   const auto player=context.searchObject("Vehicle.Default");
   Require(context.movement && context.movement->Owns(player),"centre walk requires the physical player");
   const auto advance=[&]{AdvanceEncounterFrame(context,runFrame);};
-  const auto initialVisits=RecruitCenterSubjectState_AdmissionCount();
-  const auto initialStaged=RecruitCenterSubjectState_StagedMissionCount();
   for (unsigned tick=0;tick<40;++tick) advance();
   if (centre.empty()) {
     Require(!actor.empty(),"expected a point order for a live level actor");
@@ -186,11 +192,11 @@ std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string
   // active mission. A stale summary alone cannot prove either kind of visit.
   const auto staged=RecruitCenterSubjectState_StagedMissionCount();
   const auto existing=RecruitCenterSubjectState_ExistingMissionVisitCount();
-  const bool assignedAtStart=visits==initialVisits+1 && staged==initialStaged+1;
-  Require(assignedAtStart || (visits==initialVisits && staged==initialStaged),
+  const bool assignedAtStart=visits==initial.visits+1 && staged==initial.staged+1;
+  Require(assignedAtStart || (visits==initial.visits && staged==initial.staged),
       "unexpected recruitment during initial movement");
   const auto ticks=WalkToRecruitment(context,centre.c_str(),advance,&report);
-  Require(RecruitCenterSubjectState_StagedMissionCount()==initialStaged+1 &&
+  Require(RecruitCenterSubjectState_StagedMissionCount()==initial.staged+1 &&
       RecruitCenterSubjectState_ExistingMissionVisitCount()==existing+(assignedAtStart ? 1 : 0),
       "expected one mission and a matching recruitment visit");
   RecruitCenterMissionProbeSummary mission{};

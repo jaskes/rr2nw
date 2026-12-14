@@ -4662,6 +4662,8 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
         if (!slot || !slot->completedLoads) throw std::runtime_error(
             slot && !slot->lastError.empty() ? slot->lastError : "encounter slot did not finish loading");
       }
+      const bool runInitialFrame=options.startupLoadSlot<0 && options.startupSaveSlot<0;
+      const auto recruitment=BeginPhysicalEncounter(*g_super.m_context,runInitialFrame,runCompleteFrame);
       std::function<void()> checkpoint;
       if (saveDuringEncounter) checkpoint=[&] {
         const auto* before=RecoveredGameServices_SaveMenuState();
@@ -4676,7 +4678,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
       if (!report) throw std::runtime_error("could not open the encounter report");
       if (walkOrOrder) {
         result=RunRecruitmentWalkSmoke(*g_super.m_context,WideToUtf8(options.walkToCentre),WideToUtf8(options.issuedTaxi),
-            options.taxiCheck,WideToUtf8(options.unitOrder),runCompleteFrame,report);
+            options.taxiCheck,WideToUtf8(options.unitOrder),recruitment,runCompleteFrame,report);
       } else if (options.actekEscortSmoke) {
         RunActekEscortSmoke(*g_super.m_context,runCompleteFrame,options.startupLoadSlot>=0,checkpoint,report);
         result="success project=ProjectG0";
