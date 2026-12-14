@@ -599,7 +599,17 @@ void DriveOverRoadCrest(MotionKind motion) {
   Quad(mesh,{24,0,-16},{24,0,0},{36,2.5,0},{36,2.5,-16});
   Floor(*scene,36,64,-16,0,2.5);
   PhysicsWorld world(scene);
-  auto request=Request(Chassis(motion),{5,0,-8});
+  auto body=Chassis(motion);
+  if (motion==MotionKind::Drum) {
+    std::vector<Point3> hull;
+    for (double x:{-1.,1.}) for (double y:{-.4,1.}) for (double z:{-2.,2.}) hull.push_back({x,y,z});
+    const std::array<SupportDrum,2> drums={{{.6,-3.35,1.5,2.},{0,3.7,.9,1.}}};
+    body.shape=ShapeKind::VehicleHull;
+    body.vehicleHull=PrepareVehicleHull({hull},drums);
+    body.drum.speed=8;
+    body.mass=4000;
+  }
+  auto request=Request(body,{5,0,-8});
   request.pose.rotation={0,std::sin(kPi/4),0,std::cos(kPi/4)};
   const auto unit=world.Spawn(request);
   BodyState state;
@@ -4492,6 +4502,7 @@ int main(int argc,char** argv) {
     AvoidSteepBankAtDeparture();
     DriveOverRoadCrest(MotionKind::Wheeled);
     DriveOverRoadCrest(MotionKind::Tracked);
+    DriveOverRoadCrest(MotionKind::Drum);
     TurnAwayFromRearDrop();
     DoubleSidedDeck();
     TrackAtDeckEdge(false);

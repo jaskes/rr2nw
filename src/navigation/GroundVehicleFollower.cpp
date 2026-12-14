@@ -153,26 +153,22 @@ double CurvatureOnArc(const SteeringArc& arc,const Pose& pose,const ChassisProfi
 double SteeringForCurvature(const ChassisProfile& chassis,double curvature) {
   return std::clamp(std::atan(chassis.SteeringWheelbase()*curvature)/chassis.SteeringLimit(),-1.,1.);
 }
-double RoadSpeed(const PhysicsWorld& world,const ChassisProfile& chassis,const BodyState& state,double target,bool terrainOnly) {
+double RoadSpeedAt(const PhysicsWorld& world,const BodyState& state,double target,bool terrainOnly,
+    Point3 contact,double step,double band) {
   const auto definition=world.Definition();
   const auto& terrain=definition->terrain;
   const bool backing=target<0;
   const auto axis=RotateVector(state.pose.rotation,{0,0,backing ? -1. : 1.});
   const double horizontal=std::hypot(axis.x,axis.z);
   if (horizontal<.1 || (terrainOnly && terrain.samples.empty())) return target;
-  const auto& axle=backing ? chassis.axles.front() : chassis.axles.back();
-  const double lead=backing ? -axle.attachment.z : axle.attachment.z;
-  const double step=std::clamp(terrainOnly ? .25*terrain.cellSize : .5*chassis.SteeringWheelbase(),.5,2.);
+  const double lead=backing ? -contact.z : contact.z;
   const double speed=std::max(std::abs(target),std::hypot(state.linearVelocity.x,state.linearVelocity.z));
   const double horizon=std::min(100.,speed*speed/(2*approachDeceleration)+step);
-  const auto sole=RotateVector(state.pose.rotation,{0,axle.attachment.y-chassis.suspensionMaximum+
-      chassis.restCompression-axle.radius,axle.attachment.z});
-  double floor=state.pose.position.y+sole.y;
-  const double band=step*std::tan(chassis.slopeRadians)+chassis.suspensionMaximum;
+  double floor=state.pose.position.y+RotateVector(state.pose.rotation,contact).y;
   const auto height=[&](double d,double& y) {
     const double x=state.pose.position.x+axis.x*(d+lead)/horizontal,z=state.pose.position.z+axis.z*(d+lead)/horizontal;
     if (terrainOnly) return SampleTerrainHeight(terrain,x,z,y);
-    // Follow the upper road from the leading axle through the ramp and deck.
+    // Follow the upper road from the sampled axle through the ramp and deck.
     // Sampling the terrain beneath a bridge hides the crest from the driver.
     if (!world.SampleDriveSurface(x,z,floor-band,floor+band,floor)) return false;
     y=floor;
@@ -192,6 +188,12 @@ double RoadSpeed(const PhysicsWorld& world,const ChassisProfile& chassis,const B
     previous=current; current=next;
   }
   return std::copysign(limit,target);
+}
+double RoadSpeed(const PhysicsWorld& world,const ChassisProfile& chassis,const BodyState& state,double target,bool terrainOnly) {
+  const auto& axle=target<0 ? chassis.axles.front() : chassis.axles.back();
+  const double step=std::clamp(terrainOnly ? .25*world.Definition()->terrain.cellSize : .5*chassis.SteeringWheelbase(),.5,2.);
+  return RoadSpeedAt(world,state,target,terrainOnly,{0,axle.attachment.y-chassis.suspensionMaximum+
+      chassis.restCompression-axle.radius,axle.attachment.z},step,step*std::tan(chassis.slopeRadians)+chassis.suspensionMaximum);
 }
 double CornerLimit(const VehiclePathPoint& point,Point3 previous,Point3 next,double minRadius,double cap) {
   const auto p=point.center;
@@ -1415,9 +1417,17 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     double target=pivot ? 0. : cruise*std::cos(headingError);
     if (motion_==MotionKind::Drum && target>0) {
       std::array<DrumSupport,2> contacts;
-      if (!world_.ReadDrumSupports(vehicle_,contacts)) return Stop(VehicleFollowStatus::Invalid);
+      std::array<SupportDrum,2> drums;
+      if (!world_.ReadDrumSupports(vehicle_,contacts,&drums)) return Stop(VehicleFollowStatus::Invalid);
       const double bend=std::max(contacts[0].normalChangePerMetre,contacts[1].normalChangePerMetre);
       if (bend>0) target=std::min(target,std::sqrt(crestAcceleration/bend));
+      // The rear can still be climbing after the front has cleared a crest.
+      // Follow the actual road under each drum even when the destination
+      // itself requires bare terrain. Keep the contact limit above as well.
+      for (const auto& d:drums) {
+        const double step=std::clamp(d.radius,.5,2.);
+        target=RoadSpeedAt(world_,state,target,false,{0,d.y-d.radius,d.z},step,step*std::tan(slopeRadians_));
+      }
     }
     if (onTracks && target!=0)
       target=RoadSpeed(world_,chassis_,state,target,point.terrainOnly);

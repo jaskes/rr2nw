@@ -1911,10 +1911,12 @@ bool PhysicsWorld::ReadWheels(BodyHandle handle,std::vector<WheelState>& wheels)
   impl_->chassis.at(handle.unit)->ReadWheels(wheels,record->poseResetTick==impl_->tick,impl_->statics);
   return true;
 }
-bool PhysicsWorld::ReadDrumSupports(BodyHandle handle,std::array<DrumSupport,2>& result) const {
+bool PhysicsWorld::ReadDrumSupports(BodyHandle handle,std::array<DrumSupport,2>& result,
+    std::array<SupportDrum,2>* geometry) const {
   const auto* record=impl_->Resolve(handle);
   if (!record || record->definition.motion!=MotionKind::Drum) return false;
   result=record->drumSupports;
+  if (geometry) *geometry=*record->definition.vehicleHull->drums;
   return true;
 }
 bool PhysicsWorld::ReadDrumRotation(BodyHandle handle,std::array<double,2>& result) const {

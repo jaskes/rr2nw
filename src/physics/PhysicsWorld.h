@@ -378,7 +378,9 @@ class PhysicsWorld {
   // Sweep the solid body between fitted poses. Walking support is checked separately.
   bool ClearHullMotion(BodyHandle handle,const Pose& from,const Pose& to,double clearance=0) const;
   bool ReadWheels(BodyHandle handle,std::vector<WheelState>& wheels) const;
-  bool ReadDrumSupports(BodyHandle handle,std::array<DrumSupport,2>& rearAndFront) const;
+  // The optional geometry uses the same rear/front order as the contacts.
+  bool ReadDrumSupports(BodyHandle handle,std::array<DrumSupport,2>& rearAndFront,
+      std::array<SupportDrum,2>* geometry=nullptr) const;
   // Unwrapped angles about chassis-local +X, rear then front. Measured
   // against the actual support. An unloaded drum freewheels at its last
   // achieved angular speed. A new airborne drum starts at rest.
