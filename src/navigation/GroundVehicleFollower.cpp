@@ -1369,7 +1369,9 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
       if (rolling>0) rate=std::min(rate,rolling);
     }
     const double steer=std::clamp(2*headingError/rate,-1.,1.);
-    if (chassis_.uprightOnFeet && chassis_.strafeSpeed) {
+    // Independent feet can step toward the waypoint while the torso
+    // turns. An absent strafe limit means Drive uses the forward limit.
+    if (chassis_.uprightOnFeet) {
       const double gain=std::min({cruise_,limit,distance})/distance;
       const double turn=distance>turnClearance_+point.radius ? steer : 0.;
       return Drive(state,gain*ahead,turn,speed,gain*side);

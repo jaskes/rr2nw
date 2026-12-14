@@ -2194,6 +2194,46 @@ void TrackShoulder(double side) {
       world.ReadObstacle(car.body,own) && ClearPassingCourse(own,state.pose.position,state.pose.position,traffic,path),
       "tracked retreat did not clear opposing lane");
 }
+void BipedBend(double side) {
+  auto scene=Scene("narrow feet on a long bend");
+  scene->bounds={{-80,-10,-80},{80,10,80}};
+  Quad(scene->scene.models.front().mesh,{-80,0,-80},{-80,0,80},{80,0,80},{80,0,-80});
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Tracked);
+  body.dimensions={.35,.8,.3};
+  auto& c=body.chassis;
+  c.articulatedPads=c.uprightOnFeet=c.holdStraightHeading=true;
+  c.suspensionMinimum=.02; c.suspensionMaximum=.28; c.restCompression=.13;
+  c.axles={{{.27,-.8,-.09},.05,.04},{{.27,-.8,.09},.05,.04}};
+  c.pivotTurnRate=1.6;
+  const auto spawn=world.Spawn(Request(body,{0,0,0},2.));
+  Require(spawn.status==SpawnStatus::Created,"biped bend spawn failed");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(spawn.body,state),"biped bend lost body");
+  constexpr double radius=64.;
+  std::vector<VehiclePathPoint> path;
+  for (int i=1;i<=9;++i) {
+    const double angle=i*kPi/18;
+    VehiclePathPoint point{{side*radius*(1-std::cos(angle)),state.pose.position.y,radius*std::sin(angle)},1.,1.};
+    if (i<9) point.use=VehiclePathUse::Transit;
+    path.push_back(point);
+  }
+  GroundVehicleFollower driver(world,spawn.body,path,4);
+  double rotation=0,worst=0;
+  for (unsigned i=0;i<2400 && driver.Update()==VehicleFollowStatus::Driving;++i) {
+    world.Tick();
+    Require(world.Read(spawn.body,state),"biped bend lost chassis");
+    const auto p=state.pose.position;
+    worst=std::max(worst,std::abs(std::hypot(p.x-side*radius,p.z)-radius));
+    rotation+=std::abs(state.angularVelocity.y)/PhysicsWorld::TicksPerSecond;
+  }
+  Require(driver.AtDestination() && worst<=1. && rotation<kPi,"walker oscillated or missed the bend");
+  for (unsigned i=0;i<160;++i) {
+    world.Tick();
+    Require(driver.AtDestination(),"walker left the destination after braking");
+  }
+}
 void TrackBend(double side,double grade,double halfTrack) {
   // Synthetic four-station belts, with the same command on long and wide hulls.
   PhysicsWorld world(ConstantGrade(grade));
@@ -4437,6 +4477,7 @@ int main(int argc,char** argv) {
     TrackedDeckJoint(false); TrackedDeckJoint(true);
     TrackShoulder(-1.); TrackShoulder(1.);
     TrackInHollow();
+    BipedBend(-1.); BipedBend(1.);
     TrackMarkerApproach(.8); TrackMarkerApproach(1.2);
     for (double width:{1.6,8.}) for (double side:{-1.,1.})
       for (double grade:{-.16,0.,.16}) TrackBend(side,grade,width);
