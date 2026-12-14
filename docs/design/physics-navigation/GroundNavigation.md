@@ -2451,3 +2451,36 @@ meeting at a seam and a ledge that covers only the displaced chassis centre.
 The spawn checks use both a lowered skin and one at the subject origin. The
 retail case, including the remaining steering obstruction, is recorded in
 [CampaignOpenings.md](CampaignOpenings.md#дорога-под-настилом-на-02n).
+
+### Point orders at road joints
+
+A point order names a floor elevation within 12.5 cm. The patrol rule
+of taking the highest floor below a marker would allow the road below
+an overpass. On a missed ray a wheeled or tracked chassis, including a
+walker, checks the same joint within the order's original height band.
+The projected navigation endpoint must also have support on the selected
+surface within the polygon height tolerance. This test uses the same
+contact skin and grade limit. It does not authorize placement.
+
+A short chassis can reach the arrival circle while all its contacts
+are still on the previous slab. A supported walker can finish the step
+toward a verified exit. The normal clearance and footing checks still
+apply. The final stance must load the requested surface. A point order
+refers to the body centre and needs no model offset.
+
+`WalkerAlongJoint` tests both marker and point destinations on either
+side of the edge. `TrackedDeckJoint` includes a direct walker order
+with a radius large enough to brake before the leading foot reaches
+the joint. To check the actual city levels with a campaign overlay,
+use the retail data root, placement directory and movement lab binary.
+
+```powershell
+python tools/physics/check_point_orders.py $retail $pack $lab build/joint-orders `
+  --case 01D-walker-deck-joint --case 01N-walker-deck-joint
+```
+
+The day case watches a four-second stop. The night case checkpoints
+the moving body and replays a branch in a separate process. For named
+actors both the lab and the client allow up to 80 more simulation ticks
+after the initial 40 for a scheduled spawn. No actor is created by
+the test.
