@@ -438,6 +438,27 @@ void ArchiveTest(const char* mode=nullptr,const std::string& path={}) {
   WriteArchiveFile(path,saved); WriteArchiveFile(path+".expected",expected);
 }
 void ChassisMotionTest() {
+  // A slot can be written in the same frame a vehicle enters the world.
+  // Compare independent starts before any wheel has touched the road.
+  // Advance the first world so its wheels acquire real contact data.
+  for (const auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) {
+    const auto firstFrame=[kind](bool pads) {
+      PhysicsWorld world(Scene());
+      auto request=Chassis(91,kind);
+      request.body.profile=91;
+      request.body.chassis.articulatedPads=pads;
+      Require(world.Spawn(request).status==SpawnStatus::Created,"first-frame chassis spawn failed");
+      auto initial=world.CaptureArchive(archiveBuild);
+      world.Tick();
+      return initial;
+    };
+    const auto initial=firstFrame(false);
+    Require(firstFrame(false)==initial,"new chassis inherited wheel contact data");
+    if (kind==MotionKind::Tracked) {
+      const auto walker=firstFrame(true);
+      Require(firstFrame(true)==walker,"new walker inherited foot contact data");
+    }
+  }
   for (const auto kind : {MotionKind::Wheeled,MotionKind::Tracked}) {
     PhysicsWorld world(Scene());
     const auto spawned=world.Spawn(Chassis(91,kind));

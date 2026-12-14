@@ -19,6 +19,18 @@
 
 namespace rr2nw::physics {
 namespace {
+// Jolt records all three contact vectors even before the first hit.
+// An unsupported station has no contact frame yet. Give it a defined
+// initial state so two identical worlds also have identical save data.
+template<class Wheel>
+class ContactWheel : public Wheel {
+ public:
+  template<class Settings>
+  explicit ContactWheel(const Settings& settings):Wheel(settings) {
+    this->mContactPosition=JPH::RVec3::sZero();
+    this->mContactNormal=this->mContactLateral=JPH::Vec3::sZero();
+  }
+};
 // The driver's angle is for the centre of the steering axle. All
 // contact patches must roll about the same point on the fixed axle.
 // Jolt normally gives both tyres the same angle, which widens the turn.
@@ -27,6 +39,9 @@ class SteeringController final : public JPH::WheeledVehicleController {
   SteeringController(const JPH::WheeledVehicleControllerSettings& settings,JPH::VehicleConstraint& car,const ChassisProfile& p)
       : WheeledVehicleController(settings,car),base_(p.SteeringWheelbase()),
         fixed_(float(p.axles[p.trailingSupportAxles].attachment.z)),angle_(p.SteeringLimit()) {}
+  JPH::Wheel* ConstructWheel(const JPH::WheelSettings& wheel) const override {
+    return new ContactWheel<JPH::WheelWV>(static_cast<const JPH::WheelSettingsWV&>(wheel));
+  }
   void PreCollide(float dt,JPH::PhysicsSystem& system) override {
     WheeledVehicleController::PreCollide(dt,system);
     if (GetRightInput()) ApplySteering();
@@ -56,9 +71,9 @@ class SteeringSettings final : public JPH::WheeledVehicleControllerSettings {
 // a fixed tyre also constrains yaw at both ends of the belt. During a
 // commanded skid, apply each lateral reaction at the belt midpoint in Z.
 // Leave suspension, longitudinal drive and friction limits at each roller.
-class TrackStation final : public JPH::WheelTV {
+class TrackStation final : public ContactWheel<JPH::WheelTV> {
  public:
-  using WheelTV::WheelTV;
+  using ContactWheel<JPH::WheelTV>::ContactWheel;
   void CenterLateralForce(JPH::Body& chassis) {
     if (!mContactBody || !mContactBody->IsStatic()) return;
     auto arm=GetSettings()->mSuspensionForcePoint;
@@ -240,7 +255,7 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
   settings.mUserData=profile.unit;
   settings.mMaxPitchRollAngle=JPH::DegreesToRadians(80);
   const bool belts=tracked && !p.articulatedPads;
-  auto* tv=tracked ? (belts ? new TrackSettings : new JPH::TrackedVehicleControllerSettings) : nullptr;
+  auto* tv=tracked ? new TrackSettings : nullptr;
   auto* wv=tracked ? nullptr : new SteeringSettings(p);
   settings.mController=tracked ? static_cast<JPH::VehicleControllerSettings*>(tv) : wv;
   auto& engine=tracked ? tv->mEngine : wv->mEngine;
