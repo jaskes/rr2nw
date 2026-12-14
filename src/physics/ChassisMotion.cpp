@@ -443,14 +443,14 @@ bool ChassisMotion::OverlapsWheels(const JPH::Shape& shape,const JPH::RMat44& tr
   return false;
 }
 
-bool ChassisMotion::TravelClear() const {
-  if (speed==0 && sideSpeed==0) return true;
+bool ChassisMotion::TravelClear(double forwardSpeed,double lateralSpeed) const {
+  if (forwardSpeed==0 && lateralSpeed==0) return true;
   const auto& p=profile.chassis;
   const auto* body=vehicle->GetVehicleBody();
   // Scale before the float conversion so even tiny commands have a valid direction.
-  const double largest=std::max(std::abs(speed),std::abs(sideSpeed));
-  const auto local=sideSpeed==0 ? JPH::Vec3(0,0,speed<0 ? -1.f : 1.f) :
-      JPH::Vec3(float(sideSpeed/largest),0,float(speed/largest)).Normalized();
+  const double largest=std::max(std::abs(forwardSpeed),std::abs(lateralSpeed));
+  const auto local=lateralSpeed==0 ? JPH::Vec3(0,0,forwardSpeed<0 ? -1.f : 1.f) :
+      JPH::Vec3(float(lateralSpeed/largest),0,float(forwardSpeed/largest)).Normalized();
   const auto forward=body->GetRotation()*local;
   const float velocity=(std::max)(0.0f,body->GetLinearVelocity().Dot(forward));
   const float deceleration=(std::max)(0.5f,(std::min)(float(p.brakeAcceleration),7.0f)-std::abs(float(p.gravity)*forward.GetY()));
@@ -837,7 +837,7 @@ void ChassisMotion::PrepareStep(bool groundDrive,float seconds,std::optional<dou
     return;
   }
   const bool pivot=tracked && speed==0 && std::abs(steering)>0.001 && PivotClear();
-  const bool clear=TravelClear();
+  const bool clear=TravelClear(speed,sideSpeed);
   const auto target=clear ? speed : 0.;
   const double turn=tracked ? TrackSteering(target,straightHeading) : steering;
   if (p.uprightOnFeet || (p.stanceLeanRadians && speed==0 && sideSpeed==0 && steering==0)) BrakeStanceTilt();

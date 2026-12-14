@@ -31,6 +31,7 @@ class ChassisMotion {
   const JPH::Shape* Hull() const { return hull_; }
   bool PivotClear(float longitudinalOffset=0,JPH::BodyID only={}) const;
   bool TrafficLaneClear(JPH::Vec3Arg displacement) const;
+  bool TravelClear(double forwardSpeed,double lateralSpeed) const;
  private:
   JPH::RefConst<JPH::Shape> hull_;
   bool padTraction_=false;
@@ -42,7 +43,6 @@ class ChassisMotion {
   std::vector<JPH::WheelSettings*> legSprings_;
   JPH::Vec3 stanceAcceleration_=JPH::Vec3::sZero();
   void DistributeLegLoad();
-  bool TravelClear() const;
   void UpdateTiltLimit();
   void BrakeStanceTilt();
   void DrivePads(float target,float yawRate,float seconds,std::optional<double> heading);

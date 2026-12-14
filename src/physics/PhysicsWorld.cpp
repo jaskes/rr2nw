@@ -1900,6 +1900,11 @@ bool PhysicsWorld::BlocksChassisPivot(BodyHandle obstacle,BodyHandle vehicle) co
   const auto chassis=impl_->chassis.find(vehicle.unit);
   return chassis!=impl_->chassis.end() && !chassis->second->PivotClear(0,other->body);
 }
+bool PhysicsWorld::CanStartChassisTravel(BodyHandle handle,Point3 localTravel) const {
+  if (!impl_->Resolve(handle) || !Finite(localTravel) || localTravel.y!=0) return false;
+  const auto found=impl_->chassis.find(handle.unit);
+  return found!=impl_->chassis.end() && found->second->TravelClear(localTravel.z,localTravel.x);
+}
 bool PhysicsWorld::CanDriveToPivot(BodyHandle handle,double travel) const {
   const auto* record=impl_->Resolve(handle);
   if (!record || !std::isfinite(travel) || !travel || std::abs(travel)>100.) return false;

@@ -364,6 +364,8 @@ class PhysicsWorld {
   bool BlocksChassisPivot(BodyHandle obstacle,BodyHandle vehicle) const;
   // Test the same unit interlocks after driving straight along the local Z axis.
   bool CanDriveToPivot(BodyHandle handle,double travel) const;
+  // Check the initial step in body space against the live drive's traffic clearance.
+  bool CanStartChassisTravel(BodyHandle handle,Point3 localTravel) const;
   // Linear cast of the oriented chassis hull and, for a wheeled drive, its tyres.
   // Returns the distance to an opposing wall/unit, or abs(travel) if clear.
   // Turn curvature and continuation of the support layer are checked separately.

@@ -3070,6 +3070,34 @@ void ChassisPassage(MotionKind kind) {
   }
 }
 
+void WalkerShoulderClearance(double side) {
+  auto scene=Scene("walker passing near a parked corner");
+  Floor(*scene,3,17,-16,0);
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Tracked);
+  body.chassis.articulatedPads=true;
+  const auto priority=world.Spawn(Request(body,{10-.2*side,0,-12}));
+  ++body.unit;
+  const auto walker=world.Spawn(Request(body,{10,0,-7}));
+  ++body.unit;
+  // A lateral step would skim this hull by 25 mm. The drive needs 50 mm.
+  const auto parked=world.Spawn(Request(body,{10+2*side,0,-3.975}));
+  Require(priority.status==SpawnStatus::Created && walker.status==SpawnStatus::Created &&
+      parked.status==SpawnStatus::Created,"walker passing corner spawn failed");
+  for (unsigned i=0;i<8;++i) world.Tick();
+  GroundObstacle traffic;
+  Require(world.ReadObstacle(priority.body,traffic),"missing priority chassis at passing corner");
+  Require(!world.CanStartChassisTravel(walker.body,{side,0,0}) &&
+      world.CanStartChassisTravel(walker.body,{-side,0,0}),"walker drive ignored its traffic margin");
+  const auto plan=FindWalkerPassingPlace(world,walker.body,traffic,{0,0,1});
+  Require(plan && side*(plan->destination.x-10)<0,"walker selected a shoulder it cannot enter");
+  VehiclePathPoint target{plan->destination,.2,.6};
+  target.step=WalkerStep{target.center,0};
+  GroundVehicleFollower driver(world,walker.body,{target},3.);
+  for (unsigned i=0;i<500 && driver.Update()==VehicleFollowStatus::Driving;++i) world.Tick();
+  Require(driver.AtDestination(),"walker failed to reach the alternate shoulder");
+}
+
 void WalkerPassingPlace() {
   for (bool shoulder:{false,true}) {
     auto scene=Scene("passing-with-articulated-feet");
@@ -4530,6 +4558,7 @@ int main(int argc,char** argv) {
     std::cout<<"PASS wheeled turnarounds and loaded departures\n";
     PedestrianPassingPlace();
     WalkerPassingPlace();
+    WalkerShoulderClearance(-1.); WalkerShoulderClearance(1.);
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();
     CookedTileCases(); EmptyMemory();
     DenseGroundContours(); EmptyMemory();

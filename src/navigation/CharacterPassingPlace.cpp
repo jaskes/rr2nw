@@ -132,6 +132,13 @@ std::optional<GroundPassingPlace> FindWalkerPassingPlace(const PhysicsWorld& wor
   // Hold the actual heading while stepping aside. Fit both feet and sweep
   // the chassis between successive fitted poses, including changes of grade.
   const auto walk=[&](Point3 from,Point3 to)->std::optional<Point3> {
+    // A collision-free line can still be too close to another unit
+    // for the chassis to start moving. Try the other shoulder or a via.
+    if (from.x==start.x && from.z==start.z) {
+      const double x=to.x-from.x,z=to.z-from.z;
+      const Point3 local{x*forward.z-z*forward.x,0,x*forward.x+z*forward.z};
+      if (!world.CanStartChassisTravel(walker,local)) return {};
+    }
     const double length=std::hypot(to.x-from.x,to.z-from.z);
     const unsigned steps=std::max(1u,unsigned(std::ceil(length/.5)));
     Pose last=state.pose;
