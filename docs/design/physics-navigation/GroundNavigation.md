@@ -1584,6 +1584,21 @@ segments use the pedestrian's full capsule, support height, slope, and
 current deck. A passing place has its own
 temporary progress and leaves the mission's next waypoint pending.
 
+Before choosing a shoulder, `FindWalkerPassingPlace` checks whether
+the driver can take the first step. A clear hull path can still pass
+too close to a neighbour for the drive to engage. The planner sends
+the proposed direction in body space to `PhysicsWorld::CanStartChassisTravel`.
+Both planning and driving call `ChassisMotion::TravelClear`, which sweeps
+the current compound shape with a 5 cm margin over 40 cm plus two
+stopping distances. If that step is blocked, the search can try the
+other side or an intermediate point. The check applies only at the
+actual pose. The planner still fits the feet and checks the swept hull
+along each segment.
+
+`WalkerShoulderClearance` puts a third vehicle beside the preferred
+exit, leaving a 25 mm gap. In both mirror cases the walker must pick
+the clear side.
+
 Two walkers that identify each other as blockers agree which chassis will
 step aside. If only one driver sees the other, a pivoting chassis can still
 need lateral clearance. Both must be stopped and the physics query must
@@ -2258,10 +2273,30 @@ regression follows a walker that crosses a bank with a 41.5° face and
 three shallower footholds. [Contact measurements on 03N](CampaignOpenings.md#опора-двуногого-робота-на-поперечном-склоне)
 
 The pads apply traction at loaded feet. The standing command continues to
-counter downhill slip. A walker with lateral controls can step toward its
-destination while changing facing. Route arrival checks the support layer,
-body height and horizontal tolerance. A braced walker also needs load
-across both feet and heel/toe reach on walkable faces.
+counter downhill slip. An upright walker (`uprightOnFeet`) can step along
+a route while its torso turns. A leg entering or leaving a `Transit` point
+uses forward and lateral velocity in body space. Including the outgoing
+leg keeps the controller consistent through the last bend. Without this
+correction a narrow walker can overshoot, reverse its turn and repeatedly
+interrupt forward travel.
+
+An isolated destination leaves the approach open. Here the follower
+retains continuous lateral correction only for walkers with a dedicated
+`strafeSpeed`. Explicit foot placement and wall clearance still take
+priority. When a sideways step has no dedicated speed,
+`PhysicsWorld::Drive` uses the forward limit and normalizes combined input.
+
+`BipedBend` checks both directions on a flat quarter circle of radius 64 m.
+A narrow-footed chassis without a separate lateral speed must reach the
+ninth point in 2400 ticks, stay within 1 m of the arc, accumulate less
+than half a turn of absolute yaw motion and hold the destination for
+another 160 ticks. A separate order to the same first point must start
+with forward drive and steering, without forced lateral motion.
+[Measured trajectories on 01N](CampaignOpenings.md#поворот-малого-робота)
+
+Route arrival checks the support layer, body height and horizontal
+tolerance. A braced walker also needs load across both feet and heel/toe
+reach on walkable faces.
 
 For a terrain patrol marker, the nominal ride height measures the distance
 from the centre of mass down to the standing sole. On a bank, the follower
