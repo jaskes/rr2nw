@@ -183,8 +183,11 @@ std::string RunRecruitmentWalkSmoke(SimulationContext& context,const std::string
   const auto ticks=WalkToRecruitment(context,centre.c_str(),advance,&report);
   RecruitCenterMissionProbeSummary mission{};
   Require(RecruitCenterSubjectState_AdmissionCount()==visits+1 && RecruitCenterSubjectState_EjectionCount()==exits+1 &&
-      RecruitCenterSubjectState_LastMissionSummary(&mission) && centre==mission.centerName && mission.presentedBriefings==1 &&
-      !mission.centerPresentationFailures && mission.projectName[0],"centre walk did not present a mission and release the player");
+      RecruitCenterSubjectState_LastMissionSummary(&mission) && centre==mission.centerName &&
+      mission.stagedMissions==1 && mission.projectName[0] && mission.presentedBriefings==mission.briefingCommands &&
+      mission.centerPresentationAttempts==1 && !mission.centerPresentationFailures &&
+      mission.presentedCenterFlicks+mission.presentedHostilityBriefings+mission.omittedCenterVideos==1,
+      "centre walk did not present a mission and release the player");
   auto result="success centre="+centre+" project="+mission.projectName+" walk_ticks="+std::to_string(ticks);
   report<<result<<std::endl;
   if (!actor.empty()) {

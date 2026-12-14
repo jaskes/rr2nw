@@ -175,9 +175,10 @@ struct CenterEncounterPresentation
     int centerFlicks;
     int hostilityBriefings;
     int failures;
+    int omitted;
 
     CenterEncounterPresentation()
-        : attempts(0), centerFlicks(0), hostilityBriefings(0), failures(0) {}
+        : attempts(0), centerFlicks(0), hostilityBriefings(0), failures(0), omitted(0) {}
 };
 
 void SetError(const char *message)
@@ -1834,6 +1835,10 @@ class RecruitCenter : public ct_Subject, public IDynamicObject
 
     bool configured() const { return m_configured; }
     bool videoConfigured() const { return m_videoConfigured; }
+    bool omitsVideo() const
+    {
+        return m_videoConfigured && !m_defaultBriefing[0] && !m_defaultFlick[0];
+    }
     bool taxiConfigured() const { return m_defaultTaxiConfigured; }
     bool dictionaryConfigured() const { return m_dictionaryConfigured; }
     const char *commander() const { return m_commander; }
@@ -1920,9 +1925,17 @@ class RecruitCenter : public ct_Subject, public IDynamicObject
         const char *authoredPath = renegade ? m_defaultBriefing
                                             : m_defaultFlick;
         PreparedMissionFile prepared;
-        if (!m_videoConfigured || authoredPath[0] == 0 ||
-            !context->isExist("Briefing") ||
-            !PrepareMissionFile(authoredPath, false, &prepared))
+        // Two explicitly empty paths request a visit without a movie.
+        // Missing configuration or a broken individual path still fails.
+        if (omitsVideo())
+        {
+            ++result.omitted;
+            RecoveredPresentationTrace_Record(
+                "center-admission", "no-video", "omitted", "");
+        }
+        else if (!m_videoConfigured || authoredPath[0] == 0 ||
+                 !context->isExist("Briefing") ||
+                 !PrepareMissionFile(authoredPath, false, &prepared))
         {
             ++result.failures;
             ++m_centerPresentationFailures;
@@ -2040,6 +2053,7 @@ class RecruitCenter : public ct_Subject, public IDynamicObject
                         presentation->hostilityBriefings;
                     summary.centerPresentationFailures =
                         presentation->failures;
+                    summary.omittedCenterVideos = presentation->omitted;
                 }
                 ++m_stagedMissions;
                 m_lastMissionSummary = summary;
@@ -4303,6 +4317,9 @@ static bool StageMissionExecutionProbeForCenter(
             const int failuresBefore = center->centerPresentationFailures();
             const bool renegade =
                 player.isRenegat(center->commanderID()) != 0;
+            const bool silent = center->omitsVideo();
+            const int flicks = !silent && !renegade;
+            const int hostile = !silent && renegade;
             const KR_ObjectID vehicle = g_vehicle->getObjectID();
             KR_Event collision(t_EV_ONCOLLISION, timeStamp,
                                vehicle, center->getObjectID());
@@ -4336,15 +4353,14 @@ static bool StageMissionExecutionProbeForCenter(
                 center->stagedMissions() == stagedBefore + 1 &&
                 center->ejections() == ejectionsBefore + 1 &&
                 center->centerPresentationAttempts() == attemptsBefore + 1 &&
-                center->presentedCenterFlicks() ==
-                    flicksBefore + (renegade ? 0 : 1) &&
-                center->presentedHostilityBriefings() ==
-                    hostileBefore + (renegade ? 1 : 0) &&
+                center->presentedCenterFlicks() == flicksBefore + flicks &&
+                center->presentedHostilityBriefings() == hostileBefore + hostile &&
                 center->centerPresentationFailures() == failuresBefore &&
                 committed.stagedMissions == 1 &&
                 committed.centerPresentationAttempts == 1 &&
-                committed.presentedCenterFlicks == (renegade ? 0 : 1) &&
-                committed.presentedHostilityBriefings == (renegade ? 1 : 0) &&
+                committed.presentedCenterFlicks == flicks &&
+                committed.presentedHostilityBriefings == hostile &&
+                committed.omittedCenterVideos == (silent ? 1 : 0) &&
                 committed.centerPresentationFailures == 0 &&
                 summary->postBriefingCollisionSuppressions == 2 &&
                 summary->postBriefingPresentationRepeats == 0;

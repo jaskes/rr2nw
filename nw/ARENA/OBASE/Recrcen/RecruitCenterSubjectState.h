@@ -24,6 +24,7 @@ struct RecruitCenterMissionProbeSummary
     int presentedCenterFlicks;
     int presentedHostilityBriefings;
     int centerPresentationFailures;
+    int omittedCenterVideos;
     int restoredResultPresentations;
     int postBriefingCollisionEvents;
     int postBriefingCollisionSuppressions;

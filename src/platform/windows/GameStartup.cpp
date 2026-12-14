@@ -4812,6 +4812,8 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
              std::to_string(mission.presentedCenterFlicks) + "/" +
              std::to_string(mission.presentedHostilityBriefings) + "/" +
              std::to_string(mission.centerPresentationFailures));
+    log.Line("mission_smoke_center_videos_omitted=" +
+             std::to_string(mission.omittedCenterVideos));
     log.Line("mission_smoke_result_presentation_restores=" +
              std::to_string(mission.restoredResultPresentations));
     log.Line("mission_smoke_post_briefing_collisions=" +
@@ -4878,7 +4880,8 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                  mission.centerPresentationAttempts !=
                      expectedCenterPresentations ||
                  mission.presentedCenterFlicks +
-                         mission.presentedHostilityBriefings !=
+                         mission.presentedHostilityBriefings +
+                         mission.omittedCenterVideos !=
                      expectedCenterPresentations ||
                  mission.centerPresentationFailures != 0 ||
                  (options.missionBriefingSmoke &&
