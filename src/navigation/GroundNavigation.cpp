@@ -316,6 +316,20 @@ GroundNavMesh::~GroundNavMesh()=default;
 const GroundBakeReport& GroundNavMesh::Report() const {
   Require(bool(impl_),GroundReason::InvalidInput,"moved-from navigation mesh"); return impl_->report;
 }
+void RefineChassisGrid(GroundBakeSettings& grid,const Bounds& hull) {
+  const double radius=std::max(-hull.minimum.x,hull.maximum.x)+kPadding;
+  Require(Finite(radius) && radius>kPadding && Finite(grid.cellSize) && grid.cellSize>=.01 &&
+      Finite(grid.tileSize) && grid.tileSize>=1 && grid.tileSize<=128,
+      GroundReason::InvalidInput,"invalid chassis grid");
+  // Recast removes ceil(radius / cellSize) cells on each side. Fit that
+  // same number more closely to the physical radius, rounding the number
+  // of columns down so the resulting clearance never undercuts the hull.
+  const double cells=std::ceil(radius/grid.cellSize);
+  const double columns=grid.tileSize/grid.cellSize;
+  const double limit=std::min(columns*1.125,grid.tileSize/.01);
+  const double refined=std::floor(std::min(limit,grid.tileSize*cells/radius));
+  if (refined>columns) grid.cellSize=grid.tileSize/refined;
+}
 std::vector<GroundTileIndex> GroundTileCorridor(GroundTileRect bounds,GroundTileIndex from,
     GroundTileIndex to,unsigned paddingTiles,unsigned maximumTiles) {
   const auto inBounds=[&](GroundTileIndex p) {
@@ -481,6 +495,7 @@ GroundBake::Impl::Impl(std::shared_ptr<const WorldDefinition> definition,const B
   Require(!liveWorld || liveWorld->UsesDefinition(definition),GroundReason::IdentityMismatch,"navigation world mismatch");
   tileCells=settings.tileSize/settings.cellSize;
   Require(std::abs(tileCells-std::round(tileCells))<1e-9,GroundReason::InvalidInput,"tile size must be an integer number of cells");
+  tileCells=std::round(tileCells);
   const double columns=std::ceil((bounds.maximum.x-bounds.minimum.x)/settings.tileSize);
   const double rows=std::ceil((bounds.maximum.z-bounds.minimum.z)/settings.tileSize);
   Require(columns<=kMaximumTiles&&rows<=kMaximumTiles,

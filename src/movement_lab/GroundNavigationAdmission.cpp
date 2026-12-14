@@ -3151,6 +3151,59 @@ void ChassisPassage(MotionKind kind) {
   }
 }
 
+void ChassisGate(MotionKind kind,double halfWidth) {
+  auto body=Chassis(kind);
+  body.dimensions.x=halfWidth;
+  const auto envelope=GroundVehicleBounds(body).value();
+  for (bool fits:{false,true}) {
+    auto scene=Scene("gate across a tile boundary");
+    scene->bounds={{0,-5,-64},{32,12,0}};
+    const double width=2*halfWidth+(fits ? .60 : -.02);
+    Floor(*scene,0,32,-64,0);
+    Box(*scene,{0,0,-36},{16-.5*width,7,-28});
+    Box(*scene,{16+.5*width,0,-36},{32,7,-28});
+    PhysicsWorld world(scene);
+    GroundBakeSettings grid;
+    grid.tileSize=32; grid.cellSize=.25; grid.cellHeight=.1;
+    const auto check=[&](bool through) {
+      const auto mesh=BakeGroundNavigation(scene,body,{0,0,1,2},grid);
+      const double clearance=mesh.Report().radiusCells*grid.cellSize;
+      Require(clearance>=halfWidth && clearance<halfWidth+grid.cellSize,"gate changed the physical width");
+      const auto result=Route(mesh,world,body,{16,0,-58},{16,0,-6});
+      Require(result.status==(through ? GroundPathStatus::Full : GroundPathStatus::Partial),
+          "grid lost a usable gate or admitted a narrow one");
+    };
+    check(false);
+    RefineChassisGrid(grid,envelope);
+    check(fits);
+  }
+}
+
+void WheelGuardClearance(double side) {
+  const auto car=Chassis(MotionKind::Wheeled);
+  const auto width=GroundVehicleBounds(car)->maximum.x;
+  auto parked=Chassis(MotionKind::Tracked);
+  ++parked.unit;
+  for (const bool clear:{false,true}) {
+    auto scene=Scene("turning tyre beside parked traffic");
+    Floor(*scene);
+    PhysicsWorld world(scene);
+    const auto unit=world.Spawn(Request(car,{16,0,-11}));
+    // The straight tyre clears both positions. Only the steering guard
+    // approaches the rear corner of the parked vehicle.
+    const double offset=width+GroundVehicleBounds(parked)->maximum.x+(clear ? .2 : -.1);
+    const auto neighbour=world.Spawn(Request(parked,{16+side*offset,0,-7.9}));
+    Require(unit.status==SpawnStatus::Created && neighbour.status==SpawnStatus::Created,"traffic corner spawn failed");
+    for (unsigned i=0;i<20;++i) world.Tick();
+    UnitId other=0;
+    double gap=0;
+    Require(world.ChassisHullClearance(unit.body,1.,car.chassis.slopeRadians,gap,&other) &&
+        (clear ? !other && gap==1. : other==parked.unit && gap<.4) &&
+        world.CanStartChassisTravel(unit.body,{0,0,1})==clear &&
+        world.CanStartChassisTravel(unit.body,{0,0,-1}),"driver and motor disagree on wheel guard clearance");
+  }
+}
+
 void WalkerShoulderClearance(double side) {
   auto scene=Scene("walker passing near a parked corner");
   Floor(*scene,3,17,-16,0);
@@ -4673,6 +4726,8 @@ int main(int argc,char** argv) {
     WalkerPassingPlace();
     WalkerShoulderClearance(-1.); WalkerShoulderClearance(1.);
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();
+    ChassisGate(MotionKind::Wheeled,2.055); ChassisGate(MotionKind::Tracked,1.55); EmptyMemory();
+    WheelGuardClearance(-1); WheelGuardClearance(1); EmptyMemory();
     CookedTileCases(); EmptyMemory();
     DenseGroundContours(); EmptyMemory();
     OutdoorRouteAroundRidge(); SparseGroundSector(); EmptyMemory();

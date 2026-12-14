@@ -11,6 +11,7 @@ inline SurfaceId RegisteredSurface(const std::vector<JPH::BodyID>& surfaces,JPH:
 // Internal controller; PhysicsWorld alone owns its body and lifecycle.
 class ChassisMotion {
  public:
+  static constexpr float TrafficMargin=.05f;
   ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const BodyDefinition& definition,
       const JPH::Shape* hull);
   ~ChassisMotion();

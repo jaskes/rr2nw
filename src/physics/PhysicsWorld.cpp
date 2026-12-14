@@ -2118,9 +2118,20 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,dou
     }
   } hits(impl_->statics,system,*record,
       transform.GetTranslation(),up,direction,walkable,loadedWheelTop);
-  system.GetNarrowPhaseQuery().CastShape(cast,settings,transform.GetTranslation(),hits,{}, {},
-      JPH::IgnoreSingleBodyFilter(record->body));
-  if (record->definition.motion==MotionKind::Wheeled) {
+  if (record->definition.motion!=MotionKind::Wheeled) {
+    system.GetNarrowPhaseQuery().CastShape(cast,settings,transform.GetTranslation(),hits,{}, {},
+        JPH::IgnoreSingleBodyFilter(record->body));
+  } else {
+    // The motor will brake for the tyre guards even when the wheels at
+    // their current steering angle would miss a neighbour. Use its shape
+    // and minimum gap for traffic. Only the real tyres roll over kerbs.
+    system.GetNarrowPhaseQuery().CastShape(cast,settings,transform.GetTranslation(),hits,{},StaticOnly{});
+    const auto compound=system.GetBodyInterface().GetShape(record->body);
+    const JPH::RShapeCast envelope(compound.GetPtr(),JPH::Vec3::sOne(),transform,direction);
+    auto traffic=settings;
+    traffic.mExtraConvexRadius=std::max(ChassisMotion::TrafficMargin,settings.mExtraConvexRadius);
+    system.GetNarrowPhaseQuery().CastShape(envelope,traffic,transform.GetTranslation(),hits,{},UnitsOnly{},
+        JPH::IgnoreSingleBodyFilter(record->body));
     const auto& suspension=impl_->chassis.at(handle.unit)->Constraint();
     for (unsigned i=0;i<suspension.GetWheels().size() && hits.fraction>0;++i) {
       const auto* wheel=suspension.GetWheel(i);
@@ -2135,8 +2146,7 @@ bool PhysicsWorld::ChassisHullClearance(BodyHandle handle,Point3 localTravel,dou
       hits.tyre=geometry;
       hits.tyreAxis=pose.GetAxisY();
       hits.loadedTyre=!from && wheel->HasContact() && wheel->GetSuspensionLambda()>0 ? wheel : nullptr;
-      system.GetNarrowPhaseQuery().CastShape(travel,settings,transform.GetTranslation(),hits,{}, {},
-          JPH::IgnoreSingleBodyFilter(record->body));
+      system.GetNarrowPhaseQuery().CastShape(travel,settings,transform.GetTranslation(),hits,{},StaticOnly{});
     }
   }
   distance*=hits.fraction;

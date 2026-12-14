@@ -627,6 +627,7 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
     return find(tiles);
   };
   const auto area=RouteTiles(*level_,span,2,settings.tileSize,margin);
+  const double nativeCellSize=settings.cellSize;
   try {
     return search(area,margin,true);
   } catch (const GroundNavigationError& e) {
@@ -634,10 +635,13 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
     // Widen once. Keep the fine grid whenever the larger area fits.
     const bool sparse=std::uint64_t(area.width)*area.height>settings.maximumTiles;
     if (e.Reason()!=GroundReason::UnknownCoverage && !(sparse && e.Reason()==GroundReason::TileCapacity)) throw;
+    const auto hull=GroundVehicleBounds(request.body);
+    if (hull && IsChassis(request.body.motion) && e.Reason()==GroundReason::UnknownCoverage)
+      RefineChassisGrid(settings,*hull);
     const double wideMargin=(std::max)(margin,4*settings.tileSize);
     const auto wideArea=RouteTiles(*level_,span,2,settings.tileSize,wideMargin);
     if (std::uint64_t(wideArea.width)*wideArea.height<=settings.maximumTiles) {
-      if (wideArea.width==area.width && wideArea.height==area.height) throw;
+      if (wideArea.width==area.width && wideArea.height==area.height && settings.cellSize==nativeCellSize) throw;
       return search(wideArea,wideMargin);
     }
     // Keep four cells across a capsule or three across a chassis at the
@@ -649,20 +653,18 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
         return find(*guided);
       }
     } else {
-      // A long, thin field can lose a ramp beside the direct corridor. Try a
-      // wider field at the original resolution while keeping the allocator
-      // and triangle visit budgets in force.
+      // A long, thin field can lose a ramp beside the direct corridor.
+      // Widen before falling back to a coarser resolution.
       settings.maximumTiles*=2;
       try { return search(wideArea,wideMargin,true); }
       catch (const GroundNavigationError& wide) {
         if (wide.Reason()!=GroundReason::UnknownCoverage && wide.Reason()!=GroundReason::TileCapacity) throw;
       }
       settings.maximumTiles/=2;
-      const auto bounds=GroundVehicleBounds(request.body);
-      if (!bounds || bounds->maximum.x-bounds->minimum.x<6*settings.cellSize) throw;
+      if (!hull || hull->maximum.x-hull->minimum.x<6*nativeCellSize) throw;
     }
   }
-  settings.cellSize*=2;
+  settings.cellSize=2*nativeCellSize;
   settings.tileSize*=2;
   const double wideMargin=(std::max)(margin,2*settings.tileSize);
   const auto wider=RouteTiles(*level_,span,2,settings.tileSize,wideMargin);
@@ -1371,6 +1373,8 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
         bake.maximumTiles=side*side;
         if (r.pointOrder && (avoid || (r.pointFailure==PointMotion::SearchLimit && r.detourAttempts==1)))
           bake.maximumTiles*=2;
+        if (!coarseChassis && (r.detourAttempts || avoid))
+          RefineChassisGrid(bake,*bounds);
       }
     }
     // A vehicle detouring around another unit can back up against a building.

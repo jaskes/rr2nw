@@ -47,6 +47,9 @@ struct GroundBakeSettings {
   // are rebuilt, and their temporary contents never enter the disk archive.
   std::vector<physics::GroundObstacle> obstacles;
 };
+// Retry a chassis route with less width lost to whole-cell erosion.
+// The world-space tile boundaries and the vehicle envelope stay fixed.
+void RefineChassisGrid(GroundBakeSettings& grid,const physics::Bounds& hull);
 std::vector<GroundTileIndex> GroundTileCorridor(GroundTileRect bounds,GroundTileIndex from,
     GroundTileIndex to,unsigned paddingTiles,unsigned maximumTiles);
 struct GroundBakeReport {

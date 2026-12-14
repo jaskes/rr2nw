@@ -465,7 +465,7 @@ bool ChassisMotion::TrafficLaneClear(JPH::Vec3Arg direction) const {
   // native broad phase rejects neighbours outside its swept bounding box.
   const JPH::RShapeCast cast(body->GetShape(),JPH::Vec3::sOne(),body->GetCenterOfMassTransform(),direction);
   JPH::ShapeCastSettings settings;
-  settings.mExtraConvexRadius=0.05f;
+  settings.mExtraConvexRadius=TrafficMargin;
   settings.mReturnDeepestPoint=true;
   JPH::IgnoreSingleBodyFilter self(body->GetID());
   struct Blocker final:JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> {

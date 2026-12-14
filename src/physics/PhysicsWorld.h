@@ -366,7 +366,8 @@ class PhysicsWorld {
   bool CanDriveToPivot(BodyHandle handle,double travel) const;
   // Check the initial step in body space against the live drive's traffic clearance.
   bool CanStartChassisTravel(BodyHandle handle,Point3 localTravel) const;
-  // Linear cast of the oriented chassis hull and, for a wheeled drive, its tyres.
+  // Wheeled vehicles test the hull and loaded tyre geometry against the
+  // level, and the drive's full steering and suspension envelope against units.
   // Returns the distance to an opposing wall/unit, or abs(travel) if clear.
   // Turn curvature and continuation of the support layer are checked separately.
   bool ChassisHullClearance(BodyHandle handle,double travel,double maximumSlopeRadians,double& distance,
