@@ -17,7 +17,8 @@ namespace {
 constexpr std::uint32_t patrolMagic=0x31544552,orderMagic=0x32544552; // RET1, RET2
 constexpr std::uint32_t pointOrderMagic=0x33544552; // RET3
 constexpr std::uint32_t steeringExtension=0x31435241; // ARC1
-constexpr std::uint32_t turnExtension=0x314e5254; // TRN1
+constexpr std::uint32_t fullLockTurnExtension=0x314e5254; // TRN1
+constexpr std::uint32_t turnExtension=0x324e5254; // TRN2
 constexpr std::uint32_t markerExtension=0x314b524d; // MRK1
 constexpr std::uint32_t wallExtension=0x314c4157; // WAL1
 constexpr std::uint32_t groundBakeExtension=0x314b4142; // BAK1
@@ -281,7 +282,7 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
     while (in.pos<in.end) {
       const auto extension=in.Scalar<std::uint32_t>();
       if (extension==steeringExtension) { Expect(!sawSteering); sawSteering=true; }
-      else if (extension==turnExtension) { Expect(!sawTurn); sawTurn=true; }
+      else if (extension==turnExtension || extension==fullLockTurnExtension) { Expect(!sawTurn); sawTurn=true; }
       else if (extension==markerExtension) { Expect(!sawMarker); sawMarker=true; }
       else if (extension==wallExtension) { Expect(!sawWall); sawWall=true; }
       else if (extension==followExtension) { Expect(!sawFollow); sawFollow=true; }
@@ -316,12 +317,12 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
           }
           continue;
         }
-        if (extension==turnExtension) {
+        if (extension==turnExtension || extension==fullLockTurnExtension) {
           Expect(r.Patrol() && r.motion==MotionKind::Wheeled && !r.prepared && !r.vehicle && !r.finished &&
               !r.blocked && !r.detourAttempts && !r.turnaround && !r.groundBake && !r.wallSearch &&
               r.path.empty() && r.nodes.empty() && !r.repeat && r.target==1 &&
               r.Previous()==r.source.previous && r.Next()==r.source.next);
-          r.turnaround=WheeledTurnaround::ReadState(in);
+          r.turnaround=WheeledTurnaround::ReadState(in,extension==fullLockTurnExtension);
           continue;
         }
         if (extension==markerExtension) {

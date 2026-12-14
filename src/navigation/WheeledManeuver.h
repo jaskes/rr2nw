@@ -56,11 +56,11 @@ class WheeledTurnaround {
       const physics::BodyDefinition& body,physics::Point3 next,double localSide,bool terrainOnly);
   const std::vector<VehiclePathPoint>& Path() const { return path_; }
   void WriteState(physics::archive::Writer& out) const;
-  static WheeledTurnaround ReadState(physics::archive::Reader& in);
+  static WheeledTurnaround ReadState(physics::archive::Reader& in,bool legacyFullLock=false);
  private:
   static constexpr unsigned maxSlices=64;
   unsigned slices_=0;
-  bool reverseFirst_=false;
+  bool reverseFirst_=false,fullLock_=false;
   std::optional<physics::Pose> origin_;
   physics::Pose pose_{};
   double travelled_=0;

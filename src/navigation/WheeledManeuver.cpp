@@ -9,6 +9,7 @@
 namespace rr2nw::navigation {
 using namespace physics;
 namespace {
+constexpr double axleTolerance=.25;
 double Heading(Quaternion q) {
   const auto f=RotateVector(q,{0,0,1});
   return std::atan2(f.x,f.z);
@@ -76,7 +77,7 @@ class WheelArc {
       // Reserve that space beside the tyres as well as the driver's stopping gap.
       double clear=0;
       if (!world_.ChassisHullClearance(handle_,bumper,chassis.slopeRadians,
-          clear,nullptr,nullptr,nullptr,&fit.pose,.25) || clear<room) return {};
+          clear,nullptr,nullptr,nullptr,&fit.pose,axleTolerance) || clear<room) return {};
       return WheelPose{fit.pose,fit.surface};
     };
     const double length=std::abs(distance),step=flatFloor_ ? 1. : .5;
@@ -106,7 +107,7 @@ class WheelArc {
   VehiclePathPoint AxlePoint(const WheelPose& pose,bool forward,double curvature) const {
     const auto center=pose.body.position;
     const bool terrain=world_.IsTerrainSurface(pose.surface);
-    VehiclePathPoint step{center,.25,.6,terrain ? 0 : pose.surface,terrain,
+    VehiclePathPoint step{center,axleTolerance,.6,terrain ? 0 : pose.surface,terrain,
         forward ? VehiclePathUse::ForwardArc : VehiclePathUse::ReverseArc};
     step.arc=Guide(pose,curvature);
     step.marker=VehicleRouteMarker{step.arc->axleEnd,{0,0,-axleZ_}};
@@ -542,11 +543,14 @@ std::optional<WheeledTurnaround> WheeledTurnaround::Begin(const ChassisProfile& 
   // the wrong way after a detour is not evidence that the road doubles back.
   const double dx=previous.x-corner.x,dz=previous.z-corner.z,length=std::hypot(dx,dz);
   const double x=next.x-corner.x,z=next.z-corner.z;
-  if (length<=2*radius || dx*x+dz*z<=2*radius*length || std::abs(dx*z-dz*x)>=length*radius) return {};
+  if (length<=2*radius || dx*x+dz*z<=2*radius*length) return {};
   const double yaw=Heading(start.rotation),s=std::sin(yaw),c=std::cos(yaw);
   const double gx=next.x-start.position.x,gz=next.z-start.position.z;
   const double axle=chassis.axles[chassis.trailingSupportAxles].attachment.z;
-  if (gx*s+gz*c-axle>=-2*radius || std::abs(gx*c-gz*s)>=radius) return {};
+  // The approach can bend. Measure lateral departure from the live axle's
+  // line at two radii behind it, independent of the full return distance.
+  const double behind=axle-gx*s-gz*c;
+  if (behind<=2*radius || 2*std::abs(gx*c-gz*s)>=behind) return {};
   return WheeledTurnaround{};
 }
 
@@ -566,7 +570,7 @@ bool WheeledTurnaround::Advance(const PhysicsWorld& world,BodyHandle vehicle,
   // by more than the driver's axle waypoint tolerance during the search.
   const double drift=std::hypot(p.x-q.x,p.y-q.y,p.z-q.z)+
       2*std::abs(axle*std::sin(.5*(Heading(live.pose.rotation)-yaw)));
-  if (drift>.25) return abandon();
+  if (drift>axleTolerance) return abandon();
   const double x=next.x-p.x-axle*std::sin(yaw),z=next.z-p.z-axle*std::cos(yaw);
   const double span=std::hypot(x,z);
   if (std::abs(localSide)>=span) return abandon();
@@ -579,15 +583,19 @@ bool WheeledTurnaround::Advance(const PhysicsWorld& world,BodyHandle vehicle,
   const double turn=path_.size()==1 ? middle : .5*(std::abs(angle)-middle);
   const bool reverse=reverseFirst_!=(path_.size()==1);
   WheelArc arc(world,vehicle,body,terrainOnly);
-  const double curvature=std::copysign(1/arc.Radius(),angle)*(reverse ? -1 : 1);
-  const double remaining=turn*arc.Radius()-travelled_;
+  // Leave room to tighten the arc by the tracking tolerance on a slope.
+  // Only use full lock if neither gear sequence has that much space.
+  const double radius=arc.Radius()+(fullLock_ ? 0. : axleTolerance);
+  const double curvature=std::copysign(1/radius,angle)*(reverse ? -1 : 1);
+  const double remaining=turn*radius-travelled_;
   if (remaining<=0) return abandon();
   // At most eight half-metre suspension fits per slice, also on a failed arc.
   const double distance=std::min(4.,remaining);
   const auto step=arc.Advance(pose_,curvature,reverse ? -distance : distance);
   if (!step) {
-    if (reverseFirst_) return abandon();
-    reverseFirst_=true;
+    if (reverseFirst_ && fullLock_) return abandon();
+    if (reverseFirst_) fullLock_=true;
+    reverseFirst_=!reverseFirst_;
     pose_=*origin_; travelled_=0;
     path_.clear();
     return false;
@@ -600,15 +608,17 @@ bool WheeledTurnaround::Advance(const PhysicsWorld& world,BodyHandle vehicle,
 }
 
 void WheeledTurnaround::WriteState(archive::Writer& out) const {
-  out(slices_,bool(origin_));
+  out(slices_,fullLock_,bool(origin_));
   if (!origin_) return;
   out(origin_->position,origin_->rotation,pose_.position,pose_.rotation,travelled_,reverseFirst_);
   WritePath(out,path_);
 }
-WheeledTurnaround WheeledTurnaround::ReadState(archive::Reader& in) {
+WheeledTurnaround WheeledTurnaround::ReadState(archive::Reader& in,bool legacyFullLock) {
   WheeledTurnaround t;
   in(t.slices_);
   archive::Expect(t.slices_<=maxSlices);
+  // TRN1 always used minimum radius, including unfinished arc prefixes.
+  t.fullLock_=legacyFullLock || in.Scalar<bool>();
   if (in.Scalar<bool>()) {
     auto& start=t.origin_.emplace();
     in(start.position,start.rotation,t.pose_.position,t.pose_.rotation,t.travelled_,t.reverseFirst_);
