@@ -1385,17 +1385,40 @@ reached the original briefing in 612 ticks. The analytical admission also
 places an obstruction in front of a supported ramp contact and checks that
 the blocked start is refused.
 
+### Scheduling a traffic detour
+
+Patrols and point orders share the ground bake queue. Each simulation step
+advances at most one tile of one queued job. A driver holds the unit while
+its job owns the incomplete mesh. The job captures the observed blockers
+on this leg, including a small surface at the bumper. A rolling patrol
+keeps this cut local to its first leg so later laps can use the whole road.
+The full rolling course and direct approach queries can still call the
+synchronous mesh builder. A single cold tile can exceed the step budget.
+
+The footprint cut reserves half the smaller of cell size and cell height
+along both local horizontal axes and above and below the body. On completion
+the driver reads the current pose, goals and obstructions again. Compare
+each corner's horizontal displacement, its change in height and the change
+in top height with the original reservation. Comparing consecutive samples
+instead could let a slow vehicle drift across the road.
+
+If a blocker leaves its reservation, a complete path can still be used
+when the bounds of all newly occupied obstacles miss every corridor polygon
+expanded for the moving body and its support. A partial path cannot prove
+this. Failed validation with traffic uses the ordinary occupied-route
+retry limit. Changes in coverage or obstacle count require a fresh job.
+The route checkpoint saves inputs and the cursor. Loading rebuilds the
+completed prefix from those inputs before issuing another control tick.
+
 ### Reusing a traffic tile
 
-For synchronous detours around another body, the builder still rasterizes
-the terrain and static geometry and marks the spans occupied by current
-vehicles and mechanisms. Each span is a floor in a column, so a bridge
+The builder rasterizes the terrain and static geometry and marks the spans
+occupied by vehicles and mechanisms. Each span is a floor in a column, so a bridge
 and a road below it have distinct entries. A tile can reuse its Detour
 data only when its scene, tile coordinates, cooking profile and all area
 bytes match before erosion. The comparison uses the entire padded tile.
-Even a very small translation can change a boundary cell. Whole sectors
-with traffic remain ineligible for reuse. The path query still sees
-the current obstacle geometry.
+Even a very small translation can change a boundary cell. A job with
+traffic cannot serve as a clear static sector.
 
 The level's tile archive keeps the last 16 eligible results in memory.
 Each slot holds up to 128 KiB of area bytes and tile data combined.
@@ -1411,6 +1434,9 @@ mesh content hash, polygon count, route status, corridor and every
 corner against a fresh build and queries the first mesh again. Run
 `ground-navigation-admission` to repeat it. Set `RR2NW_PROFILE_ROUTES=1`
 to see separate counts for disk reads and traffic reuse in the game log.
+For a completed job, `time_ms` sums work over its slices and `max_tile_ms`
+reports the most expensive tile. Neither measures the time spent waiting
+for other drivers in the queue.
 
 For the optional terrain comparison, pass the directory containing
 the nine `Level.*` folders. The laboratory loads each height map directly.
@@ -1979,9 +2005,11 @@ driver backed up 4.5 m and followed a new route with 35 vertices. It arrived
 after 5,828 ticks and stayed inside the 6 m radius for another 40 ticks.
 Final horizontal error was 5.379 m. Reproduce with the client command above
 and `--check-unit-order "m.unit.ms25.jp00 3193.58 75 -2590.23 6"`.
-The populated runtime check `03N-jeep-arena-traffic` issued the same order
-and measured 5.289 m after 5,816 ticks. Orders into the wall and the isolated
-pocket both reported `NoPathInRepresentation`.
+The populated runtime check `03N-jeep-arena-traffic` originally measured
+5.289 m after 5,816 ticks. This result regressed before the traffic queue
+change. On both `7c0add69` and `0b8a866e` the initial search returned
+`UnknownCoverage` before the jeep could depart. The earlier wall and
+isolated pocket tests both reported `NoPathInRepresentation`.
 
 ## Walking and swimming between banks
 
