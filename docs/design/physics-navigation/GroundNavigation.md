@@ -2326,6 +2326,32 @@ physics-world test crosses a 48.4° plane in both directions with each sign
 of slope, restores a moving snapshot and checks the replay. The one-foot
 and heel-only ledge drops exercise loss of support.
 
+### Turning back on foot pads
+
+A walker can still be slowing down in the old direction as its next
+destination moves behind it. The follower measures progress on a pivot
+by the best absolute heading error so far. Only a further reduction
+of more than 0.04 rad counts. Repeating the same swing cannot postpone
+a timeout indefinitely.
+
+For a distant destination outside a transit leg, a biped with lateral
+drive shares the traction of its feet between translation and yaw.
+A large turn or residual rotation faster than 0.15 m/s at the hull
+radius calls for three limits.
+
+* Brake while the velocity away from the target exceeds 0.15 m/s.
+* Increase closing speed by at most one pad response interval times
+  the available braking acceleration `a`.
+* Bound the desired yaw rate by `sqrt(a * abs(error) / R)`, where `R`
+  is the hull's turning clearance. This is the stopping-speed estimate
+  at the outside of the turn with half the acceleration budget.
+
+The usual clearance and foot support checks still run before the drive.
+`BipedReturn` sends a tall chassis 100 m out and back on a flat floor.
+It must stay within 25 cm of the centreline, overshoot the far end by
+at most 25 cm and finish within 3600 ticks with less than 216° total
+yaw motion.
+
 ## Choosing reverse in a confined turn
 
 A tracked chassis can reach the same path corner facing either direction.
@@ -2395,6 +2421,30 @@ looks on the original surface or terrain within the rise permitted by the
 chassis slope limit. When the route data provides no such pair of contacts,
 the caller retains its existing floor probe. Explicit player orders still use
 the floor height selected by the player.
+
+### Patrol markers at road joints
+
+A downward ray exactly between two road meshes can reach the ground
+below a bridge. `SampleDeckJoint` looks one contact skin (1 mm) to
+either side in X or Z. Two distinct walkable road faces must project
+to the same height within that skin. At a four-way crossing both axes
+can run along seams. The fallback checks both diagonal pairs at the
+same radius and requires agreement in height. An open edge, two
+opposite corners alone or a real step fail this check.
+
+The patrol floor query bounds the search by the marker height and
+projects the result to the body centre. A marker under the bridge
+keeps the lower road. This affects how a route selects a floor.
+The static collision mesh and the positions of the markers stay intact.
+
+At arrival an upright walker may straddle the joint. A loaded foot must
+already touch the requested surface. The body must span its supported
+feet and meet the original slope, height and radius limits. Inside the
+disc it may take another step until the requested surface reaches the
+centre, including within the contact skin of a verified seam.
+`WalkerAlongJoint` checks both sides at 0.25 and 2 mm. The existing
+tracked joint test now covers reachable and unreachable body offsets
+with feet as well as belts.
 
 The patrol marker admission covers a lower road, sloped decks, separate meshes
 meeting at a seam and a ledge that covers only the displaced chassis centre.
