@@ -2158,7 +2158,7 @@ void WalkerAlongJoint(double offset,bool withinSkin,bool patrol) {
       driver.AtDestination()==withinSkin,"walker lost the requested side of a shared edge");
 }
 
-void TrackedDeckJoint(bool reachable,bool walker) {
+void TrackedDeckJoint(bool reachable,bool walker,bool direct=false) {
   auto scene=Scene("tracked-deck-joint");
   Floor(*scene,0,32,-16,-8);
   scene->scene.models.resize(2);
@@ -2178,9 +2178,9 @@ void TrackedDeckJoint(bool reachable,bool walker) {
   BodyState state;
   Require(world.Read(spawn.body,state),"tracked deck lost body");
   // The model origin reaches the exit before its centre does.
-  const double offset=reachable ? -.25 : -1.25;
-  VehiclePathPoint goal{{16,state.pose.position.y,-7.9+offset},1.,.6,exit};
-  goal.marker=VehicleRouteMarker{{16,0,-7.9},{0,goal.center.y,offset}};
+  const double offset=direct ? 0. : (reachable ? -.25 : -1.25);
+  VehiclePathPoint goal{{16,state.pose.position.y,-7.9+offset},direct ? 3. : 1.,.6,exit};
+  if (!direct) goal.marker=VehicleRouteMarker{{16,0,-7.9},{0,goal.center.y,offset}};
   GroundVehicleFollower driver(world,spawn.body,{goal},2.);
   auto status=VehicleFollowStatus::Driving;
   for (unsigned t=0;t<500 && status==VehicleFollowStatus::Driving;++t) {
@@ -4581,6 +4581,7 @@ int main(int argc,char** argv) {
     for (double gear:{-1.,1.}) for (double steering:{0.,.5,1.}) HillStart(gear,steering);
     for (double grade:{-.55,0.,.55}) for (double travel:{-6.,6.}) StraightArcOnGrade(grade,travel);
     for (bool walker:{false,true}) for (bool reachable:{false,true}) TrackedDeckJoint(reachable,walker);
+    TrackedDeckJoint(true,true,true);
     for (double side:{-1.,1.}) {
       for (bool patrol:{false,true}) {
         WalkerAlongJoint(.25*side*PhysicsWorld::ContactSkin,true,patrol);

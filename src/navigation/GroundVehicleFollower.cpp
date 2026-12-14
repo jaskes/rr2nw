@@ -951,16 +951,6 @@ GroundVehicleFollower::ArrivalSupport GroundVehicleFollower::CheckArrivalSupport
   // A walker can straddle the seam at a body-centred order as well as a model marker.
   const bool joint=heightFits && point.requiredSurface && (point.marker || chassis_.uprightOnFeet) && !point.arc &&
       (point.use==VehiclePathUse::Destination || point.use==VehiclePathUse::PlannedDestination);
-  if (!onLayer) {
-    // A short chassis can enter the arrival circle before its front
-    // roller reaches the joint. Verify the requested deck at the marker.
-    double height=0;
-    if (belt && joint && point.marker && otherLayer && SupportsProjectedCenter(std::move(supports)) &&
-        world_.SampleDriveSurface(point.marker->position.x,point.marker->position.z,
-            lowest-.02,highest+.02,height,nullptr,point.requiredSurface))
-      return ArrivalSupport::Approach;
-    return ArrivalSupport::Missing;
-  }
   const auto feetLoaded=[&]() {
     const auto q=state.pose.rotation;
     FootStance stance;
@@ -971,6 +961,19 @@ GroundVehicleFollower::ArrivalSupport GroundVehicleFollower::CheckArrivalSupport
     }
     return stance.SpansBody() && 1-2*(q.x*q.x+q.z*q.z)>=minimumUp;
   };
+  if (!onLayer) {
+    // A short footprint can enter the disc before reaching the next slab.
+    // Verify the exit at the goal. Only loaded contacts can finish the step.
+    if (!joint || !otherLayer) return ArrivalSupport::Missing;
+    const bool stable=chassis_.uprightOnFeet ? feetLoaded() : belt && SupportsProjectedCenter(std::move(supports));
+    if (!stable) return ArrivalSupport::Missing;
+    const auto p=point.marker ? point.marker->position : point.center;
+    double height=0;
+    if (world_.SampleDriveSurface(p.x,p.z,lowest-.02,highest+.02,height,nullptr,point.requiredSurface) ||
+        SampleDeckJoint(world_,p.x,p.z,lowest-.02,highest+.02,std::cos(slopeRadians_),point.requiredSurface))
+      return ArrivalSupport::Approach;
+    return ArrivalSupport::Missing;
+  }
   if (otherLayer) {
     // At a road joint, axles can carry weight on different native bodies.
     // Confirm the course layer under the mass centre at the loaded deck.
@@ -986,7 +989,8 @@ GroundVehicleFollower::ArrivalSupport GroundVehicleFollower::CheckArrivalSupport
         // A walker can travel along a seam with a foot on either side.
         if (SampleDeckJoint(world_,p.x,p.z,lowest-.02,highest+.02,std::cos(slopeRadians_),point.requiredSurface))
           return ArrivalSupport::Ready;
-        if (underCenter) return ArrivalSupport::Approach;
+        if (underCenter || SampleDeckJoint(world_,p.x,p.z,lowest-.02,highest+.02,std::cos(slopeRadians_)))
+          return ArrivalSupport::Approach;
       }
       if (underCenter && (motion_==MotionKind::Wheeled || belt) && SupportsProjectedCenter(std::move(supports)))
         return ArrivalSupport::Approach;

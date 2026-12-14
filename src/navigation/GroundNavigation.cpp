@@ -1,4 +1,5 @@
 #include "GroundNavigation.h"
+#include "DeckJoint.h"
 #include "GroundTileArchive.h"
 #include "CharacterSwimming.h"
 #include "WaterMotion.h"
@@ -1197,8 +1198,14 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
       const double high=std::min(request.supportMaximumY,double(projected[1])+tolerance);
       // A road mesh can have a ceiling above a different navigable floor.
       // Only an upward face within the vehicle's grade limit supports transit.
-      if (!world.SampleDriveSurface(projected[0],projected[2],low,high,y,&surface,request.requiredSurface,request.terrainOnly,std::cos(slope)) ||
-          (!request.requiredSurface && !world.IsTerrainSurface(surface))) continue;
+      const double minUp=std::cos(slope);
+      if (!world.SampleDriveSurface(projected[0],projected[2],low,high,y,&surface,request.requiredSurface,request.terrainOnly,minUp)) {
+        // Projection onto a polygon can land exactly between the two meshes.
+        if (!request.requiredSurface || request.terrainOnly || !IsChassis(request.body.motion) ||
+            !SampleDeckJoint(world,projected[0],projected[2],low,high,minUp,request.requiredSurface)) continue;
+        surface=request.requiredSurface;
+      }
+      if (!request.requiredSurface && !world.IsTerrainSurface(surface)) continue;
     } else if (swimming) {
       unsigned char area=0;
       const Point3 swimCenter{projected[0],projected[1]+request.body.dimensions.y+mesh.radius,projected[2]};
