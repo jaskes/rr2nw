@@ -876,10 +876,16 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
     const auto convoy=protectedPose.pose.position;
     const double separation=std::hypot(p.x-convoy.x,p.z-convoy.z);
     const bool waitForEscort=!covering && next>=10 && separation>150.;
-    // Once the cannon is in an open firing lane, engage from range before
-    // driving the walker into the opposing vehicle.
-    const bool hold=parked || waitForEscort || (selected && closest<(armoured ? 145. : 35.));
+    const bool hold=parked || waitForEscort || (selected && closest<35.);
     CFVector3 drive=hold ? CFVector3(0,0,0) : travel;
+    // A walker can still make progress across an opponent's path.
+    // Remove just the part of the road input that would close the gap.
+    if (!hold && armoured && closest<145.) {
+      const CFVector3 approach(delta.x,0,delta.z);
+      const double length2=approach*approach;
+      if (length2>0 && drive*approach>0)
+        drive=drive-approach*((drive*approach)/length2);
+    }
     // In the slot-writing check the player actually requests the occupied
     // lane when a nearby ally is already waiting for this chassis.
     if (save && !saved && meeting)
