@@ -2219,6 +2219,13 @@ void BipedBend(double side) {
     if (i<9) point.use=VehiclePathUse::Transit;
     path.push_back(point);
   }
+  // A single destination has no incoming or outgoing route segment.
+  VehicleDriveDemand demand;
+  auto destination=path.front();
+  destination.use=VehiclePathUse::Destination;
+  GroundVehicleFollower direct(world,spawn.body,{destination},4,{},demand);
+  Require(direct.Update()==VehicleFollowStatus::Driving && demand.speed>0 &&
+      side*demand.steering>0 && demand.lateralSpeed==0,"walker forced sideways on a point order");
   GroundVehicleFollower driver(world,spawn.body,path,4);
   double rotation=0,worst=0;
   for (unsigned i=0;i<2400 && driver.Update()==VehicleFollowStatus::Driving;++i) {
