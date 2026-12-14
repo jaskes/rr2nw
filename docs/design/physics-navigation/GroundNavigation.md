@@ -5,6 +5,61 @@ and vehicles. The 03N guides and two original 06N ground patrols have completed
 their scripted routes. Campaign slots retain active routes. A 04D to 01D Portal
 transition has run in the game. See [level continuation](../../LevelContinuation.md).
 
+## Approaching a marker on tracks
+
+A vehicle approaching a terrain marker can be on course to enter the
+arrival circle while the bearing to its centre already calls for a pivot.
+The follower projects the displacement onto the horizontal forward and
+side axes. If the target is ahead and the absolute lateral offset is less
+than the radius, the belts keep rolling. A lateral miss still requires
+the usual heading check. The driver recomputes this decision each tick
+because pitch and yaw move the centre target of a model-origin marker.
+
+At a centre destination without a marker, a tall hull can rebound out of
+the circle under braking. While the body is closing and moving faster
+than 0.15 m/s, the follower brakes towards the inner half radius. It
+cannot request a speed above the measured closing speed. A stopped
+vehicle stays stopped. The final support and speed checks still apply.
+
+Two different support checks handle uneven approaches.
+
+* **Hollow in the terrain.** A wide vehicle can span the hollow with its
+  centre well above the sampled ground. The fallback is limited to the
+  authored terrain height and the normal ride offset of every axle.
+  The loaded polygon must carry the centre of mass. Every loaded roller
+  needs upward terrain contact. The mean vertical component of those
+  normals and the vehicle's own up vector must both meet the slope limit.
+  Equal spring stiffness allows the driver to compare the mean loaded
+  suspension length with its neutral value using the marker's vertical
+  tolerance. `TrackInHollow` checks a 45° bank and a raised target.
+* **Deck joint.** A driver straddling two surfaces can continue straight
+  inside the circle until the centre crosses to the required one. Where
+  no roller has reached it yet, the required surface must be present at
+  the marker within the loaded height range, with a 2 cm tolerance.
+  Once rollers on the target deck carry weight, their lever arms indicate
+  which way to advance. The bias is half of the remaining longitudinal
+  half-chord of the circle. `TrackedDeckJoint` tests both a reachable
+  joint and an offset that prevents the centre from crossing.
+
+## Passing on tracks
+
+A tracked driver can be blocked on the side while trying to pivot. In
+that case the forward sweeps need not see each other. The runtime checks
+whether the specific neighbour actually obstructs the pivot. A neighbour
+already trying a detour must be below 0.15 m/s in the horizontal plane
+before this one-sided observation can trigger a passing manoeuvre.
+
+A straight retreat takes priority. For a conventional tracked vehicle
+that still obstructs the other lane, the planner probes both sides at
+offsets of 0.32, 0.16, 0.12 and 0.08 radians. A planar test rejects
+directions that cannot clear the opposing course. The remaining candidates
+require a supported placement and clear hull sweep at each half metre.
+Both the last step and the proposed stop must clear the other lane.
+The driver steers to the selected position with the usual forward and
+reverse controls. The speed cap is 3 m/s when yielding to the detected
+bumper and 2 m/s for a side obstruction. `TrackShoulder` tests mirrored
+meetings and checks the physical footprint after braking.
+
 ## Yielding to a stopped vehicle
 
 A walker can meet a vehicle which is already waiting for that same walker.
