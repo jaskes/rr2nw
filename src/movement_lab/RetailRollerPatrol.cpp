@@ -217,50 +217,115 @@ void CheckRetailRollerStation(const std::shared_ptr<const WorldDefinition>& defi
   Require(failed==0,"Roller failed to reach the bevel or overturned under countersteering");
 }
 namespace {
-// Straight drive orders across a raised road, independent of the mission AI.
-// Start on the plain with both drums down. Brake at different points on the
-// approach, deck and descent, then ask for the same speed again.
+struct Crossing {
+  double advance=-11,minUp=1,drift=0,low=1e6,high=-1e6,peakSpeed=0;
+  std::optional<double> stoppedSpeed;
+  unsigned freeTicks=0;
+};
+// Give one straight order from a grounded start. Brake locations are measured
+// along the road normal from the centre of the deck. No steering corrections.
+Crossing CrossRoad(PhysicsWorld& world,const BodyDefinition& roller,Point3 centre,int side,int degrees,int speed,
+    std::optional<double> brake,unsigned budget) {
+  const double angle=degrees*3.14159265358979323846/180.;
+  const double dx=side*std::cos(angle),dz=std::sin(angle);
+  const double yaw=std::atan2(dx,dz)+(speed<0 ? 3.14159265358979323846 : 0.);
+  const double start=-11/std::abs(dx);
+  SpawnRequest r;
+  r.body=roller;
+  r.pose={{centre.x+start*dx,centre.y+.9,centre.z+start*dz},{0,std::sin(.5*yaw),0,std::cos(.5*yaw)}};
+  r.supportMinimumY=centre.y-1; r.supportMaximumY=centre.y+.5;
+  const auto spawn=world.Spawn(r);
+  Require(spawn.status==SpawnStatus::Created,"raised road spawn failed");
+  Crossing result;
+  double best=-100;
+  unsigned hold=0,stalled=0,free=0;
+  for (unsigned tick=0;tick<budget;++tick) {
+    if (brake && !hold && !result.stoppedSpeed && result.advance>=*brake) hold=100;
+    if (!world.Drive(spawn.body,tick<30 || hold ? 0. : speed,0)) throw std::runtime_error("road input refused");
+    world.Tick();
+    BodyState state;
+    std::array<DrumSupport,2> contacts;
+    if (!world.Read(spawn.body,state) || !world.ReadDrumSupports(spawn.body,contacts))
+      throw std::runtime_error("lost road vehicle");
+    const auto p=state.pose.position,v=state.linearVelocity;
+    result.advance=side*(p.x-centre.x);
+    result.drift=std::max(result.drift,std::abs((p.x-centre.x)*dz-(p.z-centre.z)*dx));
+    result.low=std::min(result.low,p.y-centre.y);
+    result.high=std::max(result.high,p.y-centre.y);
+    result.peakSpeed=std::max(result.peakSpeed,std::hypot(v.x,v.z));
+    result.minUp=std::min(result.minUp,RotateVector(state.pose.rotation,{0,1,0}).y);
+    if (tick>=30) {
+      free=contacts[0].lowestId || contacts[1].lowestId ? 0 : free+1;
+      result.freeTicks=std::max(result.freeTicks,free);
+      if (result.advance>best+.05 || hold) { best=result.advance; stalled=0; }
+      else ++stalled;
+    }
+    if (hold && !--hold) result.stoppedSpeed=std::hypot(v.x,v.z);
+    if (stalled>=140 || result.advance>10 || result.minUp<0) break;
+  }
+  Require(world.Remove(spawn.body),"road cleanup failed");
+  return result;
+}
 void CrossRaisedRoad(const std::shared_ptr<const WorldDefinition>& definition,const BodyDefinition& roller) {
   PhysicsWorld world(definition);
-  constexpr double x=2035,z=-2691;
+  constexpr std::array<std::optional<double>,8> marks={-4.,-2.5,-1.,0.,1.,2.5,4.,std::nullopt};
   unsigned runs=0,stops=0;
-  for (int side:{-1,1}) for (bool reverse:{false,true}) for (int speed:{2,4})
-    for (double brake:{-4.,-2.5,-1.,0.,1.,2.5,4.,100.}) {
-      const auto tag=" side="+std::to_string(side)+" speed="+std::to_string(reverse ? -speed : speed)+
-          " brake="+std::to_string(brake);
-      const double yaw=std::atan2(double(side),0.)+(reverse ? 3.14159265358979323846 : 0.);
-      SpawnRequest r;
-      r.body=roller;
-      r.pose={{x-side*11,83.4,z},{0,std::sin(.5*yaw),0,std::cos(.5*yaw)}};
-      r.supportMinimumY=81; r.supportMaximumY=83;
-      const auto spawn=world.Spawn(r);
-      Require(spawn.status==SpawnStatus::Created,"raised road spawn failed"+tag);
-      double progress=-11;
-      bool braked=false;
-      unsigned hold=0;
-      BodyState state;
-      for (unsigned tick=0;tick<900 && progress<=10;++tick) {
-        if (!braked && progress>=brake) { braked=true; hold=100; }
-        const double command=tick<30 || hold ? 0. : (reverse ? -speed : speed);
-        if (!world.Drive(spawn.body,command,0)) throw std::runtime_error("road input refused"+tag);
-        world.Tick();
-        if (!world.Read(spawn.body,state)) throw std::runtime_error("lost road vehicle"+tag);
-        const auto p=state.pose.position;
-        progress=side*(p.x-x);
-        if (std::abs(p.z-z)>1 || p.y<83.3 || p.y>85 || RotateVector(state.pose.rotation,{0,1,0}).y<.9)
-          throw std::runtime_error("unstable raised road crossing"+tag);
-        if (hold && !--hold) {
-          const auto v=state.linearVelocity;
-          Require(std::hypot(v.x,v.z)<.1,"road brake failed"+tag+" speed="+std::to_string(std::hypot(v.x,v.z)));
-          ++stops;
-        }
+  for (int side:{-1,1}) for (int speed:{2,4,-2,-4})
+    for (const auto brake:marks) {
+      const auto tag=" side="+std::to_string(side)+" speed="+std::to_string(speed)+
+          " brake="+(brake ? std::to_string(*brake) : "none");
+      const auto trip=CrossRoad(world,roller,{2035,82.5,-2691},side,0,speed,brake,900);
+      Require(trip.drift<1 && trip.low>.8 && trip.high<2.5 && trip.minUp>.9,"unstable raised road crossing"+tag);
+      Require(trip.advance>10,"stalled on raised road"+tag+" progress="+std::to_string(trip.advance));
+      if (brake) {
+        Require(trip.stoppedSpeed && *trip.stoppedSpeed<.1,"road brake failed"+tag);
+        ++stops;
       }
-      Require(progress>10 && (brake>10 || braked),"stalled on raised road"+tag+" progress="+std::to_string(progress));
-      Require(world.Remove(spawn.body),"road cleanup failed");
       ++runs;
     }
   std::cout<<"raised-road crossings="<<runs<<" restarts="<<stops<<'\n';
 }
+struct Embankment { double width,height,run; };
+std::shared_ptr<WorldDefinition> RaisedStrip(Embankment e) {
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->identity="drum-crest";
+  scene->bounds={{-90,-15,-90},{90,50,90}};
+  StaticModel floor;
+  const double edge=e.width*.5;
+  for (double x:{-60.,-edge-e.run,-edge,edge,edge+e.run,60.}) {
+    for (double z:{-55.,55.}) floor.mesh.vertices.push_back({x,std::abs(x)<=edge ? e.height : 0.,z});
+    if (floor.mesh.vertices.size()==2) continue;
+    const auto i=std::uint32_t(floor.mesh.vertices.size()-4);
+    floor.mesh.triangles.push_back({i,i+1,i+2});
+    floor.mesh.triangles.push_back({i+1,i+3,i+2});
+  }
+  scene->scene.models.push_back(std::move(floor));
+  StaticPlacement placement{};
+  for (unsigned i=0;i<3;++i) placement.transform[i][i]=1;
+  scene->scene.placements.push_back(placement);
+  return scene;
+}
+}
+// This is a survey of mobility limits, separate from the pass/fail road test.
+void MeasureRetailRollerCrests(const BodyDefinition& roller) {
+  constexpr Embankment roads[]={{3,.6,1},{5,.85,1.25},{5,1,1.5},{6,1,2},{7,.75,1.5},{9,1.25,2}};
+  constexpr std::array<std::optional<double>,4> stops={-3.,0.,3.,std::nullopt};
+  unsigned total=0,crossed=0;
+  for (auto e:roads) {
+    PhysicsWorld world(RaisedStrip(e));
+    for (int side:{-1,1}) for (int gear:{1,-1}) for (int angle:{0,-15,30,45})
+      for (int speed:{2,4}) for (const auto brake:stops) {
+        const auto trip=CrossRoad(world,roller,{},side,angle,gear*speed,brake,1700);
+        ++total;
+        if (trip.advance>10) ++crossed;
+        std::cout<<"drum-crest deck_m="<<e.width<<" height_m="<<e.height<<" ramp_m="<<e.run<<" side="<<side
+                 <<" angle_deg="<<angle<<" speed_mps="<<gear*speed<<" brake_at_m="<<(brake ? std::to_string(*brake) : "none")
+                 <<" crossed="<<(trip.advance>10)<<" end_m="<<trip.advance<<" min_up_y="<<trip.minUp
+                 <<" max_free_ticks="<<trip.freeTicks<<" peak_mps="<<trip.peakSpeed<<'\n';
+        Require(trip.minUp>0 && trip.peakSpeed<12,"overturn or excessive impulse during crest survey");
+      }
+  }
+  std::cout<<"drum-crest-summary total="<<total<<" crossed="<<crossed<<" incomplete="<<total-crossed<<'\n';
 }
 void CheckRetailRollerRoadEdge(const std::shared_ptr<const WorldDefinition>& definition,const BodyDefinition& roller) {
   CrossRaisedRoad(definition,roller);
