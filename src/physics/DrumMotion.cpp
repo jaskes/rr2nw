@@ -32,12 +32,21 @@ std::optional<unsigned> ApplyDrumTraction(const DrumProfile& profile,double spee
     JPH::ContactSettings& settings) {
   const auto sub=drumFirst ? contact.mSubShapeID1 : contact.mSubShapeID2;
   const auto index=DriveDrumIndex(*drum.GetShape(),sub);
-  if (!index) return {};
+  const auto normal=drumFirst ? -contact.mWorldSpaceNormal : contact.mWorldSpaceNormal;
+  const auto minUp=std::cos(profile.slopeRadians);
+  if (!index) {
+    // The belly is a passive skid over a crest. Keep its normal impulse,
+    // but don't brake the powered drums through a second friction constraint.
+    // Parked vehicles, sides and steep faces keep their material friction.
+    if ((speed!=0 || steer!=0) && normal.GetY()>=minUp &&
+        normal.Dot(drum.GetRotation()*JPH::Vec3::sAxisY())>=minUp)
+      settings.mCombinedFriction=0;
+    return {};
+  }
   // The cylinder is a rolling envelope. An unsupported rim against a riser
   // transmits a normal impulse, with no static tread brake on that face.
   settings.mCombinedFriction=0;
-  const auto normal=drumFirst ? -contact.mWorldSpaceNormal : contact.mWorldSpaceNormal;
-  if (normal.GetY()<std::cos(profile.slopeRadians)) return {};
+  if (normal.GetY()<minUp) return {};
   const auto& on1=contact.mRelativeContactPointsOn1;
   const auto& on2=contact.mRelativeContactPointsOn2;
   bool touching=false;

@@ -216,7 +216,54 @@ void CheckRetailRollerStation(const std::shared_ptr<const WorldDefinition>& defi
   std::cout<<"station countersteer cases="<<cases<<" failed="<<failed<<" min_up="<<lowestVertical<<'\n';
   Require(failed==0,"Roller failed to reach the bevel or overturned under countersteering");
 }
+namespace {
+// Straight drive orders across a raised road, independent of the mission AI.
+// Start on the plain with both drums down. Brake at different points on the
+// approach, deck and descent, then ask for the same speed again.
+void CrossRaisedRoad(const std::shared_ptr<const WorldDefinition>& definition,const BodyDefinition& roller) {
+  PhysicsWorld world(definition);
+  constexpr double x=2035,z=-2691;
+  unsigned runs=0,stops=0;
+  for (int side:{-1,1}) for (bool reverse:{false,true}) for (int speed:{2,4})
+    for (double brake:{-4.,-2.5,-1.,0.,1.,2.5,4.,100.}) {
+      const auto tag=" side="+std::to_string(side)+" speed="+std::to_string(reverse ? -speed : speed)+
+          " brake="+std::to_string(brake);
+      const double yaw=std::atan2(double(side),0.)+(reverse ? 3.14159265358979323846 : 0.);
+      SpawnRequest r;
+      r.body=roller;
+      r.pose={{x-side*11,83.4,z},{0,std::sin(.5*yaw),0,std::cos(.5*yaw)}};
+      r.supportMinimumY=81; r.supportMaximumY=83;
+      const auto spawn=world.Spawn(r);
+      Require(spawn.status==SpawnStatus::Created,"raised road spawn failed"+tag);
+      double progress=-11;
+      bool braked=false;
+      unsigned hold=0;
+      BodyState state;
+      for (unsigned tick=0;tick<900 && progress<=10;++tick) {
+        if (!braked && progress>=brake) { braked=true; hold=100; }
+        const double command=tick<30 || hold ? 0. : (reverse ? -speed : speed);
+        if (!world.Drive(spawn.body,command,0)) throw std::runtime_error("road input refused"+tag);
+        world.Tick();
+        if (!world.Read(spawn.body,state)) throw std::runtime_error("lost road vehicle"+tag);
+        const auto p=state.pose.position;
+        progress=side*(p.x-x);
+        if (std::abs(p.z-z)>1 || p.y<83.3 || p.y>85 || RotateVector(state.pose.rotation,{0,1,0}).y<.9)
+          throw std::runtime_error("unstable raised road crossing"+tag);
+        if (hold && !--hold) {
+          const auto v=state.linearVelocity;
+          Require(std::hypot(v.x,v.z)<.1,"road brake failed"+tag+" speed="+std::to_string(std::hypot(v.x,v.z)));
+          ++stops;
+        }
+      }
+      Require(progress>10 && (brake>10 || braked),"stalled on raised road"+tag+" progress="+std::to_string(progress));
+      Require(world.Remove(spawn.body),"road cleanup failed");
+      ++runs;
+    }
+  std::cout<<"raised-road crossings="<<runs<<" restarts="<<stops<<'\n';
+}
+}
 void CheckRetailRollerRoadEdge(const std::shared_ptr<const WorldDefinition>& definition,const BodyDefinition& roller) {
+  CrossRaisedRoad(definition,roller);
   // Observed S22 approach to node 13. Start just above the physical road so
   // the real hull acquires its own pitch, roll and load-bearing contacts.
   PhysicsWorld world(definition);

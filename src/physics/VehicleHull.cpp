@@ -216,7 +216,10 @@ std::shared_ptr<const VehicleHull> BuildVehicleHull(const std::vector<std::vecto
           (!drums || p.y>(*drums)[0].y-(*drums)[0].radius),"invalid vehicle hull vertex");
       points.emplace_back(float(p.x),float(p.y),float(p.z));
     }
-    JPH::ConvexHullShapeSettings settings(points,0);
+    // Give the drum chassis sweep a finite margin at grazing incidence.
+    // Keep both the radius and the maximum corner error within contact skin.
+    JPH::ConvexHullShapeSettings settings(points,drums ? kDrumHullRadius : 0.f);
+    if (drums) settings.mMaxErrorConvexRadius=kDrumHullRadius;
     auto hullShape=settings.Create();
     Check(!hullShape.HasError(),"invalid convex vehicle hull");
     const auto* convex=static_cast<const JPH::ConvexHullShape*>(hullShape.Get().GetPtr());

@@ -398,6 +398,40 @@ struct DrumContacts final:JPH::ContactListener {
   std::map<UnitId,UnitRecord>& units;
   const std::vector<JPH::BodyID>& statics;
   mutable std::mutex contactsMutex;
+  JPH::ValidateResult OnContactValidate(const JPH::Body& body,const JPH::Body& surface,JPH::RVec3Arg origin,
+      const JPH::CollideShapeResult& hit) override {
+    using Result=JPH::ValidateResult;
+    // Jolt validates dynamic vs static/kinematic with the dynamic body first.
+    if (body.GetObjectLayer()!=kUnit || surface.GetObjectLayer()!=kStatic)
+      return Result::AcceptAllContactsForThisBodyPair;
+    const auto unit=units.find(body.GetUserData());
+    if (unit==units.end() || unit->second.definition.motion!=MotionKind::Drum)
+      return Result::AcceptAllContactsForThisBodyPair;
+    const auto& triangle=hit.mShape2Face;
+    if (triangle.size()!=3 || DriveDrumIndex(*body.GetShape(),hit.mSubShapeID1)) return Result::AcceptContact;
+
+    // At a sharp crest Jolt can report the end face of one hull piece as
+    // a wall, even when the whole road triangle is below that piece. Keep
+    // support normals, actual rises and all other contacts in the pair.
+    const double slope=unit->second.definition.drum.slopeRadians;
+    const auto up=body.GetRotation()*JPH::Vec3::sAxisY();
+    const auto normal=(-hit.mPenetrationAxis).NormalizedOr(JPH::Vec3::sAxisY());
+    const double minUp=std::cos(slope);
+    if (up.GetY()<minUp || normal.GetY()>=minUp || normal.Dot(up)>std::sin(slope))
+      return Result::AcceptContact;
+    const auto face=(triangle[1]-triangle[0]).Cross(triangle[2]-triangle[0]);
+    if (face.GetY()<=0 || face.GetY()<minUp*face.Length()) return Result::AcceptContact;
+
+    // BuildVehicleHull installs each solid hull at the body origin with
+    // identity rotation. The leaf's bounds are relative to its own COM.
+    JPH::SubShapeID remainder;
+    const auto* leaf=body.GetShape()->GetLeafShape(hit.mSubShapeID1,remainder);
+    const float bottom=leaf->GetCenterOfMass().GetY()+leaf->GetLocalBounds().mMin.GetY();
+    const auto offset=JPH::Vec3(body.GetCenterOfMassPosition()-origin);
+    const auto height=[&](JPH::Vec3Arg p){ return (p-offset).Dot(up); };
+    const float rise=std::max({height(triangle[0]),height(triangle[1]),height(triangle[2])})-bottom;
+    return std::abs(rise)<=2*kSkin ? Result::RejectContact : Result::AcceptContact;
+  }
   void Apply(const JPH::Body& a,const JPH::Body& b,const JPH::ContactManifold& manifold,JPH::ContactSettings& settings) const {
     const bool first=a.GetObjectLayer()==kUnit;
     const auto& body=first ? a : b;

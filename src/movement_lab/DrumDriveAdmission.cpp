@@ -237,6 +237,68 @@ void PivotBesideUnit() {
   Require(world.Read(other.body,beside) && std::hypot(beside.pose.position.x-3.4,beside.pose.position.z+2)<.03 &&
       std::abs(s.angularVelocity.y)<.04,"drum failed to yield before swinging into a neighbour");
 }
+// Two adjacent pieces share a flat belly 0.5 m above the tread plane.
+// A ridge must slide past their seam without turning it into a wall.
+SpawnRequest LowChassis() {
+  auto r=Vehicle();
+  std::vector<std::vector<Point3>> parts;
+  for (double z:{-1.,1.}) {
+    auto& part=parts.emplace_back();
+    for (double x:{-1.,1.}) for (double y:{-1.05,1.}) for (double end:{z-1,z+1})
+      part.push_back({x,y,end});
+  }
+  const std::array<SupportDrum,2> drums={{{-.05,-3.35,1.5,2.},{-.65,3.7,.9,1.}}};
+  r.body.vehicleHull=PrepareVehicleHull(parts,drums);
+  return r;
+}
+void CheckCrests() {
+  for (double width:{5.,7.}) {
+    auto scene=Course(Road::Flat);
+    auto& mesh=scene->scene.models.front().mesh;
+    // One metre high, 1.5 m run. Both ramps are inside the slope limit.
+    for (auto& p:mesh.vertices) p.y=std::clamp((width*.5+1.5-std::abs(p.z-15))/1.5,0.,1.);
+    PhysicsWorld world(scene);
+    for (double speed:{-4.,-2.,2.,4.}) for (double yaw:{0.,.35}) {
+      auto r=LowChassis();
+      const double sign=speed>0 ? 1. : -1.;
+      r.pose={{-sign*11*std::tan(yaw),1.55,15-sign*11},{0,std::sin(.5*yaw),0,std::cos(.5*yaw)}};
+      const auto spawn=world.Spawn(r);
+      Require(spawn.status==SpawnStatus::Created && world.Drive(spawn.body,speed,0),"low chassis setup failed");
+      double progress=-11;
+      for (int tick=0;tick<750 && progress<10;++tick) {
+        world.Tick();
+        const auto s=Read(world);
+        progress=sign*(s.pose.position.z-15);
+        Require(RotateVector(s.pose.rotation,{0,1,0}).y>.85 && s.pose.position.y<3.2 &&
+            std::hypot(s.linearVelocity.x,s.linearVelocity.z)<9,"unstable drum crest crossing");
+      }
+      if (progress<10) throw std::runtime_error("drum stalled width="+std::to_string(width)+
+          " speed="+std::to_string(speed)+" yaw="+std::to_string(yaw)+" progress="+std::to_string(progress));
+      Require(world.Remove(spawn.body),"low chassis cleanup failed");
+    }
+  }
+
+  // A short, tall block under the belly keeps both drums clear. The skid
+  // must stay solid and cannot act as a powered track.
+  auto scene=Course(Road::Flat);
+  for (auto& p:scene->scene.models.front().mesh.vertices) if (std::abs(p.z)<1.5) p.y=1;
+  PhysicsWorld world(scene);
+  auto r=LowChassis();
+  r.mode=SpawnMode::Airborne;
+  r.pose.position.y=2.15;
+  const auto spawn=world.Spawn(r);
+  Require(spawn.status==SpawnStatus::Created,"stranded chassis setup failed");
+  for (int i=0;i<40;++i) world.Tick();
+  const auto rest=Read(world).pose.position;
+  Require(std::abs(rest.y-2.05)<.015 && world.Drive(spawn.body,4,0),"belly did not settle on block");
+  for (int i=0;i<120;++i) {
+    world.Tick();
+    ExpectSupport(world,0);
+    const auto p=Read(world).pose.position;
+    Require(std::abs(p.y-rest.y)<.015 && std::hypot(p.x-rest.x,p.z-rest.z)<.01,
+        "skid sank into block or drove without drums");
+  }
+}
 void RoadWithUprightFace() {
   auto scene=Course(Road::Flat);
   auto& mesh=scene->scene.models[0].mesh;
@@ -253,12 +315,26 @@ void RoadWithUprightFace() {
   double clearance=0; SurfaceId obstruction=0;
   Require(world.ChassisHullClearance(spawn.body,8,r.body.drum.slopeRadians,clearance,nullptr,&obstruction) &&
       obstruction==road && clearance>3 && clearance<4,"upright face on load-bearing road failed to block");
+  // Put a vertical barrier above the front drum. Only the body can hit it.
+  auto barrier=Course(Road::Flat);
+  auto& wall=barrier->scene.models.front().mesh;
+  const auto j=std::uint32_t(wall.vertices.size());
+  wall.vertices.insert(wall.vertices.end(),{{-8,2,8},{-8,4,8},{8,4,8},{8,2,8}});
+  wall.triangles.push_back({j,j+1,j+2}); wall.triangles.push_back({j,j+2,j+3});
+  PhysicsWorld blocked(barrier);
+  const auto test=blocked.Spawn(LowChassis());
+  Require(test.status==SpawnStatus::Created && blocked.Drive(test.body,4,0),"wall drive rejected");
+  for (unsigned tick=0;tick<140;++tick) {
+    blocked.Tick();
+    Require(Read(blocked).pose.position.z<6.05,"chassis passed through the upright face");
+  }
+  Require(Read(blocked).pose.position.z>5.9,"chassis did not approach the upright face");
 }
 }
 int main() {
   try {
     for (Road r:{Road::Flat,Road::Lip,Road::Ramp}) Traverse(r);
-    UnsupportedAndTurn(); MovingRoad(); UnitIsNotRoad(); YieldAndBackAway(); PivotBesideUnit(); ParkedMotorIsolation(); RoadWithUprightFace();
+    CheckCrests(); UnsupportedAndTurn(); MovingRoad(); UnitIsNotRoad(); YieldAndBackAway(); PivotBesideUnit(); ParkedMotorIsolation(); RoadWithUprightFace();
     std::cout<<"drum-drive PASS\n"; return 0;
   }
   catch (const std::exception& e) { std::cerr<<"drum-drive FAIL "<<e.what()<<'\n'; return 1; }
