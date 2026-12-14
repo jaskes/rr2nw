@@ -868,14 +868,28 @@ bool LegacyPeopleMovement::YieldToDrivenChassis(Route& r,BodyHandle handle) {
 
 bool LegacyPeopleMovement::TryResumeAfterPassing(Route& driver,BodyHandle vehicle,const Route& yielding,BodyHandle peer) {
   if (!yielding.passing || yielding.passingLeg!=2 || yielding.trafficOwner!=vehicle.unit ||
-      yielding.trafficNode!=driver.Next() || driver.blocked || driver.passing || driver.finished ||
-      !driver.detourAttempts || !driver.prepared || !driver.vehicle || !driver.Patrol() ||
+      yielding.trafficNode!=driver.Next() || driver.passing || driver.finished ||
       driver.blocker.unit!=peer.unit || driver.blocker.generation!=peer.generation) return false;
+  auto& world=session_.World();
+  if (driver.blocked) {
+    // Arriving on the shoulder is a one-time change of right of way, even
+    // if the final manoeuvre was shorter than the passage wake distance.
+    // A waiting driver has no proven departure. Keep the parked footprint
+    // and find a new path from the actual pose on the next tick.
+    driver.RestartLeg();
+    driver.blocked=false;
+    driver.waitingObstacles.clear();
+    driver.detourAttempts=1;
+    driver.retryTick=world.TickNumber()+1;
+    echo("Movement route %s replanning node %d after unit %llu parked tick %llu",driver.source.name.c_str(),
+        driver.Next(),static_cast<unsigned long long>(peer.unit),static_cast<unsigned long long>(world.TickNumber()));
+    return true;
+  }
+  if (!driver.detourAttempts || !driver.prepared || !driver.vehicle || !driver.Patrol()) return false;
   const auto marker=std::find_if(driver.nodes.begin()+driver.target,driver.nodes.end(),
       [](const auto& node){return node.has_value();});
   if (marker==driver.nodes.end() || **marker!=std::size_t(driver.Next()) ||
       !driver.vehicle->HasClearApproach(driver.path[marker-driver.nodes.begin()])) return false;
-  auto& world=session_.World();
   if (!world.Drive(vehicle,0,0)) throw std::runtime_error("passing driver could not hold position");
   driver.RestartLeg();
   driver.blockedBy.erase(peer.unit);
@@ -957,6 +971,7 @@ bool LegacyPeopleMovement::YieldToVehicle(Route& r,BodyHandle handle) {
   if (dist<=.12 && std::abs(target.y-p.y)<.35 && world.ReadCharacterSupport(handle,support) && support.grounded) {
     if (!world.MoveCharacter(handle,{})) throw std::runtime_error("yielding pedestrian could not stop");
     ++r.passingLeg;
+    if (r.passingLeg==2 && !manual) TryResumeAfterPassing(owner->second,r.blocker,r,handle);
     r.bestDistance=std::numeric_limits<double>::infinity(); r.progressTick=world.TickNumber();
   } else {
     if (dist+.05<r.bestDistance) { r.bestDistance=dist; r.progressTick=world.TickNumber(); }
@@ -1358,7 +1373,6 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
           bake.maximumTiles*=2;
       }
     }
-    std::optional<GroundNavMesh> bypass;
     // A vehicle detouring around another unit can back up against a building.
     // Keep the unit in the navigation mesh, but pull away from the actual bumper contact.
     const bool againstWall=(body.chassis.articulatedPads || body.motion==MotionKind::Wheeled) &&
@@ -1367,19 +1381,18 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
     const auto retreat=(avoid || againstWall) ?
         FindVehicleRetreat(world,handle,body,state,obstruction,!r.pointOrder && binding.terrainOnly) : std::nullopt;
     auto area=RouteTiles(*level_,r.path,count,bake.tileSize,wholeCourse ? bake.tileSize : margin);
-    const bool sliced=!avoid;
     // After a deferred bake the patrol tests the marker again. Include
     // both the marker region and the fitted entry so the two searches
     // cannot keep invalidating each other's coverage.
-    if (sliced && failedCorridor && arrival)
+    if (failedCorridor && arrival)
       area=RouteTiles(*level_,{r.path.front(),arrival->arrival,arrival->entry},3,bake.tileSize,margin);
-    bake.triangulateDenseContours=sliced;
+    bake.triangulateDenseContours=!avoid;
     // Like a point order, a single patrol leg need not bake the entire
     // rectangle on a long diagonal. Keep all drum markers in one mesh.
-    const bool patrolLeg=r.Patrol() && sliced && !wholeCourse;
+    const bool patrolLeg=r.Patrol() && !avoid && !wholeCourse;
     if ((r.pointOrder || patrolLeg) && std::uint64_t(area.width)*area.height>bake.maximumTiles) {
       const bool walk=body.motion==MotionKind::Character;
-      const auto guided=walk && sliced && r.detourAttempts && r.pointFailure==PointMotion::SearchLimit ?
+      const auto guided=walk && !avoid && r.detourAttempts && r.pointFailure==PointMotion::SearchLimit ?
           SelectTerrainCorridor(*level_,body,r.path.front().center,r.path[1].center,bake,r.detourAttempts>=2) : std::nullopt;
       if (guided) area=*guided;
       else {
@@ -1389,34 +1402,37 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
             IsChassis(body.motion) || walk,coarseChassis);
       }
     }
-    if (avoid) {
-      auto local=bake;
-      const RouteWorkTimer bakeTimer("traffic-bake",r.source.name,world.TickNumber());
-      for (const auto& [id,footprint]:r.blockedBy) local.obstacles.push_back(footprint);
-      if (avoidSurface) local.obstacles.push_back(blockerBounds);
-      // Individual orders have one leg. Keep its selected tiles when rebaking
-      // a traffic footprint, including on a long diagonal across the map.
-      const auto localArea=r.pointOrder ? area : RouteTiles(*level_,r.path,2,bake.tileSize,margin);
-      bypass=BakeGroundNavigation(level_,body,localArea,local,{},&archive_,&world);
-      if (std::getenv("RR2NW_PROFILE_ROUTES")) {
-        const auto& report=bypass->Report();
-        echo("Movement traffic tiles %s tick %llu total %u disk %u reused %u time_ms %.2f",
-            r.source.name.c_str(),static_cast<unsigned long long>(world.TickNumber()),
-            report.tiles,report.loadedTiles,report.reusedTrafficTiles,report.milliseconds);
-      }
-    }
+    // A temporary obstruction belongs to the current leg, never to the
+    // remaining laps of a rolling patrol. Point orders keep their sparse grid.
+    const bool splitCourse=avoid && wholeCourse && !r.pointOrder;
+    const auto courseArea=area;
+    if (splitCourse) area=RouteTiles(*level_,r.path,2,bake.tileSize,margin);
+    for (const auto& [id,footprint]:r.blockedBy) bake.obstacles.push_back(footprint);
+    if (avoidSurface) bake.obstacles.push_back(blockerBounds);
     const auto queueBake=[&] {
       r.groundBake.emplace(level_,body,area,bake,&archive_,&world);
       if (body.motion==MotionKind::Character) world.MoveCharacter(handle,{});
       else world.Drive(handle,0,0);
       r.path.clear(); r.nodes.clear(); r.repeat.reset();
     };
-    const auto match=sliced && ready ? ready->Match(body,area,bake,&world) : GroundSectorMatch::Incompatible;
-    if (sliced && match==GroundSectorMatch::Incompatible) {
+    const auto match=ready ? ready->Match(body,area,bake,&world) : GroundSectorMatch::Incompatible;
+    if (match==GroundSectorMatch::Incompatible) {
       queueBake();
       return;
     }
-    const auto& mesh=sliced ? *ready : bypass && !wholeCourse ? *bypass : RouteMesh(body,area,bake);
+    // Moving traffic can invalidate a whole series of otherwise identical
+    // requests. Charge that failure to the driver's bounded recovery policy.
+    const auto staleCorridor=[&] {
+      if (avoid) throw GroundNavigationError(GroundReason::Occupied,"traffic changed during route search");
+      queueBake();
+    };
+    const GroundNavMesh* course=ready;
+    if (splitCourse) {
+      auto grid=bake;
+      grid.obstacles.clear();
+      course=&RouteMesh(body,courseArea,grid);
+    }
+    const auto& mesh=*course;
     const auto goals=std::move(r.path);
     const auto nodes=std::move(r.nodes);
     // The repeat index addresses the authored goals. Publish an index into
@@ -1479,9 +1495,9 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
             std::atan2(next.x-prior.x,next.z-prior.z),rideHeight,r.pointOrder ? goals[1].terrainOnly : binding.terrainOnly);
       }
       if (parking.empty()) {
-        if (match!=GroundSectorMatch::MechanismsMoved ||
+        if (match!=GroundSectorMatch::ObstaclesMoved ||
             (error.Reason()!=GroundReason::NoPolygon && error.Reason()!=GroundReason::AmbiguousLayer)) throw;
-        queueBake();
+        staleCorridor();
         return;
       }
     }
@@ -1501,14 +1517,14 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
             parking[parking.size()-2].center.x,parking[parking.size()-2].center.z);
         continue;
       }
-      auto search=i==1 && wholeCourse && bypass ? BeginGroundPath(*bypass,resolve(*bypass,0),resolve(*bypass,target)) :
+      auto search=i==1 && splitCourse ? BeginGroundPath(*ready,resolve(*ready,0),resolve(*ready,target)) :
           BeginGroundPath(mesh,endpoints[i-1],endpoints[target],limits);
       const GroundPathResult* path;
       do { path=&AdvanceGroundPath(search,256); } while (path->status==GroundPathStatus::Pending);
-      if (match==GroundSectorMatch::MechanismsMoved &&
+      if (match==GroundSectorMatch::ObstaclesMoved && (!splitCourse || i==1) &&
           (path->status==GroundPathStatus::Partial ||
-          (path->status==GroundPathStatus::Full && !mesh.PathClearOfMovedSurfaces(*path,world)))) {
-        queueBake();
+          (path->status==GroundPathStatus::Full && !ready->PathClearOfMovedSurfaces(*path,world,bake.obstacles)))) {
+        staleCorridor();
         return;
       }
       if (r.trace && path->status==GroundPathStatus::Partial && !path->corners.empty()) {
@@ -1533,7 +1549,7 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
           return;
         }
       }
-      if (i==1 && bypass && path->status==GroundPathStatus::Partial && path->reason==GroundReason::None)
+      if (i==1 && avoid && path->status==GroundPathStatus::Partial && path->reason==GroundReason::None)
         throw GroundNavigationError(GroundReason::Occupied,"obstruction disconnects the route");
       // A bounded search that touched an unloaded tile can still prove a
       // walkable leg. Require a tile of progress toward the actual order
@@ -1547,7 +1563,7 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
           distanceToGoal(path->corners.back())+bake.tileSize+1.<distanceToGoal(state.pose.position);
       if ((!prefix && path->status!=GroundPathStatus::Full) || path->corners.empty())
         throw GroundNavigationError(path->reason,"incomplete route");
-      if (i==1 && bypass) echo("Movement route %s planned past unit %llu surface %u to node %d with %u corners retreat_m %.2f",
+      if (i==1 && avoid) echo("Movement route %s planned past unit %llu surface %u to node %d with %u corners retreat_m %.2f",
           r.source.name.c_str(),static_cast<unsigned long long>(r.blocker.unit),r.bumper.surface,int(*nodes[target]),unsigned(path->corners.size()),
           retreat ? std::hypot(retreat->center.x-state.pose.position.x,retreat->center.z-state.pose.position.z) : 0.);
       const auto p0=path->corners.front();
@@ -1844,9 +1860,14 @@ void LegacyPeopleMovement::Update() {
         std::optional<GroundNavMesh> ready;
         if (r.groundBake) {
           if (entry.first!=groundTurn || !r.groundBake->Advance(1)) continue;
+          const bool traffic=r.groundBake->HasTraffic();
           ready.emplace(r.groundBake->TakeMesh());
           r.groundBake.reset();
           const auto& report=ready->Report();
+          if (traffic && std::getenv("RR2NW_PROFILE_ROUTES"))
+            echo("Movement traffic tiles %s tick %llu total %u disk %u reused %u time_ms %.2f max_tile_ms %.2f",
+                r.source.name.c_str(),static_cast<unsigned long long>(world.TickNumber()),
+                report.tiles,report.loadedTiles,report.reusedTrafficTiles,report.milliseconds,report.maximumTileMilliseconds);
           echo("Movement ground navigation %s tiles %u loaded %u total_ms %.2f max_tile_ms %.2f",
               r.source.name.c_str(),report.tiles,report.loadedTiles,report.milliseconds,report.maximumTileMilliseconds);
         }

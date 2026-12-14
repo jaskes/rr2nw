@@ -22,6 +22,7 @@ constexpr std::uint32_t markerExtension=0x314b524d; // MRK1
 constexpr std::uint32_t wallExtension=0x314c4157; // WAL1
 constexpr std::uint32_t groundBakeExtension=0x314b4142; // BAK1
 constexpr std::uint32_t selectedBakeExtension=0x324b4142; // BAK2
+constexpr std::uint32_t trafficBakeExtension=0x334b4142; // BAK3
 constexpr std::uint32_t dutyExtension=0x31595544; // DUY1
 constexpr std::uint32_t followExtension=0x31574c46; // FLW1
 std::uint64_t CourseFingerprint(const LegacyPeopleRoute& source) {
@@ -34,6 +35,10 @@ std::uint64_t CourseFingerprint(const LegacyPeopleRoute& source) {
 }
 template<class IO,class Route> void Obstruction(IO& io,Route& r) {
   io(r.bumper.unit,r.bumper.surface,r.bumper.behind,r.waitingRegion.minimum,r.waitingRegion.maximum);
+}
+template<class IO,class Box> void Footprint(IO& io,Box& box) {
+  io(box.top);
+  for (auto& corner:box.base) io(corner);
 }
 template<class IO,class Course> void Passing(IO& io,Course& p) {
   io(p.via,p.destination,p.trafficDirection,p.rearClearance);
@@ -72,8 +77,8 @@ std::vector<std::uint8_t> LegacyPeopleMovement::CaptureRoutes(std::uint64_t aren
     Obstruction(out,r);
     out.Count(r.blockedBy.size());
     for (const auto& [other,box]:r.blockedBy) {
-      out(other,box.top);
-      for (const auto& corner:box.base) out(corner);
+      out(other);
+      Footprint(out,box);
     }
     out.Count(r.waitingObstacles.size());
     for (const auto& box:r.waitingObstacles) out(box.minimum,box.maximum);
@@ -115,7 +120,11 @@ std::vector<std::uint8_t> LegacyPeopleMovement::CaptureRoutes(std::uint64_t aren
   }
   const auto baking=std::count_if(routes_.begin(),routes_.end(),[](const auto& entry){return bool(entry.second.groundBake);});
   if (baking) {
-    out(selectedBakeExtension); out.Count(baking);
+    const bool traffic=std::any_of(routes_.begin(),routes_.end(),[](const auto& entry) {
+      const auto& job=entry.second.groundBake;
+      return job && job->HasTraffic();
+    });
+    out(traffic ? trafficBakeExtension : selectedBakeExtension); out.Count(baking);
     for (const auto& [unit,r]:routes_) if (r.groundBake) {
       const auto saved=r.groundBake->Checkpoint();
       out(unit); BakeGrid(out,saved);
@@ -124,6 +133,12 @@ std::vector<std::uint8_t> LegacyPeopleMovement::CaptureRoutes(std::uint64_t aren
       for (const auto& box:saved.movingSurfaces) out(box.minimum,box.maximum);
       out.Count(saved.grid.selectedTiles.size());
       for (const auto tile:saved.grid.selectedTiles) out(tile.x,tile.z);
+      // Replay the original cuts, including surface obstacles. Today's
+      // bumper and the live positions can already differ from this snapshot.
+      if (traffic) {
+        out.Count(saved.grid.obstacles.size());
+        for (const auto& box:saved.grid.obstacles) Footprint(out,box);
+      }
     }
   }
   const auto duties=std::count_if(routes_.begin(),routes_.end(),[](const auto& entry) {
@@ -214,8 +229,8 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
       for (unsigned n=0;n<blocked;++n) {
         const auto other=in.Scalar<UnitId>();
         GroundObstacle box;
-        in(box.top);
-        for (auto& corner:box.base) { in(corner); Expect(corner.y<=box.top); }
+        Footprint(in,box);
+        for (const auto& corner:box.base) Expect(corner.y<=box.top);
         Expect(other && other!=unit && r.blockedBy.emplace(other,box).second);
       }
       const auto waiting=in.Count((in.end-in.pos)/(6*sizeof(double)));
@@ -271,7 +286,7 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
       else if (extension==wallExtension) { Expect(!sawWall); sawWall=true; }
       else if (extension==followExtension) { Expect(!sawFollow); sawFollow=true; }
       else if (extension==dutyExtension) { Expect(!sawDuty); sawDuty=true; }
-      else { Expect((extension==groundBakeExtension || extension==selectedBakeExtension) && !sawBake); sawBake=true; }
+      else { Expect((extension==groundBakeExtension || extension==selectedBakeExtension || extension==trafficBakeExtension) && !sawBake); sawBake=true; }
       const auto pending=in.Count(result.routes.size());
       for (unsigned i=0;i<pending;++i) {
         const auto found=result.routes.find(in.Scalar<UnitId>());
@@ -338,11 +353,15 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
           for (unsigned n=0;n<surfaces;++n) {
             auto& box=saved.movingSurfaces.emplace_back(); in(box.minimum,box.maximum);
           }
-          if (extension==selectedBakeExtension) {
-            const auto count=in.Count((std::min)(saved.grid.maximumTiles,8192u));
-            for (unsigned n=0;n<count;++n) {
+          if (extension==selectedBakeExtension || extension==trafficBakeExtension) {
+            const auto tiles=in.Count((std::min)(saved.grid.maximumTiles,8192u));
+            for (unsigned n=0;n<tiles;++n) {
               auto& tile=saved.grid.selectedTiles.emplace_back(); in(tile.x,tile.z);
             }
+          }
+          if (extension==trafficBakeExtension) {
+            const auto obstacles=in.Count((in.end-in.pos)/(13*sizeof(double)));
+            for (unsigned n=0;n<obstacles;++n) Footprint(in,saved.grid.obstacles.emplace_back());
           }
           BodyDefinition body;
           Expect(candidate.ReadDefinition(candidate.Find(found->first),body));

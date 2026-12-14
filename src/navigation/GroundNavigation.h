@@ -94,7 +94,7 @@ struct GroundPathResult {
 
 class GroundPathSearch;
 class GroundTileArchive;
-enum class GroundSectorMatch { Incompatible, Current, MechanismsMoved };
+enum class GroundSectorMatch { Incompatible, Current, ObstaclesMoved };
 class GroundNavMesh {
  public:
   struct Impl;
@@ -107,7 +107,8 @@ class GroundNavMesh {
       const physics::PhysicsWorld* liveWorld=nullptr) const;
   bool Covers(const physics::BodyDefinition& profile,GroundTileRect area,const GroundBakeSettings& settings,
       const physics::PhysicsWorld* liveWorld=nullptr) const { return Match(profile,area,settings,liveWorld)==GroundSectorMatch::Current; }
-  bool PathClearOfMovedSurfaces(const GroundPathResult& path,const physics::PhysicsWorld& world) const;
+  bool PathClearOfMovedSurfaces(const GroundPathResult& path,const physics::PhysicsWorld& world,
+      const std::vector<physics::GroundObstacle>& traffic={}) const;
  private:
   explicit GroundNavMesh(std::shared_ptr<Impl> impl);
   std::shared_ptr<Impl> impl_;
@@ -140,6 +141,7 @@ class GroundBake {
   ~GroundBake();
   bool Advance(std::uint32_t maximumTiles);
   const GroundBakeReport& Report() const;
+  bool HasTraffic() const;
   GroundBakeCheckpoint Checkpoint() const;
   GroundNavMesh TakeMesh();
  private:

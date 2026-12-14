@@ -343,9 +343,22 @@ std::vector<GroundTileIndex> GroundTileCorridor(GroundTileRect bounds,GroundTile
   }
   return result;
 }
+namespace {
+// Reserve half of the smallest voxel dimension around a traffic snapshot.
+// Corresponding corners bound the displacement of the whole convex footprint.
+// Always compare with the cut that was baked, never the previous observation.
+double TrafficMargin(const GroundBakeSettings& grid) {
+  return .5*std::min(grid.cellHeight,grid.cellSize);
+}
+bool WithinTrafficMargin(const GroundObstacle& a,const GroundObstacle& b,double margin) {
+  return std::abs(a.top-b.top)<=margin && std::equal(a.base.begin(),a.base.end(),b.base.begin(),[=](Point3 p,Point3 q) {
+    return std::abs(p.y-q.y)<=margin && std::hypot(p.x-q.x,p.z-q.z)<=margin;
+  });
+}
+}
 GroundSectorMatch GroundNavMesh::Match(const BodyDefinition& profile,GroundTileRect area,const GroundBakeSettings& settings,
     const PhysicsWorld* liveWorld) const {
-  if (!impl_ || !impl_->settings.obstacles.empty() || !settings.obstacles.empty() ||
+  if (!impl_ || impl_->settings.obstacles.size()!=settings.obstacles.size() ||
       !area.width || !area.height || !SameProfile(impl_->profile,profile)) return GroundSectorMatch::Incompatible;
   const auto& grid=impl_->settings;
   if (grid.tileSize!=settings.tileSize || grid.cellSize!=settings.cellSize || grid.cellHeight!=settings.cellHeight ||
@@ -364,22 +377,30 @@ GroundSectorMatch GroundNavMesh::Match(const BodyDefinition& profile,GroundTileR
         for (unsigned x=area.x;x<area.x+area.width;++x) if (!impl_->ContainsTile(x,z)) return GroundSectorMatch::Incompatible;
     }
   }
-  if (!impl_->hasMechanisms) return GroundSectorMatch::Current;
-  if (!liveWorld) return GroundSectorMatch::Incompatible;
-  return impl_->mechanismBounds==impl_->MovingSurfaces(*liveWorld) ? GroundSectorMatch::Current : GroundSectorMatch::MechanismsMoved;
+  if (impl_->hasMechanisms && !liveWorld) return GroundSectorMatch::Incompatible;
+  for (std::size_t i=0;i<grid.obstacles.size();++i)
+    if (!WithinTrafficMargin(grid.obstacles[i],settings.obstacles[i],TrafficMargin(grid)))
+      return GroundSectorMatch::ObstaclesMoved;
+  if (impl_->hasMechanisms && impl_->mechanismBounds!=impl_->MovingSurfaces(*liveWorld))
+    return GroundSectorMatch::ObstaclesMoved;
+  return GroundSectorMatch::Current;
 }
-bool GroundNavMesh::PathClearOfMovedSurfaces(const GroundPathResult& path,const PhysicsWorld& world) const {
+bool GroundNavMesh::PathClearOfMovedSurfaces(const GroundPathResult& path,const PhysicsWorld& world,
+    const std::vector<GroundObstacle>& traffic) const {
   if (!impl_ || path.status!=GroundPathStatus::Full || path.corridor.empty() ||
-      path.meshIdentity!=impl_->report.identity || !world.UsesDefinition(impl_->definition)) return false;
-  // Mechanisms only remove walkable area. Moving one away cannot invalidate a
+      path.meshIdentity!=impl_->report.identity || !world.UsesDefinition(impl_->definition) ||
+      traffic.size()!=impl_->settings.obstacles.size()) return false;
+  // Obstacles only remove walkable area. Moving one away cannot invalidate a
   // positive path. Check every newly occupied box, including incoming surfaces.
   auto moved=impl_->MovingSurfaces(world);
   const auto& baked=impl_->mechanismBounds;
   moved.erase(std::remove_if(moved.begin(),moved.end(),[&](const Bounds& b) {
     return std::find(baked.begin(),baked.end(),b)!=baked.end();
   }),moved.end());
-  if (moved.empty()) return true;
   const auto& grid=impl_->settings;
+  for (std::size_t i=0;i<traffic.size();++i)
+    if (!WithinTrafficMargin(grid.obstacles[i],traffic[i],TrafficMargin(grid))) moved.push_back(traffic[i].Envelope());
+  if (moved.empty()) return true;
   const auto hull=GroundVehicleBounds(impl_->profile);
   const double reach=hull ? std::hypot(std::max(-hull->minimum.x,hull->maximum.x),
       std::max(-hull->minimum.z,hull->maximum.z)) : impl_->radius;
@@ -499,7 +520,8 @@ GroundBake::Impl::Impl(std::shared_ptr<const WorldDefinition> definition,const B
       const double dx=end.x-obstacle.base[0].x,dz=end.z-obstacle.base[0].z;
       const double lengthSquared=dx*dx+dz*dz;
       Require(Finite(lengthSquared) && lengthSquared>1e-12,GroundReason::InvalidInput,"empty obstacle edge");
-      const double scale=.5*settings.cellSize*(std::abs(dx)+std::abs(dz))/lengthSquared;
+      const double scale=.5*settings.cellSize*(std::abs(dx)+std::abs(dz))/lengthSquared+
+          TrafficMargin(settings)/std::sqrt(lengthSquared);
       return Point3{dx*scale,0,dz*scale};
     };
     const auto a=padAxis(obstacle.base[1]),b=padAxis(obstacle.base[3]);
@@ -515,8 +537,8 @@ GroundBake::Impl::Impl(std::shared_ptr<const WorldDefinition> definition,const B
       carve.footprint[3*i]=float(q.x); carve.footprint[3*i+2]=float(q.z);
     }
     carve.bounds=paddedObstacle.Envelope();
-    carve.bounds.minimum.y-=height+kPadding+settings.cellHeight;
-    carve.bounds.maximum.y+=kPadding+settings.cellHeight;
+    carve.bounds.minimum.y-=height+kPadding+settings.cellHeight+TrafficMargin(settings);
+    carve.bounds.maximum.y+=kPadding+settings.cellHeight+TrafficMargin(settings);
   }
   report.radiusCells=static_cast<unsigned>(std::ceil((mesh->radius+kPadding)/settings.cellSize));
   // rcErodeWalkableArea compares an 8-bit distance with uint8_t(2 * radius).
@@ -959,6 +981,10 @@ catch (const NativeBudgetExceeded&) {
 GroundBake::GroundBake(GroundBake&&) noexcept=default;
 GroundBake& GroundBake::operator=(GroundBake&&) noexcept=default;
 GroundBake::~GroundBake()=default;
+bool GroundBake::HasTraffic() const {
+  Require(bool(impl_),GroundReason::InvalidInput,"inactive ground bake");
+  return !impl_->mesh->settings.obstacles.empty();
+}
 GroundBakeCheckpoint GroundBake::Checkpoint() const {
   const auto count=Report().tiles;
   const auto& mesh=*impl_->mesh;

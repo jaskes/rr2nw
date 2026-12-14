@@ -3499,6 +3499,29 @@ void CookedTileCases() {
     auto side=BakeGroundNavigation(scene,body,all,blocked,{},&archive);
     Require(Route(side,world,body,{4,0,-8},{20,0,-8}).status==GroundPathStatus::Full,
         "single parked body unexpectedly closed both sides");
+    GroundBake job(scene,body,all,blocked,&archive,&world);
+    Require(job.HasTraffic() && !job.Advance(1),"traffic bypass finished in one slice");
+    GroundBake resumed(scene,body,job.Checkpoint(),&archive,world);
+    Require(resumed.HasTraffic() && resumed.Report().tiles==1,"traffic checkpoint lost its cursor or footprint");
+    for (unsigned n=2;n<=8;++n)
+      Require(resumed.Advance(1)==(n==8) && resumed.Report().tiles==n,"traffic job exceeded its slice");
+    auto mesh=resumed.TakeMesh();
+    const auto path=Route(mesh,world,body,{4,0,-8},{20,0,-8});
+    Require(mesh.Report().contentHash==side.Report().contentHash && mesh.Covers(body,all,blocked,&world) &&
+        !mesh.Covers(body,all,settings,&world) && mesh.PathClearOfMovedSurfaces(path,world,blocked.obstacles),
+        "resumed traffic corridor differs from direct search");
+    auto live=blocked;
+    const double step=.4*std::min(settings.cellHeight,settings.cellSize);
+    for (auto& p:live.obstacles.front().base) { p.x+=step; p.y-=step; }
+    live.obstacles.front().top+=step;
+    Require(mesh.Covers(body,all,live,&world),"stationary suspension motion restarted the traffic job");
+    for (auto& p:live.obstacles.front().base) p.x+=step;
+    Require(!mesh.Covers(body,all,live,&world),"successive small displacements escaped the original reservation");
+    live.obstacles={barrier};
+    Require(mesh.Match(body,all,live,&world)==GroundSectorMatch::ObstaclesMoved &&
+        !mesh.PathClearOfMovedSurfaces(path,world,live.obstacles),"new traffic in the corridor went unnoticed");
+    for (auto& p:live.obstacles.front().base) p.x+=50;
+    Require(mesh.PathClearOfMovedSurfaces(path,world,live.obstacles),"departing traffic cancelled a valid corridor");
   }
   blocked.obstacles={north,south};
   auto both=BakeGroundNavigation(scene,body,all,blocked,{},&archive);
@@ -4205,7 +4228,7 @@ void FailureAndLifetimeCases() {
     Require(physics.TryResizeSurfaces({{physics.SurfaceForBox(1),overhead,{.25,1.5,7.9}}}),"overhead gate refused motion");
     physics.Tick();
     const auto nearGate=Route(blocked,physics,body,{4,0,-8},{12,0,-8});
-    Require(blocked.Match(body,area,settings,&physics)==GroundSectorMatch::MechanismsMoved &&
+    Require(blocked.Match(body,area,settings,&physics)==GroundSectorMatch::ObstaclesMoved &&
         blocked.PathClearOfMovedSurfaces(nearGate,physics) && !blocked.PathClearOfMovedSurfaces(upperRoad,physics),
         "upper gate did not distinguish the two road levels");
     Require(physics.TryResizeSurfaces({{physics.SurfaceForBox(0),pose,{0,1.5,7.9}}}),"gate could not retract");
