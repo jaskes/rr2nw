@@ -2006,10 +2006,49 @@ after 5,828 ticks and stayed inside the 6 m radius for another 40 ticks.
 Final horizontal error was 5.379 m. Reproduce with the client command above
 and `--check-unit-order "m.unit.ms25.jp00 3193.58 75 -2590.23 6"`.
 The populated runtime check `03N-jeep-arena-traffic` originally measured
-5.289 m after 5,816 ticks. This result regressed before the traffic queue
-change. On both `7c0add69` and `0b8a866e` the initial search returned
-`UnknownCoverage` before the jeep could depart. The earlier wall and
-isolated pocket tests both reported `NoPathInRepresentation`.
+5.289 m after 5,816 ticks. On both `7c0add69` and `0b8a866e` the initial
+search returned `UnknownCoverage` before the jeep could depart. See
+[the current measurements](Progress.md#габариты-шасси-и-проезд-к-арене).
+
+### Chassis width on a retry
+
+A connected part of the road can touch the search boundary even if the
+missing link is inside it. On 03N, growing the final search to 242 tiles
+at 0.25 m still left the goal on a separate island. The jeep's wheel
+envelope extends 2.055 m either side of centre at full steering lock.
+Rounding up to nine 0.25 m cells consumes 2.25 m on each side.
+
+`RefineChassisGrid` keeps the tile size T, the physical footprint and the
+existing tile and allocation limits. Given the larger lateral extent plus
+1 mm of clearance R and the original pitch C, Recast needs N = ceil(R / C)
+cells per side. Fit up to floor(T × N / R) columns into the tile and
+divide T by that integer for the retry. The column count can grow by at
+most one eighth and the pitch stays at or above the baker's 1 cm minimum.
+This bounds the extra raster work per tile. For a 32 m tile and the jeep,
+the change from 128 to 140 columns brings nine cells to 2.057 m.
+Cell size is already part of the tile cache key and pending job snapshot.
+
+The initial search retains its original grid. `GroundApproach` refines
+the wider retry after incomplete coverage. Chassis orders and patrols
+refine detours on the fine grid, including the route around traffic.
+The long-distance fallback still doubles the original pitch. Resolution
+and raster alignment can still close a physically usable passage.
+
+### Predicting traffic while turning
+
+The controller checks the complete wheel travel against other units before
+applying traction. A sweep of just the current tyres reported 3.29 m of
+free road in the failed turn even as the drive withheld traction. For a
+wheeled chassis, `ChassisHullClearance` now casts the same compound shape
+against units with at least the controller's 5 cm margin. The other cast
+tests the hull and individual tyre cylinders against the level. This keeps
+the suspension envelope out of kerb and ramp contacts. Both casts report
+to the same closest-hit collector, including for hypothetical steering poses.
+
+The analytical fixtures in `GroundNavigationAdmission.cpp` exercise
+two gate widths across a tile seam for wheeled and tracked chassis.
+They also compare predicted clearance with permission to start driving
+on both sides of a parked vehicle and verify that reversing stays possible.
 
 ## Walking and swimming between banks
 

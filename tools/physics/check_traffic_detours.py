@@ -48,7 +48,9 @@ def check_passing(folder):
     if not any(row.startswith("s22_encounter=success project=ProjectS22 reward=Artifact ") for row in startup):
         raise RuntimeError("S22 reward missing")
     events = lines(folder / "console.log")
-    waiting = re.compile(r"Movement route jeep_01 unit (\d+) yielding to jeep_03 node (\d+) ")
+    # The peer can change when another patrol clears the junction sooner.
+    # Bind the wake-up and the arrival to the unit and node in this offer.
+    waiting = re.compile(r"Movement route (\S+) unit (\d+) yielding to jeep_03 node (\d+) ")
     motion = re.compile(r"Movement route trace jeep_03 tick (\d+) target \d+ x ([-.\d]+) z ([-.\d]+) .* unit (\d+)$")
     position = None
     for index, row in enumerate(events):
@@ -57,16 +59,20 @@ def check_passing(folder):
         if offer := waiting.match(row):
             break
     else:
-        raise RuntimeError("fixture did not exercise the opposing jeeps")
+        raise RuntimeError("no unit offered to yield to jeep_03")
     if not position:
         raise RuntimeError("no jeep_03 trace before the meeting")
-    peer, node = offer.groups()
+    route, peer, node = offer.groups()
+    if peer == position[4]:
+        raise RuntimeError("expected two distinct participants")
     message = f"Movement route jeep_03 replanning node {node} after unit {peer} parked tick "
     wake = next((i for i in range(index + 1, len(events)) if events[i].startswith(message)), None)
     if wake is None:
         raise RuntimeError("priority driver did not reconsider the route after parking")
+    if f"Movement route jeep_03 blocked at node {node} after three detours" not in events[index + 1:wake]:
+        raise RuntimeError("expected a blocked driver before the parking notification")
     later = events[wake + 1:]
-    if "Movement route jeep_01 resuming its route after yielding" not in later:
+    if f"Movement route {route} resuming its route after yielding" not in later:
         raise RuntimeError("the yielding jeep did not resume its own route")
     if f"Movement route jeep_03 reached node {node} after obstruction by unit {peer}" not in later:
         raise RuntimeError("priority driver failed to reach the interrupted patrol marker")
@@ -78,7 +84,7 @@ def check_passing(folder):
     # At least one 32 m street tile of physical displacement in this fixture.
     if moved < 32:
         raise RuntimeError(f"priority jeep moved only {moved:.2f} m after the meeting")
-    print(f"S22 reward received, both drivers resumed, maximum displacement from meeting {moved:.2f} m")
+    print(f"S22 reward received, {route} and jeep_03 resumed, maximum displacement from meeting {moved:.2f} m")
 
 
 def run(log, command):
