@@ -51,16 +51,23 @@ void IssuePointRoutine(SimulationContext& context,const KR_ObjectID& recipient,c
   IssueUnitRoutine(context,recipient,label,order.str(),when);
 }
 
-void PlayMissionPointOrder(SimulationContext& context,const std::string& actor,const CFVector3& goal,double radius,
-    const std::function<void()>& advance,std::ostream& report) {
-  auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+KR_ObjectID WaitForPointOrderActor(SimulationContext& context,const std::string& actor,const std::function<void()>& advance) {
+  // A scheduled patrol may appear after the first second of the level.
   auto id=context.searchObject(actor.c_str());
-  BodyHandle body;
-  BodyState state;
-  for (unsigned n=0;n<80 && !movement.Owns(id);++n) {
+  for (unsigned n=0;n<80 && !context.movement->Owns(id);++n) {
     advance();
     id=context.searchObject(actor.c_str());
   }
+  if (!context.movement->Owns(id)) throw std::runtime_error("mission actor unavailable: "+actor);
+  return id;
+}
+
+void PlayMissionPointOrder(SimulationContext& context,const std::string& actor,const CFVector3& goal,double radius,
+    const std::function<void()>& advance,std::ostream& report) {
+  auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+  const auto id=WaitForPointOrderActor(context,actor,advance);
+  BodyHandle body;
+  BodyState state;
   if (!movement.ReadBody(id,body,state)) throw std::runtime_error("mission actor unavailable: "+actor);
   const auto start=state.pose.position;
   const auto& world=movement.PhysicsSession().World();

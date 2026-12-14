@@ -2128,7 +2128,7 @@ void TrackMarkerApproach(double lateral) {
   Require(lateral<point.radius ? demand.speed>0 : demand.speed==0 && demand.steering>0,
       "track marker must roll into the disc or pivot when the approach misses");
 }
-void WalkerAlongJoint(double offset,bool withinSkin) {
+void WalkerAlongJoint(double offset,bool withinSkin,bool patrol) {
   auto scene=Scene("walker standing astride a seam");
   Floor(*scene,0,16,-16,0);
   scene->scene.models.resize(2);
@@ -2151,7 +2151,7 @@ void WalkerAlongJoint(double offset,bool withinSkin) {
   Require(world.SampleDriveSurface(p.x,p.z,-.1,.1,floor,&surface) && surface!=required,
       "walker must start on the opposite side of the seam");
   VehiclePathPoint goal{{16,p.y,-8},1.,.6,required};
-  goal.marker=VehicleRouteMarker{goal.center,{}};
+  if (patrol) goal.marker=VehicleRouteMarker{goal.center,{}};
   GroundVehicleFollower driver(world,walker.body,{goal},2.);
   const auto status=driver.Update();
   Require(status==(withinSkin ? VehicleFollowStatus::Arrived : VehicleFollowStatus::Driving) &&
@@ -4582,8 +4582,10 @@ int main(int argc,char** argv) {
     for (double grade:{-.55,0.,.55}) for (double travel:{-6.,6.}) StraightArcOnGrade(grade,travel);
     for (bool walker:{false,true}) for (bool reachable:{false,true}) TrackedDeckJoint(reachable,walker);
     for (double side:{-1.,1.}) {
-      WalkerAlongJoint(.25*side*PhysicsWorld::ContactSkin,true);
-      WalkerAlongJoint(2.*side*PhysicsWorld::ContactSkin,false);
+      for (bool patrol:{false,true}) {
+        WalkerAlongJoint(.25*side*PhysicsWorld::ContactSkin,true,patrol);
+        WalkerAlongJoint(2.*side*PhysicsWorld::ContactSkin,false,patrol);
+      }
     }
     TrackShoulder(-1.); TrackShoulder(1.);
     TrackInHollow();

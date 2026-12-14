@@ -128,7 +128,7 @@ void CheckRetailPointOrder(SimulationContext& context,const std::string& name,co
     const auto route=std::find_if(observed.begin(),observed.end(),[&](const auto& r){return r.name==routeName;});
     if (route==observed.end()) throw std::runtime_error("no live unit on "+name);
     id=route->owner;
-  } else id=context.searchObject(name.c_str());
+  } else id=rr2nw::WaitForPointOrderActor(context,name,[]{AdvanceRetailTicks(1);});
   BodyHandle handle; BodyState live; BodyDefinition body;
   if (!movement.ReadBody(id,handle,live) || !world.ReadDefinition(handle,body))
     throw std::runtime_error("point order actor is unavailable: "+name);

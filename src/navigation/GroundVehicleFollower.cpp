@@ -948,13 +948,14 @@ GroundVehicleFollower::ArrivalSupport GroundVehicleFollower::CheckArrivalSupport
     supports.push_back(wheel.forceArm);
   }
   const bool belt=motion_==MotionKind::Tracked && !chassis_.articulatedPads;
-  const bool joint=heightFits && point.requiredSurface && point.marker && !point.arc &&
+  // A walker can straddle the seam at a body-centred order as well as a model marker.
+  const bool joint=heightFits && point.requiredSurface && (point.marker || chassis_.uprightOnFeet) && !point.arc &&
       (point.use==VehiclePathUse::Destination || point.use==VehiclePathUse::PlannedDestination);
   if (!onLayer) {
     // A short chassis can enter the arrival circle before its front
     // roller reaches the joint. Verify the requested deck at the marker.
     double height=0;
-    if (belt && joint && otherLayer && SupportsProjectedCenter(std::move(supports)) &&
+    if (belt && joint && point.marker && otherLayer && SupportsProjectedCenter(std::move(supports)) &&
         world_.SampleDriveSurface(point.marker->position.x,point.marker->position.z,
             lowest-.02,highest+.02,height,nullptr,point.requiredSurface))
       return ArrivalSupport::Approach;

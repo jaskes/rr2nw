@@ -1,4 +1,5 @@
 #include "LegacyPeopleMovement.h"
+#include "DeckJoint.h"
 #include "PlaneFollower.h"
 #include "TerrainRoute.h"
 #include "LegacyUnitProfilesInternal.h"
@@ -227,7 +228,14 @@ std::optional<VehiclePathPoint> PointGoal(const PhysicsWorld& world,const BodyDe
   SurfaceId surface=0;
   if (body.motion==MotionKind::Character) {
     if (!world.SampleWalkingFloor(marker.x,marker.z,low,high,body.character.slopeRadians,floor,&surface)) return {};
-  } else if (!world.SampleDriveSurface(marker.x,marker.z,low,high,floor,&surface)) return {};
+  } else if (!world.SampleDriveSurface(marker.x,marker.z,low,high,floor,&surface)) {
+    // Keep the order's height band even when the centre ray falls through a road joint.
+    if (!IsChassis(body.motion)) return {};
+    const auto joint=SampleDeckJoint(world,marker.x,marker.z,low,high,std::cos(body.chassis.slopeRadians));
+    if (!joint) return {};
+    floor=joint->height;
+    surface=joint->surface;
+  }
   goal.terrainOnly=world.IsTerrainSurface(surface);
   goal.requiredSurface=goal.terrainOnly ? 0 : surface;
   goal.center.y=floor+binding.modelCOM.y-binding.soleY;
