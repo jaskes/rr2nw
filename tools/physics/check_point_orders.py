@@ -42,6 +42,8 @@ CASES = (
     ("04D-lorry", "route:Route.car18", "4250 45 -3465 .75"),
     ("04D-boat", "Patrol.Boat.01", "2655 39.375 -2135 .45"),
     ("05D-road", "route:Route.car0", "3671 73.09 -3856 .65"),
+    # A point order takes the supporting road height. The patrol file gives the robot's height.
+    ("06N-walker-stop", "E.Unit.01G.robt0", "2688 150.25 -2156 1 hold"),
     ("06N-flyer", "E.Unit.05G.fly4", "1258 210 -4160 .30"),
     ("06N-torpedo", "E.Unit.1G.msl38", "949.386 0 -3536.638 1 hold"),
 )

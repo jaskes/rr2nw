@@ -16,10 +16,19 @@ the usual heading check. The driver recomputes this decision each tick
 because pitch and yaw move the centre target of a model-origin marker.
 
 At a centre destination without a marker, a tall hull can rebound out of
-the circle under braking. While the body is closing and moving faster
-than 0.15 m/s, the follower brakes towards the inner half radius. It
-cannot request a speed above the measured closing speed. A stopped
-vehicle stays stopped. The final support and speed checks still apply.
+the circle under braking. This affects both belts and articulated feet
+that allow the torso to pitch. During the final approach the driver checks
+the remaining distance along the body axis. If the hull is still closing
+outside the inner half radius at a horizontal speed above 0.15 m/s, the
+driver reduces demand towards that half radius. The command cannot
+exceed the measured closing speed. A stopped vehicle stays stopped.
+Upright walkers retain their separate check for residual foot motion.
+The final support and speed checks still apply.
+
+`WalkerStop` in `GroundNavigationAdmission.cpp` drives a synthetic
+five-tonne walker 24 m on grades of −10%, 0% and +10%. It checks
+`AtDestination()` on every tick for four seconds after arrival. Testing
+only the tick that reports arrival misses the rebound.
 
 Two different support checks handle uneven approaches.
 
