@@ -1657,6 +1657,30 @@ walker waits during the step. The yielding walker can resume when the other
 body has passed or its new course leads away. Unit IDs give the drivers a
 stable evaluation order across a level reload.
 
+### Cost of a shoulder search
+
+The two shoulders at a given distance share the same approach along the
+lane. For pedestrians and articulated walkers, test whether the destination
+is allowed and try the direct path first. Fit the shared approach only
+when the first legal destination needs it. Reuse success or failure for
+the other side at this distance. The search keeps its original order
+of destinations and still tries a bend before giving up on a side.
+
+For an upright walker, fit the first sample and the end of each leg from
+scratch. At intermediate samples `tryStandingHeight` offers the preceding
+height as an initial guess. The world selects the ground layer anew.
+The guess must agree with the height from the support rays to within
+0.1 mm. Every foot must carry load on a horizontal face at the selected
+height. The solver checks vertical equilibrium, the support polygon,
+runtime suspension casts and occupancy. A failed trial in the solver
+falls back to the ordinary height and inclination search. Buoyant fits
+always use that search. The planner still sweeps the hull between
+poses. No contacts are cached across samples or ticks.
+
+`WalkerStepHeight` compares cast counts on level ground and checks an
+unbalanced guess, a drop at the edge, a higher deck and an occupied spot.
+`WalkerPassingCorner` requires a two-leg path around a wall on either side.
+
 ### A walker patrol that doubles back
 
 When the entrance and exit of a lane share a fork, an incoming walker
