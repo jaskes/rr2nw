@@ -3298,6 +3298,70 @@ void WalkerShoulderClearance(double side) {
   Require(driver.AtDestination(),"walker failed to reach the alternate shoulder");
 }
 
+void WalkerStepHeight() {
+  auto scene=Scene("upright walker crossing a level deck");
+  Floor(*scene,2,20);
+  Floor(*scene,20,32,-16,0,.5);
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Tracked);
+  body.chassis.articulatedPads=body.chassis.uprightOnFeet=true;
+  const auto fit=[&](double x,double height,bool hint) {
+    auto request=Request(body,{x,0,-8});
+    request.pose.position.y=request.supportMaximumY=height;
+    request.tryStandingHeight=hint;
+    Require(world.SelectGroundLayer(request,false),"walker lost the centre of the deck");
+    return world.CheckPlacement(request);
+  };
+  const auto first=fit(4,2,false);
+  Require(first.status==SpawnStatus::Created,"missing initial walker stance");
+  const double y=first.pose.position.y;
+  const auto step=fit(5,y,true),cold=fit(5,y,false);
+  Require(step.status==SpawnStatus::Created && cold.status==step.status && step.surface==cold.surface &&
+      std::abs(step.pose.position.y-cold.pose.position.y)<.0001 && step.wheelCasts<cold.wheelCasts,
+      "a supported walker step did not avoid the height search");
+  const auto wrong=fit(5,y+.00008,true);
+  const auto reference=fit(5,y+.00008,false);
+  Require(reference.status==SpawnStatus::Created && wrong.status==reference.status &&
+      wrong.pose.position.y==reference.pose.position.y &&
+      std::abs(wrong.pose.position.y-y)<.00001 && wrong.wheelCasts>step.wheelCasts,
+      "walker accepted an unbalanced height on flat ground");
+  Require(fit(2.3,y,true).status==SpawnStatus::NoSupport,
+      "walker relied on its centre over the edge of the deck");
+  const auto raised=fit(24,y,true);
+  Require(raised.status==SpawnStatus::Created && std::abs(raised.pose.position.y-y-.5)<.0001,
+      "walker kept its old height after the deck changed");
+  auto parked=body;
+  parked.unit++;
+  Require(world.Spawn(Request(parked,{5,0,-8})).status==SpawnStatus::Created &&
+      fit(5,y,true).status==SpawnStatus::Occupied,"walker reused a stance occupied by another body");
+}
+
+void WalkerPassingCorner() {
+  for (double side:{-1.,1.}) {
+    auto scene=Scene("walker steps around the end of a wall");
+    Floor(*scene);
+    // Only one side of the approach opens up ahead. A diagonal from the
+    // current position hits the wall even when its endpoint is clear.
+    Box(*scene,{4,0,-16},{8.85,4,side<0 ? -7. : 0.});
+    Box(*scene,{11.15,0,-16},{16,4,side>0 ? -7. : 0.});
+    PhysicsWorld world(scene);
+    auto body=Chassis(MotionKind::Tracked);
+    body.chassis.articulatedPads=body.chassis.uprightOnFeet=true;
+    const auto priority=world.Spawn(Request(body,{10,0,-12}));
+    body.unit++;
+    const auto walker=world.Spawn(Request(body,{10,0,-8}));
+    Require(priority.status==SpawnStatus::Created && walker.status==SpawnStatus::Created,
+        "two walkers failed to spawn in the narrow approach");
+    for (unsigned i=0;i<8;++i) world.Tick();
+    GroundObstacle traffic;
+    Require(world.ReadObstacle(priority.body,traffic),"missing incoming walker at the corner");
+    const auto plan=FindWalkerPassingPlace(world,walker.body,traffic,{0,0,1});
+    Require(plan && std::abs(plan->via.x-10)<.01 && plan->via.z>-5.5 &&
+        std::abs(plan->destination.z-plan->via.z)<.01 && side*(plan->destination.x-10)>2,
+        "walker lost the two-leg path around the wall");
+  }
+}
+
 void WalkerPassingPlace() {
   for (bool shoulder:{false,true}) {
     auto scene=Scene("passing-with-articulated-feet");
@@ -4819,6 +4883,8 @@ int main(int argc,char** argv) {
     std::cout<<"PASS wheeled turnarounds and loaded departures\n";
     PedestrianPassingPlace();
     WalkerPassingPlace();
+    WalkerStepHeight();
+    WalkerPassingCorner();
     WalkerSpurQueue();
     WalkerShoulderClearance(-1.); WalkerShoulderClearance(1.);
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();

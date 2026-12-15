@@ -221,6 +221,9 @@ struct SpawnRequest {
   SurfaceId requiredSurface=0;
   bool terrainOnly=false;
   std::optional<double> centerSupportY; // Selected road level at the centre of the footprint.
+  // Intermediate walker step. Try the previous upright height at the
+  // new location before searching for a different equilibrium.
+  bool tryStandingHeight=false;
 };
 struct SpawnResult { SpawnStatus status=SpawnStatus::Invalid; BodyHandle body; SurfaceId surface=0; };
 struct PlacementResult {

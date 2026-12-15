@@ -684,6 +684,23 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
   Fit fit(physics,request,hull,supportFilter,wheelCasts,waterHeight);
   double seed[3];
   if (!fit.Seed(seed)) return result;
+  const auto& chassis=request.body.chassis;
+  if (request.tryStandingHeight && chassis.uprightOnFeet && request.centerSupportY && !waterHeight &&
+      std::abs(request.pose.position.y-seed[0])<.0001) {
+    // An upright walker crossing a level deck usually keeps the same
+    // equilibrium. Recast every foot here, including the runtime casts in
+    // ValidatePose. At an edge, on a grade or on failure use the full fit.
+    const double trial[3]={request.pose.position.y,0,0};
+    Evaluation state;
+    if (fit.Evaluate(trial,state) && std::abs(state.residual[0])<=1.e-5 &&
+        std::all_of(state.wheels.begin(),state.wheels.begin()+fit.count,[&](const WheelContact& foot) {
+          return foot.load>0 && std::abs(foot.point.GetY()-*request.centerSupportY)<.0001 &&
+              foot.normal.GetY()>.99999f;
+        }) && Stable(state,fit.count,request.body.mass*chassis.gravity)) {
+      const auto stance=ValidatePose(fit,state,bounds,ignoredUnit,occupancy);
+      if (stance.status==SpawnStatus::Created) return stance;
+    }
+  }
   const auto standingStance=[&]() {
     Evaluation state;
     for (int step=0;step<=16;++step) {

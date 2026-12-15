@@ -39,11 +39,18 @@ std::optional<GroundPassingPlace> FindPlace(Point3 start,const GroundObstacle& v
   const double reach=front-back+margin.second-margin.first+.7;
   for (double along=0;along<=reach;along+=stride) {
     const Point3 via{start.x+along*forward.x,start.y,start.z+along*forward.z};
-    const auto corner=along>0 ? walk(start,via) : std::nullopt;
+    std::optional<Point3> corner;
+    bool triedCorner=along==0;
     for (double offset:offsets) {
       const Point3 target{via.x+offset*side.x,via.y,via.z+offset*side.z};
       if (!canPark(target)) continue;
       if (const auto end=walk(start,target)) return GroundPassingPlace{start,*end,forward,rearClearance};
+      // Both shoulders share this approach, including a failed fit.
+      // Only try it if a legal berth cannot be reached directly.
+      if (!triedCorner) {
+        corner=walk(start,via);
+        triedCorner=true;
+      }
       if (corner) {
         if (const auto end=walk(*corner,target)) return GroundPassingPlace{*corner,*end,forward,rearClearance};
       }
@@ -157,6 +164,8 @@ std::optional<GroundPassingPlace> FindWalkerPassingPlace(const PhysicsWorld& wor
       const double t=double(i)/steps;
       request.pose={{from.x+t*(to.x-from.x),last.position.y,from.z+t*(to.z-from.z)},heading};
       request.supportMaximumY=last.position.y;
+      // Fit the first sample and every waypoint from scratch.
+      request.tryStandingHeight=i>1 && i<steps;
       if (!world.SelectGroundLayer(request,terrainOnly)) return {};
       const auto fit=world.CheckPlacement(request);
       if (fit.status!=SpawnStatus::Created || std::abs(fit.pose.position.y-last.position.y)>rise ||
