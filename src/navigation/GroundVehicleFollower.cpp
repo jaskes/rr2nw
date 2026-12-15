@@ -1097,8 +1097,17 @@ std::optional<std::size_t> GroundVehicleFollower::WalkerSpurExit(const std::vect
     if (lateral(p)>turnClearance_) return {};
     const double along=((p.x-gate.x)*dx+(p.z-gate.z)*dz)/length;
     if (along<0) return {};
-    if (farthest-along>2*turnClearance_ && along<=2*turnClearance_ &&
-        std::abs(p.y-gate.y)<=(*path_)[cursor_.next].verticalTolerance) return i;
+    if (farthest-along>2*turnClearance_ && along<=2*turnClearance_) {
+      // A bend on an out-and-back route can look like a fork. If the
+      // exit heads back towards the queue, waiting here blocks it too.
+      const auto after=advance(i);
+      if (after>=course.size() || after==entry ||
+          std::abs(p.y-gate.y)>(*path_)[cursor_.next].verticalTolerance) return {};
+      const auto approach=course[previous],departure=course[after];
+      const double toward=(approach.x-gate.x)*(departure.x-p.x)+(approach.z-gate.z)*(departure.z-p.z);
+      if (toward>0 || std::hypot(departure.x-p.x,departure.z-p.z)<.01) return {};
+      return i;
+    }
     farthest=std::max(farthest,along);
     if (repeat && i+1==course.size() && *repeat>entry) break;
   }
@@ -1118,9 +1127,11 @@ bool GroundVehicleFollower::WaitAtSpur(Point3 entry,const GroundVehicleFollower&
     gap-=distance(ahead.pose.position);
     if (gap<0 || (gap==0 && vehicle_.unit<other.vehicle_.unit)) return false;
   }
-  // Keep the braking allowance while stopped, including in a queue.
-  const double speed=std::max(cruise_,std::hypot(state.linearVelocity.x,state.linearVelocity.z));
-  return gap<=turnClearance_+other.turnClearance_+speed*speed/(2*brakeAcceleration_)+.35;
+  // Leave room to turn at the fork, or to stop from the actual arrival
+  // speed. Using the cruise limit here can fill the entire approach.
+  const auto v=state.linearVelocity;
+  const double braking=(v.x*v.x+v.z*v.z)/(2*brakeAcceleration_);
+  return gap<=turnClearance_+other.turnClearance_+std::max(turnClearance_,braking)+.35;
 }
 
 std::optional<VehicleRetreatLane> GroundVehicleFollower::RetreatLane(double bodyRadius,BodyHandle priority) const {
