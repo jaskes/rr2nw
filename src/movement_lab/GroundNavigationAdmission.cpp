@@ -3382,6 +3382,17 @@ void WalkerStepBalance() {
   }
 }
 
+void WalkToRefuge(PhysicsWorld& world,BodyHandle walker,const GroundPassingPlace& place) {
+  std::vector<VehiclePathPoint> steps;
+  for (const auto p:{place.via,place.destination}) {
+    steps.push_back({p,.2,.6});
+    steps.back().step=WalkerStep{p,0};
+  }
+  GroundVehicleFollower driver(world,walker,std::move(steps),3.);
+  for (unsigned i=0;i<600 && driver.Update()==VehicleFollowStatus::Driving;++i) world.Tick();
+  Require(driver.AtDestination(),"walker failed to clear the intersection");
+}
+
 void WalkerPassingBend() {
   for (double side:{-1.,1.}) for (bool deck:{true,false}) {
     auto scene=Scene("passing beyond a turn at the exit of a narrow street");
@@ -3408,14 +3419,40 @@ void WalkerPassingBend() {
     if (!plan) continue;
     Require(plan->destination.z>-7 && std::abs(plan->destination.x-10)>2,
         "walker parked in the path of the turning hull");
-    std::vector<VehiclePathPoint> steps;
-    for (const auto p:{plan->via,plan->destination}) {
-      steps.push_back({p,.2,.6});
-      steps.back().step=WalkerStep{p,0};
-    }
-    GroundVehicleFollower driver(world,walker.body,std::move(steps),3.);
-    for (unsigned i=0;i<600 && driver.Update()==VehicleFollowStatus::Driving;++i) world.Tick();
-    Require(driver.AtDestination(),"walker failed to clear the intersection");
+    WalkToRefuge(world,walker.body,*plan);
+  }
+}
+
+void WalkerPassingOneShoulder() {
+  for (double side:{-1.,1.}) for (bool deck:{true,false}) {
+    auto scene=Scene("wide walker passing between a wall and an oncoming turn");
+    scene->bounds.minimum.z=-25;
+    Floor(*scene,0,32,-25,deck ? 0 : -8);
+    Box(*scene,{5,0,-25},{11.7,4,side<0 ? -14. : 0.});
+    Box(*scene,{16.3,0,-25},{23,4,side>0 ? -14. : 0.});
+    PhysicsWorld world(scene);
+    auto body=Chassis(MotionKind::Tracked);
+    body.chassis.articulatedPads=body.chassis.uprightOnFeet=true;
+    const auto priority=world.Spawn(Request(body,{14,0,-22}));
+    ++body.unit;
+    body.dimensions.x=2;
+    const auto walker=world.Spawn(Request(body,{14,0,-18}));
+    Require(priority.status==SpawnStatus::Created && walker.status==SpawnStatus::Created,
+        "walkers failed to spawn at the one-sided opening");
+    for (unsigned i=0;i<8;++i) world.Tick();
+    GroundObstacle traffic;
+    Require(world.ReadObstacle(priority.body,traffic),"missing priority walker beside the wall");
+    Require(!FindWalkerPassingPlace(world,walker.body,traffic,{0,0,1}),
+        "a wall alone should not extend the shoulder search");
+    // One side is closed by a wall. On the other, the incoming vehicle
+    // turns across two consecutive places that could hold the wide walker.
+    const std::vector<Point3> lane{{14,0,-22},{14,0,-12},{14+side*6,0,-12}};
+    const auto plan=FindWalkerPassingPlace(world,walker.body,traffic,{0,0,1},false,lane);
+    Require(bool(plan)==deck,"walker failed to check the exit beyond a one-sided turn");
+    if (!plan) continue;
+    Require(plan->destination.z>-8 && side*(plan->destination.x-14)>3,
+        "wide walker parked across the incoming turn");
+    WalkToRefuge(world,walker.body,*plan);
   }
 }
 
@@ -4970,6 +5007,7 @@ int main(int argc,char** argv) {
     WalkerStepBalance();
     WalkerPassingCorner();
     WalkerPassingBend();
+    WalkerPassingOneShoulder();
     WalkerSpurQueue();
     WalkerShoulderClearance(-1.); WalkerShoulderClearance(1.);
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();

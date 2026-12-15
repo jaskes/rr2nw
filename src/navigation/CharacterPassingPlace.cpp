@@ -37,20 +37,24 @@ std::optional<GroundPassingPlace> FindPlace(Point3 start,const GroundObstacle& v
   // the direction of oncoming traffic and check both sides of that lane.
   const double stride=std::max(1.,margin.second-margin.first);
   const double reach=front-back+margin.second-margin.first+.7;
-  // A turn may take up both shoulders at the end of the search. Look
-  // up to one more vehicle length for the first opening past the bend.
-  // Only that first open pair can add physical path checks.
-  const double pastTurn=reach+(front-back);
-  bool bothInLane=false;
-  for (double along=0;along<=reach || (bothInLane && along<=pastTurn);along+=stride) {
-    bothInLane=true;
+  // Past a bend, the far shoulder may still be walled off while the
+  // near one lies across the priority lane. Test one more pair of paths
+  // only where the turn frees space. Allow a wide walker two strides.
+  const double pastTurn=reach+std::max(front-back,2*stride);
+  unsigned openings=0;
+  for (double along=0;along<=reach || (openings<2 && along<=pastTurn);along+=stride) {
     const Point3 via{start.x+along*forward.x,start.y,start.z+along*forward.z};
+    const auto shoulder=[&](double offset) { return Point3{via.x+offset*side.x,via.y,via.z+offset*side.z}; };
+    const std::array<Point3,2> targets{shoulder(offsets[0]),shoulder(offsets[1])};
+    const std::array<bool,2> clear{canPark(targets[0]),canPark(targets[1])};
+    const unsigned count=unsigned(clear[0])+unsigned(clear[1]);
+    if (along>reach && count<=openings) continue;
+    openings=count;
     std::optional<Point3> corner;
     bool triedCorner=along==0;
-    for (double offset:offsets) {
-      const Point3 target{via.x+offset*side.x,via.y,via.z+offset*side.z};
-      if (!canPark(target)) continue;
-      bothInLane=false;
+    for (std::size_t i=0;i<targets.size();++i) {
+      if (!clear[i]) continue;
+      const auto target=targets[i];
       if (const auto end=walk(start,target)) return GroundPassingPlace{start,*end,forward,rearClearance};
       // Both shoulders share this approach, including a failed fit.
       // Only try it if a legal berth cannot be reached directly.
@@ -62,6 +66,7 @@ std::optional<GroundPassingPlace> FindPlace(Point3 start,const GroundObstacle& v
         if (const auto end=walk(*corner,target)) return GroundPassingPlace{*corner,*end,forward,rearClearance};
       }
     }
+    if (along>reach) break;
   }
   return {};
 }

@@ -20,6 +20,12 @@
 namespace rr2nw::physics {
 using namespace navigation;
 namespace {
+double FootprintDiagonal(const BodyDefinition& body) {
+  const auto bounds=GroundVehicleBounds(body);
+  return bounds ? std::hypot(bounds->maximum.x-bounds->minimum.x,bounds->maximum.z-bounds->minimum.z) :
+      2*body.dimensions.x;
+}
+
 bool StoppedForTraffic(const PhysicsWorld& world,BodyHandle handle) {
   BodyState state;
   return world.Read(handle,state) && std::hypot(state.linearVelocity.x,state.linearVelocity.z)<.15;
@@ -689,9 +695,7 @@ void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
   if (!world.Read(handle,state) || !world.ReadDefinition(handle,body))
     throw std::runtime_error("waiting route lost its physical body");
   const auto a=state.pose.position,b=r.source.nodes.at(r.Next());
-  const auto bounds=GroundVehicleBounds(body);
-  const double margin=bounds ? std::hypot(bounds->maximum.x-bounds->minimum.x,bounds->maximum.z-bounds->minimum.z) :
-      2*body.dimensions.x;
+  const double margin=FootprintDiagonal(body);
   r.waitingRegion={{(std::min)(a.x,b.x)-margin,world.WorldBounds().minimum.y,(std::min)(a.z,b.z)-margin},
       {(std::max)(a.x,b.x)+margin,world.WorldBounds().maximum.y,(std::max)(a.z,b.z)+margin}};
   r.waitingObstacles=world.PassageObstacleBounds(r.waitingRegion,r.motion==MotionKind::Boat ||
@@ -1036,14 +1040,18 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
     if (world.Read(handle,state) && world.ReadDefinition(handle,body) && world.ChassisHullClearance(handle,8,
         body.motion==MotionKind::Drum ? body.drum.slopeRadians : body.chassis.slopeRadians,gap,&blocker,&surface)) {
       const auto p=state.pose.position,t=route.path[route.vehicle->Next()].center;
-      if (body.motion==MotionKind::Wheeled) {
-        // Count repeated attempts at the same difficulty. A long detour can
-        // meet another obstacle near the marker after clearing the first one.
+      const bool wheeled=body.motion==MotionKind::Wheeled;
+      if (wheeled || route.walkingChassis) {
+        // Count stalls against the original marker, never an intermediate
+        // detour point. A walker can sidestep, so require progress by a
+        // full footprint diagonal before granting another approach.
         const auto goal=route.source.nodes.at(route.Next());
         const double remaining=std::hypot(goal.x-p.x,goal.z-p.z);
-        if (remaining+body.chassis.SteeringWheelbase()<route.bestDistance) {
+        const double span=wheeled ? body.chassis.SteeringWheelbase() : FootprintDiagonal(body);
+        if (remaining+span<route.bestDistance) {
+          if (wheeled || std::isfinite(route.bestDistance))
+            route.detourAttempts=(std::min)(route.detourAttempts,1u);
           route.bestDistance=remaining;
-          route.detourAttempts=(std::min)(route.detourAttempts,1u);
         }
       }
       route.bumper=route.vehicle->Obstruction();
@@ -1688,7 +1696,7 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
   }
   if (body.motion!=MotionKind::Character && !IsFlight(body.motion) && body.motion!=MotionKind::Boat)
     r.vehicle=std::make_unique<GroundVehicleFollower>(world,handle,r.path,r.speed,VehiclePathTraversal{1,r.repeat});
-  if (body.motion!=MotionKind::Wheeled || !r.detourAttempts)
+  if (!r.detourAttempts || (body.motion!=MotionKind::Wheeled && !r.walkingChassis))
     r.bestDistance=std::numeric_limits<double>::infinity();
   r.progressTick=world.TickNumber();
   r.prepared=true;
