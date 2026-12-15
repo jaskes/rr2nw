@@ -134,6 +134,15 @@ including duplicate fields and non-finite course coordinates or motion
 measurements. Exit code 0 allows pre-existing failures. Review `outcomes`
 for the complete breakdown.
 
+The report separates rejected drives (`refused_runs`) from distinct
+failed starts (`refused_poses`). A straight course uses one pose per
+profile for both controls. The direct and follower headings on a bend
+can differ, so each control gets its own entry. Counts stay separate
+across maps, seeds and reference radii. Changes between `NoSupport` and
+`Occupied` count as changes even when both drives failed. The comparison
+rejects missing or invalid spawn codes and conflicting placement results
+at the same straight start.
+
 ## Drum contact during the S22 drive
 
 Run `python tools/physics/drum_support.py <diagnostics-dir>/s22-encounter.log`

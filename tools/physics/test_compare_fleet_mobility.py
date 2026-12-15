@@ -64,6 +64,42 @@ class FleetComparison(unittest.TestCase):
         )
         self.assertEqual(self.run_comparison(swapped)[0], 1)
 
+    def refused(self, reason):
+        failure = f"spawn_status={reason} result=start-refused"
+        return self.log.replace("result=timeout", failure).replace("result=pass", failure).replace(
+            "failed=1", "failed=2")
+
+    def test_reason_change_preserves_run_totals_and_counts_a_straight_start_once(self):
+        (self.before / self.name).write_text(self.refused(4), encoding="utf-8")
+        code, report = self.run_comparison(self.refused(5))
+        self.assertEqual(code, 0)
+        self.assertIn("changed=2 gained=0 lost=0", report)
+        self.assertEqual(report.count("NoSupport -> Occupied"), 2)
+        self.assertIn("'start-refused': 2", report)
+        self.assertIn("refused_runs=2 {'Occupied': 2}", report)
+        self.assertIn("refused_poses=1 {'Occupied': 1}", report)
+
+    def test_bend_starts_can_fail_for_different_reasons(self):
+        self.name = "03N-reference.log"
+        turn = self.refused(4).replace("seed=2711", "reference radius_m=32").replace("incline", "reference-left")
+        turn = turn.replace("spawn_status=4", "spawn_status=5", 1)
+        (self.before / self.name).write_text(turn, encoding="utf-8")
+        (self.after / "03N-survey-2711.log").write_text(self.log, encoding="utf-8")
+        code, report = self.run_comparison(turn)
+        self.assertEqual(code, 0)
+        self.assertIn("refused_poses=2 {'NoSupport': 1, 'Occupied': 1}", report)
+
+    def test_same_pose_must_agree_on_placement(self):
+        for change in ("spawn_status=5 result=start-refused", "result=timeout"):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "same start"):
+                self.run_comparison(self.refused(4).replace("spawn_status=4 result=start-refused", change, 1))
+
+    def test_invalid_spawn_status_cannot_hide_in_matching_outcomes(self):
+        for text in (self.refused(0), self.refused(7), self.refused(4).replace("spawn_status=4 ", ""),
+                     self.log.replace("result=pass", "spawn_status=5 result=pass")):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "spawn_status"):
+                self.run_comparison(text)
+
     def test_comparison_is_about_outcomes(self):
         code, report = self.run_comparison(self.log.replace("result=pass", "miss_m=0.2 result=pass"))
         self.assertEqual(code, 0)
