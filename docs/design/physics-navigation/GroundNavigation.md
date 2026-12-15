@@ -41,6 +41,32 @@ Two different support checks handle uneven approaches.
   half-chord of the circle. `TrackedDeckJoint` tests both a reachable
   joint and an offset that prevents the centre from crossing.
 
+## Point orders near a wall
+
+A ground vehicle can stop inside the ordered circle even when the mesh
+has no polygon near its centre. For a fixed point order the runtime
+first tries the usual 2 m projection. Only `NoPolygon` at the destination
+of a larger order triggers a second query. `VehicleArrival` uses the
+vehicle's transit rules with the radius capped at one tile and the
+existing limit of 256 polygon references. It intersects the support
+band with the order's height tolerance and keeps the terrain or deck
+restriction. A capacity failure propagates to the route planner.
+
+The nearest qualifying projection becomes a transit corner. The original
+order stays last and retains its arrival checks, including physical
+support. A successful query alone cannot complete an order. This search
+does not enumerate other candidates if the nearest one is disconnected.
+Departures, patrols, fitted parking approaches, following a moving unit
+and pedestrian placement keep their own rules.
+
+To repeat the 03N comparison, run `tools/physics/check_point_orders.py`
+with the retail directory, placement pack, movement lab and a fresh log
+directory. Select `--case 03N-jeep-wall --case 03N-jeep-wall-approach
+--case 03N-jeep-wall-moving --case 03N-jeep-pocket`. The three wall
+orders use the same actor and centre. They check rejection at 0.10 m,
+a four-second hold at 8 m and a moving save with fresh-process reload
+at 10 m. The pocket checks a valid placement without an accessible path.
+
 ## Steering through a marker beside a post
 
 Driving straight at the centre of an authored marker can put a vehicle
