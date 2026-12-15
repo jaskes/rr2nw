@@ -16,6 +16,7 @@
 #include "obase/Artefact/ArtefactActiveWorldState.h"
 #include "kernel/h/Session.h"
 #include "message/peopmsg.h"
+#include "message/vehicleMsg.h"
 #include "i/route.i"
 #include "obase/Portal/PortalActiveWorldState.h"
 #include "i/portal.i"
@@ -26,7 +27,9 @@ class CGRPanel;
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <ostream>
 #include <sstream>
@@ -953,6 +956,17 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
   throw std::runtime_error("G0 escort did not finish in 24000 ticks");
 }
 
+void StageS22HeldInput(SimulationContext& context,const std::vector<KR_ObjectID>& previousTaxis,
+    unsigned checkpoint,const std::function<void()>& tick) {
+  BoardIssuedTaxi(context,previousTaxis,"taxi.attr.vhl_roll","vehicle.attr.vhl_roll",tick);
+  Check(Session::m_simulationTick<checkpoint,"S22 checkpoint must follow boarding");
+  while (Session::m_simulationTick+1<checkpoint) tick();
+  ApplyInput(context,FIRE_PRIMARY,1);
+  tick();
+  const auto player=context.searchObject("Vehicle.Default");
+  Check(context.copyEventsTo(EV_VEHICLE_FIRE,player,nullptr,0)==1,"expected a pending button repeat at the checkpoint");
+}
+
 void PlayS22Sortie(SimulationContext& context,const std::vector<KR_ObjectID>* previousTaxis,
     const std::function<void()>& runFrame,const std::function<void()>& save,std::ostream& log) {
   const auto player=context.searchObject("Vehicle.Default");
@@ -986,6 +1000,17 @@ void PlayS22Sortie(SimulationContext& context,const std::vector<KR_ObjectID>* pr
     log<<"S22 restored unit="<<roller.unit<<" nearest_road_node="<<next<<std::endl;
   }
   bool saved=false;
+  // Diagnostic client only. Keep the normal two-objective checkpoint
+  // unless a replay test requests a particular frame of the sortie.
+  std::uint64_t saveTick=0;
+  if (save) {
+    if (const char* value=std::getenv("RR2NW_S22_SAVE_TICK")) {
+      const std::string text=value;
+      const auto end=text.data()+text.size();
+      const auto parsed=std::from_chars(text.data(),end,saveTick);
+      Check(parsed.ec==std::errc{} && parsed.ptr==end && saveTick>world.TickNumber(),"invalid S22 save tick");
+    }
+  }
   std::vector<CFVector3> streetPath;
   std::size_t corner=0;
   unsigned stalled=0;
@@ -1115,6 +1140,12 @@ void PlayS22Sortie(SimulationContext& context,const std::vector<KR_ObjectID>* pr
     else ++stalled;
     ApplyInput(context,FIRE_PRIMARY,selected>=0 && std::hypot(yaw,pitch)<.045 ? 1. : 0.);
     advance();
+    if (saveTick && !saved && world.TickNumber()==saveTick) {
+      const int pending=context.copyEventsTo(EV_VEHICLE_FIRE,player,nullptr,0);
+      save();
+      saved=true;
+      log<<"S22 saved world_tick="<<world.TickNumber()<<" pending_repeats="<<pending<<std::endl;
+    }
     if (tick%100!=0) continue;
     RecruitCenterObjectiveStateSummary mission{};
     BulletRuntimeTelemetry shots{};
@@ -1125,12 +1156,13 @@ void PlayS22Sortie(SimulationContext& context,const std::vector<KR_ObjectID>* pr
         <<" range_m="<<nearest<<" yaw="<<yaw<<" pitch="<<pitch<<" alive="<<alive<<" hp="<<driver.damage
         <<" shots="<<shots.acceptedStarts<<" hits="<<shots.dynamicImpacts
         <<" mission_checks="<<mission.scheduledChecks<<" bound_objectives="<<mission.boundConditionReferences<<std::endl;
-    if (save && !saved && alive==2) {
+    if (save && !saved && !saveTick && alive==2) {
       save();
       saved=true;
       log<<"S22 saved with two robots remaining"<<std::endl;
     }
     if (mission.successMissions!=1) continue;
+    Check(!save || saved,"S22 finished without the requested checkpoint");
     Check(alive==0 && shots.dynamicImpacts>0,"S22 success lacks four defeated targets or projectile impacts");
     ApplyInput(context,FIRE_PRIMARY,0); ApplyInput(context,MOVE_FORWARD,0);
     ApplyInput(context,LOOK_DOWN,0); ApplyInput(context,TURN_RIGHT,0);

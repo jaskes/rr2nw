@@ -36,6 +36,14 @@ bool LevelInputRoutes_Valid(const SLevelInputRoutes& routes);
 SLevelInputRoutes LevelInputRoutes_Capture(SimulationContext& context);
 bool LevelInputRoutes_Restore(SimulationContext& context,const SLevelInputRoutes& routes);
 
+// The vehicle owns the button flags. The scheduler owns the next repeat,
+// including the one which clears a released button.
+struct SPlayerButtonRepeat {
+  double time=0;
+  bool primary=false,fromPlayer=false;
+};
+bool PlayerButtonRepeats_Valid(const std::vector<SPlayerButtonRepeat>& repeats);
+
 // Arena owner records reconstruct the pending events. This records which
 // one the original scheduler would dispatch first when timestamps coincide.
 struct SLevelEventOrder {
@@ -45,6 +53,7 @@ struct SLevelEventOrder {
   std::vector<SLevelRoutineEvent> routines;
   bool hasPlayerContacts=false;
   std::vector<SLevelEventRecipient> playerContacts;
+  std::vector<SPlayerButtonRepeat> playerRepeats;
   SLevelInputRoutes input;
 };
 

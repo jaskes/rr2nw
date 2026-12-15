@@ -132,6 +132,22 @@ int main() {
   physical.eventOrder.playerContacts.back().time=-1.;
   if (LevelContinuation_Encode(physical,&canonical)) return Fail("accepted an invalid collision time");
   physical.eventOrder.playerContacts.clear();
+  auto& repeats=physical.eventOrder.playerRepeats;
+  repeats={{2.525,false,true},{2.525,true,false}};
+  if (!LevelContinuation_Encode(physical,&movementBytes) || movementBytes[4]!=6 ||
+      !LevelContinuation_Decode(movementBytes,&loaded) || loaded.eventOrder.playerRepeats.size()!=2 ||
+      loaded.eventOrder.playerRepeats[0].primary || !loaded.eventOrder.playerRepeats[0].fromPlayer ||
+      !loaded.eventOrder.playerRepeats[1].primary || loaded.eventOrder.playerRepeats[1].fromPlayer ||
+      loaded.eventOrder.playerRepeats[0].time!=2.525 || loaded.eventOrder.playerRepeats[1].time!=2.525 ||
+      !LevelContinuation_Encode(loaded,&canonical) || canonical!=movementBytes)
+    return Fail("simultaneous player repeats lost time, order or sender");
+  repeats[1].primary=false;
+  if (LevelContinuation_Encode(physical,&canonical)) return Fail("duplicate player button timer accepted");
+  repeats[1]={2.,true,false};
+  if (LevelContinuation_Encode(physical,&canonical)) return Fail("reordered player button timers accepted");
+  repeats={{-1.,true,false}};
+  if (LevelContinuation_Encode(physical,&canonical)) return Fail("invalid button repeat time accepted");
+  repeats.clear();
   input.listeners.back().slot=0;
   if (LevelContinuation_Encode(physical,&canonical))
     return Fail("duplicated input listener slot was accepted");

@@ -2,14 +2,22 @@
 #include "kernel/h/context.h"
 #include "message/strgmsg.h"
 #include "message/unitmsg.h"
+#include "message/vehicleMsg.h"
 #include "storage/h/subject.h"
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <map>
 #include <numeric>
 #include <stdexcept>
 #include <string>
 #include <tuple>
+
+bool PlayerButtonRepeats_Valid(const std::vector<SPlayerButtonRepeat>& repeats) {
+  if (repeats.size()>2) return false;
+  for (const auto& e:repeats) if (!std::isfinite(e.time) || e.time<.1) return false;
+  return repeats.size()<2 || (repeats[0].primary!=repeats[1].primary && repeats[0].time<=repeats[1].time);
+}
 
 namespace {
 using Owner = std::pair<std::string,long>;
@@ -99,6 +107,38 @@ bool ReplacePlayerContacts(SimulationContext& context,KR_ObjectID player,const s
   if (contacts.size()>static_cast<std::size_t>(available)) return false;
   context.removeEvent(t_EV_ONCOLLISION,player);
   for (auto it=contacts.rbegin();it!=contacts.rend();++it) context.addEvent(*it);
+  return true;
+}
+
+std::vector<SPlayerButtonRepeat> PlayerRepeats(SimulationContext& context,KR_ObjectID player) {
+  KR_Event events[2];
+  const int count=context.copyEventsTo(EV_VEHICLE_FIRE,player,events,2);
+  if (count<0 || count>2) throw std::runtime_error("invalid number of player button repeats");
+  std::vector<SPlayerButtonRepeat> repeats;
+  for (int i=0;i<count;++i) {
+    auto& event=events[i];
+    if (event.data.size()!=sizeof(int) || (event.source!=player && event.source!=context.searchObject("Hardware")))
+      throw std::runtime_error("invalid player button repeat");
+    int primary;
+    event.data.open(EDO_READ).getInt(primary).close();
+    if (primary!=0 && primary!=1) throw std::runtime_error("invalid player button");
+    repeats.push_back({event.timeStamp,primary!=0,bool(event.source==player)});
+  }
+  return repeats;
+}
+
+bool ReplacePlayerRepeats(SimulationContext& context,KR_ObjectID player,const std::vector<SPlayerButtonRepeat>& repeats) {
+  auto hardware=context.searchObject("Hardware");
+  const int available=context.eventFreeCount()+context.copyEventsTo(EV_VEHICLE_FIRE,player,nullptr,0);
+  if (hardware.isNUL() || !PlayerButtonRepeats_Valid(repeats) || int(repeats.size())>available) return false;
+  context.removeEventsTo(EV_VEHICLE_FIRE,player);
+  // Insertion precedes other events with the same timestamp. Preserve the
+  // original order even when both repeats have identical scheduler keys.
+  for (auto it=repeats.rbegin();it!=repeats.rend();++it) {
+    KR_Event e(EV_VEHICLE_FIRE,it->time,it->fromPlayer ? player : hardware,player);
+    e.data.open(EDO_WRITE).putInt(it->primary ? 1 : 0).close();
+    context.addEvent(e);
+  }
   return true;
 }
 
@@ -206,6 +246,7 @@ SLevelEventOrder LevelEventOrder_Capture(SimulationContext& context) {
   if (order.input.present && context.isExist("Vehicle.Default")) {
     order.hasPlayerContacts=true;
     const auto player=context.searchObject("Vehicle.Default");
+    order.playerRepeats=PlayerRepeats(context,player);
     for (auto& event:PlayerContacts(context,player)) {
       if (!context.isExist(event.destination)) continue;
       KR_ObjectID collider;
@@ -232,7 +273,8 @@ bool LevelEventOrder_Restore(SimulationContext& context,const SLevelEventOrder& 
       auto& event=contacts.emplace_back(t_EV_ONCOLLISION,target.time,player,roster.ids[target.ordinal]);
       event.data.open(EDO_WRITE).putObjectID(player).close();
     }
-    if (!ReplacePlayerContacts(context,player,contacts)) return false;
+    if (!ReplacePlayerContacts(context,player,contacts) ||
+        !ReplacePlayerRepeats(context,player,saved.playerRepeats)) return false;
   }
   const auto order=Inspect(context);
   if (saved.identity!=order.saved.identity || saved.ranks.size()!=order.slots.size()) return false;

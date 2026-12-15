@@ -8,6 +8,7 @@
 #include "PhysicsArchiveFiles.h"
 #include "RetailVehicleAdmission.h"
 #include "RetailMissionPlaythrough.h"
+#include "obase/Taxi/TaxiSubjectState.h"
 #include "RetailGuidewayBake.h"
 #include "RetailAmphibians.h"
 #include "LegacyAnimatedWorld.h"
@@ -1489,8 +1490,10 @@ int main(int argc,char** argv) {
   const bool cannonMovement=mode.rfind("--movement-actek-shot-archive-write=",0)==0;
   const bool actekMovement=mode.rfind("--movement-actek-archive-write=",0)==0;
   const bool jeepMovement=mode.rfind("--movement-s25-archive-write=",0)==0;
+  const bool heldInput=mode.rfind("--movement-s22-input-archive-write=",0)==0;
   const bool guideMovement=jeepMovement || mode.rfind("--movement-s22-archive-write=",0)==0;
-  const bool saveMovement=readMovement || guideMovement || actekMovement || cannonMovement || mode.rfind("--movement-archive-write=",0)==0;
+  const bool saveMovement=readMovement || guideMovement || actekMovement || cannonMovement || heldInput ||
+      mode.rfind("--movement-archive-write=",0)==0;
   const bool savePosition=mode.rfind("--save-position-check=",0)==0;
   const bool saveOwners=savePosition || saveMovement || saveDriver || saveGuide || mode.rfind(ownerWrite,0)==0 || mode.rfind(ownerRead,0)==0;
   const bool parkedDetour=mode=="--runtime-patrol-s25-parked";
@@ -1629,6 +1632,7 @@ int main(int argc,char** argv) {
               << "  --physics-archive-{write,read}=file, --owner-archive-{write,read}=file, --{driver,s22}-archive-write=file [--mod-dir path]\n"
               << "  --movement-archive-{write,read}=file, --movement-{s22,s25}-archive-write=file [--mod-dir path] [--at-tick N for writers] [--mission center project for writers]\n"
               << "  --movement-actek-archive-write=file [--mod-dir path] records after the original G0 briefing and boarding\n"
+              << "  --movement-s22-input-archive-write=file [--mod-dir path] [--at-tick N] saves with a button held after boarding\n"
               << "  --people-templates, --taxi-templates, --tank-templates, --ground-templates, --mission-footing, --parked-ground, --population-s22, --population-s25, --runtime-level-start, --runtime-shared-start, --runtime-island-walk, --runtime-crystal-guide, --runtime-submarine-shoal, --runtime-{air,walker,four-legged,crawler,ship,submarine,actek-submarine,lorry,river-road,wagon,knight,king,dragonfly,turtle}-patrol, --runtime-walk, --runtime-run, --runtime-death, --runtime-s22, --runtime-s25,\n"
               << "  --runtime-{robot-third,rubble,biped-slope}-patrol, --walker-route-fit=<People name>, --runtime-four-legged-{corner,wall}, --runtime-oncoming-patrol, --runtime-patrol-s22, --runtime-patrol-s25, --runtime-patrol-s25-parked, --runtime-s25-approach, --runtime-s25-arena, --runtime-s25-gun[-covered], --runtime-detour-{s25,soldier}, --runtime-board-{jeep,tower-jeep,roller,tank,damaged-tank,hover,boat,plane,rotor,rotor-pad},\n"
               << "  --runtime-eject-{jeep,hover}, --runtime-jump-{tower-jeep,dinosaur,chicken,grasshopper,turtle}, --runtime-bail-hover [--mod-dir path] [--preview file.png]\n";
@@ -1814,12 +1818,21 @@ int main(int argc,char** argv) {
           AdvanceRetailTicks(1);
           CheckRetailActekGunnery(context,false,true);
         }
-        unsigned tick=(actekMovement || cannonMovement) ? 0 : guideMovement ? 900 : 60;
+        unsigned tick=(actekMovement || cannonMovement) ? 0 : guideMovement ? 900 : heldInput ? 90 : 60;
         if (atTick) {
           const std::string value=argv[previewArg+1];
           Require(!value.empty() && value.find_first_not_of("0123456789")==std::string::npos,"invalid checkpoint tick");
           tick=std::stoul(value);
           Require(tick>0,"checkpoint must follow a completed tick");
+        }
+        if (heldInput) {
+          std::vector<KR_ObjectID> previous;
+          Require(!requestedMission && TaxiSubjectState_ObjectIDs(&context,&previous),"expected a fresh S22 input fixture");
+          StageGuideMission(false);
+          Require(RecruitCenterSubjectState_EjectPlayerForCenter(&context,Session::m_viewTime,"Inhabitants.Recruit.0"),
+              "could not leave the S22 briefing");
+          rr2nw::StageS22HeldInput(context,previous,tick,[]{AdvanceRetailTicks(1);});
+          tick=0;
         }
         CheckRetailMovementArchive(context,directory.filename().string(),archivePath,
             readMovement ? BindingArchiveMode::Read : BindingArchiveMode::Write,tick);
