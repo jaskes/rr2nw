@@ -41,6 +41,41 @@ Two different support checks handle uneven approaches.
   half-chord of the circle. `TrackedDeckJoint` tests both a reachable
   joint and an offset that prevents the centre from crossing.
 
+## Steering through a marker beside a post
+
+Driving straight at the centre of an authored marker can put a vehicle
+into the side of an arch. A detour can also leave the chassis broadside
+to the opening. The driver needs room to enter the marker and leave
+towards the next point.
+
+On departure, a non-amphibious tracked chassis without articulated pads
+checks a through marker with a required support surface. The next point must also be
+a marker. The probe extends twice the horizontal turning clearance on
+each side. Both legs must be that long, and the complete cast must fit
+the physics owner's 100 m limit. Traffic and terrain hits do not trigger
+the search.
+
+If a structure obstructs the nominal lane, `ThroughLane` tests both sides
+at 1/2, 3/4, 7/8 and 15/16 of the original radius, in that order. Each
+trial offsets the steering target perpendicular to the incoming leg.
+It accounts for the model origin moving around the centre of mass as
+the chassis turns. The hull must clear the approach, rotation and departure
+with a 2 cm margin in the horizontal probe. A [placement query](PhysicsOwner.md#дорога-и-балка-в-одной-модели)
+must fit the chassis on the required surface within the marker's height
+tolerance. If no trial passes, normal steering and recovery remain in charge.
+
+The cursor keeps the first valid fraction until the marker changes.
+It affects steering only. Braking, collision and loaded support checks
+still run during the drive. Arrival uses the original model origin,
+radius, height and surface. The archive stores the fraction in the signed
+steering slot, which was zero for tracks and still carries shunt steering
+for wheeled vehicles. Older tracked saves therefore resume with zero bias.
+
+`TrackThroughMarker` checks each side of two clear openings, a blocked
+marker from both sides and a replay mid-approach. Each successful run
+must pass inside the authored disc and reach a separate destination
+beyond it. The replay must reproduce the final physical state.
+
 ## Passing on tracks
 
 A tracked driver can be blocked on the side while trying to pivot. In
@@ -1327,7 +1362,8 @@ while steering towards marker 124 with its hull in contact with a road model.
 
 With mission events and combat enabled in the Win32 client, `hway_02` completed
 26 sector builds, down from 852 in the previous run. The player died on tick
-8514 in both runs, about 83 m short of the portal.
+8514 in both runs, about 83 m short of the portal. A later [client run](CampaignOpenings.md#ночной-портал-на-01n-и-сохранение-позиции)
+reached the portal and loaded `07N` with the four cells filled by the test.
 
 The small traffic car on this patrol uses the tracked controller with three
 pairs of support pads. Isolated `--chassis-order=Peop.Attr.Car.Small` checks
