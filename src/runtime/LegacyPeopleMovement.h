@@ -158,6 +158,7 @@ private:
   void Retry(Route& route,BodyHandle handle);
   static bool SameOrderNumber(double stored,double polled);
   void WaitForPassage(Route& route,BodyHandle handle);
+  bool WaitAtWalkerSpur(const Route& route) const;
   bool TryEarlyPassage(Route& route,BodyHandle handle);
   bool OfferPassingPlace(Route& yielding,BodyHandle handle,Route& driver,BodyHandle vehicle);
   bool YieldToDrivenChassis(Route& route,BodyHandle handle);

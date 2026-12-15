@@ -1077,6 +1077,52 @@ VehicleFollowStatus GroundVehicleFollower::Hold(double steering) {
   if (cursor_.shunting) cursor_.shuntTick=cursor_.progressTick;
   return Submit(0,steering) ? cursor_.status : Stop(VehicleFollowStatus::Invalid);
 }
+std::optional<std::size_t> GroundVehicleFollower::WalkerSpurExit(const std::vector<Point3>& course,
+    std::size_t previous,std::size_t entry,std::optional<std::size_t> repeat) const {
+  if (!chassis_.articulatedPads || previous>=course.size() || entry>=course.size() || cursor_.next>=path_->size())
+    return {};
+  const auto advance=[&](std::size_t i) { return i+1<course.size() ? i+1 : repeat.value_or(course.size()); };
+  const auto first=advance(entry);
+  if (first>=course.size()) return {};
+  const auto gate=course[entry],step=course[first];
+  const double dx=step.x-gate.x,dz=step.z-gate.z,length=std::hypot(dx,dz);
+  if (length<.01) return {};
+  const auto lateral=[&](Point3 p) { return std::abs((p.x-gate.x)*dz-(p.z-gate.z)*dx)/length; };
+  // Only queue on the approach outside the lane. Stopping a walker
+  // already on the shared straight would trap the returning driver.
+  if (lateral(course[previous])<=2*turnClearance_) return {};
+  double farthest=0;
+  for (auto i=first; i<course.size() && i!=entry; i=advance(i)) {
+    const auto p=course[i];
+    if (lateral(p)>turnClearance_) return {};
+    const double along=((p.x-gate.x)*dx+(p.z-gate.z)*dz)/length;
+    if (along<0) return {};
+    if (farthest-along>2*turnClearance_ && along<=2*turnClearance_ &&
+        std::abs(p.y-gate.y)<=(*path_)[cursor_.next].verticalTolerance) return i;
+    farthest=std::max(farthest,along);
+    if (repeat && i+1==course.size() && *repeat>entry) break;
+  }
+  return {};
+}
+
+bool GroundVehicleFollower::WaitAtSpur(Point3 entry,const GroundVehicleFollower& other,bool inside) const {
+  if (cursor_.status!=VehicleFollowStatus::Driving || other.cursor_.status!=VehicleFollowStatus::Driving ||
+      !chassis_.articulatedPads || !other.chassis_.articulatedPads) return false;
+  BodyState state;
+  if (!world_.Read(vehicle_,state)) return false;
+  const auto distance=[&](Point3 p) { return std::hypot(entry.x-p.x,entry.z-p.z); };
+  double gap=distance(state.pose.position);
+  if (!inside) {
+    BodyState ahead;
+    if (!world_.Read(other.vehicle_,ahead)) return false;
+    gap-=distance(ahead.pose.position);
+    if (gap<0 || (gap==0 && vehicle_.unit<other.vehicle_.unit)) return false;
+  }
+  // Keep the braking allowance while stopped, including in a queue.
+  const double speed=std::max(cruise_,std::hypot(state.linearVelocity.x,state.linearVelocity.z));
+  return gap<=turnClearance_+other.turnClearance_+speed*speed/(2*brakeAcceleration_)+.35;
+}
+
 std::optional<VehicleRetreatLane> GroundVehicleFollower::RetreatLane(double bodyRadius,BodyHandle priority) const {
   if (path_->size()!=2 || (*path_)[0].use!=VehiclePathUse::ReverseArc || path_->back().use!=VehiclePathUse::ReverseArc)
     return {};

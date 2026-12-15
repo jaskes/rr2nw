@@ -3233,6 +3233,37 @@ void WheelGuardClearance(double side) {
   }
 }
 
+void WalkerSpurQueue() {
+  auto scene=Scene("walker patrol returning down its entry lane");
+  Floor(*scene);
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Tracked);
+  body.chassis.articulatedPads=true;
+  const auto leader=world.Spawn(Request(body,{16,0,-6}));
+  ++body.unit;
+  const auto first=world.Spawn(Request(body,{12.5,0,-12}));
+  ++body.unit;
+  const auto second=world.Spawn(Request(body,{9,0,-12}));
+  Require(leader.status==SpawnStatus::Created && first.status==SpawnStatus::Created &&
+      second.status==SpawnStatus::Created,"walker queue could not spawn");
+  for (unsigned i=0;i<8;++i) world.Tick();
+  const Point3 gate{16,0,-12};
+  const std::vector<VehiclePathPoint> path{{gate,.2,.6}};
+  GroundVehicleFollower inside(world,leader.body,path,3.),front(world,first.body,path,3.),back(world,second.body,path,3.);
+  // The turnaround crosses the repeat boundary, with one marker on
+  // either side between the mouth of the lane and the turning point.
+  std::vector<Point3> course{{16,0,-3},{16.25,0,-7},{16.25,0,-12},{24,0,-12},{8,0,-12},gate,{16,0,-8}};
+  Require(front.WalkerSpurExit(course,4,5,0)==2 && !front.WalkerSpurExit(course,4,5,std::nullopt) &&
+      !front.WalkerSpurExit(course,5,6,0),"walker failed to identify the fork on a repeating patrol");
+  Require(front.WaitAtSpur(gate,inside,true) && !back.WaitAtSpur(gate,inside,true) &&
+      back.WaitAtSpur(gate,front,false) && !front.WaitAtSpur(gate,back,false),
+      "walker queue failed to keep the gate open or held its own leader");
+  course[2].y=5;
+  Require(!front.WalkerSpurExit(course,4,5,0),"walker waited for a return on a different deck");
+  course[2]={22,0,-12};
+  Require(!front.WalkerSpurExit(course,4,5,0),"walker waited for a separate return lane");
+}
+
 void WalkerShoulderClearance(double side) {
   auto scene=Scene("walker passing near a parked corner");
   Floor(*scene,3,17,-16,0);
@@ -4782,6 +4813,7 @@ int main(int argc,char** argv) {
     std::cout<<"PASS wheeled turnarounds and loaded departures\n";
     PedestrianPassingPlace();
     WalkerPassingPlace();
+    WalkerSpurQueue();
     WalkerShoulderClearance(-1.); WalkerShoulderClearance(1.);
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();
     ChassisGate(MotionKind::Wheeled,2.055); ChassisGate(MotionKind::Tracked,1.55); EmptyMemory();

@@ -1796,6 +1796,29 @@ bool LegacyPeopleMovement::AdvanceSteeringSearch(Route& r,const LegacyBodyBindin
   return true;
 }
 
+bool LegacyPeopleMovement::WaitAtWalkerSpur(const Route& r) const {
+  const auto direct=[](const Route& route) {
+    return route.walkingChassis && route.Patrol() && route.vehicle && !route.finished &&
+        !route.passing && !route.blocked && !route.detourAttempts;
+  };
+  if (!direct(r)) return false;
+  const auto& course=r.source;
+  const auto gate=std::size_t(r.Next());
+  const auto exit=r.vehicle->WalkerSpurExit(course.nodes,r.Previous(),gate,course.repeatFrom);
+  if (!exit) return false;
+  for (const auto& [unit,other]:routes_) {
+    if (&other==&r || !direct(other) || other.source.name!=course.name) continue;
+    const auto next=std::size_t(other.Next());
+    // On a loop the turn can cross the last marker. Exclude the lead-in
+    // before the repeat point, even if its indices precede the exit.
+    const bool inside=gate<*exit ? next>gate && next<=*exit :
+        next>gate || (course.repeatFrom && next>=*course.repeatFrom && next<=*exit);
+    if (!inside && (next!=gate || other.Previous()!=r.Previous())) continue;
+    if (r.vehicle->WaitAtSpur(course.nodes[gate],*other.vehicle,inside)) return true;
+  }
+  return false;
+}
+
 void LegacyPeopleMovement::Update() {
   auto& world=session_.World();
   // Recheck the physical arrival contract while on post. MoveTo can replace
@@ -1809,11 +1832,13 @@ void LegacyPeopleMovement::Update() {
   }
   // Keep the priority vehicle stationary until the yielding chassis is parked.
   std::set<UnitId> waitingForShoulder;
+  std::set<UnitId> waitingForSpur;
   struct Reservation { UnitId yielding,priority; VehicleRetreatLane lane; };
   std::vector<Reservation> retreats;
   std::vector<UnitId> steeringQueue,groundQueue,markerQueue,wallQueue;
   for (const auto& entry:routes_) {
     const auto& route=entry.second;
+    if (WaitAtWalkerSpur(route)) waitingForSpur.insert(entry.first);
     if (route.steeringSearch || route.turnaround) steeringQueue.push_back(entry.first);
     if (route.markerSearch) markerQueue.push_back(entry.first);
     if (route.groundBake) groundQueue.push_back(entry.first);
@@ -1877,7 +1902,11 @@ void LegacyPeopleMovement::Update() {
         }
       }
     }
-    if ((waitForCompanion && !r.passing) || (r.follow && r.follow->waiting)) {
+    if ((waitForCompanion && !r.passing) || (r.follow && r.follow->waiting) ||
+        (!r.passing && waitingForSpur.count(entry.first))) {
+      if (r.trace && waitingForSpur.count(entry.first) && world.TickNumber()%20==0)
+        echo("Movement route %s waiting before spur node %d unit %llu tick %llu",r.source.name.c_str(),r.Next(),
+            static_cast<unsigned long long>(entry.first),static_cast<unsigned long long>(world.TickNumber()));
       const double steer=walkerAim ? walkerAim->steering : 0.;
       const bool held=r.vehicle ? r.vehicle->Hold(steer)!=VehicleFollowStatus::Invalid : HoldMovement(world,handle,r.motion,steer);
       if (!held) throw std::runtime_error("unit could not hold position");
