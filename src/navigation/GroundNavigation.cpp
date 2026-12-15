@@ -1179,7 +1179,8 @@ bool ReachesWalkingPolygon(const PhysicsWorld& world,const WalkingLink& link,Spa
 }
 
 GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld& world,
-    const SpawnRequest& request,double snap,GroundEndpointUse use,const WalkingLink* link=nullptr) try {
+    const SpawnRequest& request,double snap,GroundEndpointUse use,const WalkingLink* link=nullptr,
+    const GroundPathSearch::Impl* reached=nullptr) try {
   GroundEndpoint result;
   result.meshIdentity=mesh.report.identity;
   if (!world.UsesDefinition(mesh.definition)) { result.reason=GroundReason::IdentityMismatch; return result; }
@@ -1192,6 +1193,11 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
     const auto x=std::min(mesh.tileColumns-1,unsigned((p.x-origin.x)/mesh.settings.tileSize));
     const auto z=std::min(mesh.tileRows-1,unsigned((p.z-origin.z)/mesh.settings.tileSize));
     if (!mesh.ContainsTile(x,z)) { result.reason=GroundReason::UnknownCoverage; return result; }
+  }
+  if (use==GroundEndpointUse::VehicleArrival) {
+    if (!Finite(snap) || snap<0 || request.mode!=SpawnMode::Grounded) return result;
+    snap=std::min(snap,mesh.settings.tileSize);
+    use=GroundEndpointUse::SurfaceTransit;
   }
   const bool transit=use==GroundEndpointUse::SurfaceTransit;
   const bool swimming=link && link->mode==WalkingLink::Mode::Swim;
@@ -1207,7 +1213,9 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
     result.blockingUnit=original.blockingUnit;
     result.reason=PlacementReason(original.status); if (result.reason!=GroundReason::None) return result;
   }
-  Budget budget{Pool::Query,1*kMiB}; AllocationScope allocation(budget,budget);
+  Budget budget{Pool::Query,1*kMiB};
+  if (reached) budget.limit=std::min(budget.limit,reached->budget.limit-reached->budget.used);
+  AllocationScope allocation(budget,budget);
   QueryOwner query(dtAllocNavMeshQuery(),dtFreeNavMeshQuery);
   if (!query||dtStatusFailed(query->init(mesh.nav.get(),64))) { result.reason=GroundReason::AllocationCapacity; return result; }
   // Raster spans bound a whole XZ cell, not only the query point. This is a
@@ -1233,6 +1241,7 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
   if (dtStatusDetail(status,DT_BUFFER_TOO_SMALL)) { result.reason=GroundReason::EndpointCapacity; return result; }
   bool found=false; double bestDistance=(std::numeric_limits<double>::max)(),layerY=0;
   for (int i=0;i<count;++i) {
+    if (reached && !reached->query->isInClosedList(refs[i])) continue;
     float projected[3]; bool over=false;
     if (dtStatusFailed(query->closestPointOnPoly(refs[i],center,projected,&over))) continue;
     const double dx=projected[0]-request.pose.position.x,dz=projected[2]-request.pose.position.z;
@@ -1393,10 +1402,8 @@ GroundEndpoint WalkingTrafficExit(const GroundNavMesh::Impl& mesh,const PhysicsW
 GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& owner,const PhysicsWorld& world,
     const SpawnRequest& request,double snap,GroundEndpointUse use) {
   if (!owner.impl_ || !Finite(snap) || snap<0 || request.mode!=SpawnMode::Grounded) return {};
-  if (use==GroundEndpointUse::VehicleArrival) {
-    snap=std::min(snap,owner.impl_->settings.tileSize);
-    use=GroundEndpointUse::SurfaceTransit;
-  } else if (snap>2 || (use!=GroundEndpointUse::Placement && use!=GroundEndpointUse::SurfaceTransit)) return {};
+  if (use!=GroundEndpointUse::VehicleArrival &&
+      (snap>2 || (use!=GroundEndpointUse::Placement && use!=GroundEndpointUse::SurfaceTransit))) return {};
   return QueryEndpoint(*owner.impl_,world,request,snap,use);
 }
 
@@ -1512,7 +1519,8 @@ GroundPathSearch BeginGroundPath(const GroundNavMesh& owner,const GroundEndpoint
   return GroundPathSearch(std::move(search));
 }
 
-const GroundPathResult& AdvanceGroundPath(GroundPathSearch& owner,std::uint32_t maximumExpansions) try {
+const GroundPathResult& AdvanceGroundPath(GroundPathSearch& owner,std::uint32_t maximumExpansions,
+    const GroundArrivalArea* arrival) try {
   Require(bool(owner.impl_),GroundReason::InvalidInput,"moved-from navigation query");
   auto& search=*owner.impl_; auto& result=search.result;
   if (result.status!=GroundPathStatus::Pending) return result;
@@ -1532,12 +1540,26 @@ const GroundPathResult& AdvanceGroundPath(GroundPathSearch& owner,std::uint32_t 
     if (result.expansions>=search.limits.maximumExpansions) return reject(GroundReason::WorkBudget);
     return result;
   }
+  // A wall can cut the ordered disc in two. After exhausting A* we
+  // already know which side is reachable and have its parent chains.
+  // Keep all native capacity failures above this point as failures.
+  dtPolyRef alternate=0;
+  if (arrival && search.start.polygon!=search.goal.polygon &&
+      !search.query->isInClosedList(dtPolyRef(search.goal.polygon))) {
+    const auto end=QueryEndpoint(*search.mesh,arrival->world,arrival->request,arrival->radius,
+        GroundEndpointUse::VehicleArrival,nullptr,&search);
+    if (end.reason==GroundReason::None) {
+      alternate=dtPolyRef(end.polygon);
+      search.goal=end;
+    } else if (end.reason!=GroundReason::NoPolygon) return reject(end.reason);
+  }
   const auto capacity=search.limits.pathEntries;
   Owner<void,dtFree> pathStorage(dtAlloc(std::size_t(capacity)*sizeof(dtPolyRef),DT_ALLOC_TEMP),dtFree);
   Owner<void,dtFree> pointStorage(dtAlloc(std::size_t(capacity)*3*sizeof(float),DT_ALLOC_TEMP),dtFree);
   if (!pathStorage||!pointStorage) return reject(GroundReason::AllocationCapacity);
   auto* path=static_cast<dtPolyRef*>(pathStorage.get()); int count=0;
-  status=search.query->finalizeSlicedFindPath(path,&count,int(capacity));
+  status=alternate ? search.query->finalizeSlicedFindPathPartial(&alternate,1,path,&count,int(capacity)) :
+      search.query->finalizeSlicedFindPath(path,&count,int(capacity));
   result.nativeDetails|=status&DT_STATUS_DETAIL_MASK;
   if (dtStatusFailed(status)) return reject(GroundReason::BackendFailure);
   if (dtStatusDetail(status,DT_OUT_OF_NODES)) return reject(GroundReason::NodeCapacity);
@@ -1555,6 +1577,9 @@ const GroundPathResult& AdvanceGroundPath(GroundPathSearch& owner,std::uint32_t 
   if (dtStatusDetail(status,DT_PARTIAL_RESULT)) return reject(GroundReason::BackendFailure);
   for (int i=0;i<count;++i) result.corridor.push_back(path[i]);
   for (int i=0;i<pointCount;++i) result.corners.push_back({points[3*i],points[3*i+1],points[3*i+2]});
+  if (alternate && !full) return reject(GroundReason::BackendFailure);
+  result.goal=search.goal.point;
+  result.alternateArrival=alternate!=0;
   result.status=full ? GroundPathStatus::Full : GroundPathStatus::Partial;
   result.reason=!full && search.ReachedUnloadedTile() ? GroundReason::UnknownCoverage : GroundReason::None;
   return result;

@@ -30,6 +30,7 @@ CASES = (
     ("03N-jeep-wall", "s25:m.unit.ms25.jp00", "2759 61.25 -2642 .10 blocked-placement"),
     ("03N-jeep-wall-approach", "s25:m.unit.ms25.jp00", "2759 61.25 -2642 8 hold"),
     ("03N-jeep-wall-moving", "s25:m.unit.ms25.jp00", "2759 61.25 -2642 10 record-moving"),
+    ("03N-jeep-divided", "s25:m.unit.ms25.jp00", "2771 61.25 -2707 8 record-moving"),
     ("03N-jeep-pocket", "s25:m.unit.ms25.jp00", "2762 61.25 -2640 .85 isolated-placement"),
     ("04D-pedestrian-post", "Patrol.Peop.37", "4128 42.5 -2991 2"),
     ("04D-dock", "Patrol.Peop.37", "4235 42.5 -3093 .35"),

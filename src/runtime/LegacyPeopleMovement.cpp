@@ -1533,7 +1533,8 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
     const auto repeat=std::exchange(r.repeat,std::nullopt);
     r.path={goals.front()}; r.nodes={nodes.front()};
     if (retreat) { r.path.push_back(*retreat); r.nodes.push_back({}); }
-    bool areaArrival=false;
+    std::optional<GroundArrivalArea> arrivalArea;
+    bool projectedGoal=false;
     const auto resolve=[&](const GroundNavMesh& sector,std::size_t i) {
       const auto& point=!i && retreat ? *retreat : goals[i];
       SpawnRequest request;
@@ -1564,15 +1565,16 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
           ? GroundEndpointUse::Placement : GroundEndpointUse::SurfaceTransit);
       // A point order owns a disc. A wall at its centre can still leave
       // enough space on the requested floor to approach and stop.
-      if (i==1 && r.pointOrder && !r.follow && !arrival && body.motion!=MotionKind::Character &&
-          endpoint.reason==GroundReason::NoPolygon && point.radius>2.) {
+      if (i==1 && r.pointOrder && !r.follow && !arrival && body.motion!=MotionKind::Character) {
         const double floor=point.center.y-rideHeight;
         request.supportMinimumY=(std::max)(request.supportMinimumY,floor-point.verticalTolerance);
         request.supportMaximumY=(std::min)(request.supportMaximumY,floor+point.verticalTolerance);
-        endpoint=ResolveGroundEndpoint(sector,world,request,point.radius,GroundEndpointUse::VehicleArrival);
-        areaArrival=endpoint.reason==GroundReason::None;
-        if (areaArrival && r.trace) echo("Movement route %s arrival area at %.2f %.2f %.2f radius %.2f",
-            r.source.name.c_str(),endpoint.point.x,endpoint.point.y,endpoint.point.z,point.radius);
+        if (endpoint.reason==GroundReason::NoPolygon && point.radius>2.) {
+          endpoint=ResolveGroundEndpoint(sector,world,request,point.radius,GroundEndpointUse::VehicleArrival);
+          projectedGoal=endpoint.reason==GroundReason::None;
+        }
+        if (endpoint.reason==GroundReason::None)
+          arrivalArea.emplace(GroundArrivalArea{world,std::move(request),point.radius});
       }
       if (endpoint.reason!=GroundReason::None) {
         if (endpoint.blockingUnit) r.blocker=world.Find(endpoint.blockingUnit);
@@ -1630,7 +1632,8 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
       auto search=i==1 && splitCourse ? BeginGroundPath(*ready,resolve(*ready,0),resolve(*ready,target)) :
           BeginGroundPath(mesh,endpoints[i-1],endpoints[target],limits);
       const GroundPathResult* path;
-      do { path=&AdvanceGroundPath(search,256); } while (path->status==GroundPathStatus::Pending);
+      do { path=&AdvanceGroundPath(search,256,i==1 && arrivalArea ? &*arrivalArea : nullptr); }
+      while (path->status==GroundPathStatus::Pending);
       if (!widerTiles.empty() && path->status!=GroundPathStatus::Full) {
         widen();
         return;
@@ -1649,10 +1652,12 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
             r.source.name.c_str(),start.point.x,start.point.y,start.point.z,start.surface,goal.point.x,goal.point.y,goal.point.z,
             goal.surface,end.x,end.y,end.z,path->expansions);
       }
-      // An unloaded edge is not a dead end. On the last attempt, try
-      // neighbouring tiles once before parking. A resumed, wider mesh
-      // already contains the original rectangle, including after a load.
-      if (patrolLeg && r.detourAttempts==3 && path->status==GroundPathStatus::Partial &&
+      // A traffic replan can lose streets used by the original route.
+      // Try neighbouring tiles once before parking. A resumed, wider
+      // mesh already contains the original rectangle, including after a load.
+      const bool finalDetour=(patrolLeg && r.detourAttempts==3) ||
+          (i==1 && arrivalArea && avoid && r.detourAttempts>=2);
+      if (finalDetour && path->status==GroundPathStatus::Partial &&
           path->reason==GroundReason::UnknownCoverage && bake.selectedTiles.empty() &&
           mesh.Report().tiles==std::uint64_t(area.width)*area.height) {
         for (unsigned extra:{2u,1u}) {
@@ -1684,10 +1689,18 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
       const bool approachStart=i==1 && !retreat && body.motion==MotionKind::Character &&
           std::hypot(p0.x-state.pose.position.x,p0.z-state.pose.position.z)>.35;
       // Keep a displaced approach as a steering point before the original order.
-      const auto transitEnd=path->corners.size()-(prefix || (i==1 && areaArrival) ? 0 : 1);
+      const bool useApproach=i==1 && (projectedGoal || path->alternateArrival);
+      if (useApproach && r.trace) echo("Movement route %s arrival area at %.2f %.2f %.2f radius %.2f alternate %d expansions %u",
+          r.source.name.c_str(),path->goal.x,path->goal.y,path->goal.z,goals[i].radius,
+          int(path->alternateArrival),path->expansions);
+      const auto transitEnd=path->corners.size()-(prefix || useApproach ? 0 : 1);
       for (std::size_t j=approachStart ? 0 : 1;j<transitEnd;++j) {
         const auto p=path->corners[j];
-        r.path.push_back({{p.x,p.y+rideHeight,p.z},.35,.8,0,false,VehiclePathUse::Transit});
+        // The last corner may sit against a wall. Hand over to the actual
+        // stop as soon as its remaining radial clearance permits.
+        const double cornerRadius=useApproach && j+1==transitEnd ?
+            (std::max)(.35,goals[i].radius-distanceToGoal(p)) : .35;
+        r.path.push_back({{p.x,p.y+rideHeight,p.z},cornerRadius,.8,0,false,VehiclePathUse::Transit});
         r.nodes.push_back({});
       }
       if (!wrap && !prefix) {

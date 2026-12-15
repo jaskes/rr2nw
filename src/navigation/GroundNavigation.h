@@ -90,6 +90,14 @@ struct GroundQueryLimits {
   std::size_t allocationBytes=8u*1024u*1024u;
 };
 enum class GroundPathStatus { Pending, Full, Partial, Rejected };
+// Supply the same fixed order on every slice. Only a completed search
+// that cannot reach its primary polygon needs to inspect this area.
+// The query never retains the world or the order between calls.
+struct GroundArrivalArea {
+  const physics::PhysicsWorld& world;
+  physics::SpawnRequest request;
+  double radius;
+};
 struct GroundPathResult {
   GroundPathStatus status=GroundPathStatus::Rejected;
   GroundReason reason=GroundReason::InvalidInput;
@@ -98,6 +106,7 @@ struct GroundPathResult {
   std::vector<std::uint64_t> corridor;
   std::vector<Point3> corners;
   Point3 start{0,0,0},goal{0,0,0};
+  bool alternateArrival=false; // Reached another polygon in the specified area.
 };
 
 class GroundPathSearch;
@@ -168,7 +177,7 @@ class GroundPathSearch {
   std::unique_ptr<Impl> impl_;
   friend GroundPathSearch BeginGroundPath(const GroundNavMesh&,const GroundEndpoint&,
       const GroundEndpoint&,const GroundQueryLimits&);
-  friend const GroundPathResult& AdvanceGroundPath(GroundPathSearch&,std::uint32_t);
+  friend const GroundPathResult& AdvanceGroundPath(GroundPathSearch&,std::uint32_t,const GroundArrivalArea*);
 };
 
 GroundNavMesh BakeGroundNavigation(std::shared_ptr<const physics::WorldDefinition> definition,
@@ -187,5 +196,6 @@ GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& mesh,const physics::Ph
     GroundEndpointUse use=GroundEndpointUse::Placement);
 GroundPathSearch BeginGroundPath(const GroundNavMesh& mesh,const GroundEndpoint& start,
     const GroundEndpoint& goal,const GroundQueryLimits& limits={});
-const GroundPathResult& AdvanceGroundPath(GroundPathSearch& search,std::uint32_t maximumExpansions=256);
+const GroundPathResult& AdvanceGroundPath(GroundPathSearch& search,std::uint32_t maximumExpansions=256,
+    const GroundArrivalArea* arrival=nullptr);
 } // namespace rr2nw::navigation

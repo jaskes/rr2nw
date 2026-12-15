@@ -87,9 +87,9 @@ SpawnRequest Request(const BodyDefinition& body,Point3 foot,double band=.15) {
   request.maximumSlopeRadians=body.character.slopeRadians;
   return request;
 }
-GroundPathResult Run(GroundPathSearch& search,unsigned slice=256) {
+GroundPathResult Run(GroundPathSearch& search,unsigned slice=256,const GroundArrivalArea* area=nullptr) {
   for (unsigned i=0;i<65537;++i) {
-    const auto& result=AdvanceGroundPath(search,slice);
+    const auto& result=AdvanceGroundPath(search,slice,area);
     if (result.status!=GroundPathStatus::Pending) return result;
   }
   throw std::runtime_error("query did not respect finite work budget");
@@ -644,6 +644,57 @@ void VehicleArrivalArea(MotionKind motion) {
   goal=departure;
   goal.pose.position.z=-4;
   Require(approach(48).reason==GroundReason::NoPolygon,"arrival search exceeded its local tile budget");
+}
+
+void DividedVehicleOrder(MotionKind motion) {
+  auto scene=Scene("divided-vehicle-order");
+  scene->bounds={{0,-10,-48},{48,20,0}};
+  Floor(*scene,0,48,-48,0);
+  Box(*scene,{0,-1,-23},{48,1,-21});
+  PhysicsWorld world(scene);
+  const auto body=RoadVehicle(motion);
+  const auto mesh=BakeGroundNavigation(scene,body,{0,0,6,6},Settings(body));
+  auto order=Request(body,{24,0,-18});
+  order.requiredSurface=world.SurfaceForPlacement(0);
+  auto departure=order;
+  departure.pose.position.z=-38;
+  const auto start=ResolveGroundEndpoint(mesh,world,departure,2,GroundEndpointUse::SurfaceTransit);
+  const auto end=ResolveGroundEndpoint(mesh,world,order,2,GroundEndpointUse::SurfaceTransit);
+  Require(start.reason==GroundReason::None && end.reason==GroundReason::None,
+      "divided order needs two mapped endpoints");
+  auto direct=BeginGroundPath(mesh,start,end);
+  const auto baseline=Run(direct);
+  Require(baseline.status==GroundPathStatus::Partial && baseline.reason==GroundReason::None,
+      "divided order must have no route to the centre");
+  GroundArrivalArea area{world,order,8};
+  const auto attempt=[&](unsigned slice,GroundQueryLimits limits=GroundQueryLimits{}) {
+    auto search=BeginGroundPath(mesh,start,end,limits);
+    return Run(search,slice,&area);
+  };
+  const auto route=attempt(256);
+  Require(route.status==GroundPathStatus::Full && route.alternateArrival &&
+      route.expansions==baseline.expansions && route.goal.z<-23 && !route.corners.empty() &&
+      std::hypot(route.corners.back().x-24,route.corners.back().z+18)<=area.radius,
+      "vehicle missed the reachable side of the order");
+  const auto sliced=attempt(1);
+  Require(sliced.status==route.status && sliced.corridor==route.corridor &&
+      sliced.goal.x==route.goal.x && sliced.goal.z==route.goal.z && sliced.expansions==route.expansions,
+      "arrival depended on query slicing");
+  GroundQueryLimits limited;
+  limited.maximumExpansions=1;
+  Require(attempt(1,limited).reason==GroundReason::WorkBudget,"work limit accepted as arrival");
+  limited=GroundQueryLimits{};
+  limited.nodes=4;
+  Require(attempt(256,limited).reason==GroundReason::NodeCapacity,"node limit accepted as arrival");
+  area.radius=4;
+  Require(attempt(256).status==GroundPathStatus::Partial,"vehicle crossed a closed barrier");
+  area.radius=8;
+  area.request.requiredSurface++;
+  Require(attempt(256).status==GroundPathStatus::Partial,"vehicle changed floors at a barrier");
+  area.request=order;
+  area.request.supportMinimumY=2;
+  area.request.supportMaximumY=3;
+  Require(attempt(256).status==GroundPathStatus::Partial,"vehicle left the specified height band");
 }
 
 void DriveOverRoadCrest(MotionKind motion) {
@@ -4984,6 +5035,7 @@ int main(int argc,char** argv) {
     AvoidSteepBankAtDeparture();
     for (const auto motion:{MotionKind::Wheeled,MotionKind::Tracked,MotionKind::Drum}) {
       VehicleArrivalArea(motion);
+      DividedVehicleOrder(motion);
       DriveOverRoadCrest(motion);
     }
     TurnAwayFromRearDrop();
