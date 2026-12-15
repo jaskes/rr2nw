@@ -1678,6 +1678,33 @@ The ground navigation admission covers both gears on an elevated road with
 a turn. It also checks a road that continues straight through the proposed
 waiting area and an upper deck that ends above a lower road.
 
+### Two stopped wheeled drivers
+
+`TryEarlyPassage` runs when the first retry becomes due. Both drivers
+must be waiting for their first detour, travelling below 0.15 m/s in the
+horizontal plane and naming each other as both bumper obstruction and
+current blocker. The blocker must still have the same body generation.
+Neither driver may have a route ready or a tile job in progress.
+
+The higher unit ID offers to pull over. If no manoeuvre fits, both
+drivers keep their usual detour attempts. On success the priority driver
+defers its search for at least one tick. This covers the case where both
+drivers entered the same update with a retry due. The existing passing
+state holds the lane while the other driver moves.
+
+A shoulder outside the original lane can still block the priority
+driver when reversing or turning. If that driver exhausts its detours
+against the parked car, it asks for a new berth from the current poses.
+If the car is still parked and the driver remains blocked against it,
+the car releases the agreement and retries its own order. This lets the
+pair meet again from different positions. The normal route archive
+already stores the temporary path, priority driver and pending marker.
+
+[The shared patrol check](../../../tools/physics/check_shared_patrol.py)
+exercises two encounters during an escort and a second parking attempt
+on the same populated level without the escort. It checks movement by
+unit across the reload because four drivers share a route name.
+
 ### Reversing out of a narrow lane
 
 When a wheeled driver meets oncoming traffic, it first tries a short turn
