@@ -125,6 +125,22 @@ void DeckEdgeAboveGround(MotionKind kind) {
   request.centerSupportY=0;
   IdleAndReplay(world,request,5,true,"five wheels on deck above lower floor");
 }
+void SplitDeckEdge(MotionKind kind,bool bothSides) {
+  auto scene=Scene(-3);
+  // The centre slab supports just the left wheels. A second slab
+  // carries two right wheels. The rear right ray reaches the floor.
+  Quad(*scene,Local(-5,0,-5),Local(-5,0,5),Local(.25,0,5),Local(.25,0,-5));
+  if (bothSides)
+    Quad(*scene,Local(.25,0,-.8),Local(.25,0,5),Local(5,0,5),Local(5,0,-.8));
+  PhysicsWorld world(scene);
+  auto request=Chassis(kind,0,true);
+  request.supportMinimumY=-3.1;
+  request.centerSupportY=0;
+  if (bothSides)
+    IdleAndReplay(world,request,5,true,"five wheels on adjacent slabs over a lower floor");
+  else
+    Require(world.CheckPlacement(request).status!=SpawnStatus::Created,"one side held a chassis over a drop");
+}
 void ParkOnTyreEdge() {
   auto scene=Scene();
   auto& road=scene->scene.models.front().mesh;
@@ -644,6 +660,8 @@ void CheckChassisGroundFit() {
     Uneven(kind,0,false,true);
     UnsupportedMiddle(kind);
     DeckEdgeAboveGround(kind);
+    SplitDeckEdge(kind,true);
+    SplitDeckEdge(kind,false);
     TerrainBelowBridge(kind);
     RoadUnderCrossbeam(kind);
     for (bool front:{false,true}) for (bool threeAxles:{false,true}) {

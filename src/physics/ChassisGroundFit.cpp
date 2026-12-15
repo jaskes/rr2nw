@@ -138,7 +138,7 @@ struct Fit {
     return center.mBodyID;
   }
   bool Seed(double parameters[3],JPH::BodyID seedSurface={},std::optional<double>* levelSeed=nullptr) const {
-    bool high=false,onLayer=false;
+    bool offLayer=false,onLayer=false;
     double matrix[3][3]={},rhs[3]={};
     unsigned contacts=0,otherSurfaces=0;
     double geometryOffset=0;
@@ -166,9 +166,9 @@ struct Fit {
       if (levelSeed && request.centerSupportY) {
         const auto& p=request.body.chassis;
         const double travel=p.suspensionMaximum-p.suspensionMinimum;
-        const double rise=road-*request.centerSupportY;
-        high|=rise>travel;
-        onLayer|=std::abs(rise)<=travel;
+        const double gap=std::abs(road-*request.centerSupportY);
+        offLayer|=gap>travel;
+        onLayer|=gap<=travel;
       }
       const double height=road+offset;
       geometryOffset+=offset;
@@ -192,10 +192,10 @@ struct Fit {
     parameters[1]=std::asin(plane[1]/normalLength); // roll
     parameters[2]=std::atan2(-plane[2],1.0);        // pitch
     const auto& p=request.body.chassis;
-    // A long chassis can see the roof of its own deck with just one axle.
-    // Keep a level starting height for a second equilibrium solve. No ray
-    // from either seed becomes a suspension contact.
-    if (levelSeed && high && onLayer)
+    // An outer wheel can see a roof above the road or a floor below
+    // a joint between slabs. Use the centre level only as another initial
+    // guess. Both solves still need actual suspension contacts.
+    if (levelSeed && offLayer && onLayer)
       *levelSeed=*request.centerSupportY+geometryOffset/contacts+p.suspensionMaximum-p.restCompression;
     const double upY=1/normalLength;
     parameters[0]=plane[0]+(p.suspensionMaximum-p.restCompression*upY+
