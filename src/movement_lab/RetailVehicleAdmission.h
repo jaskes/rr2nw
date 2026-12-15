@@ -15,7 +15,7 @@ void CheckRetailChassisStop(SimulationContext& context,const std::shared_ptr<con
     const std::string& attribute);
 void CheckRetailFleetMobility(SimulationContext& context,
     const std::shared_ptr<const rr2nw::physics::WorldDefinition>& level,
-    std::optional<std::uint32_t> seed,unsigned radius);
+    std::optional<std::uint32_t> seed,unsigned radius,bool routes=false);
 void CheckRetailPointOrder(SimulationContext& context,const std::string& actor,const std::string& level,
     const std::filesystem::path& record);
 void CheckRetailFollowUnit(SimulationContext& context,const KR_ObjectID& leader,const CFVector3& goal,double radius,

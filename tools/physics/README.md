@@ -143,6 +143,23 @@ across maps, seeds and reference radii. Changes between `NoSupport` and
 rejects missing or invalid spawn codes and conflicting placement results
 at the same straight start.
 
+## Plan and drive the surveyed ground courses
+
+Use `--fleet-routes=<seed>` on the retail movement lab with the same
+level and placement pack as `--fleet-mobility=<seed>`. See the
+[launch commands](../../docs/design/physics-navigation/Delivery.md).
+Each ground profile gets one attempt per dry course. The route test
+plans on the surveyed layer and keeps the original finish. It runs
+without mission traffic. Read `route-run` and `route-summary` separately
+from the direct drive and steering results.
+
+A `left-lane` result in this mode means the actor arrived and met the
+stop checks but strayed over 2 m from the course axis. It counts as a
+failure and is included in `stopped_outside_lane`. Check `start_nav`,
+`finish_nav`, `path_reason` or `walk_reason` for planning failures.
+A missing polygon alone does not establish that the goal is physically
+unreachable.
+
 ## Drum contact during the S22 drive
 
 Run `python tools/physics/drum_support.py <diagnostics-dir>/s22-encounter.log`

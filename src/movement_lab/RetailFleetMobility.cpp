@@ -1,6 +1,7 @@
 #include "RetailVehicleAdmission.h"
 #include "LegacyPhysicsSession.h"
 #include "GroundVehicleFollower.h"
+#include "GroundCharacterFollower.h"
 #include "WaterFollower.h"
 #include <algorithm>
 #include <array>
@@ -113,7 +114,70 @@ const char* DriveKind(const BodyDefinition& body) {
   return nullptr;
 }
 
-const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& body,bool follower) {
+enum class FleetInput { Direct, Follower, Planned };
+
+// The routed trial uses the same surveyed road and physical finish as the
+// steering trials. Limit the bake to a one-tile apron around the 24 m leg.
+GroundNavMesh CourseMesh(const PhysicsWorld& world,const Course& course,const BodyDefinition& body) {
+  GroundBakeSettings grid;
+  if (body.motion!=MotionKind::Character) {
+    grid.cellSize=.25;
+    grid.cellHeight=.1;
+  }
+  grid.triangulateDenseContours=true;
+  const auto& bounds=world.WorldBounds();
+  const auto span=[&](double a,double b,double low,double high) {
+    const int last=int(std::ceil((high-low)/grid.tileSize))-1;
+    const int first=std::max(0,int(std::floor((std::min(a,b)-low)/grid.tileSize))-1);
+    const int end=std::min(last,int(std::floor((std::max(a,b)-low)/grid.tileSize))+1);
+    return std::pair<unsigned,unsigned>{unsigned(first),unsigned(end-first+1)};
+  };
+  const auto x=span(course.start.x,course.end.x,bounds.minimum.x,bounds.maximum.x);
+  const auto z=span(course.start.z,course.end.z,bounds.minimum.z,bounds.maximum.z);
+  return BakeGroundNavigation(world.Definition(),body,{x.first,z.first,x.second,z.second},grid,{},nullptr,&world);
+}
+
+const char* PlanDrive(const GroundNavMesh& mesh,const PhysicsWorld& world,const LegacyMovementProfile& profile,
+    const Course& course,Point3 at,VehiclePathPoint& goal,std::vector<VehiclePathPoint>& path) {
+  const auto resolve=[&](Point3 center,double road,double snap) {
+    SpawnRequest request;
+    request.body=profile.body;
+    request.pose.position=center;
+    request.supportMinimumY=road-1.;
+    request.supportMaximumY=road+1.;
+    // A surface ID matters on a bridge. A zero ID selects the terrain below it.
+    double floor=0;
+    SurfaceId surface=0;
+    if (!world.SampleDriveSurface(center.x,center.z,road-.3,road+.3,floor,&surface))
+      return GroundEndpoint{GroundReason::NoSupport};
+    request.terrainOnly=world.IsTerrainSurface(surface);
+    if (!request.terrainOnly) request.requiredSurface=surface;
+    return ResolveGroundEndpoint(mesh,world,request,snap,GroundEndpointUse::SurfaceTransit);
+  };
+  const auto start=resolve(at,course.start.y,1.);
+  const auto end=resolve(goal.center,course.end.y,goal.radius);
+  std::cout<<" start_nav="<<GroundReasonName(start.reason)<<" finish_nav="<<GroundReasonName(end.reason);
+  if (start.reason!=GroundReason::None) return "no-departure";
+  if (end.reason!=GroundReason::None) return "no-destination";
+  auto search=BeginGroundPath(mesh,start,end);
+  const GroundPathResult* route;
+  do { route=&AdvanceGroundPath(search); } while (route->status==GroundPathStatus::Pending);
+  std::cout<<" path_reason="<<GroundReasonName(route->reason)<<" corners="<<route->corners.size();
+  if (route->status!=GroundPathStatus::Full || route->corners.size()<2) return "no-full-path";
+  const double ride=profile.modelCOM.y-profile.soleY;
+  for (std::size_t i=1;i+1<route->corners.size();++i) {
+    const auto p=route->corners[i];
+    path.push_back({{p.x,p.y+ride,p.z},.35,.8,0,false,VehiclePathUse::Transit});
+  }
+  // Only intermediate corners come from Detour. A projected polygon is
+  // not a substitute for arriving and stopping at the original destination.
+  goal.use=VehiclePathUse::PlannedDestination;
+  return nullptr;
+}
+
+const char* Run(PhysicsWorld& world,const Course& course,const LegacyMovementProfile& profile,FleetInput input) {
+  const auto& body=profile.body;
+  const bool follower=input!=FleetInput::Direct,planned=input==FleetInput::Planned;
   const bool boat=body.motion==MotionKind::Boat,foot=body.motion==MotionKind::Character;
   const bool swimmer=course.water && !boat;
   SpawnRequest request;
@@ -165,9 +229,22 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
   const auto at=initial.pose.position;
   VehiclePathPoint goal{course.end,1.,1.};
   goal.center.y+=at.y-course.start.y;
+  std::optional<GroundNavMesh> mesh;
+  std::optional<GroundCharacterFollower> pedestrian;
   std::optional<GroundVehicleFollower> ground;
+  if (planned) {
+    mesh.emplace(CourseMesh(world,course,body));
+    if (foot) {
+      pedestrian.emplace(world,*mesh,spawn.body);
+      const auto p=course.end;
+      if (!pedestrian->Begin(1,{p.x,p.z,p.y-.3,p.y+.3})) {
+        std::cout<<" walk_reason="<<GroundReasonName(pedestrian->Reason());
+        return "no-walking-path";
+      }
+    }
+  }
   WaterFollower ship;
-  if (follower && !boat) {
+  if (follower && !boat && !foot) {
     if (request.mode==SpawnMode::Grounded) {
       // A long chassis can straddle a crest at one end of the course. Its
       // settled height above the start's centre sample need not fit the finish.
@@ -192,6 +269,9 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
       point.use=VehiclePathUse::Transit;
       path.push_back(point);
     }
+    if (planned) {
+      if (const auto failure=PlanDrive(*mesh,world,profile,course,at,goal,path)) return failure;
+    }
     path.push_back(goal);
     ground.emplace(world,spawn.body,std::move(path),speed);
   }
@@ -212,7 +292,15 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
   // two seconds of braking as every other vehicle.
   for (unsigned tick=0;tick<limit || brake;++tick) {
     VehicleFollowStatus status=VehicleFollowStatus::Driving;
-    if (follower && !brake) status=boat ? ship.Update(world,spawn.body,goal,speed) : ground->Update();
+    if (pedestrian && !brake) {
+      const auto step=pedestrian->Update();
+      if (step==FollowStatus::Arrived) status=VehicleFollowStatus::Arrived;
+      else if (step!=FollowStatus::Planning && step!=FollowStatus::Moving) {
+        std::cout<<" walk_status="<<int(step)<<" walk_reason="<<GroundReasonName(pedestrian->Reason());
+        result="walk-incomplete";
+        break;
+      }
+    } else if (follower && !brake) status=boat ? ship.Update(world,spawn.body,goal,speed) : ground->Update();
     if (status==VehicleFollowStatus::Driving && ground && ground->Shunting() && !reportedShunt) {
       const auto& wp=ground->Path().at(ground->Next());
       const auto q=state.pose.rotation;
@@ -257,7 +345,11 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
     if (brake>=80) {
       const auto v=state.linearVelocity;
       const double miss=std::hypot(state.pose.position.x-course.end.x,state.pose.position.z-course.end.z);
-      result=sideError>2. ? "left-lane" : miss>2. ? "missed-stop" :
+      // A detour can arrive accurately but leave the reference lane. In
+      // routed trials qualify the stop and support before scoring the lane.
+      const bool missed=planned ? miss>goal.radius || std::abs(state.pose.position.y-goal.center.y)>goal.verticalTolerance
+                                : miss>2.;
+      result=!planned && sideError>2. ? "left-lane" : missed ? "missed-stop" :
           std::hypot(v.x,v.z)>.2 ? "still-moving" : "pass";
       break;
     }
@@ -277,6 +369,7 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
       result="no-drive-support";
     }
   }
+  if (planned && std::string_view(result)=="pass" && sideError>2.) result="left-lane";
   if (boat && course.water && std::string_view(result)=="pass") {
     // A hull can slide up a bank, brake within the arrival radius and still
     // be aground. Compare the stopped hull with its normal floating trim.
@@ -294,6 +387,7 @@ const char* Run(PhysicsWorld& world,const Course& course,const BodyDefinition& b
   std::cout<<" advance_m="<<advance<<" lateral_m="<<sideError<<" min_up="<<minUp
       <<" miss_m="<<std::hypot(state.pose.position.x-course.end.x,state.pose.position.z-course.end.z)
       <<" speed_mps="<<std::hypot(state.linearVelocity.x,state.linearVelocity.z);
+  if (planned) std::cout<<" height_error_m="<<std::abs(state.pose.position.y-goal.center.y);
   if (ground) std::cout<<" next="<<ground->Next()<<'/'<<ground->Path().size();
   if (!follower && !course.turn && IsChassis(body.motion))
     std::cout<<" start_heading_error_deg="<<courseHeadingError(initial)<<" peak_heading_error_deg="<<peakHeadingError
@@ -513,7 +607,8 @@ void CheckRetailCrestStance(SimulationContext& context,const std::string& attrib
 }
 
 void CheckRetailFleetMobility(SimulationContext& context,const std::shared_ptr<const WorldDefinition>& level,
-    std::optional<std::uint32_t> seed,unsigned radius) {
+    std::optional<std::uint32_t> seed,unsigned radius,bool routes) {
+  if (routes && !seed) throw std::invalid_argument("fleet routes require a surveyed level");
   PhysicsWorld world(seed ? level : ReferenceFloor(radius));
   const auto courses=seed ? Survey(world,*seed) : ReferenceCourses(radius);
   const auto people=BuildLegacyPeopleArchetypes(context);
@@ -529,8 +624,11 @@ void CheckRetailFleetMobility(SimulationContext& context,const std::shared_ptr<c
   unsigned tested=0,failed=0,unpowered=0,infeasible=0;
   unsigned missedAfterDirectArrival=0;
   const std::string selection=seed ? "seed="+std::to_string(*seed) : "reference radius_m="+std::to_string(radius);
+  unsigned included=0,stoppedOutsideLane=0;
   for (const auto& c:courses) {
-    std::cout<<"fleet-course "<<selection<<" kind="<<c.name<<" start="<<c.start.x<<','<<c.start.y<<','<<c.start.z
+    if (routes && c.water) continue;
+    ++included;
+    std::cout<<(routes ? "route-course " : "fleet-course ")<<selection<<" kind="<<c.name<<" start="<<c.start.x<<','<<c.start.y<<','<<c.start.z
         <<" end="<<c.end.x<<','<<c.end.y<<','<<c.end.z<<" grade="<<c.grade<<std::endl;
     for (const auto& [attribute,model]:models) {
       const auto& body=model.movement.body;
@@ -538,14 +636,23 @@ void CheckRetailFleetMobility(SimulationContext& context,const std::shared_ptr<c
       if (!kind || (!c.water && body.motion==MotionKind::Boat) ||
           (c.water && body.motion!=MotionKind::Boat && !body.swim.enabled)) continue;
       bool directArrived=false;
-      for (bool follower:{false,true}) {
-        if (c.turn && !follower && body.motion!=MotionKind::Wheeled) continue;
+      for (auto input:{FleetInput::Direct,FleetInput::Follower,FleetInput::Planned}) {
+        if ((input==FleetInput::Planned)!=routes) continue;
+        const bool follower=input==FleetInput::Follower;
+        if (c.turn && input==FleetInput::Direct && body.motion!=MotionKind::Wheeled) continue;
         if (follower && (body.motion==MotionKind::Character || (c.water && body.motion!=MotionKind::Boat))) continue;
-        std::cout<<"fleet-run course="<<c.name<<" family="<<kind<<" model="<<model.model
-            <<" attribute="<<attribute<<" input="<<(follower ? "follower" : "direct");
-        const std::string result=Run(world,c,body,follower);
+        std::cout<<(routes ? "route-run course=" : "fleet-run course=")<<c.name<<" family="<<kind<<" model="<<model.model
+            <<" attribute="<<attribute<<" input="<<(routes ? "planned" : follower ? "follower" : "direct");
+        std::string result;
+        try { result=Run(world,c,model.movement,input); }
+        catch (const GroundNavigationError& e) {
+          if (!routes) throw;
+          std::cout<<" navigation_reason="<<GroundReasonName(e.Reason());
+          result="navigation-error";
+        }
         // Only a straight run issues both orders from the same starting pose.
-        if (!follower && !c.turn) directArrived=result=="pass";
+        if (input==FleetInput::Direct && !c.turn) directArrived=result=="pass";
+        if (routes && result=="left-lane") ++stoppedOutsideLane;
         if (follower && directArrived && result!="pass") {
           std::cout<<" same_start_direct_arrived=1";
           ++missedAfterDirectArrival;
@@ -560,8 +667,10 @@ void CheckRetailFleetMobility(SimulationContext& context,const std::shared_ptr<c
       }
     }
   }
-  std::cout<<"fleet-summary "<<selection<<" courses="<<courses.size()<<" tested="<<tested<<" failed="<<failed
-      <<" unpowered="<<unpowered<<" outside_steering_envelope="<<infeasible
-      <<" missed_after_direct_arrival="<<missedAfterDirectArrival<<std::endl;
+  std::cout<<(routes ? "route-summary " : "fleet-summary ")<<selection<<" courses="<<included<<" tested="<<tested<<" failed="<<failed
+      <<" unpowered="<<unpowered;
+  if (routes) std::cout<<" stopped_outside_lane="<<stoppedOutsideLane;
+  else std::cout<<" outside_steering_envelope="<<infeasible<<" missed_after_direct_arrival="<<missedAfterDirectArrival;
+  std::cout<<std::endl;
   if (!tested || failed) throw std::runtime_error("fleet mobility course incomplete");
 }

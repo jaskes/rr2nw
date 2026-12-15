@@ -1588,7 +1588,9 @@ int main(int argc,char** argv) {
   const bool walkerRouteFit=mode.rfind(fitPrefix,0)==0 && mode.size()>fitPrefix.size();
   const bool columns=mode=="--ground-columns";
   const std::string fleetPrefix="--fleet-mobility=",radiusPrefix="--fleet-reference=",stancePrefix="--crest-stance=";
-  const bool fleet=mode=="--fleet-reference" || mode.rfind(radiusPrefix,0)==0 || mode.rfind(fleetPrefix,0)==0;
+  const std::string routePrefix="--fleet-routes=";
+  const bool fleetRoutes=mode.rfind(routePrefix,0)==0;
+  const bool fleet=fleetRoutes || mode=="--fleet-reference" || mode.rfind(radiusPrefix,0)==0 || mode.rfind(fleetPrefix,0)==0;
   const bool withPack=(argc==5 || argc==7) && (fleet || mode.rfind(stancePrefix,0)==0 ||
       mode=="--parked-ground" || templates || missionFooting || missionCatalog || walkerRouteFit || groundRouteFit ||
       columns || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) &&
@@ -1601,6 +1603,7 @@ int main(int argc,char** argv) {
   if ((movementOnly && !nativePatrol && !actek && !portalWalk) || (argc!=3 && !(argc==5 && withPack) && !preview && !atTick && !recordPoint && !patrolOwner)) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --fleet-mobility=<seed> [--mod-dir path] drives the level's mobile ground and water profiles on shared surveyed courses\n"
+              << "  --fleet-routes=<seed> [--mod-dir path] plans and follows each surveyed dry course with ground vehicles and pedestrians\n"
               << "  --fleet-reference[=radius_m] [--mod-dir path] drives the level's ground profiles on an empty deck, ramp and two turns\n"
               << "  --crest-stance=attribute [--mod-dir path] checks grounded placement at a chassis's measured parking position\n"
               << "  --chassis-order=attribute reads start XYZ, yaw radians, support min/max Y, target XYZ, cruise m/s, tick limit and optional 'hold'\n"
@@ -2347,16 +2350,16 @@ int main(int argc,char** argv) {
       return 0;
     }
     if (fleet) {
-      const bool survey=mode.rfind(fleetPrefix,0)==0;
+      const bool survey=fleetRoutes || mode.rfind(fleetPrefix,0)==0;
       std::uint32_t value=32;
       const auto end=mode.data()+mode.size();
       if (mode!="--fleet-reference") {
-        const auto prefixLength=survey ? fleetPrefix.size() : radiusPrefix.size();
+        const auto prefixLength=fleetRoutes ? routePrefix.size() : survey ? fleetPrefix.size() : radiusPrefix.size();
         const auto parsed=std::from_chars(mode.data()+prefixLength,end,value);
         Require(parsed.ec==std::errc{} && parsed.ptr==end,"fleet course requires an unsigned integer");
       }
       Require(survey || (value>=1 && value<=1000),"reference turn radius must be 1..1000 metres");
-      if (survey) CheckRetailFleetMobility(*g_super.m_context,definition,value,32);
+      if (survey) CheckRetailFleetMobility(*g_super.m_context,definition,value,32,fleetRoutes);
       else CheckRetailFleetMobility(*g_super.m_context,definition,std::nullopt,value);
       return 0;
     }
