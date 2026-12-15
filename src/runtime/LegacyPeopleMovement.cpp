@@ -738,6 +738,42 @@ void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
   }
 }
 
+bool LegacyPeopleMovement::TryEarlyPassage(Route& r,BodyHandle handle) {
+  // Two stopped drivers can otherwise carve one another into separate
+  // detours. The first to pull away invalidates the other driver's search.
+  // Negotiate once, while both are still braking for their first retry.
+  if (!r.blocker.unit || r.blocker.unit==handle.unit) return false;
+  const auto& world=session_.World();
+  const auto waiting=[&](const Route& route,BodyHandle peer) {
+    return route.motion==MotionKind::Wheeled && !route.finished && !route.blocked &&
+        !route.prepared && !route.groundBake && route.detourAttempts==1 &&
+        route.retryTick>=world.TickNumber() && route.bumper.unit==peer.unit &&
+        route.blocker.unit==peer.unit && route.blocker.generation==peer.generation;
+  };
+  const auto neighbour=world.Find(r.blocker.unit);
+  if (!waiting(r,neighbour)) return false;
+  const auto it=routes_.find(neighbour.unit);
+  if (it==routes_.end() || !waiting(it->second,handle) ||
+      !StoppedForTraffic(world,handle) || !StoppedForTraffic(world,neighbour)) return false;
+  // Use the same right of way as WaitForPassage. If there is no room
+  // on that side, leave both normal detour attempts intact.
+  auto& other=it->second;
+  const bool yield=handle.unit>neighbour.unit;
+  auto& driver=yield ? other : r;
+  const auto priority=yield ? neighbour : handle;
+  const auto yielding=yield ? handle : neighbour;
+  if (!OfferPassingPlace(yield ? r : other,yielding,driver,priority)) return false;
+  // The priority set for this tick was collected before the agreement.
+  // Do not let a second driver due in this same tick start its own search.
+  driver.retryTick=(std::max)(driver.retryTick,world.TickNumber()+1);
+  if (r.trace || other.trace)
+    echo("Movement route %s early passage unit %llu yielding to unit %llu node %d tick %llu",
+        driver.source.name.c_str(),static_cast<unsigned long long>(yielding.unit),
+        static_cast<unsigned long long>(priority.unit),driver.Next(),
+        static_cast<unsigned long long>(world.TickNumber()));
+  return true;
+}
+
 bool LegacyPeopleMovement::OfferPassingPlace(Route& yielding,BodyHandle handle,Route& driver,BodyHandle vehicle) {
   GroundObstacle footprint;
   if (yielding.passing || !session_.World().ReadObstacle(vehicle,footprint)) return false;
@@ -1883,6 +1919,7 @@ void LegacyPeopleMovement::Update() {
       r.RestartLeg();
     }
     if (!r.prepared) {
+      if (TryEarlyPassage(r,handle)) continue;
       try {
         if (r.turnaround) {
           if (!world.Drive(handle,0,0)) throw std::runtime_error("turnaround could not hold its vehicle");
