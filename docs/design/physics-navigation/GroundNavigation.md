@@ -1072,16 +1072,21 @@ one visit to the arrival disc.
 `WheeledTurnaround` runs at a change of authored marker. Let R be the
 minimum turning radius. The incoming leg must exceed 2R. Project the
 outgoing leg onto the line back towards the **actual** previous marker.
-It must extend more than 2R along that line and less than R across it.
-Use the same limits behind the fixed axle in the vehicle frame. At the
-entrance to a loop the incoming marker can differ on the first and
-subsequent visits. A temporary heading after a detour alone cannot
-request a turn. Short reverses remain available.
+It must extend more than 2R along that line. At a loop entrance the
+incoming marker can differ between visits. This test excludes an ordinary
+cross street even if a detour left the vehicle facing away from its goal.
+
+Use the current heading to test the departure. In the vehicle's horizontal
+frame let b be the distance behind the fixed axle and s the lateral offset
+of the next marker. Require b > 2R and 2|s| < b. Equivalently, the ray
+toward the marker crosses the plane 2R behind the axle within R of the
+centreline. This keeps short reverses available and gives a bent approach
+the same angular tolerance whether the next marker is 20 or 200 m away.
 
 Brake to at most 0.15 m/s in the horizontal plane. Aim from the fixed
 axle at the next marker, accounting for the lateral offset of the model
 origin. For a heading change of magnitude A radians, use three arcs of
-radius R with angles
+common radius r with angles
 
 ```text
 middle = 2 asin(sin(A / 2) / 2)
@@ -1090,11 +1095,15 @@ outer  = (A - middle) / 2
 
 Reverse both steering and travel for the middle arc. The heading keeps
 changing in the same direction. On level ground the displacement of a
-single arc would be a chord of length 2R sin(A/2). Reversing the middle
+single arc would be a chord of length 2r sin(A/2). Reversing the middle
 arc subtracts twice its chord along the same bisector. The lengths
 cancel, returning the fixed axle to its start. The body centre moves
-around it. Try forward first. If any arc fails, try the opposite gear
-sequence from the original pose.
+around it. Start with r = R + 0.25 m. The extra radius lets the follower
+tighten its line by one axle tracking tolerance if the wheels drift on
+a grade. At full steering lock that correction was unavailable. Try
+forward first, then reverse first. If neither sequence fits, try both
+again at r = R. Every attempt starts from the original pose with the
+same clearance, support and arrival checks.
 
 The steering queue admits one search at a time per tick. Each turn
 slice advances at most 4 m, with suspension fits at intervals of at most
@@ -1105,13 +1114,21 @@ following available. A successful plan adds three temporary targets
 before the repeating part of the route. The mission retains the same
 next marker. The driver checks live obstacles while executing the arcs.
 
-The optional `TRN1` section stores the pending search, including elapsed
-slices, origin, current pose, first gear, distance along the current arc
-and completed targets. Once the driver takes over, its existing path
-archive carries the arcs. `WheeledTurn` in `ground-navigation-admission`
-covers both directions at three headings on three wheelbases, a wall
-requiring reverse first, narrow corridors and grades of ±8%. It reloads
-the search between slices and the driver on the middle arc.
+The optional `TRN2` section stores the pending search, including elapsed
+slices, the full-lock flag, origin, current pose, first gear, distance
+along the current arc and completed targets. A `TRN1` search resumes at
+full lock so a saved partial arc keeps its original radius. The reader
+accepts only one turn section. Once the driver takes over, the existing
+path archive carries the arcs.
+
+`WheeledTurn` in `ground-navigation-admission` covers both directions
+at three headings on three wheelbases, a wall requiring reverse first,
+a corridor requiring full lock and one too narrow to turn. It tests
+grades of ±8% and bent approaches on ±20% grades at four headings.
+It reloads the search between slices and the driver on the middle arc,
+and checks the curvature of a search loaded from the legacy format.
+That last check exercises the route decoder in isolation. A complete
+physics snapshot still requires the same executable fingerprint.
 
 ### Manoeuvring around a blocked corner
 
@@ -1281,14 +1298,14 @@ sector can be queried. The synchronous tools use the same builder.
 
 Ground patrols, squad orders and individual destinations share one tile-build
 step per game tick in stable unit-ID order with round-robin turns. The body
-brakes while waiting. Temporary detours carved around a known obstruction
-are built synchronously. The
-result is rechecked against the current body profile, sector and moving surfaces
+brakes while waiting. [Temporary detours around traffic](#scheduling-a-traffic-detour)
+use the same queue. The driver checks the completed sector against the
+current body profile, requested area, traffic and moving surfaces
 before the follower starts. The disk cache changes the cost of a turn, while
 the tile count determines which tick can publish the route. A save taken during
-planning stores the grid, selected tile coordinates, cursor and observed
-moving-surface bounds. Load
-reconstructs the completed prefix before resuming the simulation. The mesh and
+planning stores the grid, selected tile coordinates, cursor, obstacle
+footprints and observed moving-surface bounds. Loading reconstructs the
+completed prefix before resuming the simulation. The mesh and
 native pointers stay out of the save.
 
 When a mechanism moves during a sliced build, a completed route can still be

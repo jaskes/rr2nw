@@ -1,11 +1,14 @@
-"""Check that a retail traffic detour survives a reload and a negotiated stop ends in a pass."""
+"""Check a pending detour, wheeled patrol reversals and a negotiated pass in retail traffic."""
 
 import argparse
+from itertools import groupby
 import math
 import os
 from pathlib import Path
 import re
+from typing import NamedTuple
 
+from check_point_orders import CASES
 from run_game_check import run_game_check
 
 
@@ -41,55 +44,116 @@ def check_reload(folder, tick):
     print(f"04D replayed 100 ticks, finished {result[1]} tiles at tick {result[0]}")
 
 
-def check_passing(folder):
+def check_sortie(folder):
     startup = lines(folder / "rr2nw-startup.log")
     if not {"graph_output=offscreen", "new_movement=1", "runtime_shutdown=clean"} <= set(startup):
         raise RuntimeError("expected a clean offscreen physical client")
     if not any(row.startswith("s22_encounter=success project=ProjectS22 reward=Artifact ") for row in startup):
         raise RuntimeError("S22 reward missing")
-    events = lines(folder / "console.log")
-    # The peer can change when another patrol clears the junction sooner.
-    # Bind the wake-up and the arrival to the unit and node in this offer.
-    waiting = re.compile(r"Movement route (\S+) unit (\d+) yielding to jeep_03 node (\d+) ")
-    motion = re.compile(r"Movement route trace jeep_03 tick (\d+) target \d+ x ([-.\d]+) z ([-.\d]+) .* unit (\d+)$")
-    position = None
+    print("S22 reward received")
+    check_patrol(lines(folder / "console.log"))
+
+
+class Sample(NamedTuple):
+    tick: int
+    x: float
+    z: float
+    speed: float
+    node: int
+    unit: int
+
+    def distance(self, other):
+        return math.hypot(self.x - other.x, self.z - other.z)
+
+
+def trace_reader(name):
+    pattern = re.compile(r"Movement route trace " + re.escape(name) + r" tick (\d+) target \d+ x ([-.\d]+) z ([-.\d]+) "
+                         r"yaw [-.\d]+ speed ([-.\d]+) .* node (-?\d+) unit (\d+)$")
+
+    def read(line):
+        if match := pattern.match(line):
+            tick, x, z, speed, node, unit = match.groups()
+            return Sample(int(tick), float(x), float(z), float(speed), int(node), int(unit))
+        return None
+
+    return read
+
+
+def check_patrol(events):
+    read = trace_reader("jeep_03")
+    rows = [sample for line in events if (sample := read(line))]
+    if len({row.unit for row in rows}) != 1:
+        raise RuntimeError("expected a single jeep_03 trace")
+    legs = [(node, list(group)) for node, group in groupby(rows, key=lambda row: row.node)]
+    if [node for node, _ in legs[:7]] != [1, 2, 3, 4, 0, 1, 2]:
+        raise RuntimeError("jeep_03 did not leave both ends of its patrol loop")
+
+    # Sampled every 20 ticks while driving. Replanning and holds leave gaps.
+    # A short reversing arc can cross a marker. Keep measuring across legs.
+    reverse = longest = 0.
+    for a, b in zip(rows, rows[1:]):
+        if b.tick - a.tick == 20 and a.speed < 0 and b.speed < 0:
+            reverse += b.distance(a)
+            longest = max(longest, reverse)
+        else:
+            reverse = 0.
+
+    def forward(leg):
+        return sum(b.distance(a) for a, b in zip(leg, leg[1:])
+                   if b.tick - a.tick == 20 and a.speed > 0 and b.speed > 0)
+
+    # One 32 m street tile allows shunting but excludes reversing down a whole street.
+    first, second = (forward(samples) for _, samples in legs[4:6])
+    if longest > 32 or min(first, second) < 32:
+        raise RuntimeError(f"S22 longest reverse {longest:.2f} m, forward exits {first:.2f}, {second:.2f} m")
+    print(f"S22 jeep_03 longest reverse {longest:.2f} m, forward exits {first:.2f}, {second:.2f} m")
+
+
+def check_passing(events):
+    # Both participants can share a route name. Use the offer to select the
+    # other unit headed to that marker, and keep that identity after the stop.
+    waiting = re.compile(r"Movement route (\S+) unit (\d+) yielding to def\.rb47 node (\d+) ")
+    read = trace_reader("def.rb47")
+    positions = {}
     for index, row in enumerate(events):
-        if match := motion.match(row):
-            position = match
+        if sample := read(row):
+            positions[sample.unit] = sample
         if offer := waiting.match(row):
             break
     else:
-        raise RuntimeError("no unit offered to yield to jeep_03")
-    if not position:
-        raise RuntimeError("no jeep_03 trace before the meeting")
+        raise RuntimeError("no unit offered to yield to def.rb47")
     route, peer, node = offer.groups()
-    if peer == position[4]:
-        raise RuntimeError("expected two distinct participants")
-    message = f"Movement route jeep_03 replanning node {node} after unit {peer} parked tick "
+    candidates = [p for unit, p in positions.items() if unit != int(peer) and p.node == int(node)]
+    if len(candidates) != 1:
+        raise RuntimeError("ambiguous or missing priority driver at the meeting")
+    position = candidates[0]
+    message = f"Movement route def.rb47 replanning node {node} after unit {peer} parked tick "
     wake = next((i for i in range(index + 1, len(events)) if events[i].startswith(message)), None)
     if wake is None:
         raise RuntimeError("priority driver did not reconsider the route after parking")
-    if f"Movement route jeep_03 blocked at node {node} after three detours" not in events[index + 1:wake]:
+    if f"Movement route def.rb47 blocked at node {node} after three detours" not in events[index + 1:wake]:
         raise RuntimeError("expected a blocked driver before the parking notification")
     later = events[wake + 1:]
     if f"Movement route {route} resuming its route after yielding" not in later:
-        raise RuntimeError("the yielding jeep did not resume its own route")
-    if f"Movement route jeep_03 reached node {node} after obstruction by unit {peer}" not in later:
+        raise RuntimeError("the yielding driver did not resume its own route")
+    if f"Movement route def.rb47 reached node {node} after obstruction by unit {peer}" not in later:
         raise RuntimeError("priority driver failed to reach the interrupted patrol marker")
 
-    def distance(match):
-        return math.hypot(float(match[2]) - float(position[2]), float(match[3]) - float(position[3]))
+    # Both units must leave the meeting and continue their own routes.
+    # Measure from the last samples before the offer, not the parking spot.
+    if int(peer) not in positions:
+        raise RuntimeError("missing trace of the yielding driver")
+    for start in (position, positions[int(peer)]):
+        moved = max((sample.distance(start) for line in later if (sample := read(line))
+                     and sample.unit == start.unit and sample.node != start.node), default=0)
+        if moved < 32:
+            raise RuntimeError(f"unit {start.unit} moved only {moved:.2f} m beyond the interrupted leg")
+        print(f"S25 unit {start.unit} resumed, maximum displacement from meeting {moved:.2f} m")
 
-    moved = max((distance(m) for row in later if (m := motion.match(row)) and m[4] == position[4]), default=0)
-    # At least one 32 m street tile of physical displacement in this fixture.
-    if moved < 32:
-        raise RuntimeError(f"priority jeep moved only {moved:.2f} m after the meeting")
-    print(f"S22 reward received, {route} and jeep_03 resumed, maximum displacement from meeting {moved:.2f} m")
 
-
-def run(log, command):
+def run(log, command, point=None):
     with log.open("xb") as output:
-        if run_game_check(command, output=output).returncode:
+        if run_game_check(command, output=output, point=point).returncode:
             raise RuntimeError(f"traffic check failed, see {log}")
 
 
@@ -115,7 +179,16 @@ def main():
     run(scene / "console.log", [args.game.resolve(), "--new-movement", "--start-level", "Level.03N",
         "--skip-level-briefing", "--data-dir", args.retail.resolve(), *mod, "--settings-file", scene / "settings.ini",
         "--save-dir", scene / "slots", "--diagnostics-dir", scene, "--s22-encounter-smoke", "sortie"])
-    check_passing(scene)
+    check_sortie(scene)
+
+    os.environ["RR2NW_ROUTE_TRACE"] = "def.rb47"
+    log = folder / "s25.log"
+    actor, point = next((a, p) for case, a, p in CASES if case == "03N-jeep-arena-traffic")
+    run(log, [args.lab.resolve(), args.retail.resolve() / "Level.03N", "--runtime-point-order=" + actor, *mod], point)
+    events = lines(log)
+    if not any(row.startswith("point-order PASS actor=" + actor.split(":")[1] + " ") for row in events):
+        raise RuntimeError("S25 arena order did not complete")
+    check_passing(events)
 
 
 if __name__ == "__main__":
