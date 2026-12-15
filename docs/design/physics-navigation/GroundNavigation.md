@@ -1787,6 +1787,35 @@ The ground navigation admission covers both gears on an elevated road with
 a turn. It also checks a road that continues straight through the proposed
 waiting area and an upper deck that ends above a lower road.
 
+### Backing a tracked vehicle into a passing place
+
+A long chassis can reach the parking disc with its nose still in the
+oncoming lane. For a diagonal retreat, try the shallow 0.16 rad turn
+before the shorter 0.32 rad turn. Keep the two smaller angles for
+narrow approaches. Each candidate still needs support and swept hull
+clearance along the entire manoeuvre.
+
+On an initial reverse leg to a body-centre destination, project the
+current centre onto the line from the start to the berth. Aim half a
+wheelbase further along that line, capped at the berth. This corrects
+cross-track error early enough to straighten before stopping. The
+controller still measures arrival at the original destination. It uses
+the existing start pose and cursor across save and load.
+
+When the other driver parks, a tracked patrol waiting for that unit
+can still have a suspended traffic search based on the earlier pose.
+Discard that search at handover. If the bumper identified the same
+unit as the only blocker, test the **actual** parked hull against the
+priority course, including nearby turns. When clear, let the ordinary
+driver try its pending marker with all road and traffic checks enabled.
+Otherwise rebuild the detour with the current obstacle. Neither path
+advances the script marker on behalf of the driver.
+
+`TrackedRetreatOnDeck` exercises both directions on four deck widths.
+It checks physical arrival and projects the stopped hull onto the
+opposing lane. For campaign results see the
+[city patrol comparison](Progress.md#разъезд-на-городских-эстакадах).
+
 ### Two stopped wheeled drivers
 
 `TryEarlyPassage` runs when the first retry becomes due. Both drivers
