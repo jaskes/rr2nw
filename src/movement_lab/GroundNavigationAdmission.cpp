@@ -470,6 +470,14 @@ void WalkerChecksDeparture() {
   Require(update()==VehicleFollowStatus::Stalled,"walked into the eroded strip in front of a wall");
   point.use=VehiclePathUse::PlannedDestination;
   Require(update()==VehicleFollowStatus::Driving,"rejected the same planner-approved leg before attempting it");
+  // Starting at the last marker skips the original detour. The return
+  // leg now faces the wall and must stop before advancing into the gap.
+  const VehiclePathPoint last{state.pose.position,.4,.3,spawn.surface};
+  GroundVehicleFollower loop(world,spawn.body,{point,last},3.,VehiclePathTraversal{1,0});
+  Require(loop.Update()==VehicleFollowStatus::Driving && loop.Next()==0,"walker failed to wrap its patrol");
+  world.Tick();
+  Require(loop.Update()==VehicleFollowStatus::Stalled && loop.Obstruction().surface,
+      "walker reused a one-time approach on its next lap");
   point.use=VehiclePathUse::Destination;
   point.center.y+=2;
   Require(update()==VehicleFollowStatus::Driving,"used a horizontal cast to reject a grade change");

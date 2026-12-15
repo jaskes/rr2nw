@@ -1348,7 +1348,12 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     if (std::hypot(p.x-departure.x,p.z-departure.z)>turnClearance_+point.radius)
       cursor_.checkDeparture=false;
   }
-  if (cursor_.checkDeparture && chassis_.articulatedPads && point.marker && point.use==VehiclePathUse::Destination && !plannedStep &&
+  // The detour into the first repeated marker is outside the loop.
+  // On later laps the walker approaches it directly from the last marker.
+  const bool loopEntry=cursor_.repeating && cursor_.next==traversal_.repeatFrom &&
+      point.use==VehiclePathUse::PlannedDestination;
+  if (cursor_.checkDeparture && chassis_.articulatedPads && point.marker && !plannedStep &&
+      (point.use==VehiclePathUse::Destination || loopEntry) &&
       distance>turnClearance_+point.radius && distance<=100. && ahead>0 && std::abs(std::atan2(side,ahead))<.15) {
     // The sweep holds the current chassis attitude. A far obstacle is only
     // evidence on a leg that stays in that plane within suspension travel.
