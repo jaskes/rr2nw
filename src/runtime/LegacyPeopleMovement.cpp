@@ -914,17 +914,30 @@ bool LegacyPeopleMovement::TryResumeAfterPassing(Route& driver,BodyHandle vehicl
       yielding.trafficNode!=driver.Next() || driver.passing || driver.finished ||
       driver.blocker.unit!=peer.unit || driver.blocker.generation!=peer.generation) return false;
   auto& world=session_.World();
-  if (driver.blocked) {
-    // Arriving on the shoulder is a one-time change of right of way, even
-    // if the final manoeuvre was shorter than the passage wake distance.
-    // A waiting driver has no proven departure. Keep the parked footprint
-    // and find a new path from the actual pose on the next tick.
+  const bool tracked=driver.Patrol() && driver.motion==MotionKind::Tracked && !driver.walkingChassis;
+  // A suspended search still has the peer across the lane. Its result
+  // must not consume the last retry after the peer has already parked.
+  if (driver.blocked || (tracked && driver.groundBake && driver.groundBake->HasTraffic())) {
+    // Only remove the sole blocker after measuring the parked hull against
+    // the original course. The ordinary driver still checks road and traffic.
+    GroundObstacle traffic,parked;
+    BodyState parkedState;
+    const bool cleared=tracked && driver.bumper.unit==peer.unit && driver.blockedBy.size()==1 &&
+        driver.blockedBy.count(peer.unit) && world.ReadObstacle(vehicle,traffic) &&
+        world.ReadObstacle(peer,parked) && world.Read(peer,parkedState) &&
+        ClearPassingCourse(parked,parkedState.pose.position,parkedState.pose.position,traffic,
+            PassingCourse(driver.source,driver.Next(),traffic));
     driver.RestartLeg();
     driver.blocked=false;
     driver.waitingObstacles.clear();
-    driver.detourAttempts=1;
+    if (cleared) {
+      driver.blockedBy.clear();
+      driver.blocker={}; driver.bumper={};
+    }
+    driver.detourAttempts=cleared ? 0 : 1;
     driver.retryTick=world.TickNumber()+1;
-    echo("Movement route %s replanning node %d after unit %llu parked tick %llu",driver.source.name.c_str(),
+    echo("Movement route %s %s node %d after unit %llu parked tick %llu",driver.source.name.c_str(),
+        cleared ? "resuming" : "replanning",
         driver.Next(),static_cast<unsigned long long>(peer.unit),static_cast<unsigned long long>(world.TickNumber()));
     return true;
   }

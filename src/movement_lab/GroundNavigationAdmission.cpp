@@ -2244,6 +2244,38 @@ void TrackShoulder(double side) {
       world.ReadObstacle(car.body,own) && ClearPassingCourse(own,state.pose.position,state.pose.position,traffic,path),
       "tracked retreat did not clear opposing lane");
 }
+void TrackedRetreatOnDeck(double side,double width) {
+  auto scene=Scene("long tracked retreat on a narrow deck");
+  scene->bounds={{0,-5,-80},{48,10,0}};
+  Floor(*scene,24-width/2,24+width/2,-80,0);
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Tracked);
+  body.dimensions={2,.5,4};
+  body.mass=2000;
+  body.chassis.speed=40; body.chassis.reverseSpeed=10; body.chassis.pivotTurnRate=5;
+  body.chassis.acceleration=body.chassis.speed/3; body.chassis.brakeAcceleration=80;
+  body.chassis.axles={{{1.8,-.45,-3.5},.25,.3},{{1.8,-.45,0},.25,.3},{{1.8,-.45,3.5},.25,.3}};
+  body.chassis.suspensionMinimum=.1; body.chassis.suspensionMaximum=.5; body.chassis.restCompression=.2;
+  const auto car=world.Spawn(Request(body,{24-1.5*side,0,-24}));
+  ++body.unit;
+  auto opposite=Request(body,{24+1.5*side,0,-15});
+  opposite.pose.rotation={0,1,0,0};
+  const auto peer=world.Spawn(opposite);
+  Require(car.body.unit && peer.body.unit,"long retreat setup");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  GroundObstacle traffic,own;
+  const std::vector<Point3> path{{24+1.5*side,0,-15},{24+1.5*side,0,-72}};
+  Require(world.ReadObstacle(peer.body,traffic),"missing opposing track");
+  const auto berth=FindTrackedPassingPlace(world,car.body,traffic,path,false);
+  Require(berth && berth->center.z<-30,"no supported retreat on the deck");
+  GroundVehicleFollower driver(world,car.body,{*berth},3.);
+  const auto result=DriveUntilStopped(world,driver);
+  BodyState state;
+  Require(result==VehicleFollowStatus::Arrived && driver.AtDestination() && world.Read(car.body,state) &&
+      world.ReadObstacle(car.body,own),"tracked retreat missed its berth");
+  const auto p=state.pose.position;
+  Require(ClearPassingCourse(own,p,p,traffic,path),"tracked retreat left its nose in the opposing lane");
+}
 void BipedReturn() {
   auto scene=Scene("biped out and back");
   scene->bounds={{0,-10,-160},{32,10,0}};
@@ -4958,6 +4990,8 @@ int main(int argc,char** argv) {
         WalkerAlongJoint(2.*side*PhysicsWorld::ContactSkin,false,patrol);
       }
     }
+    for (double side:{-1.,1.})
+      for (double width:{10.5,11.,11.5,12.}) TrackedRetreatOnDeck(side,width);
     TrackShoulder(-1.); TrackShoulder(1.);
     TrackInHollow();
     BipedBend(-1.); BipedBend(1.);

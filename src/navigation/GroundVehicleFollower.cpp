@@ -372,9 +372,9 @@ static std::optional<VehiclePathPoint> PassingPlace(const PhysicsWorld& world,Bo
   if (!forward && body.motion==MotionKind::Tracked && !body.chassis.articulatedPads) {
     const auto p=state.pose.position,a=course.front();
     const double first=(a.x-p.x)*axis.z-(a.z-p.z)*axis.x<0 ? -1. : 1.;
-    // Start on the near side. A large angle needs less road length,
-    // but a smaller one leaves more room for the nose on a narrow deck.
-    for (double angle:{.32,.16,.12,.08})
+    // Try a shallow reverse before the short, sharp turn. The latter
+    // can leave the nose in the lane while the tracks are still aligning.
+    for (double angle:{.16,.32,.12,.08})
       for (double side:{first,-first})
         if (auto berth=search(side*angle)) return berth;
   }
@@ -1406,7 +1406,22 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
         (!amphibious_ || (world_.ReadSwimming(vehicle_,swimming) && !swimming));
     const bool backing=onTracks && !point.marker && (cursor_.reverseForClearance ||
         (!cursor_.shunting && ShorterInReverse(chassis_,cruise_,distance,angle)));
-    const double headingError=backing ? std::atan2(-side,-ahead) : angle;
+    double headingError=backing ? std::atan2(-side,-ahead) : angle;
+    // A long diagonal retreat is checked as a straight lane. Aiming only
+    // at its end cuts across the lane and leaves the nose facing traffic.
+    // Follow the line half a wheelbase ahead in reverse, then the berth.
+    if (backing && !cursor_.previous && !point.marker && point.use==VehiclePathUse::Destination) {
+      const double dx=goal.x-start_.x,dz=goal.z-start_.z,length=std::hypot(dx,dz);
+      const double lead=.5*chassis_.SteeringWheelbase();
+      if (length>lead) {
+        const double tx=dx/length,tz=dz/length;
+        const double beyond=gx*tx+gz*tz-lead;
+        if (beyond>0) {
+          const double x=gx-beyond*tx,z=gz-beyond*tz;
+          headingError=std::atan2(z*fx-x*fz,-x*fx-z*fz);
+        }
+      }
+    }
     // The line of travel can still enter the marker disc even when
     // the bearing of its centre has already swung outside the rolling
     // cone. Do not start a pivot in the last part of such an approach.
