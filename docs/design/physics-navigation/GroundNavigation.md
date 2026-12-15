@@ -45,8 +45,8 @@ Two different support checks handle uneven approaches.
 
 A ground vehicle can stop inside the ordered circle even when the mesh
 has no polygon near its centre. For a fixed point order the runtime
-first tries the usual 2 m projection. Only `NoPolygon` at the destination
-of a larger order triggers a second query. `VehicleArrival` uses the
+first tries the usual 2 m projection. Before pathfinding, only
+`NoPolygon` with a larger order radius triggers a wider projection. `VehicleArrival` uses the
 vehicle's transit rules with the radius capped at one tile and the
 existing limit of 256 polygon references. It intersects the support
 band with the order's height tolerance and keeps the terrain or deck
@@ -54,10 +54,11 @@ restriction. A capacity failure propagates to the route planner.
 
 The nearest qualifying projection becomes a transit corner. The original
 order stays last and retains its arrival checks, including physical
-support. A successful query alone cannot complete an order. This search
-does not enumerate other candidates if the nearest one is disconnected.
-Departures, patrols, fitted parking approaches, following a moving unit
-and pedestrian placement keep their own rules.
+support. A successful query alone cannot complete an order. If the
+nearest polygon cannot be reached, the [divided order search](#reaching-the-accessible-side-of-an-order)
+can select a different polygon. Departures, patrols, fitted parking
+approaches, following a moving unit and pedestrian placement keep
+their own rules.
 
 To repeat the 03N comparison, run `tools/physics/check_point_orders.py`
 with the retail directory, placement pack, movement lab and a fresh log
@@ -66,6 +67,40 @@ directory. Select `--case 03N-jeep-wall --case 03N-jeep-wall-approach
 orders use the same actor and centre. They check rejection at 0.10 m,
 a four-second hold at 8 m and a moving save with fresh-process reload
 at 10 m. The pocket checks a valid placement without an accessible path.
+
+## Reaching the accessible side of an order
+
+A vehicle can have a valid destination polygon on the far side of a
+barrier. The original search could then return a partial path even with
+a suitable stop on the near side. The fixed ground order supplies its
+surface, height band and radius to each query slice. The search retains
+no pointer to the live world across calls.
+
+If A* exhausts its frontier without reaching the destination polygon,
+`QueryEndpoint` restricts the area projection to polygons in Detour's
+closed list. It uses a separate query for projection within the remaining
+allocation budget. A qualifying polygon supplies a parent chain to
+`finalizeSlicedFindPathPartial`. The corridor must end on that exact
+polygon and the funnel must succeed. This reuses the original search.
+A missing candidate preserves the partial result. Node, work, buffer
+and allocation failures still reject the search.
+
+The nearest valid projection defines the approach. The last steering
+corner keeps at least the ordinary 0.35 m tolerance. Any additional
+clearance comes from the order radius minus the offset of that corner
+from the order centre. A vehicle can then brake inside the circle without
+having to touch a guide point on the edge of the road. The original
+order still checks its own radius, height and contacts. During a traffic
+replan the local mesh can lose an earlier detour. On the final attempt
+a partial route at an unloaded edge can widen the rectangle once within
+the existing tile limit. The new search retains the traffic obstacles.
+
+`DividedVehicleOrder` separates two mapped roads with a continuous
+barrier. For wheels, tracks and drums, the approach must have the same
+expansion count as the original partial search. Slices of one and 256
+expansions must agree. A small radius, another surface or another height
+must leave the route partial. Exhausting the node pool or work limit
+must still report the corresponding error.
 
 ## Steering through a marker beside a post
 
