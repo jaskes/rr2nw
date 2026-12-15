@@ -711,9 +711,9 @@ void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
       OfferPassingPlace(other,neighbour,r,handle);
       break;
     } else if (r.bumper.unit==neighbour.unit && other.passing && other.trafficOwner==handle.unit &&
-               other.passingLeg==2 && other.walkingChassis) {
-      // A long vehicle can swing wider than its straight lane when pulling
-      // away. If the driver meets the parked walker again, clear its turn.
+               other.passingLeg==2 && (other.walkingChassis || other.motion==MotionKind::Wheeled)) {
+      // A berth clear of the original lane can obstruct the next turn or
+      // reverse. Refit the shoulder from the two current poses.
       GroundObstacle footprint;
       if (world.ReadObstacle(handle,footprint)) SelectPassingPlace(other,neighbour,r,footprint,true);
       break;
@@ -996,9 +996,13 @@ bool LegacyPeopleMovement::YieldToVehicle(Route& r,BodyHandle handle) {
         r.passingLeg=2;
         if (!manual) TryResumeAfterPassing(owner->second,r.blocker,r,handle);
       }
-      // Our lane is clear. A queue behind another stopped vehicle cannot
-      // discharge by holding this shoulder indefinitely.
-      if (manual || (owner->second.blocked && owner->second.blocker.unit && owner->second.blocker.unit!=handle.unit)) return false;
+      if (manual) return false;
+      // If parking did not free the driver and no further berth fitted,
+      // neither participant can wake the other by holding still. Release
+      // the agreement and let the parked vehicle resume its own order.
+      const auto& driver=owner->second;
+      if (driver.blocked && driver.blocker.unit && (driver.blocker.unit!=handle.unit ||
+          (r.motion==MotionKind::Wheeled && driver.bumper.unit==handle.unit))) return false;
     }
     return status!=VehicleFollowStatus::Stalled;
   }
