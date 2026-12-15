@@ -1086,7 +1086,7 @@ void CheckPatrol(SimulationContext& context,const PatrolCourse& course,const std
   const auto& profile=profiles.at(source.attribute).movement;
   const auto com=profile.modelCOM;
   const bool dryRoad=profile.body.motion==MotionKind::Wheeled && !profile.body.swim.enabled;
-  const bool checkFooting=dryRoad || profile.body.chassis.uprightOnFeet;
+  const bool checkFooting=dryRoad || profile.body.chassis.articulatedPads;
   const auto& world=movement.PhysicsSession().World();
   const auto water=world.Definition()->scene.waterHeight;
   double minimumUp=1;

@@ -165,7 +165,8 @@ std::optional<GroundPassingPlace> FindWalkerPassingPlace(const PhysicsWorld& wor
       request.pose={{from.x+t*(to.x-from.x),last.position.y,from.z+t*(to.z-from.z)},heading};
       request.supportMaximumY=last.position.y;
       // Fit the first sample and every waypoint from scratch.
-      request.tryStandingHeight=i>1 && i<steps;
+      if (i>1 && i<steps) request.previousWalkerUp=RotateVector(last.rotation,{0,1,0});
+      else request.previousWalkerUp.reset();
       if (!world.SelectGroundLayer(request,terrainOnly)) return {};
       const auto fit=world.CheckPlacement(request);
       if (fit.status!=SpawnStatus::Created || std::abs(fit.pose.position.y-last.position.y)>rise ||

@@ -430,6 +430,35 @@ bool Stable(const Evaluation& state,unsigned count,double weight) {
 bool InEquilibrium(const Fit& fit,const Evaluation& state) {
   return state.Error()<=1.e-8 && Stable(state,fit.count,fit.request.body.mass*fit.request.body.chassis.gravity);
 }
+// At intermediate samples of a side step the feet often carry exactly
+// the same loads. Recast all of them on the new ground before accepting
+// the previous height and tilt. Only the current request sets the yaw.
+bool MatchesWalkerStance(const Fit& fit,const double seed[3],Evaluation& state) {
+  const auto& request=fit.request;
+  const auto& chassis=request.body.chassis;
+  // Skip the extra trial when the support rays already show a grade.
+  if (std::abs(seed[1])>.0001 || std::abs(seed[2])>.0001) return false;
+  double trial[3]={request.pose.position.y,0,0};
+  if (chassis.uprightOnFeet) {
+    if (std::abs(trial[0]-seed[0])>=.0001) return false;
+  } else {
+    // In the heading frame EvaluateSprings applies Rx(pitch) * Rz(roll).
+    const auto up=RotateVector(Q(fit.heading.Conjugated()),*request.previousWalkerUp);
+    if (!(up.y>0)) return false;
+    trial[1]=std::atan2(-up.x,std::hypot(up.y,up.z));
+    trial[2]=std::atan2(up.z,up.y);
+  }
+  if (!fit.Evaluate(trial,state)) return false;
+  for (unsigned i=0;i<fit.count;++i) {
+    const auto& foot=state.wheels[i];
+    if (foot.load<=0 || std::abs(foot.point.GetY()-*request.centerSupportY)>=.0001 ||
+        foot.normal.GetY()<=.99999f) return false;
+  }
+  // Only a levelled torso supplies pitch and roll reactions. A passive
+  // chassis must also balance both moments about its centre of mass.
+  if (!chassis.uprightOnFeet) return InEquilibrium(fit,state);
+  return std::abs(state.residual[0])<=1.e-5 && Stable(state,fit.count,request.body.mass*chassis.gravity);
+}
 bool Balance(const Fit& fit,const double seed[3],double lift,Evaluation& state,double accepted[3]) {
   double parameters[3]={seed[0]+lift,seed[1],seed[2]};
   if (!fit.Evaluate(parameters,state,true,true)) return false;
@@ -684,20 +713,10 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
   Fit fit(physics,request,hull,supportFilter,wheelCasts,waterHeight);
   double seed[3];
   if (!fit.Seed(seed)) return result;
-  const auto& chassis=request.body.chassis;
-  if (request.tryStandingHeight && chassis.uprightOnFeet && request.centerSupportY && !waterHeight &&
-      std::abs(request.pose.position.y-seed[0])<.0001) {
-    // An upright walker crossing a level deck usually keeps the same
-    // equilibrium. Recast every foot here, including the runtime casts in
-    // ValidatePose. At an edge, on a grade or on failure use the full fit.
-    const double trial[3]={request.pose.position.y,0,0};
-    Evaluation state;
-    if (fit.Evaluate(trial,state) && std::abs(state.residual[0])<=1.e-5 &&
-        std::all_of(state.wheels.begin(),state.wheels.begin()+fit.count,[&](const WheelContact& foot) {
-          return foot.load>0 && std::abs(foot.point.GetY()-*request.centerSupportY)<.0001 &&
-              foot.normal.GetY()>.99999f;
-        }) && Stable(state,fit.count,request.body.mass*chassis.gravity)) {
-      const auto stance=ValidatePose(fit,state,bounds,ignoredUnit,occupancy);
+  if (request.previousWalkerUp && request.body.chassis.articulatedPads && request.centerSupportY && !waterHeight) {
+    Evaluation previous;
+    if (MatchesWalkerStance(fit,seed,previous)) {
+      const auto stance=ValidatePose(fit,previous,bounds,ignoredUnit,occupancy);
       if (stance.status==SpawnStatus::Created) return stance;
     }
   }

@@ -3308,7 +3308,7 @@ void WalkerStepHeight() {
   const auto fit=[&](double x,double height,bool hint) {
     auto request=Request(body,{x,0,-8});
     request.pose.position.y=request.supportMaximumY=height;
-    request.tryStandingHeight=hint;
+    if (hint) request.previousWalkerUp=Point3{0,1,0};
     Require(world.SelectGroundLayer(request,false),"walker lost the centre of the deck");
     return world.CheckPlacement(request);
   };
@@ -3334,6 +3334,52 @@ void WalkerStepHeight() {
   parked.unit++;
   Require(world.Spawn(Request(parked,{5,0,-8})).status==SpawnStatus::Created &&
       fit(5,y,true).status==SpawnStatus::Occupied,"walker reused a stance occupied by another body");
+}
+
+void WalkerStepBalance() {
+  auto scene=Scene("passive walker on a deck and a cross slope");
+  Floor(*scene,0,14);
+  Quad(scene->scene.models[0].mesh,{14,0,-16},{14,0,0},{32,1.8,0},{32,1.8,-16});
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Tracked);
+  body.chassis.articulatedPads=true;
+  // With the mass off centre the unpitched stance carries the full
+  // weight, but the moments of the front and rear springs do not cancel.
+  body.chassis.axles.back().attachment.z=1.1;
+  const auto fit=[&](double x,double y,double yaw,std::optional<Point3> up) {
+    auto request=Request(body,{x,0,-8});
+    request.pose={{x,y,-8},{0,std::sin(yaw/2),0,std::cos(yaw/2)}};
+    request.supportMaximumY=y;
+    request.previousWalkerUp=up;
+    Require(world.SelectGroundLayer(request,false),"missing deck for passive walker");
+    const auto result=world.CheckPlacement(request);
+    Require(result.status==SpawnStatus::Created,"passive walker failed to fit the deck");
+    return result;
+  };
+  const auto axis=[](const PlacementResult& result) { return RotateVector(result.pose.rotation,{0,1,0}); };
+  const auto same=[](const PlacementResult& a,const PlacementResult& b) {
+    const auto p=a.pose.rotation,q=b.pose.rotation;
+    return a.surface==b.surface && a.pose.position.y==b.pose.position.y &&
+        p.x==q.x && p.y==q.y && p.z==q.z && p.w==q.w;
+  };
+  for (double yaw:{-.8,.8}) {
+    const auto first=fit(5,1,yaw,{});
+    const auto up=axis(first);
+    Require(std::abs(up.x)>.001 && std::abs(up.z)>.001,"expected a pitched walker under load");
+    const auto y=first.pose.position.y;
+    const auto step=fit(5.5,y,yaw,up),cold=fit(5.5,y,yaw,{});
+    const auto actual=axis(step),expected=axis(cold);
+    Require(step.wheelCasts<cold.wheelCasts && std::abs(step.pose.position.y-cold.pose.position.y)<.0001 &&
+        std::hypot(actual.x-expected.x,actual.z-expected.z)<.0001,
+        "passive step lost its equilibrium or repeated the full search");
+    Require(same(fit(5.5,1,yaw,Point3{0,1,0}),fit(5.5,1,yaw,{})),
+        "walker accepted balanced weight without balanced moments");
+    Require(same(fit(5.5,y,-yaw,up),fit(5.5,y,-yaw,{})),
+        "stale tilt overrode the requested heading");
+    const auto slope=fit(19,y,yaw,up),reference=fit(19,y,yaw,{});
+    Require(same(slope,reference) && axis(slope).x<-.05 && slope.wheelCasts==reference.wheelCasts,
+        "walker carried a level stance onto the cross slope");
+  }
 }
 
 void WalkerPassingCorner() {
@@ -4884,6 +4930,7 @@ int main(int argc,char** argv) {
     PedestrianPassingPlace();
     WalkerPassingPlace();
     WalkerStepHeight();
+    WalkerStepBalance();
     WalkerPassingCorner();
     WalkerSpurQueue();
     WalkerShoulderClearance(-1.); WalkerShoulderClearance(1.);
