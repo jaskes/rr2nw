@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -66,6 +67,16 @@ def write_pack(destination: Path, manifest: dict, files: dict) -> None:
         for name, data in files.items():
             (stage / name).parent.mkdir(parents=True, exist_ok=True)
             (stage / name).write_bytes(data)
+        # Windows can deny a directory rename while a reader has a child
+        # file open. Retry only this final step, keeping the pack private.
+        for delay in (0.025, 0.05, 0.1, 0.2):
+            try:
+                stage.rename(destination)
+                return
+            except PermissionError as error:
+                if getattr(error, "winerror", None) not in (5, 32) or destination.exists():
+                    raise
+                time.sleep(delay)
         stage.rename(destination)
 
 
