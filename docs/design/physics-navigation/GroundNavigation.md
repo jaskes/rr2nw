@@ -1666,15 +1666,25 @@ when the first legal destination needs it. Reuse success or failure for
 the other side at this distance. The search keeps its original order
 of destinations and still tries a bend before giving up on a side.
 
-A turn can cover both shoulders at the last distance in the ordinary
-search. A walker may then have to back past the intersection before
-stepping aside. Continue at the same spacing for at most the projected
-length of the incoming vehicle. Stop the extension at the first distance
-with a candidate outside the priority lane. This adds at most one pair
-of physical path checks, each with the usual direct and bent approaches.
-A missing floor or a wall on an otherwise clear shoulder does not by
-itself extend the search. The pedestrian test always accepts the lane
-geometry and keeps the original distance limit.
+At the end of the ordinary search, count how many shoulders lie clear
+of the priority vehicle's course. A wall can make one side unreachable
+while a turn sweeps across the other. If fewer than two sides are clear,
+continue sampling the course at the same spacing for up to one projected
+length of the incoming vehicle or two strides of the yielding body,
+whichever is longer. Only the first pair with **more** clear sides than
+at the original limit gets a physical search. Stop there even if neither
+path fits. A wall or a missing floor alone cannot extend the search.
+Pedestrians have no priority course to test and keep their original range.
+
+A walker may meet a different wall on the way back. On a stall, measure
+the horizontal distance to the original marker. Keep this baseline across
+replans. If the distance has decreased by more than the diagonal of the
+walker's collision and suspension envelope, retain at most one prior
+attempt before counting the new stall. This allows a fresh wall approach.
+A changing detour waypoint, a sideways shuffle or returning to the same
+distance cannot replenish the attempts. A fresh leg clears the baseline.
+The existing route archive stores it in `bestDistance`. Wheeled vehicles
+keep their wheelbase threshold.
 
 For a walker, fit the first sample and the end of each leg from scratch.
 At intermediate samples the planner supplies the last height and the

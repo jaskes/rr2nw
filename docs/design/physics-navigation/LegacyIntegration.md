@@ -782,6 +782,37 @@ try {
 }
 ```
 
+Отдельно проверьте, что после второй встречи поехали все четверо.
+Два одиночных прогона заканчиваются раньше, чем оба уступивших
+успевают вернуться на маршрут. Проверка ниже требует, чтобы все
+четыре патруля оставались активны и число наблюдаемых смен пройденной
+метки у каждого превысило длину первого круга. Сводка с шагом
+10 тактов дополняет покадровые проверки выше.
+
+```powershell
+$report = Join-Path $out 'walker-traffic.log'
+& $check -Game $lab -GameArguments @("$data/Level.03N", '--runtime-route-audit=16000',
+    '--mod-dir', $pack) > $report
+$expected = @{
+    'r.unit.rb37.1' = 55
+    'r.unit.rb37.2' = 55
+    'r.unit.rb38.1' = 61
+    'r.unit.rb38.2' = 61
+}
+$rows = Get-Content -LiteralPath $report
+if (!($rows -match '^route-audit observed=\d+ ticks=16000 sample_ticks=10$')) {
+    throw 'Incomplete route audit'
+}
+foreach ($name in $expected.Keys) {
+    $line = @($rows | Where-Object { $_.StartsWith("route-audit actor=$name ") })
+    if ($line.Count -ne 1 -or $line[0] -notmatch ' state=active .* marker_changes=(\d+) .* last_seen=16000 ') {
+        throw "Incomplete patrol for $name"
+    }
+    if ([int]$Matches[1] -le $expected[$name]) { throw "No second lap for $name" }
+    $line[0]
+}
+```
+
 Для разбора места у стены можно запустить
 `--walker-route-fit=r.unit.rb37.1` вместо наблюдателя. Эта команда ищет
 допустимую неподвижную позу около каждой метки в геометрии уровня.
