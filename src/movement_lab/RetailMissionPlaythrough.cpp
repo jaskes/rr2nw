@@ -956,14 +956,20 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
   throw std::runtime_error("G0 escort did not finish in 24000 ticks");
 }
 
-void StageS22HeldInput(SimulationContext& context,const std::vector<KR_ObjectID>& previousTaxis,
+void StageS22HeldInput(SimulationContext& context,const std::vector<KR_ObjectID>* previousTaxis,
     unsigned checkpoint,const std::function<void()>& tick) {
-  BoardIssuedTaxi(context,previousTaxis,"taxi.attr.vhl_roll","vehicle.attr.vhl_roll",tick);
-  Check(Session::m_simulationTick<checkpoint,"S22 checkpoint must follow boarding");
+  if (previousTaxis) BoardIssuedTaxi(context,*previousTaxis,"taxi.attr.vhl_roll","vehicle.attr.vhl_roll",tick);
+  Check(Session::m_simulationTick<checkpoint,"S22 checkpoint must follow input setup");
   while (Session::m_simulationTick+1<checkpoint) tick();
   ApplyInput(context,FIRE_PRIMARY,1);
   tick();
   const auto player=context.searchObject("Vehicle.Default");
+  auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
+  BodyHandle handle;
+  BodyState state;
+  BodyDefinition body;
+  Check(movement.ReadBody(player,handle,state) && movement.PhysicsSession().World().ReadDefinition(handle,body) &&
+      body.motion==(previousTaxis ? MotionKind::Drum : MotionKind::Character),"wrong player body at S22 checkpoint");
   Check(context.copyEventsTo(EV_VEHICLE_FIRE,player,nullptr,0)==1,"expected a pending button repeat at the checkpoint");
 }
 
