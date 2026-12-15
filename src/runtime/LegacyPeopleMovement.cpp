@@ -742,6 +742,12 @@ void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
   }
 }
 
+bool LegacyPeopleMovement::Route::AwaitingWheeledDetour(BodyHandle peer) const {
+  return motion==MotionKind::Wheeled && !finished && !blocked && !prepared && !groundBake &&
+      detourAttempts==1 && bumper.unit==peer.unit && blocker.unit==peer.unit &&
+      blocker.generation==peer.generation;
+}
+
 bool LegacyPeopleMovement::TryEarlyPassage(Route& r,BodyHandle handle) {
   // Two stopped drivers can otherwise carve one another into separate
   // detours. The first to pull away invalidates the other driver's search.
@@ -749,10 +755,7 @@ bool LegacyPeopleMovement::TryEarlyPassage(Route& r,BodyHandle handle) {
   if (!r.blocker.unit || r.blocker.unit==handle.unit) return false;
   const auto& world=session_.World();
   const auto waiting=[&](const Route& route,BodyHandle peer) {
-    return route.motion==MotionKind::Wheeled && !route.finished && !route.blocked &&
-        !route.prepared && !route.groundBake && route.detourAttempts==1 &&
-        route.retryTick>=world.TickNumber() && route.bumper.unit==peer.unit &&
-        route.blocker.unit==peer.unit && route.blocker.generation==peer.generation;
+    return route.retryTick>=world.TickNumber() && route.AwaitingWheeledDetour(peer);
   };
   const auto neighbour=world.Find(r.blocker.unit);
   if (!waiting(r,neighbour)) return false;
@@ -915,18 +918,22 @@ bool LegacyPeopleMovement::TryResumeAfterPassing(Route& driver,BodyHandle vehicl
       driver.blocker.unit!=peer.unit || driver.blocker.generation!=peer.generation) return false;
   auto& world=session_.World();
   const bool tracked=driver.Patrol() && driver.motion==MotionKind::Tracked && !driver.walkingChassis;
-  // A suspended search still has the peer across the lane. Its result
-  // must not consume the last retry after the peer has already parked.
-  if (driver.blocked || (tracked && driver.groundBake && driver.groundBake->HasTraffic())) {
+  // Early negotiation holds the driver before its first detour. Starting
+  // that detour after the road clears can back it into the next vehicle.
+  const bool early=driver.Patrol() && yielding.motion==MotionKind::Wheeled &&
+      driver.AwaitingWheeledDetour(peer) && !driver.bumper.behind && driver.blockedBy.empty();
+  if (early || driver.blocked || (tracked && driver.groundBake && driver.groundBake->HasTraffic())) {
     // Only remove the sole blocker after measuring the parked hull against
     // the original course. The ordinary driver still checks road and traffic.
     GroundObstacle traffic,parked;
     BodyState parkedState;
-    const bool cleared=tracked && driver.bumper.unit==peer.unit && driver.blockedBy.size()==1 &&
-        driver.blockedBy.count(peer.unit) && world.ReadObstacle(vehicle,traffic) &&
+    const bool sole=early || (tracked && driver.bumper.unit==peer.unit &&
+        driver.blockedBy.size()==1 && driver.blockedBy.count(peer.unit));
+    const bool cleared=sole && world.ReadObstacle(vehicle,traffic) &&
         world.ReadObstacle(peer,parked) && world.Read(peer,parkedState) &&
         ClearPassingCourse(parked,parkedState.pose.position,parkedState.pose.position,traffic,
             PassingCourse(driver.source,driver.Next(),traffic));
+    if (early && !cleared) return false;
     driver.RestartLeg();
     driver.blocked=false;
     driver.waitingObstacles.clear();

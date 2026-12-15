@@ -1,4 +1,4 @@
-"""Exercise mutual yielding on the shared 04D patrol with and without the G0 escort."""
+"""Replay a shared wagon patrol on 02N and check the 04D patrol with and without the G0 escort."""
 
 import argparse
 import os
@@ -8,6 +8,8 @@ import re
 from check_traffic_detours import lines, run, trace_reader
 
 
+WAGONS = "ma.route.tank25"
+WAGON_SAVE = 1220
 ROUTE = "Route.car22"
 read = trace_reader(ROUTE)
 
@@ -20,6 +22,36 @@ def tracks(events):
     if len(by_unit) != 4:
         raise RuntimeError(f"expected four drivers on {ROUTE}, saw {list(by_unit)}")
     return by_unit
+
+
+def check_wagons(before, after):
+    # Both wagons have the same route. The lead waits for oncoming traffic
+    # to park while the following wagon brakes one marker behind it.
+    reader = trace_reader(WAGONS)
+    offer = re.compile(r"Movement route ma\.route\.tank25 early passage unit (\d+) "
+                       r"yielding to unit (\d+) node 5 tick (\d+)")
+    meetings = [m.groups() for line in before if (m := offer.fullmatch(line))]
+    if len(meetings) != 1:
+        raise RuntimeError(f"expected one approach to marker 5, found {meetings}")
+    peer, driver, tick = map(int, meetings[0])
+    prefix = f"Movement route {WAGONS} resuming node 5 after unit {peer} parked tick "
+    wakes = [line for line in before if line.startswith(prefix)]
+    if len(wakes) != 1 or [line for line in after if line.startswith(prefix)] != wakes:
+        raise RuntimeError("the waiting driver did not resume at the same tick after loading")
+    parked = int(wakes[0].split()[-1])
+    if not tick < WAGON_SAVE < parked:
+        raise RuntimeError("checkpoint missed the parking manoeuvre")
+    samples = [s for line in after if (s := reader(line)) and s.tick > parked]
+    units = {s.unit for s in samples}
+    if driver not in units or len(units) != 2:
+        raise RuntimeError("missing the lead wagon or its follower")
+    for unit in units:
+        path = [s for s in samples if s.unit == unit]
+        node = 5 if unit == driver else 4
+        if (path[0].node != node or any(s.speed < -0.1 for s in path)
+                or path[0].distance(path[-1]) < 3):
+            raise RuntimeError(f"wagon {unit} did not drive forward after the road cleared")
+    print(f"02N wagons {sorted(units)} moved forward after unit {peer} parked at tick {parked}")
 
 
 def check_convoy(scene):
@@ -127,7 +159,10 @@ def main():
     folder.mkdir(parents=True)
     lab = [args.lab.resolve(), args.retail.resolve() / "Level.04D"]
     mod = ["--mod-dir", args.pack.resolve()]
-    os.environ.update(RR2NW_PROFILE_ROUTES="1", RR2NW_ROUTE_TRACE=ROUTE)
+    os.environ.update(RR2NW_PROFILE_ROUTES="1", RR2NW_ROUTE_TRACE=WAGONS)
+    replay_patrol(folder / "wagons", [args.lab.resolve(), args.retail.resolve() / "Level.02N"],
+                  mod, WAGON_SAVE, check_wagons)
+    os.environ["RR2NW_ROUTE_TRACE"] = ROUTE
     replay_patrol(folder / "park-replay", lab, mod, 6900, check_parking)
     replay_patrol(folder / "pass-archive", lab, mod, 10160, check_free_patrol)
     scene = folder / "g0"

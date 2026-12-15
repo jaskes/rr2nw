@@ -70,6 +70,7 @@ private:
     PointMotion pointFailure=PointMotion::Blocked;
     bool Patrol() const { return actor && !pointOrder; }
     bool WalkingPrefix() const;
+    bool AwaitingWheeledDetour(BodyHandle peer) const;
     UnitRoutine Routine() const;
     bool AtPoint(const PhysicsWorld& world,BodyHandle handle,Point3 position) const;
     std::optional<PointMotion> PointStatus(const PhysicsWorld& world,BodyHandle handle) const;
