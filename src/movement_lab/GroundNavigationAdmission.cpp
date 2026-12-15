@@ -2504,6 +2504,30 @@ void BipedBend(double side) {
     Require(driver.AtDestination(),"walker left the destination after braking");
   }
 }
+void WalkerStop(double grade) {
+  PhysicsWorld world(ConstantGrade(grade));
+  auto body=Chassis(MotionKind::Tracked);
+  // A tall sprung body pitches under braking. It can be well inside
+  // the disc when the driver stops and rebound across it a second later.
+  body.dimensions={1.3,3.,2.6};
+  body.mass=5000;
+  auto& c=body.chassis;
+  c.articulatedPads=true;
+  c.suspensionMaximum=.7;
+  c.axles={{{1.1,-3.,-2.5},.2,.15},{{1.1,-3.,2.5},.2,.15}};
+  const auto actor=world.Spawn(Request(body,{0,-12*grade,-12},2.));
+  Require(actor.status==SpawnStatus::Created,"walker brake test spawn failed");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(actor.body,state),"walker brake test lost its chassis");
+  const VehiclePathPoint goal{{0,state.pose.position.y+24*grade,12},1.,1.};
+  GroundVehicleFollower driver(world,actor.body,{goal},4);
+  Require(DriveUntilStopped(world,driver)==VehicleFollowStatus::Arrived,"walker missed the stop");
+  for (unsigned i=0;i<160;++i) {
+    world.Tick();
+    Require(driver.AtDestination(),"walker pitched back out of the arrival disc");
+  }
+}
 void TrackBend(double side,double grade,double halfTrack) {
   // Synthetic four-station belts, with the same command on long and wide hulls.
   PhysicsWorld world(ConstantGrade(grade));
@@ -5146,6 +5170,7 @@ int main(int argc,char** argv) {
       TrackThroughMarker(side,.35,true);
     }
     TrackMarkerApproach(.8); TrackMarkerApproach(1.2);
+    for (double grade:{-.1,0.,.1}) WalkerStop(grade);
     for (double width:{1.6,8.}) for (double side:{-1.,1.})
       for (double grade:{-.16,0.,.16}) TrackBend(side,grade,width);
     WheeledReentry();

@@ -1327,10 +1327,11 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     const auto support=CheckArrivalSupport(point,state,*targetY);
     if (support==ArrivalSupport::Ready) {
       const bool terminal=last && !traversal_.repeatFrom;
-      // A tall hull pitches into the disc under braking, then rebounds.
+      // Belts and articulated feet can both pitch the hull into the disc
+      // under braking, then rebound. Upright walkers settle separately below.
       // While still closing, brake towards the same half-radius used on
       // approach. Never restart a stopped vehicle to use up this margin.
-      if (terminal && speed>.15 && !point.marker && motion_==MotionKind::Tracked && !chassis_.articulatedPads) {
+      if (terminal && speed>.15 && !point.marker && motion_==MotionKind::Tracked && !chassis_.uprightOnFeet) {
         const auto front=RotateVector(state.pose.rotation,{0,0,1});
         const auto v=state.linearVelocity;
         const double along=(goal.x-p.x)*front.x+(goal.z-p.z)*front.z;
