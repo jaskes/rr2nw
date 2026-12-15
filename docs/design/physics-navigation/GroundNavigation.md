@@ -1713,6 +1713,25 @@ the same pose and cast count as a full fit on a 10% cross slope.
 `WalkerPassingBend` drives to the far side of a junction with left and
 right turns. Removing the deck past the bend must block that manoeuvre.
 
+### Rechecking a walker at the start of a patrol loop
+
+A planned approach can include a one-time retreat and intermediate
+turns. The repeated suffix starts at the original route marker. Once
+the last marker wraps to that index, the walker faces a different leg.
+The old `PlannedDestination` flag describes the original approach only.
+
+At that boundary `GroundVehicleFollower` applies the normal departure
+sweep for an authored leg. It waits for alignment and uses the current
+attitude only when the height difference fits the suspension stroke.
+A blocking wall returns control to the planner with its surface ID.
+Other planned legs keep their existing checks. The cursor already saves
+the current index, repeat state and pending departure check.
+
+`WalkerChecksDeparture` exercises the distinction with the same marker
+and wall. The follower accepts the initial planned leg. A follower
+starting at the last marker wraps to that target and reports the wall
+before driving into the strip excluded from the mesh.
+
 ### A walker patrol that doubles back
 
 When the entrance and exit of a lane share a fork, an incoming walker
