@@ -1533,6 +1533,7 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
     const auto repeat=std::exchange(r.repeat,std::nullopt);
     r.path={goals.front()}; r.nodes={nodes.front()};
     if (retreat) { r.path.push_back(*retreat); r.nodes.push_back({}); }
+    bool areaArrival=false;
     const auto resolve=[&](const GroundNavMesh& sector,std::size_t i) {
       const auto& point=!i && retreat ? *retreat : goals[i];
       SpawnRequest request;
@@ -1558,9 +1559,21 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
         }
       }
       if (body.motion==MotionKind::Character) request.maximumSlopeRadians=body.character.slopeRadians;
-      const auto endpoint=walkingStart ? ResolveWalkingDeparture(sector,world,handle,2.) :
+      auto endpoint=walkingStart ? ResolveWalkingDeparture(sector,world,handle,2.) :
           ResolveGroundEndpoint(sector,world,request,2,body.motion==MotionKind::Character
           ? GroundEndpointUse::Placement : GroundEndpointUse::SurfaceTransit);
+      // A point order owns a disc. A wall at its centre can still leave
+      // enough space on the requested floor to approach and stop.
+      if (i==1 && r.pointOrder && !r.follow && !arrival && body.motion!=MotionKind::Character &&
+          endpoint.reason==GroundReason::NoPolygon && point.radius>2.) {
+        const double floor=point.center.y-rideHeight;
+        request.supportMinimumY=(std::max)(request.supportMinimumY,floor-point.verticalTolerance);
+        request.supportMaximumY=(std::min)(request.supportMaximumY,floor+point.verticalTolerance);
+        endpoint=ResolveGroundEndpoint(sector,world,request,point.radius,GroundEndpointUse::VehicleArrival);
+        areaArrival=endpoint.reason==GroundReason::None;
+        if (areaArrival && r.trace) echo("Movement route %s arrival area at %.2f %.2f %.2f radius %.2f",
+            r.source.name.c_str(),endpoint.point.x,endpoint.point.y,endpoint.point.z,point.radius);
+      }
       if (endpoint.reason!=GroundReason::None) {
         if (endpoint.blockingUnit) r.blocker=world.Find(endpoint.blockingUnit);
         const auto message=std::string(i ? "destination " : "current position ")+std::to_string(nodes[i].value())+
@@ -1670,7 +1683,8 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
       const auto p0=path->corners.front();
       const bool approachStart=i==1 && !retreat && body.motion==MotionKind::Character &&
           std::hypot(p0.x-state.pose.position.x,p0.z-state.pose.position.z)>.35;
-      const auto transitEnd=path->corners.size()-(prefix ? 0 : 1);
+      // Keep a displaced approach as a steering point before the original order.
+      const auto transitEnd=path->corners.size()-(prefix || (i==1 && areaArrival) ? 0 : 1);
       for (std::size_t j=approachStart ? 0 : 1;j<transitEnd;++j) {
         const auto p=path->corners[j];
         r.path.push_back({{p.x,p.y+rideHeight,p.z},.35,.8,0,false,VehiclePathUse::Transit});

@@ -598,15 +598,7 @@ void AvoidSteepBankAtDeparture() {
       "car committed to a bank steeper than its chassis limit");
 }
 
-void DriveOverRoadCrest(MotionKind motion) {
-  auto scene=Scene("elevated-road-crest");
-  scene->bounds.maximum.x=64;
-  scene->terrain.width=16; scene->terrain.height=4; scene->terrain.cellSize=4;
-  scene->terrain.heightRatio=.25; scene->terrain.samples.resize(64);
-  auto& mesh=scene->scene.models[0].mesh;
-  Quad(mesh,{24,0,-16},{24,0,0},{36,2.5,0},{36,2.5,-16});
-  Floor(*scene,36,64,-16,0,2.5);
-  PhysicsWorld world(scene);
+BodyDefinition RoadVehicle(MotionKind motion) {
   auto body=Chassis(motion);
   if (motion==MotionKind::Drum) {
     std::vector<Point3> hull;
@@ -617,6 +609,53 @@ void DriveOverRoadCrest(MotionKind motion) {
     body.drum.speed=8;
     body.mass=4000;
   }
+  return body;
+}
+
+void VehicleArrivalArea(MotionKind motion) {
+  auto scene=Scene("vehicle-arrival-area");
+  scene->bounds={{0,-10,-48},{48,20,0}};
+  Floor(*scene,0,48,-48,0);
+  Box(*scene,{0,-1,-16},{48,1,0});
+  PhysicsWorld world(scene);
+  const auto body=RoadVehicle(motion);
+  const auto mesh=BakeGroundNavigation(scene,body,{0,0,6,6},Settings(body));
+  auto goal=Request(body,{24,0,-14});
+  goal.requiredSurface=world.SurfaceForPlacement(0);
+  const auto approach=[&](double radius) {
+    return ResolveGroundEndpoint(mesh,world,goal,radius,GroundEndpointUse::VehicleArrival);
+  };
+  Require(ResolveGroundEndpoint(mesh,world,goal,8,GroundEndpointUse::SurfaceTransit).reason==GroundReason::InvalidInput &&
+      approach(2).reason==GroundReason::NoPolygon,"vehicle exceeded the normal endpoint or order radius");
+  const auto end=approach(8);
+  auto departure=goal;
+  departure.pose.position.z=-36;
+  const auto start=ResolveGroundEndpoint(mesh,world,departure,2,GroundEndpointUse::SurfaceTransit);
+  Require(start.reason==GroundReason::None,"vehicle departure missed the test floor");
+  Require(end.reason==GroundReason::None && end.surface==goal.requiredSurface && end.point.z<-16 &&
+      std::hypot(end.point.x-24,end.point.z+14)<=8,"vehicle missed the available part of the order");
+  auto search=BeginGroundPath(mesh,start,end);
+  Require(Run(search).status==GroundPathStatus::Full,"vehicle could not reach the approach");
+  goal.supportMinimumY=2; goal.supportMaximumY=3;
+  Require(approach(8).reason==GroundReason::NoPolygon,"arrival search changed the support height");
+  goal=Request(body,{24,0,-14});
+  goal.requiredSurface=world.SurfaceForPlacement(0)+1;
+  Require(approach(8).reason==GroundReason::NoPolygon,"arrival search changed the requested surface");
+  goal=departure;
+  goal.pose.position.z=-4;
+  Require(approach(48).reason==GroundReason::NoPolygon,"arrival search exceeded its local tile budget");
+}
+
+void DriveOverRoadCrest(MotionKind motion) {
+  auto scene=Scene("elevated-road-crest");
+  scene->bounds.maximum.x=64;
+  scene->terrain.width=16; scene->terrain.height=4; scene->terrain.cellSize=4;
+  scene->terrain.heightRatio=.25; scene->terrain.samples.resize(64);
+  auto& mesh=scene->scene.models[0].mesh;
+  Quad(mesh,{24,0,-16},{24,0,0},{36,2.5,0},{36,2.5,-16});
+  Floor(*scene,36,64,-16,0,2.5);
+  PhysicsWorld world(scene);
+  const auto body=RoadVehicle(motion);
   auto request=Request(body,{5,0,-8});
   request.pose.rotation={0,std::sin(kPi/4),0,std::cos(kPi/4)};
   const auto unit=world.Spawn(request);
@@ -4943,9 +4982,10 @@ int main(int argc,char** argv) {
     ChassisRouteChoice(MotionKind::Wheeled); ChassisRouteChoice(MotionKind::Tracked); EmptyMemory();
     WalkerChecksDeparture(); WalkerWallStep(false); WalkerWallStep(true);
     AvoidSteepBankAtDeparture();
-    DriveOverRoadCrest(MotionKind::Wheeled);
-    DriveOverRoadCrest(MotionKind::Tracked);
-    DriveOverRoadCrest(MotionKind::Drum);
+    for (const auto motion:{MotionKind::Wheeled,MotionKind::Tracked,MotionKind::Drum}) {
+      VehicleArrivalArea(motion);
+      DriveOverRoadCrest(motion);
+    }
     TurnAwayFromRearDrop();
     DoubleSidedDeck();
     TrackAtDeckEdge(false);

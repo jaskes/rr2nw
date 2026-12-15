@@ -82,7 +82,9 @@ struct GroundEndpoint {
 };
 // SurfaceTransit resolves a passing vehicle's target on the requested native
 // surface, or on terrain if no ID is supplied. Arrival requires real contacts.
-enum class GroundEndpointUse { Placement, SurfaceTransit };
+// VehicleArrival uses the same surface checks within a point order's radius
+// (up to one tile). Its result guides the approach, never the stop decision.
+enum class GroundEndpointUse { Placement, SurfaceTransit, VehicleArrival };
 struct GroundQueryLimits {
   std::uint32_t nodes=16384,pathEntries=4096,maximumExpansions=65536;
   std::size_t allocationBytes=8u*1024u*1024u;

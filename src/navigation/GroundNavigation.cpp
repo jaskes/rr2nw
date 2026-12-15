@@ -1392,8 +1392,11 @@ GroundEndpoint WalkingTrafficExit(const GroundNavMesh::Impl& mesh,const PhysicsW
 
 GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& owner,const PhysicsWorld& world,
     const SpawnRequest& request,double snap,GroundEndpointUse use) {
-  if (!owner.impl_ || !Finite(snap) || snap<0 || snap>2 || request.mode!=SpawnMode::Grounded ||
-      (use!=GroundEndpointUse::Placement && use!=GroundEndpointUse::SurfaceTransit)) return {};
+  if (!owner.impl_ || !Finite(snap) || snap<0 || request.mode!=SpawnMode::Grounded) return {};
+  if (use==GroundEndpointUse::VehicleArrival) {
+    snap=std::min(snap,owner.impl_->settings.tileSize);
+    use=GroundEndpointUse::SurfaceTransit;
+  } else if (snap>2 || (use!=GroundEndpointUse::Placement && use!=GroundEndpointUse::SurfaceTransit)) return {};
   return QueryEndpoint(*owner.impl_,world,request,snap,use);
 }
 
