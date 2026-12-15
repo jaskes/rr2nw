@@ -90,6 +90,7 @@ class GroundVehicleFollower {
     std::uint64_t progressTick=0;
     std::optional<std::uint64_t> updated;
     double bestDistance=0,shuntSteer=0;
+    double markerBias=0; // Signed fraction of a through marker's radius on tracks.
     double bestPivotError=3.141592653589793;
     double bestShuntError=0; // Heading error for a wheeled arc, distance left for a track departure.
     physics::Point3 shuntPosition{};

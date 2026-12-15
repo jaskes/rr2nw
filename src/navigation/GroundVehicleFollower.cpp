@@ -45,6 +45,58 @@ bool TurnFits(const PhysicsWorld& world,BodyHandle vehicle,const Pose& from,doub
   const Quaternion turned{c*q.x+s*q.z,c*q.y+s*q.w,c*q.z-s*q.x,c*q.w-s*q.y};
   return world.ClearHullMotion(vehicle,from,{from.position,turned});
 }
+// A straight line to the centre of a marker can clip a post on the deck.
+// Probe the entry and exit once, before committing a long hull to the gap.
+double ThroughLane(const PhysicsWorld& world,BodyHandle vehicle,double slope,double reach,
+    Point3 from,const VehiclePathPoint& point,Point3 next) {
+  const auto end=point.center;
+  const double dx=end.x-from.x,dz=end.z-from.z;
+  const double length=std::hypot(dx,dz);
+  if (reach<=0 || reach>50 || length<reach || std::hypot(next.x-end.x,next.z-end.z)<reach) return 0;
+  const auto facing=[](double x,double z) {
+    const double half=.5*std::atan2(x,z);
+    return Quaternion{0,std::sin(half),0,std::cos(half)};
+  };
+  const auto along=[](Pose pose,double d) {
+    const auto f=RotateVector(pose.rotation,{0,0,1});
+    pose.position.x+=d*f.x;
+    pose.position.z+=d*f.z;
+    return pose;
+  };
+  // Traffic has its own passing protocol. Only a static obstruction on
+  // the nominal course justifies looking for a different line.
+  const auto entry=along({end,facing(dx,dz)},-reach);
+  double room=0;
+  SurfaceId wall=0;
+  if (!world.ChassisHullClearance(vehicle,{0,0,2*reach},slope,room,nullptr,&wall,nullptr,&entry) ||
+      !wall || world.IsTerrainSurface(wall)) return 0;
+  SpawnRequest request;
+  if (!world.ReadDefinition(vehicle,request.body)) return 0;
+  // Bisect the remaining radius on both sides. Retain at least 1/16
+  // for tracking error even at the outermost steering reference.
+  for (double fraction:{.5,-.5,.75,-.75,.875,-.875,.9375,-.9375}) {
+    const double side=fraction*point.radius;
+    const double x=side*dz/length,z=-side*dx/length;
+    const auto at=[&](Quaternion q) {
+      auto p=point.CenterAt(q);
+      p.x+=x; p.z+=z;
+      return Pose{p,q};
+    };
+    const auto in=at(facing(dx+x,dz+z));
+    const auto out=at(facing(next.x-in.position.x,next.z-in.position.z));
+    constexpr double clearance=.02;
+    if (!world.ClearHullMotion(vehicle,along(in,-reach),in,clearance) ||
+        !world.ClearHullMotion(vehicle,in,out,clearance) ||
+        !world.ClearHullMotion(vehicle,out,along(out,reach),clearance)) continue;
+    request.pose=in;
+    request.supportMaximumY=end.y;
+    if (!world.SelectGroundLayer(request,false)) continue;
+    const auto fit=world.CheckLevelPlacement(request);
+    if (fit.status==SpawnStatus::Created && fit.surface==point.requiredSurface &&
+        std::abs(fit.pose.position.y-end.y)<=point.verticalTolerance) return fraction;
+  }
+  return 0;
+}
 bool AdvanceRoadSurface(const PhysicsWorld& world,std::optional<double> water,bool amphibious,
     double x,double z,double band,double& floor,double minimumUp=0,double* surfaceUp=nullptr) {
   const double low=floor-band,high=floor+band;
@@ -502,6 +554,14 @@ bool GroundVehicleFollower::CheckDepartureRoad(const BodyState& state,const Vehi
     }
   }
   if (!point.marker || point.use!=VehiclePathUse::Destination) return true;
+  if (motion_==MotionKind::Tracked && point.requiredSurface && !chassis_.articulatedPads) {
+    const auto next=cursor_.next+1<path_->size() ? cursor_.next+1 :
+        traversal_.repeatFrom.value_or(path_->size());
+    if (next<path_->size() && (*path_)[next].marker) {
+      const auto from=cursor_.previous ? (*path_)[*cursor_.previous].center : start_;
+      cursor_.markerBias=ThroughLane(world_,vehicle_,slopeRadians_,2*turnClearance_,from,point,(*path_)[next].center);
+    }
+  }
   const double grade=std::tan(slopeRadians_),up=std::cos(slopeRadians_);
   double floor=contact.y;
   const double reach=std::hypot(contact.x-p.x,contact.z-p.z)*grade+chassis_.suspensionMaximum;
@@ -1299,6 +1359,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
       }
       cursor_.chooseGear=true; cursor_.shunting=false; cursor_.checkDeparture=true;
       cursor_.reverseForClearance=false;
+      if (motion_==MotionKind::Tracked) cursor_.markerBias=0;
       cursor_.bestDistance=std::numeric_limits<double>::infinity();
       cursor_.progressTick=now;
       return cursor_.status;
@@ -1421,6 +1482,17 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
           headingError=std::atan2(z*fx-x*fz,-x*fx-z*fz);
         }
       }
+    }
+    // Only the bearing changes. The original marker and its loaded
+    // support still own arrival, including on the lap after a restore.
+    if (onTracks && point.marker && cursor_.markerBias!=0) {
+      const auto from=cursor_.previous ? (*path_)[*cursor_.previous].center : start_;
+      const double dx=point.center.x-from.x,dz=point.center.z-from.z;
+      const double length=std::hypot(dx,dz);
+      if (!length) return Stop(VehicleFollowStatus::Invalid);
+      const double scale=point.radius*cursor_.markerBias/length;
+      const double x=gx+scale*dz,z=gz-scale*dx;
+      headingError=std::atan2(x*fz-z*fx,x*fx+z*fz);
     }
     // The line of travel can still enter the marker disc even when
     // the bearing of its centre has already swung outside the rolling

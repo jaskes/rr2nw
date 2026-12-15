@@ -2127,6 +2127,58 @@ void TrackInHollow() {
   GroundVehicleFollower high(world,spawn.body,{point},2.);
   Require(high.Update()!=VehicleFollowStatus::Arrived,"track hollow swallowed an explicit height");
 }
+void TrackThroughMarker(double side,double edge,bool closed) {
+  auto scene=Scene("tracked through marker beside a post");
+  scene->bounds={{0,-5,-52},{32,8,0}};
+  Floor(*scene,10,22,-52,0);
+  Box(*scene,{side>0 ? 16+edge : 12,0,-23},{side>0 ? 20 : 16-edge,4,-19});
+  PhysicsWorld world(scene);
+  const auto unit=world.Spawn(Request(Chassis(MotionKind::Tracked),{16,0,-47}));
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(unit.body.unit && world.Read(unit.body,state),"track beside post spawn failed");
+  const auto marker=[&](double x,double z) {
+    VehiclePathPoint point{{x,state.pose.position.y,z+.25},1.,.4,unit.surface};
+    point.marker=VehicleRouteMarker{{x,0,z},{0,0,.25}};
+    return point;
+  };
+  const auto gate=marker(16+1.5*side,-21);
+  GroundVehicleFollower driver(world,unit.body,{marker(16,-42),gate,marker(16,-6)},6.);
+  auto status=VehicleFollowStatus::Driving;
+  bool passed=false;
+  WorldSnapshot approach;
+  std::vector<std::uint8_t> saved;
+  for (unsigned i=0;i<1000 && status==VehicleFollowStatus::Driving;++i) {
+    const auto before=driver.Next();
+    status=driver.Update();
+    if (before==1 && driver.Next()==2) {
+      const auto p=state.pose.position,target=gate.CenterAt(state.pose.rotation);
+      Require(std::hypot(target.x-p.x,target.z-p.z)<=gate.radius,"tracked driver skipped the model marker");
+      passed=true;
+    }
+    if (status!=VehicleFollowStatus::Driving) break;
+    world.Tick();
+    Require(world.Read(unit.body,state),"lost tracked body at post");
+    if (!closed && saved.empty() && before==1 && state.pose.position.z>-35) {
+      approach=world.Capture();
+      archive::Writer out;
+      driver.WriteState(out);
+      saved=out.Seal();
+    }
+  }
+  if (closed) {
+    Require(!passed && status==VehicleFollowStatus::Stalled,"tracked driver accepted an inaccessible marker");
+    return;
+  }
+  Require(passed && status==VehicleFollowStatus::Arrived && driver.AtDestination(),
+      "tracked driver could not pass the post and leave the marker");
+  PhysicsWorld replay(scene);
+  Require(!saved.empty() && replay.Restore(approach),"missing approach snapshot");
+  auto in=archive::Reader::Open(saved);
+  auto loaded=GroundVehicleFollower::ReadState(in,replay,replay,unit.body.unit);
+  Require(in.pos==in.end && DriveUntilStopped(replay,*loaded)==status && replay.SamePhysicalState(world.Capture()),
+      "restoring the through lane changed the physical arrival");
+}
 void TrackMarkerApproach(double lateral) {
   auto scene=Scene("track-marker-approach");
   scene->terrain={8,4,4.,.25,{}};
@@ -4996,6 +5048,11 @@ int main(int argc,char** argv) {
     TrackInHollow();
     BipedBend(-1.); BipedBend(1.);
     BipedReturn();
+    for (double side:{-1.,1.}) {
+      TrackThroughMarker(side,1.65,false);
+      TrackThroughMarker(side,1.8,false);
+      TrackThroughMarker(side,.35,true);
+    }
     TrackMarkerApproach(.8); TrackMarkerApproach(1.2);
     for (double width:{1.6,8.}) for (double side:{-1.,1.})
       for (double grade:{-.16,0.,.16}) TrackBend(side,grade,width);

@@ -282,6 +282,29 @@ void RoadUnderCrossbeam(MotionKind kind) {
   Require(world.SelectGroundLayer(request,false) && request.supportMaximumY>2.6,"road beam fixture missed the competing layer");
   IdleAndReplay(world,request,6,false,"road under crossbeam");
 }
+void BeamOverAxle(MotionKind kind,bool front,bool threeAxles,bool blocked) {
+  auto scene=Scene();
+  // The beam and the road are triangles of the same surface. Selecting
+  // the deck by body ID alone cannot distinguish them.
+  auto& mesh=scene->scene.models.front().mesh;
+  const double z=front ? 1.5 : -1.5,y=2.6;
+  mesh.vertices.insert(mesh.vertices.end(),{Local(-3,y,z-.3),Local(-3,y,z+.3),Local(3,y,z+.3),Local(3,y,z-.3)});
+  mesh.triangles.insert(mesh.triangles.end(),{{4,5,6},{4,6,7},{4,6,5},{4,7,6}});
+  if (blocked) {
+    // A narrow post between the wheels leaves all the seed rays unchanged.
+    Quad(*scene,Local(-.25,0,z),Local(.25,0,z),Local(.25,y,z),Local(-.25,y,z));
+  }
+  PhysicsWorld world(scene);
+  auto request=Chassis(kind,0,threeAxles);
+  request.body.chassis.slopeRadians=1.0471975511965976;
+  request.supportMaximumY=1;
+  Require(world.SelectGroundLayer(request,false) && request.supportMaximumY>y,"missed beam over axle");
+  if (blocked) {
+    Require(world.CheckPlacement(request).status!=SpawnStatus::Created,"chassis fitted through a supporting post");
+    return;
+  }
+  IdleAndReplay(world,request,threeAxles ? 6 : 4,false,"road and overhead beam on one mesh");
+}
 void ParkOverCrest(MotionKind kind,bool rear,bool footed=false) {
   auto scene=Scene(-3);
   const double yaw=rear ? .47 : 0.;
@@ -623,6 +646,10 @@ void CheckChassisGroundFit() {
     DeckEdgeAboveGround(kind);
     TerrainBelowBridge(kind);
     RoadUnderCrossbeam(kind);
+    for (bool front:{false,true}) for (bool threeAxles:{false,true}) {
+      BeamOverAxle(kind,front,threeAxles,false);
+      BeamOverAxle(kind,front,threeAxles,true);
+    }
     ParkOverCrest(kind,false);
     ParkOverCrest(kind,true);
     UnsupportedMiddlePairZeroSlope(kind);

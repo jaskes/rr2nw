@@ -137,7 +137,8 @@ struct Fit {
     if (!physics.GetNarrowPhaseQuery().CastRay(ray,center,{},StaticOnly{},filter)) return {};
     return center.mBodyID;
   }
-  bool Seed(double parameters[3],JPH::BodyID seedSurface={}) const {
+  bool Seed(double parameters[3],JPH::BodyID seedSurface={},std::optional<double>* levelSeed=nullptr) const {
+    bool high=false,onLayer=false;
     double matrix[3][3]={},rhs[3]={};
     unsigned contacts=0,otherSurfaces=0;
     double geometryOffset=0;
@@ -161,7 +162,15 @@ struct Fit {
       const double row[3]={1,attachments[i].GetX(),attachments[i].GetZ()};
       const auto& axle=*axles[i];
       const double offset=axle.radius-axle.attachment.y;
-      const double height=ray.GetPointOnRay(hit.mFraction).GetY()+offset;
+      const double road=ray.GetPointOnRay(hit.mFraction).GetY();
+      if (levelSeed && request.centerSupportY) {
+        const auto& p=request.body.chassis;
+        const double travel=p.suspensionMaximum-p.suspensionMinimum;
+        const double rise=road-*request.centerSupportY;
+        high|=rise>travel;
+        onLayer|=std::abs(rise)<=travel;
+      }
+      const double height=road+offset;
       geometryOffset+=offset;
       for (unsigned r=0; r<3; ++r) {
         rhs[r]+=row[r]*height;
@@ -183,6 +192,11 @@ struct Fit {
     parameters[1]=std::asin(plane[1]/normalLength); // roll
     parameters[2]=std::atan2(-plane[2],1.0);        // pitch
     const auto& p=request.body.chassis;
+    // A long chassis can see the roof of its own deck with just one axle.
+    // Keep a level starting height for a second equilibrium solve. No ray
+    // from either seed becomes a suspension contact.
+    if (levelSeed && high && onLayer)
+      *levelSeed=*request.centerSupportY+geometryOffset/contacts+p.suspensionMaximum-p.restCompression;
     const double upY=1/normalLength;
     parameters[0]=plane[0]+(p.suspensionMaximum-p.restCompression*upY+
         (geometryOffset/contacts)*(1-upY))/upY;
@@ -712,7 +726,8 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
   }
   Fit fit(physics,request,hull,supportFilter,wheelCasts,waterHeight);
   double seed[3];
-  if (!fit.Seed(seed)) return result;
+  std::optional<double> levelSeed;
+  if (!fit.Seed(seed,{},&levelSeed)) return result;
   if (request.previousWalkerUp && request.body.chassis.articulatedPads && request.centerSupportY && !waterHeight) {
     Evaluation previous;
     if (MatchesWalkerStance(fit,seed,previous)) {
@@ -761,19 +776,27 @@ ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
     const auto stance=standingStance();
     if (stance.status==SpawnStatus::Created) return stance;
   }
-  // At a deck edge, rays under overhanging wheels can reach a lower floor.
-  // Try an attitude seeded only from the deck under the centre. The actual
-  // spring, support polygon, clearance and occupancy checks still see both.
-  if (result.status==SpawnStatus::NoSupport && request.centerSupportY && !request.requiredSurface) {
-    const auto center=fit.CenterSurface();
-    double deck[3];
-    if (!center.IsInvalid() && fit.Seed(deck,center)) {
+  if (result.status==SpawnStatus::NoSupport && request.centerSupportY) {
+    // Only the initial guess changes. Use the full suspension casts, load
+    // balance, support polygon and occupancy checks for each candidate.
+    const auto tryDeck=[&](const double guess[3]) {
       Evaluation state;
       double fitted[3];
-      if (Balance(fit,deck,0,state,fitted)) {
-        const auto candidate=ValidatePose(fit,state,bounds,ignoredUnit,occupancy);
-        if (candidate.status==SpawnStatus::Created) return candidate;
-      }
+      if (!Balance(fit,guess,0,state,fitted)) return false;
+      const auto candidate=ValidatePose(fit,state,bounds,ignoredUnit,occupancy);
+      if (candidate.status!=SpawnStatus::Created) return false;
+      result=candidate;
+      return true;
+    };
+    if (!request.requiredSurface) {
+      // Exclude lower floors under wheels hanging over a deck edge.
+      const auto center=fit.CenterSurface();
+      double deck[3];
+      if (!center.IsInvalid() && fit.Seed(deck,center) && tryDeck(deck)) return result;
+    }
+    if (levelSeed) {
+      const double level[3]={*levelSeed,0,0};
+      if (tryDeck(level)) return result;
     }
   }
   const auto solveStops=[&](ChassisGroundResult candidate,std::optional<Evaluation>& blocked) {

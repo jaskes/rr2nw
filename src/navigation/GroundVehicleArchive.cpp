@@ -17,7 +17,10 @@ void GroundVehicleFollower::WriteState(archive::Writer& out) const {
   out.Count(c.next); WriteIndex(out,c.previous);
   out(c.progressTick,bool(c.updated)); if (c.updated) out(*c.updated);
   out(std::isfinite(c.bestDistance)); if (std::isfinite(c.bestDistance)) out(c.bestDistance);
-  out(c.shuntSteer,c.bestPivotError,c.bestShuntError,c.shuntPosition,c.shuntTick,c.alternateShunt,c.checkDeparture,
+  // The signed steering slot was always zero for tracked bodies. Their
+  // marker bias and a wheeled shunt never apply to the same chassis.
+  out(body.motion==MotionKind::Tracked ? c.markerBias : c.shuntSteer,c.bestPivotError,c.bestShuntError,
+      c.shuntPosition,c.shuntTick,c.alternateShunt,c.checkDeparture,
       c.reverse,c.chooseGear,c.shunting,c.repeating,c.obstacle.unit,c.obstacle.surface,c.obstacle.behind,
       std::uint8_t(std::uint8_t(c.status) | (c.reverseForClearance ? reverseForClearanceFlag : 0)));
 }
@@ -39,7 +42,8 @@ std::unique_ptr<GroundVehicleFollower> GroundVehicleFollower::ReadState(archive:
   c.next=in.Count(n); c.previous=ReadIndex(in,n);
   in(c.progressTick); if (in.Scalar<bool>()) c.updated=in.Scalar<std::uint64_t>();
   c.bestDistance=in.Scalar<bool>() ? in.Scalar<double>() : std::numeric_limits<double>::infinity();
-  in(c.shuntSteer,c.bestPivotError,c.bestShuntError,c.shuntPosition,c.shuntTick,c.alternateShunt,c.checkDeparture,
+  in(body.motion==MotionKind::Tracked ? c.markerBias : c.shuntSteer,c.bestPivotError,c.bestShuntError,
+      c.shuntPosition,c.shuntTick,c.alternateShunt,c.checkDeparture,
       c.reverse,c.chooseGear,c.shunting,c.repeating,c.obstacle.unit,c.obstacle.surface,c.obstacle.behind);
   const auto flags=in.Scalar<std::uint8_t>();
   c.reverseForClearance=(flags & reverseForClearanceFlag)!=0;
@@ -49,6 +53,8 @@ std::unique_ptr<GroundVehicleFollower> GroundVehicleFollower::ReadState(archive:
       (c.next==n)==(status==std::uint8_t(VehicleFollowStatus::Arrived)) &&
       (!c.repeating || traversal.repeatFrom) && c.progressTick<=tick && c.shuntTick<=tick &&
       (!c.updated || *c.updated<=tick) && c.bestDistance>=0 && std::abs(c.shuntSteer)<=1);
+  Expect(!c.markerBias || (std::abs(c.markerBias)<1 && !body.chassis.articulatedPads && c.next<n &&
+      path[c.next].marker && path[c.next].requiredSurface && path[c.next].use==VehiclePathUse::Destination));
   c.status=VehicleFollowStatus(status);
   // Recompute immutable corner speeds from the original departure, even when
   // restoring halfway around a loop. No control command is issued here.
