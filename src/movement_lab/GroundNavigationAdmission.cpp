@@ -3382,6 +3382,43 @@ void WalkerStepBalance() {
   }
 }
 
+void WalkerPassingBend() {
+  for (double side:{-1.,1.}) for (bool deck:{true,false}) {
+    auto scene=Scene("passing beyond a turn at the exit of a narrow street");
+    scene->bounds.minimum.z=-20;
+    Floor(*scene,0,32,-20,deck ? 0 : -7);
+    Box(*scene,{4,0,-20},{8.85,4,-12});
+    Box(*scene,{11.15,0,-20},{16,4,-12});
+    PhysicsWorld world(scene);
+    auto body=Chassis(MotionKind::Tracked);
+    body.chassis.articulatedPads=body.chassis.uprightOnFeet=true;
+    const auto priority=world.Spawn(Request(body,{10,0,-18}));
+    ++body.unit;
+    const auto walker=world.Spawn(Request(body,{10,0,-14}));
+    Require(priority.status==SpawnStatus::Created && walker.status==SpawnStatus::Created,
+        "walkers failed to spawn in the street");
+    for (unsigned i=0;i<8;++i) world.Tick();
+    GroundObstacle traffic;
+    Require(world.ReadObstacle(priority.body,traffic),"missing priority walker at the bend");
+    // The incoming hull sweeps both shoulders at the junction. There
+    // is room to wait beyond it only when the deck continues.
+    const std::vector<Point3> lane{{10,0,-18},{10,0,-10},{10+side*4,0,-10}};
+    const auto plan=FindWalkerPassingPlace(world,walker.body,traffic,{0,0,1},false,lane);
+    Require(bool(plan)==deck,"walker did not distinguish a supported refuge beyond the bend from a drop");
+    if (!plan) continue;
+    Require(plan->destination.z>-7 && std::abs(plan->destination.x-10)>2,
+        "walker parked in the path of the turning hull");
+    std::vector<VehiclePathPoint> steps;
+    for (const auto p:{plan->via,plan->destination}) {
+      steps.push_back({p,.2,.6});
+      steps.back().step=WalkerStep{p,0};
+    }
+    GroundVehicleFollower driver(world,walker.body,std::move(steps),3.);
+    for (unsigned i=0;i<600 && driver.Update()==VehicleFollowStatus::Driving;++i) world.Tick();
+    Require(driver.AtDestination(),"walker failed to clear the intersection");
+  }
+}
+
 void WalkerPassingCorner() {
   for (double side:{-1.,1.}) {
     auto scene=Scene("walker steps around the end of a wall");
@@ -4932,6 +4969,7 @@ int main(int argc,char** argv) {
     WalkerStepHeight();
     WalkerStepBalance();
     WalkerPassingCorner();
+    WalkerPassingBend();
     WalkerSpurQueue();
     WalkerShoulderClearance(-1.); WalkerShoulderClearance(1.);
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();

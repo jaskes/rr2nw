@@ -37,13 +37,20 @@ std::optional<GroundPassingPlace> FindPlace(Point3 start,const GroundObstacle& v
   // the direction of oncoming traffic and check both sides of that lane.
   const double stride=std::max(1.,margin.second-margin.first);
   const double reach=front-back+margin.second-margin.first+.7;
-  for (double along=0;along<=reach;along+=stride) {
+  // A turn may take up both shoulders at the end of the search. Look
+  // up to one more vehicle length for the first opening past the bend.
+  // Only that first open pair can add physical path checks.
+  const double pastTurn=reach+(front-back);
+  bool bothInLane=false;
+  for (double along=0;along<=reach || (bothInLane && along<=pastTurn);along+=stride) {
+    bothInLane=true;
     const Point3 via{start.x+along*forward.x,start.y,start.z+along*forward.z};
     std::optional<Point3> corner;
     bool triedCorner=along==0;
     for (double offset:offsets) {
       const Point3 target{via.x+offset*side.x,via.y,via.z+offset*side.z};
       if (!canPark(target)) continue;
+      bothInLane=false;
       if (const auto end=walk(start,target)) return GroundPassingPlace{start,*end,forward,rearClearance};
       // Both shoulders share this approach, including a failed fit.
       // Only try it if a legal berth cannot be reached directly.
