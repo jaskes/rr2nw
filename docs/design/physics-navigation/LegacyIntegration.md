@@ -753,17 +753,33 @@ python tools/physics/build_campaign_placement_pack.py $data "$out/03n-four-legge
 & $lab "$data/Level.03N" --runtime-four-legged-patrol --mod-dir $pack --preview "$out/patrol.png"
 ```
 
-На той же карте маршруты `def.rb37` и `def.rb38` ведут двух разных роботов
-навстречу друг другу по одной улице. Два наблюдателя запускают один и тот же
-уровень с его штатным составом. Первый следит за широким четырёхногим
-`r.unit.rb37.1` на 55 отрезках, второй за двуногим `r.unit.rb38.1` на 61.
-Каждый сравнивает опубликованную игровую позу с физической на каждом тике
-и проверяет последовательность оригинальных меток. Для четырёхногого
-допуск составляет 1 м с учётом 1 мм точности публикации.
+На 03N по маршрутам `def.rb37` и `def.rb38` движутся несколько роботов.
+Стенд дважды запускает уровень со штатным составом. В первом прогоне он
+наблюдает за четырёхногим `r.unit.rb37.1` на 55 отрезках, во втором
+за двуногим `r.unit.rb38.1` на 61. Встречный для второго робота
+у метки 32 — другой четырёхногий, `r.unit.rb37.2`. Для разбора
+остановок сверяйте имя участника и номер тела в `patrol-traffic`.
+
+В обоих прогонах стенд сверяет игровую позу с физической на каждом
+такте и проверяет порядок исходных меток. Расстояние до метки в плане
+должно быть меньше 1,001 м с учётом точности публикации. Отклонение
+корпуса от вертикали на 60° и более прерывает проверку. Строка
+`stance` содержит минимум вертикальной составляющей оси корпуса
+и наибольшее число тактов подряд без нагруженных стоп. Второй
+показатель служит для диагностики.
 
 ```powershell
-& $lab "$data/Level.03N" --runtime-four-legged-wall --mod-dir $pack --preview "$out/confined.png"
-& $lab "$data/Level.03N" --runtime-oncoming-patrol --mod-dir $pack --preview "$out/oncoming.png"
+$check = './tools/physics/Invoke-GameCheck.ps1'
+$previousTrace = $env:RR2NW_TRAFFIC_TRACE
+try {
+    $env:RR2NW_TRAFFIC_TRACE = '1'
+    & $check -Game $lab -GameArguments @("$data/Level.03N", '--runtime-four-legged-wall',
+        '--mod-dir', $pack, '--preview', "$out/confined.png")
+    & $check -Game $lab -GameArguments @("$data/Level.03N", '--runtime-oncoming-patrol',
+        '--mod-dir', $pack, '--preview', "$out/oncoming.png")
+} finally {
+    $env:RR2NW_TRAFFIC_TRACE = $previousTrace
+}
 ```
 
 Для разбора места у стены можно запустить

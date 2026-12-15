@@ -1666,20 +1666,42 @@ when the first legal destination needs it. Reuse success or failure for
 the other side at this distance. The search keeps its original order
 of destinations and still tries a bend before giving up on a side.
 
-For an upright walker, fit the first sample and the end of each leg from
-scratch. At intermediate samples `tryStandingHeight` offers the preceding
-height as an initial guess. The world selects the ground layer anew.
-The guess must agree with the height from the support rays to within
-0.1 mm. Every foot must carry load on a horizontal face at the selected
-height. The solver checks vertical equilibrium, the support polygon,
-runtime suspension casts and occupancy. A failed trial in the solver
-falls back to the ordinary height and inclination search. Buoyant fits
-always use that search. The planner still sweeps the hull between
+A turn can cover both shoulders at the last distance in the ordinary
+search. A walker may then have to back past the intersection before
+stepping aside. Continue at the same spacing for at most the projected
+length of the incoming vehicle. Stop the extension at the first distance
+with a candidate outside the priority lane. This adds at most one pair
+of physical path checks, each with the usual direct and bent approaches.
+A missing floor or a wall on an otherwise clear shoulder does not by
+itself extend the search. The pedestrian test always accepts the lane
+geometry and keeps the original distance limit.
+
+For a walker, fit the first sample and the end of each leg from scratch.
+At intermediate samples the planner supplies the last height and the
+world-space up direction (`previousWalkerUp`). The request sets the new
+heading. Select the ground layer again and skip the trial when the
+support rays show a grade or the fit uses water.
+
+An upright torso keeps zero tilt. Its trial height must agree with the
+support estimate to within 0.1 mm. A passive chassis may tilt even on
+a flat deck when the centre of mass is off centre. Resolve the previous
+up direction in the new heading frame and check both spring moments and
+vertical force using the usual equilibrium tolerances.
+
+Recast every foot. Each must carry load on a horizontal face within
+0.1 mm of the selected surface height. Check stability, runtime
+suspension casts and occupancy. If the trial fails, solve for height
+and tilt from scratch. The planner still sweeps the hull between
 poses. No contacts are cached across samples or ticks.
 
-`WalkerStepHeight` compares cast counts on level ground and checks an
-unbalanced guess, a drop at the edge, a higher deck and an occupied spot.
-`WalkerPassingCorner` requires a two-leg path around a wall on either side.
+`WalkerStepHeight` checks the upright case, a drop, a higher deck and
+an occupied spot. `WalkerStepBalance` compares a passive chassis with
+the full solution at two headings. It checks fewer casts on level ground,
+rejects unbalanced moments and stale tilt after a turn, and requires
+the same pose and cast count as a full fit on a 10% cross slope.
+`WalkerPassingCorner` checks a two-leg path around a wall on either side.
+`WalkerPassingBend` drives to the far side of a junction with left and
+right turns. Removing the deck past the bend must block that manoeuvre.
 
 ### A walker patrol that doubles back
 
