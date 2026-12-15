@@ -1454,6 +1454,15 @@ exercises both recipes across a tile boundary and checks the unsupported side.
 The gate regression resumes a partial build after a moving door has opened and
 verifies that the old sector is rejected before use.
 
+Both recipes refine the height mesh the same way. At each insertion Recast
+chooses the first sample with the largest error. For a sample inside several
+triangles the smallest vertical error counts. One triangle at or below the
+current best therefore rules that sample out. A hint from the previous pass
+selects a current triangle to check first. Every potential winner still gets
+the full scan in the original order. The hint table is local to one iteration
+and never enters a save or a tile key. See the [Recast patch](../../../third_party/patches/README.md#recast-detail-sampling)
+and [comparison with upstream](../../../src/movement_lab/RecastDetailAdmission.cpp).
+
 `GroundNavMesh` owns one immutable, tiled Recast/Detour mesh for one body
 profile and one shared `WorldDefinition`. `GroundPathSearch`
 owns one sliced query and retains its mesh. The operations are bake, resolve an
