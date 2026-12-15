@@ -1657,6 +1657,40 @@ walker waits during the step. The yielding walker can resume when the other
 body has passed or its new course leads away. Unit IDs give the drivers a
 stable evaluation order across a level reload.
 
+### A walker patrol that doubles back
+
+When the entrance and exit of a lane share a fork, an incoming walker
+can trap the returning one before a shoulder becomes available.
+`WalkerSpurExit` examines the ordered markers ahead of an articulated
+chassis. It follows the axis of the first leg as long as the markers stay
+within one turning radius of that line. Here the radius is the distance
+from the centre to the furthest corner of the chassis bounds. A return
+must cover more than a diameter back toward the fork and end within a
+diameter along the axis, at the entrance height within marker tolerance.
+The search respects the authored repeat boundary.
+
+The preceding marker must lie outside that strip by at least another
+radius. The outgoing leg must point away from the approach or form a
+right angle with it. A simple bend traversed in both directions fails this
+test. Waiting at that bend could obstruct both directions.
+
+At each tick `WaitAtWalkerSpur` checks drivers on the same patrol before
+any of them advance. The section is occupied from the first target after
+the entrance through the return marker. On the approach, distance to the
+entrance orders the queue, with unit ID breaking exact ties. A walker
+leaves both turning radii, 0.35 m clearance and the larger of its own
+turning radius and its stopping distance at the current speed. It uses
+the usual hold command and keeps its pending marker. The next walker
+can close the gap as the front one moves. No queue is stored in a save.
+The restored course, cursor and physical states determine the next hold.
+
+This rule applies to direct patrol legs. A detour, a vehicle giving way
+and traffic on other routes still use the existing obstruction checks.
+`WalkerSpurQueue` covers repeating and open patrols, a separate return
+lane, an elevated return and a bend with no separate exit. The
+[03N check](../../../tools/physics/check_walker_patrol.py) loads a queue
+in a new process and checks each walker into the next lap in S22.
+
 ### Giving way before a bend
 
 A tracked unit with forward and reverse drive can yield to a wheeled patrol
