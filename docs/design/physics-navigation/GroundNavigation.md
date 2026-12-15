@@ -2051,6 +2051,34 @@ refine detours on the fine grid, including the route around traffic.
 The long-distance fallback still doubles the original pitch. Resolution
 and raster alignment can still close a physically usable passage.
 
+### First detour on a long patrol leg
+
+On a first stall, wheels and tracks with no other unit at the bumper,
+no remembered blocker and no traffic footprints brake and request a
+route on the next physics tick. A later stall or an occupied lane keeps
+the 40-tick wait. Walkers retain their existing wall and yielding rules.
+
+A single patrol leg can exceed the rectangular tile budget. Build the
+usual sparse band first. For the first unobstructed chassis detour
+without a retreat, try its intersection with the convex hull of the two
+endpoint tiles. Every straight segment between points in those tiles
+lies inside this hull. A bent road can leave it.
+
+`GroundTileSpan` tests the two grid axes and the normal to the line
+between tile centres. With the first centre at the origin, the second
+at (dx, dz) and a candidate tile at (x, z), the last test is
+|dx z − dz x| ≤ |dx| + |dz| in tile units. Both half-widths contribute.
+Closed intervals keep tiles touching at a corner. Filtering preserves
+the original order, raster pitch, footprint and tile budget.
+
+At completion, recheck the live pose and test coverage of the original
+band first. A failed endpoint or incomplete search in the smaller set
+queues the entire band before spending a retry. A wider bake can repeat
+work. Its selected tiles already identify its coverage in the movement
+archive, so no new saved flag is necessary. The queue still processes
+one tile per tick regardless of cache hits. Point orders, occupied
+corridors and whole drum courses retain their existing coverage.
+
 ### Predicting traffic while turning
 
 The controller checks the complete wheel travel against other units before
