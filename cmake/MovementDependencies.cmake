@@ -46,8 +46,15 @@ function(rr2nw_add_movement_dependencies)
     DOWNLOAD_EXTRACT_TIMESTAMP FALSE
   )
   FetchContent_MakeAvailable(rr2nw_jolt rr2nw_recast)
-  include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/RecastPolygonMerge.cmake")
-  rr2nw_patch_recast_merge("${rr2nw_recast_SOURCE_DIR}" "${rr2nw_recast_BINARY_DIR}")
+  include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/RecastPatches.cmake")
+  rr2nw_patch_recast_source("${rr2nw_recast_SOURCE_DIR}" "${rr2nw_recast_BINARY_DIR}"
+    RecastMesh.cpp recast-polygon-merge
+    "c1dab1383688cf37398abad47e6897a29e17ae2a00b1d20dc8f95126b1a8725a"
+    "cbf32b30b0bfa476b7339621871e66afaf83721800926303b268b168c06960e6")
+  rr2nw_patch_recast_source("${rr2nw_recast_SOURCE_DIR}" "${rr2nw_recast_BINARY_DIR}"
+    RecastMeshDetail.cpp recast-detail-samples
+    "b1fe99540334134a6307ab3c013dcc5c6b5f9ed41309137b7a8635ebcea1ed20"
+    "586a4c333eee4a1bd2f2525d0b7ebf58232f2f497ff95d49eb8ec063da72534e")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ApplyJoltPatch.cmake"
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../third_party/patches/jolt-tracked-radius.patch"

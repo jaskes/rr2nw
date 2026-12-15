@@ -1,0 +1,84 @@
+--- a/RecastMeshDetail.cpp
++++ b/RecastMeshDetail.cpp
+@@ -165,17 +165,34 @@
+ 	return dx*dx + dz*dz;
+ }
+ 
+-static float distToTriMesh(const float* p, const float* verts, const int /*nverts*/, const int* tris, const int ntris)
++// RR2NW: test a likely triangle first. A collision can only waste a test:
++// hints point into the current triangulation and no distance is reused.
++static const int HINT_COUNT = 512;
++static int triHint(const int* t)
++{
++	return 1 + ((t[0]*73 ^ t[1]*193 ^ t[2]*83) & (HINT_COUNT-1));
++}
++
++static float sampleError(const float* p, const float* verts, const int* t)
++{
++	return distPtTri(p, &verts[t[0]*3], &verts[t[1]*3], &verts[t[2]*3]);
++}
++
++// Only a minimum strictly above best can change the chosen sample.
++static float errorAbove(const float* p, const float* verts, const int* tris, const int ntris,
++                        const float best, int& hint)
+ {
+ 	float dmin = FLT_MAX;
+ 	for (int i = 0; i < ntris; ++i)
+ 	{
+-		const float* va = &verts[tris[i*4+0]*3];
+-		const float* vb = &verts[tris[i*4+1]*3];
+-		const float* vc = &verts[tris[i*4+2]*3];
+-		float d = distPtTri(p, va,vb,vc);
++		const int* t = &tris[i*4];
++		const float d = sampleError(p, verts, t);
+ 		if (d < dmin)
++		{
++			hint = triHint(t);
++			if (d <= best) return 0;
+ 			dmin = d;
++		}
+ 	}
+ 	if (dmin == FLT_MAX) return -1;
+ 	return dmin;
+@@ -829,21 +846,29 @@
+ 			if (nverts >= MAX_VERTS)
+ 				break;
+ 			
++			// Slot 3 holds -1 for added, 0 for no hint, or a one-based hint.
++			const int* hints[HINT_COUNT+1] = {};
++			if (iter > 0)
++				for (int j = 0; j < tris.size(); j += 4)
++					hints[triHint(&tris[j])] = &tris[j];
++
+ 			// Find sample with most error.
+ 			float bestpt[3] = {0,0,0};
+ 			float bestd = 0;
+ 			int besti = -1;
+ 			for (int i = 0; i < nsamples; ++i)
+ 			{
+-				const int* s = &samples[i*4];
+-				if (s[3]) continue; // skip added.
++				int* s = &samples[i*4];
++				if (s[3] < 0) continue; // skip added.
+ 				float pt[3];
+ 				// The sample location is jittered to get rid of some bad triangulations
+ 				// which are cause by symmetrical data from the grid structure.
+ 				pt[0] = s[0]*sampleDist + getJitterX(i)*cs*0.1f;
+ 				pt[1] = s[1]*chf.ch;
+ 				pt[2] = s[2]*sampleDist + getJitterY(i)*cs*0.1f;
+-				float d = distToTriMesh(pt, verts, nverts, &tris[0], tris.size()/4);
++				const int* t = hints[s[3]];
++				if (t && sampleError(pt, verts, t) <= bestd) continue;
++				float d = errorAbove(pt, verts, &tris[0], tris.size()/4, bestd, s[3]);
+ 				if (d < 0) continue; // did not hit the mesh.
+ 				if (d > bestd)
+ 				{
+@@ -856,7 +881,7 @@
+ 			if (bestd <= sampleMaxError || besti == -1)
+ 				break;
+ 			// Mark sample as added.
+-			samples[besti*4+3] = 1;
++			samples[besti*4+3] = -1;
+ 			// Add the new sample point.
+ 			rcVcopy(&verts[nverts*3],bestpt);
+ 			nverts++;
