@@ -357,6 +357,22 @@ std::vector<GroundTileIndex> GroundTileCorridor(GroundTileRect bounds,GroundTile
   }
   return result;
 }
+std::vector<GroundTileIndex> GroundTileSpan(const std::vector<GroundTileIndex>& corridor,
+    GroundTileIndex from,GroundTileIndex to) {
+  const auto valid=[](GroundTileIndex p) { return p.x<kMaximumTiles && p.z<kMaximumTiles; };
+  Require(valid(from) && valid(to),GroundReason::InvalidInput,"invalid ground span endpoints");
+  // Separating axes of a tile and the swept square: X, Z and the normal
+  // to the segment. Both half-tile extents contribute to each projection.
+  const std::int64_t dx=std::int64_t(to.x)-from.x,dz=std::int64_t(to.z)-from.z;
+  std::vector<GroundTileIndex> span;
+  for (const auto p:corridor) {
+    Require(valid(p),GroundReason::InvalidInput,"invalid ground span tile");
+    const std::int64_t x=std::int64_t(p.x)-from.x,z=std::int64_t(p.z)-from.z;
+    if (std::abs(2*x-dx)<=std::abs(dx)+2 && std::abs(2*z-dz)<=std::abs(dz)+2 &&
+        std::abs(dx*z-dz*x)<=std::abs(dx)+std::abs(dz)) span.push_back(p);
+  }
+  return span;
+}
 namespace {
 // Reserve half of the smallest voxel dimension around a traffic snapshot.
 // Corresponding corners bound the displacement of the whole convex footprint.

@@ -83,17 +83,18 @@ GroundTileRect RouteTiles(const WorldDefinition& level,const std::vector<Vehicle
   return {unsigned(x0),unsigned(z0),unsigned(x1-x0+1),unsigned(z1-z0+1)};
 }
 // Both ends have already passed the level bounds check in RouteTiles.
+GroundTileIndex TileAt(const WorldDefinition& level,Point3 p,double size) {
+  return {unsigned((p.x-level.bounds.minimum.x)/size),unsigned((p.z-level.bounds.minimum.z)/size)};
+}
 void SelectLegCorridor(const WorldDefinition& level,Point3 from,Point3 to,GroundTileRect area,
     unsigned padding,GroundBakeSettings& grid,bool fitPadding,bool longChassisLeg=false) {
-  const auto tileAt=[&](Point3 p) -> GroundTileIndex {
-    return {unsigned((p.x-level.bounds.minimum.x)/grid.tileSize),unsigned((p.z-level.bounds.minimum.z)/grid.tileSize)};
-  };
+  const auto start=TileAt(level,from,grid.tileSize),end=TileAt(level,to,grid.tileSize);
   // On the coarse chassis retry, keep the requested side lanes through a
   // long leg. Grow the sparse strip only, never the enclosing rectangle.
   const auto limit=longChassisLeg ? (std::max)(grid.maximumTiles,256u) : grid.maximumTiles;
   for (;;) {
     try {
-      grid.selectedTiles=GroundTileCorridor(area,tileAt(from),tileAt(to),padding,limit);
+      grid.selectedTiles=GroundTileCorridor(area,start,end,padding,limit);
       grid.maximumTiles=(std::max)(grid.maximumTiles,static_cast<unsigned>(grid.selectedTiles.size()));
       return;
     } catch (const GroundNavigationError& error) {
@@ -986,7 +987,7 @@ bool LegacyPeopleMovement::YieldToVehicle(Route& r,BodyHandle handle) {
 
 void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
   auto& world=session_.World();
-  bool fixedWallStop=false;
+  bool replanNextTick=false;
   BodyHandle waitingDriver;
   if (route.vehicle && route.vehicle->Next()<route.path.size()) {
     BodyState state;
@@ -1026,9 +1027,14 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
       if (route.bumper.unit) route.blocker=world.Find(route.bumper.unit);
       if (route.walkingChassis && route.bumper.unit && !route.detourAttempts)
         waitingDriver=route.blocker;
-      fixedWallStop=body.chassis.articulatedPads && route.bumper.surface && !route.detourAttempts;
-      echo("Movement route %s stalled at %.2f %.2f %.2f aiming %.2f %.2f %.2f forward_gap %.2f blocker %llu surface %u",
-          route.source.name.c_str(),p.x,p.y,p.z,t.x,t.y,t.z,gap,static_cast<unsigned long long>(blocker),surface);
+      // A clear road with unsuitable ground cannot improve by waiting for
+      // traffic. Brake now and plan from the live pose on the next tick.
+      const bool staticStop=IsChassis(body.motion) && !body.chassis.articulatedPads &&
+          !route.bumper.unit && !route.blocker.unit && route.blockedBy.empty();
+      replanNextTick=!route.detourAttempts && (staticStop || (body.chassis.articulatedPads && route.bumper.surface));
+      echo("Movement route %s stalled at %.2f %.2f %.2f aiming %.2f %.2f %.2f forward_gap %.2f blocker %llu surface %u tick %llu",
+          route.source.name.c_str(),p.x,p.y,p.z,t.x,t.y,t.z,gap,static_cast<unsigned long long>(blocker),surface,
+          static_cast<unsigned long long>(world.TickNumber()));
       if (route.trace && IsChassis(body.motion)) {
         double back=0;
         UnitId behind=0;
@@ -1070,7 +1076,7 @@ void LegacyPeopleMovement::Retry(Route& route,BodyHandle handle) {
   }
   route.RestartLeg();
   if (route.motion==MotionKind::Character) world.MoveCharacter(handle,{});
-  route.retryTick=world.TickNumber()+(fixedWallStop ? 1 : 40);
+  route.retryTick=world.TickNumber()+(replanNextTick ? 1 : 40);
   // A fresh detour can still leave the same two vehicles nose to nose.
   // Only act on a previous stall if the stopped driver still sees this walker.
   if (waitingDriver.unit) {
@@ -1415,15 +1421,37 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
     if (avoidSurface) bake.obstacles.push_back(blockerBounds);
     const auto queueBake=[&] {
       r.groundBake.emplace(level_,body,area,bake,&archive_,&world);
+      if (r.trace) echo("Movement route %s queued node %d tick %llu tiles %u",r.source.name.c_str(),r.Next(),
+          static_cast<unsigned long long>(world.TickNumber()),bake.selectedTiles.empty() ?
+          area.width*area.height : unsigned(bake.selectedTiles.size()));
       if (body.motion==MotionKind::Character) world.MoveCharacter(handle,{});
       else world.Drive(handle,0,0);
       r.path.clear(); r.nodes.clear(); r.repeat.reset();
     };
-    const auto match=ready ? ready->Match(body,area,bake,&world) : GroundSectorMatch::Incompatible;
+    // Test full coverage first, including when resuming a wider bake from
+    // a save. Only trim the first sparse search without moving obstacles.
+    const auto coverage=[&] { return ready ? ready->Match(body,area,bake,&world) : GroundSectorMatch::Incompatible; };
+    auto match=coverage();
+    std::vector<GroundTileIndex> widerTiles;
+    if (match==GroundSectorMatch::Incompatible && patrolLeg && IsChassis(body.motion) &&
+        !body.chassis.articulatedPads && r.detourAttempts==1 && !failedCorridor && !retreat && !bake.selectedTiles.empty()) {
+      auto span=GroundTileSpan(bake.selectedTiles,TileAt(*level_,r.path.front().center,bake.tileSize),
+          TileAt(*level_,r.path[1].center,bake.tileSize));
+      if (!span.empty() && span.size()<bake.selectedTiles.size()) {
+        widerTiles=std::exchange(bake.selectedTiles,std::move(span));
+        match=coverage();
+      }
+    }
     if (match==GroundSectorMatch::Incompatible) {
       queueBake();
       return;
     }
+    // A missing endpoint or an incomplete path in the span says nothing
+    // about the side streets. Restore the original band on the same attempt.
+    const auto widen=[&] {
+      bake.selectedTiles=std::move(widerTiles);
+      queueBake();
+    };
     // Moving traffic can invalidate a whole series of otherwise identical
     // requests. Charge that failure to the driver's bounded recovery policy.
     const auto staleCorridor=[&] {
@@ -1490,6 +1518,10 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
     try {
       for (std::size_t i=0;i<count;++i) endpoints.push_back(resolve(mesh,i));
     } catch (const GroundNavigationError& error) {
+      if (!widerTiles.empty()) {
+        widen();
+        return;
+      }
       if (error.Reason()==GroundReason::NoPolygon && endpoints.size()==1 && !avoid && !arrival && body.motion==MotionKind::Wheeled) {
         const RouteWorkTimer parkingTimer("parking-fit",r.source.name,world.TickNumber());
         const auto goal=goals[1].center;
@@ -1525,6 +1557,10 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
           BeginGroundPath(mesh,endpoints[i-1],endpoints[target],limits);
       const GroundPathResult* path;
       do { path=&AdvanceGroundPath(search,256); } while (path->status==GroundPathStatus::Pending);
+      if (!widerTiles.empty() && path->status!=GroundPathStatus::Full) {
+        widen();
+        return;
+      }
       if (match==GroundSectorMatch::ObstaclesMoved && (!splitCourse || i==1) &&
           (path->status==GroundPathStatus::Partial ||
           (path->status==GroundPathStatus::Full && !ready->PathClearOfMovedSurfaces(*path,world,bake.obstacles)))) {

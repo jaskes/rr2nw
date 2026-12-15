@@ -88,6 +88,22 @@ def check_patrol(events):
     if [node for node, _ in legs[:7]] != [1, 2, 3, 4, 0, 1, 2]:
         raise RuntimeError("jeep_03 did not leave both ends of its patrol loop")
 
+    # The first return crosses unsuitable terrain with no traffic ahead.
+    # Include time spent in the shared queue and up to one sample period.
+    start = legs[4][1][0].tick
+    end = legs[5][1][0].tick
+    stalls = [int(m[1]) for line in events if (m := re.fullmatch(
+        r"Movement route jeep_03 stalled at .* blocker 0 surface 0 tick (\d+)", line)) and start <= int(m[1]) < end]
+    jobs = [(int(m[1]), int(m[2])) for line in events if (m := re.fullmatch(
+        r"Movement route jeep_03 queued node 0 tick (\d+) tiles (\d+)", line)) and start <= int(m[1]) < end]
+    if len(stalls) != 1 or len(jobs) != 1:
+        raise RuntimeError(f"S22 expected one terrain detour on the first return, saw {stalls=} {jobs=}")
+    queued, tiles = jobs[0]
+    resumed = next((s.tick for s in legs[4][1] if s.tick > queued and s.speed > 0), end)
+    if queued != stalls[0] + 1 or not 0 < tiles < 58 or resumed == end or resumed - stalls[0] > 80:
+        raise RuntimeError(f"S22 slow terrain detour at {stalls[0]}, {queued=} {tiles=} {resumed=}")
+    print(f"S22 first return {tiles} tiles, forward motion sampled after {resumed - stalls[0]} ticks")
+
     # Sampled every 20 ticks while driving. Replanning and holds leave gaps.
     # A short reversing arc can cross a marker. Keep measuring across legs.
     reverse = longest = 0.

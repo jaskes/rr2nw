@@ -3702,6 +3702,31 @@ void SparseGroundSector() {
         "unbaked interior tile was treated as a known obstruction");
   }
   scene->boxSurfaces.clear();
+  {
+    // The end of the wall lies in tile (5,8), one lane beyond the span.
+    auto street=Scene("side-street");
+    street->bounds=scene->bounds;
+    Floor(*street,0,96,-96,0);
+    Box(*street,{44,0,-96},{48,5,-32});
+    PhysicsWorld traffic(street);
+    auto band=grid;
+    band.maximumTiles=144;
+    band.selectedTiles=GroundTileCorridor(area,{0,0},{11,11},1,band.maximumTiles);
+    auto first=band;
+    first.selectedTiles=GroundTileSpan(band.selectedTiles,{0,0},{11,11});
+    const auto back=GroundTileSpan(band.selectedTiles,{11,11},{0,0});
+    const auto& span=first.selectedTiles;
+    Require(span.size()==54 && back.size()==span.size() && std::includes(span.begin(),span.end(),back.begin(),back.end()) &&
+        std::includes(span.begin(),span.end(),limited.selectedTiles.begin(),limited.selectedTiles.end()),
+        "swept tile span changed on reversal or lost the centreline");
+    auto narrow=BakeGroundNavigation(street,body,area,first);
+    const auto partial=Route(narrow,traffic,body,from,to);
+    Require(!narrow.Covers(body,area,band) && partial.status==GroundPathStatus::Partial &&
+        partial.reason==GroundReason::UnknownCoverage,"span hid a missing side street");
+    auto wide=BakeGroundNavigation(street,body,area,band);
+    Require(wide.Covers(body,area,first) && wide.Covers(body,area,band) &&
+        Route(wide,traffic,body,from,to).status==GroundPathStatus::Full,"widened band did not open the side street");
+  }
   Box(*scene,{40,0,-96},{48,5,-20});
   PhysicsWorld world(scene);
   auto mesh=BakeGroundNavigation(scene,body,area,limited);

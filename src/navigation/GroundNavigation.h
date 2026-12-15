@@ -52,6 +52,9 @@ struct GroundBakeSettings {
 void RefineChassisGrid(GroundBakeSettings& grid,const physics::Bounds& hull);
 std::vector<GroundTileIndex> GroundTileCorridor(GroundTileRect bounds,GroundTileIndex from,
     GroundTileIndex to,unsigned paddingTiles,unsigned maximumTiles);
+// Keep the tiles touching the convex hull of the two endpoint squares.
+std::vector<GroundTileIndex> GroundTileSpan(const std::vector<GroundTileIndex>& corridor,
+    GroundTileIndex from,GroundTileIndex to);
 struct GroundBakeReport {
   std::uint64_t identity=0,contentHash=0,sourceTriangles=0,triangleVisits=0;
   std::uint64_t rasterizedTriangles=0,columns=0;
