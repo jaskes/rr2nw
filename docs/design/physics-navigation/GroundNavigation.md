@@ -1156,6 +1156,17 @@ refusal on a steep one, mirrored left and right. Tyre and chassis clearance
 still apply. A vehicle with a swim drive can enter water when its surface
 is within suspension and grade reach from the previous sample.
 
+When wheel support cuts the permitted travel to the final stopping
+reserve, steering at zero speed cannot extend the supported lane.
+A wheeled driver requesting forward motion can ask for a new approach
+after more than 0.25 s without progress if the measured support distance
+is positive and horizontal and vertical speeds are both below 0.1 m/s.
+The normal arrival allowance is applied first. A vehicle obstruction,
+shunt, fitted arc or explicit pull-forward retains the usual controller.
+The slope threshold, braking model and wheel contacts remain unchanged.
+`DriveAlongBevel` checks refusal on the narrow slope limit and bounds
+the final wait at half a second.
+
 The wheeled follower samples elevations ahead of the leading axle over
 the braking distance. For a raised road it follows the ramp and deck at
 axle height. At a convex crest, horizontal speed squared times
@@ -2008,10 +2019,40 @@ the car releases the agreement and retries its own order. This lets the
 pair meet again from different positions. The normal route archive
 already stores the temporary path, priority driver and pending marker.
 
-[The shared patrol check](../../../tools/physics/check_shared_patrol.py)
-exercises two encounters during an escort and a second parking attempt
-on the same populated level without the escort. It checks movement by
-unit across the reload because four drivers share a route name.
+### Wheeled queues at a reversing bend
+
+A bypass can take a car around the far side of an ordinary patrol marker.
+If the last transit segment turns at least 120° at that marker, the next
+car can occupy the space the leader needs to back out. The route alone
+does not reveal the bend. `WaitAtTurnback` reads the active bypass up to
+the first marker and the following patrol leg. Ignore a corner or exit
+inside the arrival disc, a completed bypass and an approach from the exit
+side. Holding a car on that side could close the lane.
+
+Only active wheeled patrols on the same authored route take turns.
+On the same leg, the nearer car leads. Equal distances use the lower
+unit ID. A car already departing the marker takes precedence until its
+centre clears the turning area. The area extends one minimum turn radius
+and two body corner radii from the marker. The approaching driver adds
+braking distance at its actual horizontal speed. Other drivers on that
+leg brake behind a queued car if the previous forward sweep identified
+it as their obstacle. An existing agreement to pull over takes precedence.
+
+The runtime collects the waiting vehicles before updating controls.
+`Hold` preserves the path and refreshes the progress timer. A stopped
+queue therefore does not consume a detour retry. The path, current
+obstruction, marker indices and world poses already round-trip in the
+archive. There is no persistent reservation to expire or restore.
+
+`QueueAtTurnback` mirrors the bypass, checks arrival and departure
+priority, excludes distant and outgoing traffic and releases a driver
+after a wait longer than the normal stall timeout. In
+[the shared patrol replay](../../../tools/physics/check_shared_patrol.py)
+the fourth driver waits through a reload while the first three move.
+The long replay checks order at the next two markers and measures
+each vehicle after a second save. The G0 client additionally requires
+all four to clear marker 26 without parking. Use `--legacy-encounters`
+to check the earlier two-berth and two-encounter fixtures on a control build.
 
 ### Reversing out of a narrow lane
 
