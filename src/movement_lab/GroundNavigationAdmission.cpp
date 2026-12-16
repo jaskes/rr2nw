@@ -2379,6 +2379,39 @@ void TrackedDeckJoint(bool reachable,bool walker,bool direct=false) {
         "tracked marker admitted on wrong surface");
   }
 }
+void TrackedShoulderOnBridge(double side,bool obstructed) {
+  auto scene=Scene("tracked meeting on an elevated road with one wide end");
+  scene->bounds={{0,-10,-48},{40,24,0}};
+  Floor(*scene,0,40,-48,0);
+  const double left=side>0 ? 14.7 : 13.7;
+  Floor(*scene,left,left+3.6,-48,-16,8);
+  Floor(*scene,8,24,-16,0,8);
+  if (obstructed) Box(*scene,{8,8,-11},{24,12,-10});
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Tracked);
+  const auto first=world.Spawn(Request(body,{16,8,-23}));
+  ++body.unit;
+  auto facing=Request(body,{16+side,8,-17.75});
+  facing.pose.rotation={0,1,0,0};
+  const auto second=world.Spawn(facing);
+  Require(first.body.unit && second.body.unit,"could not place both drivers on the bridge");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  GroundObstacle own,peer;
+  Require(world.ReadObstacle(first.body,own) && world.ReadObstacle(second.body,peer),"lost bridge traffic");
+  const std::vector<Point3> north{{16,8,-23},{16,8,-1}},south{{16+side,8,-17.75},{16+side,8,-45}};
+  Require(!HasTrackedShoulder(world,first.body,peer,south,false,false),"lower road was mistaken for a shoulder");
+  Require(HasTrackedShoulder(world,second.body,own,north,false,false),"missed the wide end of the bridge");
+  const auto berth=FindTrackedPassingPlace(world,second.body,own,north,false);
+  if (obstructed) {
+    Require(!berth,"a shoulder estimate authorized a retreat through the wall");
+    return;
+  }
+  Require(berth && berth->center.y>8,"tracked retreat left the upper road");
+  GroundVehicleFollower driver(world,second.body,{*berth},3.);
+  Require(DriveUntilStopped(world,driver)==VehicleFollowStatus::Arrived && driver.AtDestination(),
+      "driver failed to reach the supported shoulder");
+}
+
 void TrackShoulder(double side) {
   auto scene=Scene("tracked-shoulder");
   scene->bounds={{0,-5,-40},{32,10,0}};
@@ -5236,7 +5269,11 @@ int main(int argc,char** argv) {
     }
     for (double side:{-1.,1.})
       for (double width:{10.5,11.,11.5,12.}) TrackedRetreatOnDeck(side,width);
-    TrackShoulder(-1.); TrackShoulder(1.);
+    for (double side:{-1.,1.}) {
+      TrackShoulder(side);
+      TrackedShoulderOnBridge(side,false);
+      TrackedShoulderOnBridge(side,true);
+    }
     TrackInHollow();
     BipedBend(-1.); BipedBend(1.);
     BipedReturn();

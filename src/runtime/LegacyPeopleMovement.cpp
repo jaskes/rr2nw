@@ -684,6 +684,27 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
   }
 }
 
+namespace {
+std::vector<Point3> PassingCourse(const LegacyPeopleRoute& source,std::size_t next,const GroundObstacle& footprint) {
+  std::vector<Point3> lane;
+  const auto bounds=footprint.Envelope();
+  lane.push_back({.5*(bounds.minimum.x+bounds.maximum.x),source.nodes.at(next).y,.5*(bounds.minimum.z+bounds.maximum.z)});
+  // Include turns inside the meeting area, even when several short original
+  // markers define one corner. Stop after one circuit or after leaving it.
+  const double horizon=PassingSightDistance(footprint);
+  double distance=0;
+  for (std::size_t i=0;i<source.nodes.size() && distance<horizon;++i) {
+    const auto point=source.nodes[next];
+    distance+=std::hypot(point.x-lane.back().x,point.z-lane.back().z);
+    lane.push_back(point);
+    if (++next==source.nodes.size()) {
+      if (!source.repeatFrom) break;
+      next=*source.repeatFrom;
+    }
+  }
+  return lane;
+}
+}
 void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
   r.CancelSearches();
   auto& world=session_.World();
@@ -734,8 +755,21 @@ void LegacyPeopleMovement::WaitForPassage(Route& r,BodyHandle handle) {
         if (!blocksTurn) continue;
       }
       // A walker can step sideways while a wheeled vehicle needs a turn.
-      // Within one class, break ties identically for both participants.
-      const bool giveWay=r.walkingChassis!=other.walkingChassis ? r.walkingChassis : handle.unit>neighbour.unit;
+      // For two tracked vehicles, try the more promising shoulder first.
+      // Both drivers use the same unit ID tie-break and keep both options.
+      bool giveWay=r.walkingChassis!=other.walkingChassis ? r.walkingChassis : handle.unit>neighbour.unit;
+      if (r.motion==MotionKind::Tracked && other.motion==MotionKind::Tracked && !r.walkingChassis && !other.walkingChassis) {
+        const auto shoulder=[&](const Route& candidate,BodyHandle self,const Route& driver,BodyHandle peer) {
+          const auto* binding=session_.Binding(candidate.Owner().id);
+          GroundObstacle traffic;
+          return binding && world.ReadObstacle(peer,traffic) &&
+              HasTrackedShoulder(world,self,traffic,PassingCourse(driver.source,driver.Next(),traffic),
+                  candidate.bumper.behind,binding->terrainOnly);
+        };
+        const bool ours=shoulder(r,handle,other,neighbour);
+        const bool theirs=shoulder(other,neighbour,r,handle);
+        if (ours!=theirs) giveWay=ours;
+      }
       if (giveWay ? OfferPassingPlace(r,handle,other,neighbour) : OfferPassingPlace(other,neighbour,r,handle)) break;
       if (giveWay ? OfferPassingPlace(other,neighbour,r,handle) : OfferPassingPlace(r,handle,other,neighbour)) break;
     }
@@ -799,27 +833,6 @@ bool LegacyPeopleMovement::OfferPassingPlace(Route& yielding,BodyHandle handle,R
   return true;
 }
 
-namespace {
-std::vector<Point3> PassingCourse(const LegacyPeopleRoute& source,std::size_t next,const GroundObstacle& footprint) {
-  std::vector<Point3> lane;
-  const auto bounds=footprint.Envelope();
-  lane.push_back({.5*(bounds.minimum.x+bounds.maximum.x),source.nodes.at(next).y,.5*(bounds.minimum.z+bounds.maximum.z)});
-  // Include turns inside the meeting area, even when several short original
-  // markers define one corner. Stop after one circuit or after leaving it.
-  const double horizon=PassingSightDistance(footprint);
-  double distance=0;
-  for (std::size_t i=0;i<source.nodes.size() && distance<horizon;++i) {
-    const auto point=source.nodes[next];
-    distance+=std::hypot(point.x-lane.back().x,point.z-lane.back().z);
-    lane.push_back(point);
-    if (++next==source.nodes.size()) {
-      if (!source.repeatFrom) break;
-      next=*source.repeatFrom;
-    }
-  }
-  return lane;
-}
-}
 void LegacyPeopleMovement::SelectPassingPlace(Route& r,BodyHandle handle,const Route& driver,
     const GroundObstacle& footprint,bool turning) {
   auto& world=session_.World();

@@ -36,6 +36,9 @@ std::optional<VehiclePathPoint> FindVehicleRetreat(const physics::PhysicsWorld& 
     const physics::BodyDefinition& body,const physics::BodyState& state,VehicleObstruction blocker,bool terrainOnly=false);
 std::optional<VehiclePathPoint> FindStraightPassingPlace(const physics::PhysicsWorld& world,physics::BodyHandle handle,
     const physics::GroundObstacle& traffic,const std::vector<physics::Point3>& course,bool forward,bool terrainOnly);
+// A support estimate for choosing who offers to yield first. Never authorizes motion.
+bool HasTrackedShoulder(const physics::PhysicsWorld& world,physics::BodyHandle handle,
+    const physics::GroundObstacle& traffic,const std::vector<physics::Point3>& course,bool forward,bool terrainOnly);
 // A belt drive may also reverse at an angle if the straight retreat
 // leaves it in the priority lane. The returned point uses normal steering.
 std::optional<VehiclePathPoint> FindTrackedPassingPlace(const physics::PhysicsWorld& world,physics::BodyHandle handle,

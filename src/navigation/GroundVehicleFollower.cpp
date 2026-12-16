@@ -365,80 +365,121 @@ std::optional<VehiclePathPoint> FindVehicleRetreat(const PhysicsWorld& world,Bod
   }
   return result;
 }
-static std::optional<VehiclePathPoint> PassingPlace(const PhysicsWorld& world,BodyHandle handle,
-    const GroundObstacle& traffic,const std::vector<Point3>& course,bool forward,bool terrainOnly,bool steer) {
+namespace {
+constexpr double passingStep=.5;
+struct PassingLine {
+  Pose start;
+  Quaternion heading;
+  double dx,dz;
+  unsigned steps;
+  VehiclePathUse use;
+};
+enum class PassingDirection { Straight, Diagonal, Either };
+
+// The fitted height and tilt change along a lane, but not the requested
+// X/Z samples. The follower brakes inside its arrival disc, so the last
+// two samples must both clear the priority lane. Discard impossible
+// headings before solving any suspensions.
+template<class TryLine>
+bool VisitPassingLines(const PhysicsWorld& world,BodyHandle handle,const GroundObstacle& traffic,
+    const std::vector<Point3>& course,bool forward,PassingDirection direction,TryLine tryLine) {
   BodyDefinition body;
   BodyState state;
   GroundObstacle own;
   if (course.size()<2 || !world.ReadDefinition(handle,body) || !IsChassis(body.motion) || !world.Read(handle,state) ||
-      !world.ReadObstacle(handle,own) || (!forward && !body.chassis.reverseSpeed)) return {};
+      !world.ReadObstacle(handle,own) || (!forward && !body.chassis.reverseSpeed)) return false;
   const auto axis=RotateVector(state.pose.rotation,{0,0,1});
   const double yaw=std::atan2(axis.x,axis.z);
-  const double step=.5,travel=forward ? step : -step;
-  const double rise=step*std::tan(body.chassis.slopeRadians)+body.chassis.suspensionMaximum;
   // Stay within the distance inspected ahead of the priority vehicle.
   const auto horizon=4*std::hypot(traffic.base[2].x-traffic.base[0].x,traffic.base[2].z-traffic.base[0].z);
-  SpawnRequest probe;
-  probe.body=body;
-  const auto search=[&](double offset)->std::optional<VehiclePathPoint> {
-    const double heading=yaw+offset;
-    const double dx=travel*std::sin(heading),dz=travel*std::cos(heading);
-    // A lane that never clears the opposing footprint needs no ground
-    // fits. This planar check only rejects candidates. Every accepted
-    // step still needs a supported pose and a clear hull sweep.
-    if (offset) {
-      auto at=state.pose.position;
-      bool possible=false;
-      for (double d=step;d<=horizon;d+=step) {
-        at.x+=dx; at.z+=dz;
-        if (ClearPassingCourse(own,state.pose.position,at,traffic,course,offset)) {
-          possible=true;
-          break;
-        }
+  const auto search=[&](double offset) {
+    const double angle=yaw+offset,travel=forward ? passingStep : -passingStep;
+    const double dx=travel*std::sin(angle),dz=travel*std::cos(angle);
+    auto at=state.pose.position;
+    bool clear=ClearPassingCourse(own,state.pose.position,at,traffic,course,offset);
+    for (unsigned step=1;step*passingStep<=horizon;++step) {
+      at.x+=dx; at.z+=dz;
+      const bool next=ClearPassingCourse(own,state.pose.position,at,traffic,course,offset);
+      if (clear && next) {
+        const Quaternion heading{0,std::sin(.5*angle),0,std::cos(.5*angle)};
+        const auto use=offset ? VehiclePathUse::Destination : forward ? VehiclePathUse::PullForward : VehiclePathUse::Retreat;
+        return tryLine(body,PassingLine{state.pose,heading,dx,dz,step,use});
       }
-      if (!possible) return {};
+      clear=next;
     }
-    probe.pose.rotation={0,std::sin(.5*heading),0,std::cos(.5*heading)};
-    auto last=state.pose;
-    for (double d=step;d<=horizon;d+=step) {
-      probe.pose.position={last.position.x+dx,last.position.y,last.position.z+dz};
+    return false;
+  };
+  if (direction!=PassingDirection::Diagonal && search(0)) return true;
+  if (direction!=PassingDirection::Straight && !forward && body.motion==MotionKind::Tracked && !body.chassis.articulatedPads) {
+    const auto p=state.pose.position,a=course.front();
+    const double first=(a.x-p.x)*axis.z-(a.z-p.z)*axis.x<0 ? -1. : 1.;
+    // A sharper turn can leave the nose in the lane while the tracks align.
+    for (double angle:{.16,.32,.12,.08})
+      for (double side:{first,-first})
+        if (search(side*angle)) return true;
+  }
+  return false;
+}
+std::optional<VehiclePathPoint> PassingPlace(const PhysicsWorld& world,BodyHandle handle,
+    const GroundObstacle& traffic,const std::vector<Point3>& course,bool forward,bool terrainOnly,PassingDirection direction) {
+  std::optional<VehiclePathPoint> berth;
+  const auto check=[&](const BodyDefinition& body,const PassingLine& line) {
+    const double rise=passingStep*std::tan(body.chassis.slopeRadians)+body.chassis.suspensionMaximum;
+    SpawnRequest probe;
+    probe.body=body;
+    probe.pose.rotation=line.heading;
+    auto last=line.start;
+    for (unsigned step=1;step<=line.steps;++step) {
+      probe.pose.position={last.position.x+line.dx,last.position.y,last.position.z+line.dz};
       probe.supportMaximumY=last.position.y;
-      if (!world.SelectGroundLayer(probe,terrainOnly)) break;
+      if (!world.SelectGroundLayer(probe,terrainOnly)) return false;
       const auto fit=world.CheckPlacement(probe);
       if (fit.status!=SpawnStatus::Created || std::abs(fit.pose.position.y-last.position.y)>rise ||
-          !world.ClearHullMotion(handle,last,fit.pose)) break;
-      // The follower brakes inside its arrival disc. Keep its near edge clear.
-      if (ClearPassingCourse(own,state.pose.position,last.position,traffic,course,offset) &&
-          ClearPassingCourse(own,state.pose.position,fit.pose.position,traffic,course,offset)) {
+          !world.ClearHullMotion(handle,last,fit.pose)) return false;
+      if (step==line.steps) {
         const bool terrain=world.IsTerrainSurface(fit.surface);
-        return VehiclePathPoint{fit.pose.position,.25,.6,terrain ? 0 : fit.surface,terrain,
-            offset ? VehiclePathUse::Destination : forward ? VehiclePathUse::PullForward : VehiclePathUse::Retreat};
+        berth=VehiclePathPoint{fit.pose.position,.25,.6,terrain ? 0 : fit.surface,terrain,line.use};
       }
       last=fit.pose;
     }
-    return {};
+    return true;
   };
-  if (!steer) return search(0);
-  // Two parallel lanes never separate by backing along the current heading.
-  // Probe progressively shallower retreats within the reverse steering cone.
-  if (!forward && body.motion==MotionKind::Tracked && !body.chassis.articulatedPads) {
-    const auto p=state.pose.position,a=course.front();
-    const double first=(a.x-p.x)*axis.z-(a.z-p.z)*axis.x<0 ? -1. : 1.;
-    // Try a shallow reverse before the short, sharp turn. The latter
-    // can leave the nose in the lane while the tracks are still aligning.
-    for (double angle:{.16,.32,.12,.08})
-      for (double side:{first,-first})
-        if (auto berth=search(side*angle)) return berth;
-  }
-  return {};
+  VisitPassingLines(world,handle,traffic,course,forward,direction,check);
+  return berth;
+}
+}
+bool HasTrackedShoulder(const PhysicsWorld& world,BodyHandle handle,const GroundObstacle& traffic,
+    const std::vector<Point3>& course,bool forward,bool terrainOnly) {
+  // Rank the two drivers only. A centre ray can miss a supporting bevel,
+  // so a negative result must not rule out the full physical manoeuvre.
+  return VisitPassingLines(world,handle,traffic,course,forward,PassingDirection::Either,
+      [&](const BodyDefinition& body,const PassingLine& line) {
+    if (body.motion!=MotionKind::Tracked || body.chassis.articulatedPads) return false;
+    auto at=line.start.position;
+    double floor=0;
+    if (!world.SampleDriveSurface(at.x,at.z,world.WorldBounds().minimum.y,at.y,floor,nullptr,0,terrainOnly)) return false;
+    const double grade=std::tan(body.chassis.slopeRadians);
+    const double rise=passingStep*grade+body.chassis.suspensionMaximum;
+    for (unsigned step=1;step<=line.steps;++step) {
+      at.x+=line.dx; at.z+=line.dz;
+      if (!world.SampleDriveSurface(at.x,at.z,floor-rise,floor+rise,floor,nullptr,0,terrainOnly)) return false;
+    }
+    for (const auto& axle:body.chassis.axles) for (unsigned i=0;i<axle.WheelCount();++i) {
+      const auto arm=RotateVector(line.heading,{axle.WheelX(i!=0),0,axle.attachment.z});
+      const double band=std::hypot(arm.x,arm.z)*grade+body.chassis.suspensionMaximum;
+      double y=0;
+      if (!world.SampleDriveSurface(at.x+arm.x,at.z+arm.z,floor-band,floor+band,y,nullptr,0,terrainOnly)) return false;
+    }
+    return true;
+  });
 }
 std::optional<VehiclePathPoint> FindStraightPassingPlace(const PhysicsWorld& world,BodyHandle handle,
     const GroundObstacle& traffic,const std::vector<Point3>& course,bool forward,bool terrainOnly) {
-  return PassingPlace(world,handle,traffic,course,forward,terrainOnly,false);
+  return PassingPlace(world,handle,traffic,course,forward,terrainOnly,PassingDirection::Straight);
 }
 std::optional<VehiclePathPoint> FindTrackedPassingPlace(const PhysicsWorld& world,BodyHandle handle,
     const GroundObstacle& traffic,const std::vector<Point3>& course,bool terrainOnly) {
-  return PassingPlace(world,handle,traffic,course,false,terrainOnly,true);
+  return PassingPlace(world,handle,traffic,course,false,terrainOnly,PassingDirection::Diagonal);
 }
 bool GroundVehicleFollower::Submit(double speed,double steering,double lateralSpeed) {
   if (motor_) return motor_->Drive(vehicle_,speed,steering,lateralSpeed);
