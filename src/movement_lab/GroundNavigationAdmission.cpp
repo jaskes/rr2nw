@@ -2144,8 +2144,7 @@ void OncomingWheeledTraffic() {
   const std::vector<Point3> lane{{32,0,-26},{32,0,-50}};
   const auto shoulder=FindWheeledPassingPlace(world,yield.body,obstacle,lane,false,false);
   Require(shoulder.has_value(),"no parking arc beside an open lane");
-  auto finish=[&](BodyHandle handle,VehiclePathPoint point) {
-    GroundVehicleFollower follower(world,handle,{point},2.);
+  auto finish=[&](GroundVehicleFollower& follower) {
     for (unsigned i=0;i<1200;++i) {
       const auto status=follower.Update();
       if (status!=VehicleFollowStatus::Driving) return status==VehicleFollowStatus::Arrived;
@@ -2153,10 +2152,34 @@ void OncomingWheeledTraffic() {
     }
     return false;
   };
-  Require(finish(yield.body,*shoulder),"driver could not take the planned shoulder");
+  {
+    VehiclePathPoint berth{{32,0,-33},.25,.5};
+    berth.use=VehiclePathUse::Retreat;
+    GroundVehicleFollower nudge(world,yield.body,{berth},2.);
+    Require(!nudge.RetreatLane(2.,driver.body),"local adjustment reserved a traffic lane");
+    berth.center.z=-39;
+    GroundVehicleFollower retreat(world,yield.body,{berth},2.);
+    const auto straight=retreat.RetreatLane(2.,driver.body);
+    Require(straight && straight->radius==2.,"extended straight retreat did not reserve its path");
+  }
+  GroundVehicleFollower reversing(world,yield.body,{*shoulder},2.);
+  const auto reservation=reversing.RetreatLane(2.,driver.body);
+  Require(reservation && reservation->radius>2.,"single reverse turn did not reserve its sweep");
+  ++truck.unit;
+  const auto next=world.Spawn(Request(truck,{32,0,shoulder->center.z-4}));
+  Require(next.status==SpawnStatus::Created,"could not stage the following vehicle");
+  {
+    GroundVehicleFollower follower(world,next.body,{{lane.front(),1.,.5}},3.);
+    Require(follower.Approaches(*reservation,lane.front(),3.),"following car ignored the parking turn");
+    Require(!follower.Approaches(*reservation,{32,0,-60},3.),"parking turn held departing traffic");
+  }
+  Require(world.Remove(next.body),"could not clear the following vehicle");
+  Require(finish(reversing),"driver could not take the planned shoulder");
+  Require(!reversing.RetreatLane(2.,driver.body),"parked car held the approach lane");
   BodyState initial,parked,passed;
   Require(world.Read(driver.body,initial) && world.Read(yield.body,parked),"lost either vehicle at the shoulder");
-  Require(finish(driver.body,{{32,initial.pose.position.y,-50},.4,.6}),"priority driver could not pass the parked vehicle");
+  GroundVehicleFollower passing(world,driver.body,{{{32,initial.pose.position.y,-50},.4,.6}},2.);
+  Require(finish(passing),"priority driver could not pass the parked vehicle");
   Require(world.Read(yield.body,passed) &&
       std::hypot(passed.pose.position.x-parked.pose.position.x,passed.pose.position.z-parked.pose.position.z)<.05,
       "passing driver pushed the parked vehicle");
@@ -3096,6 +3119,7 @@ void BackOutOfNarrowDeck(bool westShoulder) {
       parked.pose.position.y>4 && (parked.pose.position.x<32)==westShoulder &&
       ClearPassingCourse(own,parked.pose.position,parked.pose.position,traffic,course),
       "yielding car did not stop clear of the priority lane on the upper deck");
+  Require(driver.RetreatLane(2.,priority.body).has_value(),"long retreat released the bottleneck before traffic passed");
 }
 void ClearOncomingLane(bool deckEnds,bool pullForward=false) {
   auto scene=Scene("passing-before-a-turn");

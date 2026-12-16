@@ -1195,20 +1195,35 @@ bool GroundVehicleFollower::WaitAtSpur(Point3 entry,const GroundVehicleFollower&
 }
 
 std::optional<VehicleRetreatLane> GroundVehicleFollower::RetreatLane(double bodyRadius,BodyHandle priority) const {
-  if (path_->size()!=2 || (*path_)[0].use!=VehiclePathUse::ReverseArc || path_->back().use!=VehiclePathUse::ReverseArc)
-    return {};
-  const auto& first=(*path_)[0];
+  if (motion_!=MotionKind::Wheeled || path_->empty() || path_->size()>2) return {};
   const auto& last=path_->back();
-  if (!first.arc || !last.arc || first.arc->curvature!=0 || last.arc->curvature==0) return {};
+  if (path_->size()==1) {
+    // Normal hull braking handles adjustments within the initial turning
+    // envelope. Only hold the queue for a reverse into new space.
+    if (cursor_.status!=VehicleFollowStatus::Driving ||
+        std::hypot(last.center.x-start_.x,last.center.z-start_.z)<=turnClearance_) return {};
+  }
+  const bool arc=last.use==VehiclePathUse::ReverseArc && last.arc;
+  if (!arc && last.use!=VehiclePathUse::Retreat) return {};
+  auto corner=start_;
+  if (path_->size()==2) {
+    const auto& first=path_->front();
+    if (!arc || first.use!=VehiclePathUse::ReverseArc || !first.arc || first.arc->curvature!=0) return {};
+    corner=first.center;
+  }
   BodyState state;
   GroundObstacle footprint,traffic;
   if (!world_.Read(vehicle_,state) || !world_.ReadObstacle(vehicle_,footprint) || !world_.ReadObstacle(priority,traffic)) return {};
-  // Enclose the turn between its two ends. The fixed axle follows a circle
-  // and the body centre revolves about the same instantaneous turn centre.
-  const double half=.5*std::remainder(last.arc->heading-first.arc->heading,2*3.141592653589793);
-  const double axleZ=chassis_.axles[chassis_.trailingSupportAxles].attachment.z;
-  const double bulge=std::hypot(1/last.arc->curvature,axleZ)*(1-std::cos(half));
-  return VehicleRetreatLane{start_,first.center,last.center,bodyRadius+bulge,
+  double bulge=0;
+  if (arc && last.arc->curvature!=0) {
+    // The parking turn spans less than half a circle. Its chord and the
+    // radius of the body centre give the sagitta even without a lead-in.
+    const double axleZ=chassis_.axles[chassis_.trailingSupportAxles].attachment.z;
+    const double radius=std::hypot(1/last.arc->curvature,axleZ);
+    const double halfChord=.5*std::hypot(last.center.x-corner.x,last.center.z-corner.z);
+    bulge=radius-std::sqrt(std::max(0.,radius*radius-halfChord*halfChord));
+  }
+  return VehicleRetreatLane{start_,corner,last.center,bodyRadius+bulge,
       footprint.base.front().y-state.pose.position.y,footprint.top-state.pose.position.y,
       std::hypot(traffic.base[1].x-traffic.base[0].x,traffic.base[1].z-traffic.base[0].z)};
 }
