@@ -2724,12 +2724,32 @@ leg can unload while the longer downhill leg takes pressure. The controller
 recomputes these settings from measured contacts at every step. On a ledge
 with only one side or only the heels in contact, the torso can tip.
 
-For an upright biped, a heel or toe touching a face beyond the standing
-slope limit keeps its passive spring. The other contacts can still share
-their load if at least three remain within the limit. With fewer than three,
-all the springs keep their passive settings for that substep. The retail
-regression follows a walker that crosses a bank with a 41.5° face and
-three shallower footholds. [Contact measurements on 03N](CampaignOpenings.md#опора-двуногого-робота-на-поперечном-склоне)
+For an upright walker, a contact within the standing slope limit can
+share load. A steeper contact may carry a passive spring when there is
+enough grip for an uphill step. The other feet can share load when at
+least three remain within the standing limit. With fewer than three
+the springs retain their passive settings for that substep.
+
+`WheelCylinderTester` checks the nearest hit after correcting its normal.
+As in `DrivePads`, the square of the friction coefficient μ is the product
+of pad and surface coefficients. Let `u` be the normal's upward component
+and `r = PadDriveAcceleration() / gravity`. The walker can change stride
+without turning its torso. Test the direction that needs the most grip,
+directly uphill. In units of weight the normal component of the required
+reaction is `p = u − r √(1 − u²)`. The friction cone contains this reaction
+when `p > 0` and `p² (1 + μ²) ≥ 1 + r²`. This is equivalent to testing
+the bank angle plus the acceleration angle against `atan(μ)`.
+
+Otherwise the foot reports no contact for that substep. This keeps
+the spring from pushing the walker off a near-vertical riser. Casting
+again could put the foot through the riser onto the floor underneath.
+The hull still collides with the wall.
+
+`BipedRampEdge` crosses a shallow ramp in both directions on a fixed
+line and at low speed through Recast corners. It also checks a passive
+contact on a bank and repeats the fixed line with a solid wall.
+See the [night city order](Progress.md#приказ-шагателю-через-стык-на-01n)
+and [contact measurements on 03N](CampaignOpenings.md#опора-двуногого-робота-на-поперечном-склоне).
 
 The pads apply traction at loaded feet. The standing command continues to
 counter downhill slip. An upright walker (`uprightOnFeet`) can step along
