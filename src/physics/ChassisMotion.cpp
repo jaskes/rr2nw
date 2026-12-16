@@ -135,7 +135,10 @@ struct UnitsOnly final : JPH::ObjectLayerFilter {
 class WheelCylinderTester final : public JPH::VehicleCollisionTesterCastCylinder {
 public:
   explicit WheelCylinderTester(const ChassisProfile& p):VehicleCollisionTesterCastCylinder(1,0) {
-    if (p.uprightOnFeet) footMinimumUp_=float(std::cos(p.slopeRadians));
+    if (p.uprightOnFeet) {
+      footMinimumUp_=float(std::cos(p.slopeRadians));
+      footDrive_=float(p.PadDriveAcceleration()/p.gravity);
+    }
   }
   bool Collide(JPH::PhysicsSystem& world,const JPH::VehicleConstraint& vehicle,JPH::uint wheel,
       JPH::RVec3Arg origin,JPH::Vec3Arg direction,const JPH::BodyID& owner,JPH::Body*& surface,
@@ -152,13 +155,14 @@ public:
       return false;
     axis=ChassisContactNormal(*hit,part,at,direction,length,axis);
     if (footMinimumUp_ && axis.GetY()<*footMinimumUp_) {
-      // Outside the standing cone a single passive foot can still
-      // brace on the bank if its friction cone contains the vertical.
-      // Upright feet use the same friction along and across the sole.
+      // A passive foot must have enough grip to support the upright body
+      // while accelerating uphill. Check the worst horizontal direction
+      // since the walker can change its stride without turning the hull.
       const auto* pad=static_cast<const JPH::WheelTV*>(vehicle.GetWheels()[wheel])->GetSettings();
       const float frictionSquared=pad->mLongitudinalFriction*hit->GetFriction();
       const float up=axis.GetY();
-      if (up<=0 || up*up*(1+frictionSquared)<1) return false;
+      const float projection=up-footDrive_*std::sqrt(std::max(0.f,1-up*up));
+      if (projection<=0 || projection*projection*(1+frictionSquared)<1+footDrive_*footDrive_) return false;
     }
     surface=hit;
     face=part;
@@ -169,6 +173,7 @@ public:
   }
 private:
   std::optional<float> footMinimumUp_;
+  float footDrive_=0;
 };
 }
 JPH::Vec3 ChassisContactNormal(const JPH::Body& surface,const JPH::SubShapeID& face,JPH::RVec3Arg point,

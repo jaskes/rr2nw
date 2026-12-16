@@ -2474,7 +2474,35 @@ void TrackedRetreatOnDeck(double side,double width) {
   const auto p=state.pose.position;
   Require(ClearPassingCourse(own,p,p,traffic,path),"tracked retreat left its nose in the opposing lane");
 }
-void BipedRampEdge(double side,bool wall) {
+std::vector<VehiclePathPoint> PlanRampCrossing(const PhysicsWorld& world,const BodyDefinition& body,
+    Point3 from,const VehiclePathPoint& goal) {
+  GroundBakeSettings grid;
+  grid.cellSize=.25; grid.cellHeight=.1; grid.tileSize=64.;
+  grid.triangulateDenseContours=true;
+  const auto nav=BakeGroundNavigation(world.Definition(),body,{0,0,2,2},grid);
+  const auto resolve=[&](Point3 p) {
+    auto end=Request(body,{p.x,0,p.z});
+    end.requiredSurface=world.SurfaceForPlacement(0);
+    return ResolveGroundEndpoint(nav,world,end,2.,GroundEndpointUse::SurfaceTransit);
+  };
+  const auto a=resolve(from),b=resolve(goal.center);
+  Require(a.reason==GroundReason::None && b.reason==GroundReason::None,"missing ramp endpoints");
+  auto search=BeginGroundPath(nav,a,b);
+  const auto route=Run(search);
+  Require(route.status==GroundPathStatus::Full && route.corners.size()>=2,"no route across the ramp");
+  std::vector<VehiclePathPoint> path;
+  for (std::size_t i=1;i+1<route.corners.size();++i) {
+    auto p=route.corners[i];
+    p.y+=from.y;
+    path.push_back({p,.35,.8,0,false,VehiclePathUse::Transit});
+  }
+  path.push_back(goal);
+  return path;
+}
+
+enum class RampRun { Direct, Wall, Planned };
+void BipedRampEdge(double side,RampRun run) {
+  const bool wall=run==RampRun::Wall;
   auto scene=Scene("upright walker crossing the toe of a ramp");
   scene->bounds={{-32,-12,-40},{48,20,40}};
   Floor(*scene,-32,48,-40,40);
@@ -2505,14 +2533,20 @@ void BipedRampEdge(double side,bool wall) {
   BodyState state;
   Require(world.Read(spawn.body,state),"lost walker beside the ramp");
   const auto y=state.pose.position.y;
-  std::vector<VehiclePathPoint> path{
-      {{12-11.5*side,y,-2},.35,.8,0,false,VehiclePathUse::Transit},
-      {{12,y,-2},.35,.8,0,false,VehiclePathUse::Transit},
-      {{12+24*side,y,-2},.6,.8}};
-  GroundVehicleFollower driver(world,spawn.body,path,6.);
-  // Jolt track pad on the static road. Even a passive leg needs
-  // enough grip for a vertical reaction at the edge of its stroke.
+  const VehiclePathPoint goal{{12+24*side,y,-2},.6,.8};
+  // Slow steering through Recast corners tests changing the stride
+  // direction while one sole is still loaded on the ramp edge.
+  const bool planned=run==RampRun::Planned;
+  const auto path=planned ? PlanRampCrossing(world,body,state.pose.position,goal) :
+      std::vector<VehiclePathPoint>{
+          {{12-11.5*side,y,-2},.35,.8,0,false,VehiclePathUse::Transit},
+          {{12,y,-2},.35,.8,0,false,VehiclePathUse::Transit},goal};
+  GroundVehicleFollower driver(world,spawn.body,path,planned ? 4. : 6.);
+  // Jolt track pad on the static road. A passive contact must allow
+  // the reaction to tilt uphill by the chassis drive angle.
   const double frictionAngle=std::atan(std::sqrt(4.*.8));
+  const double driveAngle=std::atan(c.PadDriveAcceleration()/c.gravity);
+  const double minimumUp=std::cos(std::max(c.slopeRadians,frictionAngle-driveAngle));
   bool touchedBank=false;
   std::vector<WheelState> feet;
   auto status=VehicleFollowStatus::Driving;
@@ -2522,12 +2556,12 @@ void BipedRampEdge(double side,bool wall) {
     Require(RotateVector(state.pose.rotation,{0,1,0}).y>.98,"walker tipped at the ramp edge");
     for (const auto& foot:feet) {
       if (!foot.contact) continue;
-      Require(foot.contactNormal.y>=std::cos(frictionAngle)-1e-6,"leg braced against a riser");
+      Require(foot.contactNormal.y>=minimumUp-1e-6,"leg braced against a riser");
       if (foot.contactNormal.y<std::cos(c.slopeRadians)) touchedBank=true;
     }
     if (wall) Require(side*(state.pose.position.x-12)<-1,"walker crossed a solid wall");
   }
-  Require(touchedBank,"walker discarded a passive foot on a bank with grip");
+  if (!planned) Require(touchedBank,"walker discarded a passive foot on a bank with grip");
   if (wall) Require(status==VehicleFollowStatus::Stalled && !driver.AtDestination(),"walker ignored the wall");
   else Require(status==VehicleFollowStatus::Arrived && driver.AtDestination(),"walker stuck at the ramp edge");
 }
@@ -5334,7 +5368,8 @@ int main(int argc,char** argv) {
     }
     TrackInHollow();
     BipedBend(-1.); BipedBend(1.);
-    for (double side:{-1.,1.}) { BipedRampEdge(side,false); BipedRampEdge(side,true); }
+    for (double side:{-1.,1.})
+      for (auto run:{RampRun::Direct,RampRun::Wall,RampRun::Planned}) BipedRampEdge(side,run);
     BipedReturn();
     for (double side:{-1.,1.}) {
       TrackThroughMarker(side,1.65,false);
