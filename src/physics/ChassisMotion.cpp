@@ -134,15 +134,33 @@ struct UnitsOnly final : JPH::ObjectLayerFilter {
 };
 class WheelCylinderTester final : public JPH::VehicleCollisionTesterCastCylinder {
 public:
-  WheelCylinderTester():VehicleCollisionTesterCastCylinder(1,0) {}
+  explicit WheelCylinderTester(const ChassisProfile& p):VehicleCollisionTesterCastCylinder(1,0) {
+    if (p.uprightOnFeet) footMinimumUp_=float(std::cos(p.slopeRadians));
+  }
   bool Collide(JPH::PhysicsSystem& world,const JPH::VehicleConstraint& vehicle,JPH::uint wheel,
       JPH::RVec3Arg origin,JPH::Vec3Arg direction,const JPH::BodyID& owner,JPH::Body*& surface,
       JPH::SubShapeID& face,JPH::RVec3& point,JPH::Vec3& normal,float& distance) const override {
-    if (!VehicleCollisionTesterCastCylinder::Collide(world,vehicle,wheel,origin,direction,owner,surface,face,point,normal,distance))
+    // Keep the nearest hit. A foot touching a riser cannot brace on
+    // it or reach through it to a lower floor. Report a free leg and
+    // leave the rigid hull responsible for collisions with the wall.
+    JPH::Body* hit=nullptr;
+    JPH::SubShapeID part;
+    JPH::RVec3 at;
+    JPH::Vec3 axis;
+    float length;
+    if (!VehicleCollisionTesterCastCylinder::Collide(world,vehicle,wheel,origin,direction,owner,hit,part,at,axis,length))
       return false;
-    normal=ChassisContactNormal(*surface,face,point,direction,distance,normal);
+    axis=ChassisContactNormal(*hit,part,at,direction,length,axis);
+    if (footMinimumUp_ && axis.GetY()<*footMinimumUp_) return false;
+    surface=hit;
+    face=part;
+    point=at;
+    normal=axis;
+    distance=length;
     return true;
   }
+private:
+  std::optional<float> footMinimumUp_;
 };
 }
 JPH::Vec3 ChassisContactNormal(const JPH::Body& surface,const JPH::SubShapeID& face,JPH::RVec3Arg point,
@@ -358,7 +376,7 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
   }
   // One wheel volume for runtime suspension, initial fitting and occupancy.
   // A sphere probe misses the lowered tire edge when the chassis has camber.
-  auto* tester=new WheelCylinderTester;
+  auto* tester=new WheelCylinderTester(p);
   tester->SetObjectLayerFilter(&support);
   vehicle->SetVehicleCollisionTester(tester);
   physics.AddConstraint(vehicle);
@@ -526,12 +544,9 @@ void ChassisMotion::DistributeLegLoad() {
     const auto* foot=feet[i];
     if (!foot->HasContact()) continue;
     const auto normal=foot->GetContactNormal();
-    if (normal.GetY()<minimumUp) {
-      // One sole can touch the side of a bank while the remaining three
-      // still support an upright body. Keep that leg on its passive spring.
-      if (profile.chassis.uprightOnFeet) continue;
-      return;
-    }
+    // Upright walkers already discarded steep hits before the spring
+    // solver. Other mounts keep their passive suspension on banks.
+    if (normal.GetY()<minimumUp) return;
     ids[count++]=i;
     vertical[i]=normal.GetY()*std::max(.1f,normal.Dot(bodyUp));
     compression[i]=std::max(0.f,legSprings_[i]->mSuspensionMaxLength-foot->GetSuspensionLength());

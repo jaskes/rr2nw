@@ -2474,6 +2474,56 @@ void TrackedRetreatOnDeck(double side,double width) {
   const auto p=state.pose.position;
   Require(ClearPassingCourse(own,p,p,traffic,path),"tracked retreat left its nose in the opposing lane");
 }
+void BipedRampEdge(double side,bool wall) {
+  auto scene=Scene("upright walker crossing the toe of a ramp");
+  scene->bounds={{-32,-12,-40},{48,20,40}};
+  Floor(*scene,-32,48,-40,40);
+  auto& mesh=scene->scene.models[0].mesh;
+  Quad(mesh,{0,3.6,-20},{0,0,0},{24,0,0},{24,3.6,-20});
+  // A shallow deck with vertical sides. A foot can hit a riser
+  // horizontally while the other three are still carrying the body.
+  const auto edge=static_cast<std::uint32_t>(mesh.vertices.size());
+  mesh.vertices.insert(mesh.vertices.end(),{{0,3.6,-20},{0,0,-20},{0,0,0},
+      {24,3.6,-20},{24,0,0},{24,0,-20}});
+  mesh.triangles.push_back({edge,edge+1,edge+2});
+  mesh.triangles.push_back({edge+3,edge+4,edge+5});
+  if (wall) Box(*scene,{11,0,-12},{13,10,8});
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Tracked);
+  body.mass=5000; body.dimensions={2.5,2.,1.6};
+  auto& c=body.chassis;
+  c.articulatedPads=c.uprightOnFeet=c.holdStraightHeading=true;
+  c.suspensionMinimum=.15; c.suspensionMaximum=2.15; c.restCompression=1.;
+  c.axles={{{2.,-1.65,-.36},.2,.4},{{2.,-1.65,.36},.2,.4}};
+  c.speed=c.reverseSpeed=15.;
+  c.strafeSpeed=15.; c.pivotTurnRate=3.5; c.slopeRadians=kPi/3;
+  auto request=Request(body,{12-24*side,0,-2},4.);
+  request.pose.rotation={0,side*std::sin(kPi/4),0,std::cos(kPi/4)};
+  const auto spawn=world.Spawn(request);
+  Require(spawn.status==SpawnStatus::Created,"walker failed to spawn beside the ramp");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(spawn.body,state),"lost walker beside the ramp");
+  const auto y=state.pose.position.y;
+  std::vector<VehiclePathPoint> path{
+      {{12-11.5*side,y,-2},.35,.8,0,false,VehiclePathUse::Transit},
+      {{12,y,-2},.35,.8,0,false,VehiclePathUse::Transit},
+      {{12+24*side,y,-2},.6,.8}};
+  GroundVehicleFollower driver(world,spawn.body,path,6.);
+  std::vector<WheelState> feet;
+  auto status=VehicleFollowStatus::Driving;
+  for (unsigned i=0;i<1500 && (status=driver.Update())==VehicleFollowStatus::Driving;++i) {
+    world.Tick();
+    Require(world.Read(spawn.body,state) && world.ReadWheels(spawn.body,feet),"lost walker on the ramp");
+    Require(RotateVector(state.pose.rotation,{0,1,0}).y>.98,"walker tipped at the ramp edge");
+    for (const auto& foot:feet)
+      Require(!foot.contact || foot.contactNormal.y>=float(std::cos(c.slopeRadians)),"leg braced against a riser");
+    if (wall) Require(side*(state.pose.position.x-12)<-1,"walker crossed a solid wall");
+  }
+  if (wall) Require(status==VehicleFollowStatus::Stalled && !driver.AtDestination(),"walker ignored the wall");
+  else Require(status==VehicleFollowStatus::Arrived && driver.AtDestination(),"walker stuck at the ramp edge");
+}
+
 void BipedReturn() {
   auto scene=Scene("biped out and back");
   scene->bounds={{0,-10,-160},{32,10,0}};
@@ -5276,6 +5326,7 @@ int main(int argc,char** argv) {
     }
     TrackInHollow();
     BipedBend(-1.); BipedBend(1.);
+    for (double side:{-1.,1.}) { BipedRampEdge(side,false); BipedRampEdge(side,true); }
     BipedReturn();
     for (double side:{-1.,1.}) {
       TrackThroughMarker(side,1.65,false);
