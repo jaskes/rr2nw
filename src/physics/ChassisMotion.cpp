@@ -107,6 +107,12 @@ class TrackConstraint final : public JPH::VehicleConstraint {
       const auto arm=wheel->GetSettings()->mSuspensionForcePoint;
       return std::abs(arm.GetX())>=std::abs(arm.GetZ());
     });
+    // Jolt permits velocity reads in the step listener. Constraint setup
+    // can run alongside force integration and may only read body poses.
+    SetPostStepCallback([this](auto&,const auto&) {
+      const auto& hull=*GetVehicleBody();
+      yawRate_=hull.GetAngularVelocity().Dot(hull.GetRotation()*JPH::Vec3::sAxisY());
+    });
   }
   void SetupVelocityConstraint(float seconds) override {
     VehicleConstraint::SetupVelocityConstraint(seconds);
@@ -114,13 +120,13 @@ class TrackConstraint final : public JPH::VehicleConstraint {
     const float turn=(drive->GetRightRatio()-drive->GetLeftRatio())*drive->GetTransmission().GetCurrentRatio();
     if (turn==0 || (wide_ && drive->GetLeftRatio()*drive->GetRightRatio()<0)) return;
     auto& hull=*GetVehicleBody();
-    const auto up=hull.GetRotation()*JPH::Vec3::sAxisY();
     // Keep the native resisting moment if a side slope or impact turns
     // the hull against the requested differential, including in reverse.
-    if (turn*hull.GetAngularVelocity().Dot(up)<0) return;
+    if (turn*yawRate_<0) return;
     for (auto* wheel:GetWheels()) static_cast<TrackStation*>(wheel)->CenterLateralForce(hull);
   }
  private:
+  float yawRate_=0;
   bool wide_;
 };
 struct UnitsOnly final : JPH::ObjectLayerFilter {

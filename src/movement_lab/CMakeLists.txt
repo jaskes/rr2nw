@@ -138,7 +138,9 @@ if(BUILD_TESTING)
     target_compile_options(rr2nw_ground_navigation_admission PRIVATE /W4 /permissive- /fp:precise)
   endif()
   add_test(NAME ground-navigation-admission COMMAND rr2nw_ground_navigation_admission)
-  set_tests_properties(ground-navigation-admission PROPERTIES TIMEOUT 180 LABELS movement)
+  # The full Win32 Debug matrix runs over 130,000 checks and takes
+  # about five minutes. Keep a finite deadline for a stalled follower.
+  set_tests_properties(ground-navigation-admission PROPERTIES TIMEOUT 600 LABELS movement)
   get_target_property(recast_dir Recast SOURCE_DIR)
   set(recast_reference "${recast_dir}/Source/RecastMesh.cpp")
   add_executable(rr2nw_recast_merge_admission RecastMergeAdmission.cpp "${recast_reference}")

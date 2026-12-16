@@ -38,6 +38,7 @@
 #include <thread>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <map>
 #include <set>
 #include <limits>
@@ -81,6 +82,15 @@ void InitializeBackend() {
   struct Lifetime {
     Lifetime() {
       Check(JPH::Factory::sInstance==nullptr,"Jolt was initialized by another owner");
+#ifdef JPH_ENABLE_ASSERTS
+      // Keep the debug break, but give headless test runners a diagnostic.
+      JPH::AssertFailed=[](const char* expression,const char* message,const char* file,JPH::uint line) {
+        std::fprintf(stderr,"%s(%u): Jolt assertion failed: %s%s%s\n",file,line,expression,
+            message ? " - " : "",message ? message : "");
+        std::fflush(stderr);
+        return true;
+      };
+#endif
       JPH::RegisterDefaultAllocator();
       JPH::Factory::sInstance=new JPH::Factory;
       JPH::RegisterTypes();
