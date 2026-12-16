@@ -787,6 +787,9 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
   };
   bool saved=false;
   unsigned lastReportNode=0;
+  UnitId watching=0;
+  unsigned lastTurn=0;
+  double bestAngle=0;
   for (unsigned tick=0;tick<24000;++tick) {
     const auto driver=Inspect(context,player);
     BodyHandle own; BodyState pose;
@@ -848,6 +851,7 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
     const CFVector3 travel(waypoint.x-p.x,0,waypoint.z-p.z);
     CFVector3 delta=travel;
     const char* selected=nullptr;
+    UnitId target=0;
     bool armoured=false;
     double closest=watchRadius;
     double angularTolerance=.035;
@@ -863,6 +867,7 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
           !world.ClearFireLine(own,other,{muzzle.x,muzzle.y,muzzle.z},at)) continue;
       closest=distance;
       selected=name.c_str();
+      target=other.unit;
       armoured=hasHull;
       // At short range the centre may lie outside the steering deadband
       // while the crosshair still covers the target's hull.
@@ -875,7 +880,8 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
     }
     const auto yaw=std::atan2(delta*right,delta*forward);
     const auto pitch=std::atan2(delta*up,std::hypot(delta*right,delta*forward));
-    const bool fire=selected && std::hypot(yaw,pitch)<angularTolerance;
+    const double error=std::hypot(yaw,pitch);
+    const bool fire=selected && error<angularTolerance;
     const bool parked=covering && Abs(travel)<1.;
     ApplyInput(context,TURN_RIGHT,parked && !selected ? 0. : std::clamp(3*yaw,-1.,1.));
     ApplyInput(context,LOOK_DOWN,selected ? std::clamp(3*pitch,-1.,1.) : 0.);
@@ -884,7 +890,19 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
     const auto convoy=protectedPose.pose.position;
     const double separation=std::hypot(p.x-convoy.x,p.z-convoy.z);
     const bool waitForEscort=!covering && next>=10 && separation>150.;
-    const bool hold=parked || waitForEscort || (selected && closest<35.);
+    // Stop to turn towards a nearby threat only while the view is
+    // converging. At the limit of travel the driver must move to regain
+    // an angle and leave space for the escort behind it.
+    const bool close=selected && closest<35.;
+    if (!close || target!=watching || fire || error+angularTolerance<bestAngle) {
+      watching=close ? target : 0;
+      lastTurn=tick;
+      bestAngle=error;
+    }
+    const bool turning=close && tick-lastTurn<PhysicsWorld::TicksPerSecond;
+    if (close && tick-lastTurn==PhysicsWorld::TicksPerSecond)
+      log<<"escort reposition tick="<<tick<<" unit="<<target<<" error="<<error<<std::endl;
+    const bool hold=parked || waitForEscort || turning;
     CFVector3 drive=hold ? CFVector3(0,0,0) : travel;
     // A walker can still make progress across an opponent's path.
     // Remove just the part of the road input that would close the gap.
