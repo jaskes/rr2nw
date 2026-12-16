@@ -1923,6 +1923,27 @@ waiting area and an upper deck that ends above a lower road.
 
 ### Backing a tracked vehicle into a passing place
 
+Before fitting a straight or diagonal path, project the hull onto the
+other driver's course in 0.5 m steps. The ground fit changes height
+and tilt while preserving the requested horizontal position. The first
+pair of consecutive clear samples gives the stopping point and room
+to brake. If no such pair exists, skip the suspension solves for that
+heading. For a candidate that clears the lane, check the ground layer,
+placement, vertical step and swept hull at every step from the start.
+
+When two tracked vehicles meet, estimate which has room to yield.
+Follow the ground under the centre in a height band from the previous
+sample. At the stopping point check for support under both tracks.
+When only one estimate succeeds, try that driver first. Ties use the
+existing unit ID order. If the full manoeuvre fails, try the other
+driver even when its estimate failed. The estimate creates no motion
+command or persistent state. Walkers keep their own sidestep rules.
+
+`TrackedShoulderOnBridge` mirrors the meeting on an elevated road.
+The narrow end has another road underneath it. At the wide end the
+driver has to reach a supported berth. Adding a wall leaves the support
+estimate positive but must prevent a route through the wall.
+
 A long chassis can reach the parking disc with its nose still in the
 oncoming lane. For a diagonal retreat, try the shallow 0.16 rad turn
 before the shorter 0.32 rad turn. Keep the two smaller angles for
