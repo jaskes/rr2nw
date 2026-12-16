@@ -10,6 +10,7 @@ from check_traffic_detours import lines, run, trace_reader
 
 WAGONS = "ma.route.tank25"
 WAGON_SAVE = 1220
+DETOUR_SAVE = 6116
 ROUTE = "Route.car22"
 read = trace_reader(ROUTE)
 
@@ -194,6 +195,30 @@ def check_free_patrol(before, after):
         print(f"04D unit {unit} targeting {samples[-1].node}, displacement {moved:.2f} m")
 
 
+def check_detour(before, after):
+    # Save after a completed sector could not reach the marker and while
+    # the driver is still examining ways to enter it. No wall clock gates.
+    prefix = "Movement route Route.car2 "
+    wait = re.compile(re.escape(prefix) + r"fitting detour tick (\d+) unit (\d+)")
+    queued = re.compile(re.escape(prefix) + r"queued node 52 tick (\d+) tiles (\d+)")
+
+    def events(log, pattern):
+        return [(int(m[1]), int(m[2])) for row in log if (m := pattern.fullmatch(row))]
+
+    pauses = events(before, wait)
+    resumed = events(after, wait)
+    if (not resumed or resumed[0][0] != DETOUR_SAVE
+            or (DETOUR_SAVE - 1, resumed[0][1]) not in pauses
+            or resumed != [event for event in pauses if event[0] >= DETOUR_SAVE]):
+        raise RuntimeError("the checkpoint missed the detour or changed its remaining trials")
+    grids = events(before, queued)
+    later = events(after, queued)
+    if (len(grids) != 2 or later != grids[1:] or not grids[0][0] < DETOUR_SAVE
+            or later[0][0] <= resumed[-1][0] or later[0][1] <= grids[0][1]):
+        raise RuntimeError("expected the same wider sector after the entry search")
+    print(f"04D loaded unit {resumed[0][1]} fitting an entry, requested {later[0][1]} tiles at {later[0][0]}")
+
+
 def replay_patrol(folder, lab, mod, tick, check):
     folder.mkdir()
     branch = folder / "decision.branch"
@@ -214,6 +239,8 @@ def main():
         parser.add_argument(name, type=Path)
     parser.add_argument("--legacy-encounters", action="store_true",
                         help="check the two parking scenarios in a pre-queue control build")
+    parser.add_argument("--detour-replay", action="store_true",
+                        help="also reload the 04D driver while fitting a turn against a completed sector")
     args = parser.parse_args()
     folder = args.logs.resolve()
     folder.mkdir(parents=True)
@@ -222,6 +249,9 @@ def main():
     os.environ.update(RR2NW_PROFILE_ROUTES="1", RR2NW_ROUTE_TRACE=WAGONS)
     replay_patrol(folder / "wagons", [args.lab.resolve(), args.retail.resolve() / "Level.02N"],
                   mod, WAGON_SAVE, check_wagons)
+    if args.detour_replay:
+        os.environ["RR2NW_ROUTE_TRACE"] = "Route.car2"
+        replay_patrol(folder / "detour", lab, mod, DETOUR_SAVE, check_detour)
     os.environ["RR2NW_ROUTE_TRACE"] = ROUTE
     replay_patrol(folder / "park-replay", lab, mod, 6900,
                   check_parking if args.legacy_encounters else check_turn_queue)

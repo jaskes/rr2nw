@@ -20,6 +20,7 @@ constexpr std::uint32_t steeringExtension=0x31435241; // ARC1
 constexpr std::uint32_t fullLockTurnExtension=0x314e5254; // TRN1
 constexpr std::uint32_t turnExtension=0x324e5254; // TRN2
 constexpr std::uint32_t markerExtension=0x314b524d; // MRK1
+constexpr std::uint32_t detourExtension=0x31525444; // DTR1
 constexpr std::uint32_t wallExtension=0x314c4157; // WAL1
 constexpr std::uint32_t groundBakeExtension=0x314b4142; // BAK1
 constexpr std::uint32_t selectedBakeExtension=0x324b4142; // BAK2
@@ -113,6 +114,11 @@ std::vector<std::uint8_t> LegacyPeopleMovement::CaptureRoutes(std::uint64_t aren
   if (markers) {
     out(markerExtension); out.Count(markers);
     for (const auto& [unit,r]:routes_) if (r.markerSearch) { out(unit); r.markerSearch->WriteState(out); }
+  }
+  const auto detours=std::count_if(routes_.begin(),routes_.end(),[](const auto& p){return bool(p.second.detourSearch);});
+  if (detours) {
+    out(detourExtension); out.Count(detours);
+    for (const auto& [unit,r]:routes_) if (r.detourSearch) { out(unit); r.detourSearch->WriteState(out); }
   }
   const auto walls=std::count_if(routes_.begin(),routes_.end(),[](const auto& entry){return bool(entry.second.wallSearch);});
   if (walls) {
@@ -278,12 +284,13 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
       }
       Expect(result.routes.emplace(unit,std::move(r)).second);
     }
-    bool sawSteering=false,sawMarker=false,sawBake=false,sawDuty=false,sawFollow=false,sawWall=false,sawTurn=false;
+    bool sawDetour=false,sawSteering=false,sawMarker=false,sawBake=false,sawDuty=false,sawFollow=false,sawWall=false,sawTurn=false;
     while (in.pos<in.end) {
       const auto extension=in.Scalar<std::uint32_t>();
       if (extension==steeringExtension) { Expect(!sawSteering); sawSteering=true; }
       else if (extension==turnExtension || extension==fullLockTurnExtension) { Expect(!sawTurn); sawTurn=true; }
       else if (extension==markerExtension) { Expect(!sawMarker); sawMarker=true; }
+      else if (extension==detourExtension) { Expect(!sawDetour); sawDetour=true; }
       else if (extension==wallExtension) { Expect(!sawWall); sawWall=true; }
       else if (extension==followExtension) { Expect(!sawFollow); sawFollow=true; }
       else if (extension==dutyExtension) { Expect(!sawDuty); sawDuty=true; }
@@ -332,6 +339,13 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
           r.markerSearch=WheeledMarkerSearch::ReadState(in);
           continue;
         }
+        if (extension==detourExtension) {
+          Expect(!r.detourSearch && !r.vehicle && !r.prepared && !r.finished && !r.blocked &&
+              r.motion==MotionKind::Wheeled && (r.detourAttempts || r.pointOrder) &&
+              r.path.empty() && r.nodes.empty() && !r.repeat);
+          r.detourSearch=WheeledDetourSearch::ReadState(in);
+          continue;
+        }
         if (extension==wallExtension) {
           Expect(!r.wallSearch && !r.groundBake && !r.vehicle && !r.prepared && !r.finished && !r.blocked &&
               r.walkingChassis && r.detourAttempts>0 && r.detourAttempts<3 && r.target==1 &&
@@ -373,6 +387,10 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
         r.steeringSearch=WheeledApproachSearch::ReadState(in,r.path.size());
         Expect(r.target<=r.steeringSearch->Target());
       }
+    }
+    for (const auto& [unit,r]:result.routes) {
+      if (r.detourSearch) Expect(!r.turnaround && !r.wallSearch && !r.markerSearch && !r.steeringSearch);
+      if (r.groundBake) Expect(r.groundBake->Finished()==bool(r.detourSearch));
     }
     Expect(in.pos==in.end);
     return result;

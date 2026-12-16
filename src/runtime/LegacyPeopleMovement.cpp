@@ -1187,9 +1187,13 @@ struct UnmappedDeparture final:GroundNavigationError {
 }
 
 void LegacyPeopleMovement::Prepare(Route& r,const LegacyBodyBinding& binding,BodyHandle handle,const GroundNavMesh* ready) {
-  // The corridor and its fallback start at the same pose in this call.
-  // A rejected fit is also final until the next preparation.
+  // Share the work allowance between the through point and the turn.
+  // If either yields, rebuild the waypoints and recheck traffic next tick.
   MarkerFit fit;
+  if (r.detourSearch) {
+    fit.search=*r.detourSearch;
+    r.detourSearch.reset();
+  }
   const auto blocker=r.blocker;
   const bool patrol=r.motion==MotionKind::Wheeled && r.Patrol() && r.detourAttempts;
   const bool traffic=patrol && blocker.unit && r.bumper.unit==blocker.unit &&
@@ -1318,6 +1322,13 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
   else r.path.front().center=state.pose.position;
   const auto com=binding.modelCOM;
   const double rideHeight=com.y-binding.soleY;
+  const auto deferFit=[&] {
+    if (!world.Drive(handle,0,0)) throw std::runtime_error("detour search could not hold its vehicle");
+    r.detourSearch=fit.search;
+    r.path.clear(); r.nodes.clear(); r.repeat.reset();
+    if (r.trace) echo("Movement route %s fitting detour tick %llu unit %llu",r.source.name.c_str(),
+        static_cast<unsigned long long>(world.TickNumber()),static_cast<unsigned long long>(handle.unit));
+  };
   std::optional<VehiclePathPoint> authoredThroughMarker;
   if (turn && !turn->Path().empty()) {
     // This prefix belongs to this visit only. Rebuild from the current
@@ -1337,7 +1348,8 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
     } else {
       if (!fit.checked) {
         const RouteWorkTimer regionTimer("marker-fit",r.source.name,world.TickNumber());
-        fit.region=FitWheeledMarkerRegion(world,handle,body,state.pose,r.path[1],after);
+        if (!fit.search.FitRegion(world,handle,body,state.pose,r.path[1],after,fit.remaining,fit.region))
+          return deferFit();
         fit.checked=true;
       }
       if (const auto& region=fit.region) {
@@ -1391,7 +1403,8 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
       std::optional<Point3> after;
       const RouteWorkTimer arrivalTimer("arrival-fit",r.source.name,world.TickNumber());
       if (r.path.size()>2) after=r.path[2].marker->position;
-      arrival=FindWheeledArrival(world,handle,body,state.pose.position,r.path[1],after,r.pointOrder ? r.path[1].terrainOnly : binding.terrainOnly);
+      if (!fit.search.FitArrival(world,handle,body,state.pose.position,r.path[1],after,
+          r.pointOrder ? r.path[1].terrainOnly : binding.terrainOnly,fit.remaining,arrival)) return deferFit();
       // The traffic query just tested these same endpoints in this tick.
       if (failedCorridor && !authoredThroughMarker && !arrival) throw *failedCorridor;
       if (arrival) {
@@ -1923,7 +1936,7 @@ void LegacyPeopleMovement::Update() {
     if (WaitAtWalkerSpur(route)) waitingForSpur.insert(entry.first);
     if (route.steeringSearch || route.turnaround) steeringQueue.push_back(entry.first);
     if (route.markerSearch) markerQueue.push_back(entry.first);
-    if (route.groundBake) groundQueue.push_back(entry.first);
+    if (route.groundBake || route.detourSearch) groundQueue.push_back(entry.first);
     if (route.wallSearch) wallQueue.push_back(entry.first);
     if (IsChassis(route.motion) && route.passing) {
       if (route.passingLeg!=2) waitingForShoulder.insert(route.trafficOwner);
@@ -2063,13 +2076,11 @@ void LegacyPeopleMovement::Update() {
           if (!world.Drive(handle,0,0)) throw std::runtime_error("wall search could not hold walker");
           if (entry.first!=wallTurn) continue;
         }
-        std::optional<GroundNavMesh> ready;
-        if (r.groundBake) {
-          if (entry.first!=groundTurn || !r.groundBake->Advance(1)) continue;
+        if ((r.groundBake || r.detourSearch) && entry.first!=groundTurn) continue;
+        if (r.groundBake && !r.groundBake->Finished()) {
+          if (!r.groundBake->Advance(1)) continue;
           const bool traffic=r.groundBake->HasTraffic();
-          ready.emplace(r.groundBake->TakeMesh());
-          r.groundBake.reset();
-          const auto& report=ready->Report();
+          const auto& report=r.groundBake->Report();
           if (traffic && std::getenv("RR2NW_PROFILE_ROUTES"))
             echo("Movement traffic tiles %s tick %llu total %u disk %u reused %u time_ms %.2f max_tile_ms %.2f",
                 r.source.name.c_str(),static_cast<unsigned long long>(world.TickNumber()),
@@ -2077,7 +2088,13 @@ void LegacyPeopleMovement::Update() {
           echo("Movement ground navigation %s tiles %u loaded %u total_ms %.2f max_tile_ms %.2f",
               r.source.name.c_str(),report.tiles,report.loadedTiles,report.milliseconds,report.maximumTileMilliseconds);
         }
+        // A yielded entry keeps the completed bake. A new bake requested
+        // by Prepare replaces it, including when traffic invalidates a path.
+        auto completed=std::exchange(r.groundBake,std::nullopt);
+        std::optional<GroundNavMesh> ready;
+        if (completed) ready.emplace(completed->CompletedMesh());
         Prepare(r,*binding,handle,ready ? &*ready : nullptr);
+        if (r.detourSearch) r.groundBake=std::move(completed);
         if (!r.prepared) continue;
         if (r.pointOrder) r.pointFailure=PointMotion::Blocked;
       } catch (const GroundNavigationError& error) {

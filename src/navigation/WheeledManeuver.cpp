@@ -242,8 +242,9 @@ std::optional<WheeledMarkerSearch> WheeledMarkerSearch::Begin(const LegacyTerrai
 }
 
 std::optional<VehiclePathPoint> WheeledMarkerSearch::Advance(const PhysicsWorld& world,BodyHandle vehicle,
-    const BodyDefinition& body,const VehiclePathPoint& goal,unsigned castBudget) {
-  if (Finished() || body.motion!=MotionKind::Wheeled || !goal.marker) {
+    const BodyDefinition& body,const VehiclePathPoint& goal,unsigned castBudget,unsigned* spent) {
+  if (spent) *spent=0;
+  if (body.motion!=MotionKind::Wheeled || !goal.marker) {
     point_=pointCount;
     return {};
   }
@@ -265,6 +266,8 @@ std::optional<VehiclePathPoint> WheeledMarkerSearch::Advance(const PhysicsWorld&
     candidate.radius-=length;
     return candidate;
   };
+  // The corridor may need the winning offset again after a deferred arc.
+  if (Finished()) return winner_ ? at(winner_) : std::nullopt;
   // A fitted stop on a deck still needs a tyre lane to leave the marker.
   WheelArc arc(world,vehicle,body,goal.terrainOnly,goal.requiredSurface!=0);
   do {
@@ -273,7 +276,7 @@ std::optional<VehiclePathPoint> WheeledMarkerSearch::Advance(const PhysicsWorld&
       const double yaw=heading_==0 ? incoming_ : heading_==2 ? outgoing_ :
           incoming_+.5*std::remainder(outgoing_-incoming_,2*pi);
       if (arc.AtMarker(*candidate,yaw,0,true)) {
-        if (keepClear_ && !point_ && !heading_) { point_=pointCount; return {}; }
+        if (keepClear_ && !point_ && !heading_) { point_=pointCount; break; }
         ++hits_;
       }
       // Ties keep the earlier, closer point. Stop when even a perfect
@@ -285,20 +288,23 @@ std::optional<VehiclePathPoint> WheeledMarkerSearch::Advance(const PhysicsWorld&
     if (best_==3) point_=pointCount;
     else ++point_;
   } while (!Finished() && arc.WheelCasts()<castBudget);
+  if (spent) *spent=arc.WheelCasts();
   return Finished() && winner_ ? at(winner_) : std::nullopt;
 }
 
 void WheeledMarkerSearch::WriteState(archive::Writer& out) const {
   out(incoming_,outgoing_,point_,heading_,hits_,best_,winner_,keepClear_);
 }
-WheeledMarkerSearch WheeledMarkerSearch::ReadState(archive::Reader& in) {
+WheeledMarkerSearch WheeledMarkerSearch::ReadState(archive::Reader& in,bool detour) {
   WheeledMarkerSearch s;
   in(s.incoming_,s.outgoing_,s.point_,s.heading_,s.hits_,s.best_,s.winner_,s.keepClear_);
   constexpr double pi=3.141592653589793;
   archive::Expect(std::abs(s.incoming_)<=pi && std::abs(s.outgoing_)<=pi &&
-      s.point_<pointCount && s.heading_<3 && s.hits_<=s.heading_ && s.best_<3 &&
-      s.hits_+3-s.heading_>s.best_ && (s.point_ ? s.winner_<s.point_ : !s.best_ && !s.winner_) &&
-      (!s.winner_ || s.best_));
+      (s.point_ ? s.winner_<s.point_ : !s.best_ && !s.winner_) && (!s.winner_ || s.best_));
+  if (detour) archive::Expect(!s.keepClear_);
+  if (s.Finished()) archive::Expect(detour && !s.heading_ && !s.hits_ && s.best_<=3);
+  else archive::Expect(s.point_<pointCount && s.heading_<3 && s.hits_<=s.heading_ && s.best_<3 &&
+      s.hits_+3-s.heading_>s.best_);
   return s;
 }
 
@@ -310,76 +316,126 @@ std::optional<VehiclePathPoint> FitWheeledMarkerRegion(const PhysicsWorld& world
   return search->Advance(world,vehicle,body,goal,(std::numeric_limits<unsigned>::max)());
 }
 
-std::optional<WheeledArrival> FindWheeledArrival(const PhysicsWorld& world,BodyHandle vehicle,
-    const BodyDefinition& body,Point3 from,const VehiclePathPoint& goal,std::optional<Point3> next,bool terrainOnly) {
-  if (body.motion!=MotionKind::Wheeled || !goal.marker) return {};
+bool WheeledDetourSearch::FitRegion(const PhysicsWorld& world,BodyHandle vehicle,const BodyDefinition& body,
+    const Pose& start,const VehiclePathPoint& goal,Point3 next,unsigned& remaining,std::optional<VehiclePathPoint>& result) {
+  result.reset();
+  if (!marker_ && !approach_) marker_=WheeledMarkerSearch::Begin(world.Definition()->terrain,start,goal,next,false);
+  if (!marker_) return true;
+  unsigned spent=0;
+  result=marker_->Advance(world,vehicle,body,goal,remaining,&spent);
+  remaining-=(std::min)(spent,remaining);
+  return marker_->Finished();
+}
+
+namespace {
+constexpr int arrivalAngles[]={0,1,-1,2,-2,4,-4,8,-8,16,-16,32}; // multiples of pi/32
+constexpr unsigned approachCount=1+3*std::size(arrivalAngles);
+}
+
+bool WheeledDetourSearch::FitArrival(const PhysicsWorld& world,BodyHandle vehicle,const BodyDefinition& body,
+    Point3 from,const VehiclePathPoint& goal,std::optional<Point3> next,bool terrainOnly,
+    unsigned castBudget,std::optional<WheeledArrival>& result) {
+  result.reset();
+  if (body.motion!=MotionKind::Wheeled || !goal.marker) return true;
   WheelArc arc(world,vehicle,body,terrainOnly,true);
   const auto target=goal.marker->position;
   const double incoming=std::atan2(target.x-from.x,target.z-from.z);
-  if (arc.AtMarker(goal,incoming)) return {};
   const double wheelbase=body.chassis.SteeringWheelbase();
   const double outgoing=next ? std::atan2(next->x-target.x,next->z-target.z) : incoming;
-  constexpr double pi=3.141592653589793;
   // Trace a forward turn backwards from a fitted arrival. The lead-in gives
   // the driver room to align the fixed axle before it reaches the bend.
-  for (double offset:{0.,pi/32,-pi/32,pi/16,-pi/16,pi/8,-pi/8,pi/4,-pi/4,pi/2,-pi/2,pi}) {
+  constexpr double pi=3.141592653589793;
+  const auto tryTurn=[&](double offset,double side)->std::optional<WheeledArrival> {
     const double yaw=outgoing+offset;
     const double signedRadius=std::copysign(arc.Radius()/.6,std::remainder(yaw-incoming,2*pi));
-    for (double side:{0.,.7*goal.radius,-.7*goal.radius}) {
-      const auto end=arc.AtMarker(goal,yaw,side);
-      if (!end) continue;
-      // Finish straight to keep the outside front tyre inland while turning.
-      const double run=2*wheelbase;
-      // The entry tangent and the exit straight point along the two
-      // headings of an arc of at most pi. Project the displacement onto
-      // their bisector. Even without the entry straight the projection is
-      // run*cos(turn/2) + 2*R*sin(turn/2) >= min(run, 2*R).
-      // Advance walks back along the fitted heading. Allow the full axle
-      // offset and any heading difference before doing the suspension casts.
-      const auto p=end->body.position;
-      const double fixed=std::abs(body.chassis.axles[body.chassis.trailingSupportAxles].attachment.z);
-      const double drift=2*run*std::abs(std::sin(.5*(Heading(end->body.rotation)-yaw)));
-      if (std::hypot(p.x-from.x,p.z-from.z)+fixed+drift+PhysicsWorld::ContactSkin <
-          std::min(run,2*std::abs(signedRadius))) continue;
-      const auto tangent=arc.Advance(end->body,0,-run);
-      if (!tangent) continue;
-      // The incoming straight is tangent to the fixed axle's turn circle.
-      // Aiming at the marker instead can put the chassis across the entry lane.
-      const auto axle=arc.Guide(*tangent,0).axleEnd;
-      const double dx=axle.x+signedRadius*std::cos(yaw)-from.x;
-      const double dz=axle.z-signedRadius*std::sin(yaw)-from.z;
-      const double span=std::hypot(dx,dz);
-      if (span<=std::abs(signedRadius)) continue;
-      const double heading=std::atan2(dx,dz)-std::asin(signedRadius/span);
-      const double curvature=1/signedRadius,length=signedRadius*std::remainder(yaw-heading,2*pi);
-      if (length<=.1 || length>pi*std::abs(signedRadius)) continue;
-      const auto start=arc.Advance(tangent->body,curvature,-length);
-      if (!start) continue;
-      const double along=(start->body.position.x-from.x)*std::sin(heading)+(start->body.position.z-from.z)*std::cos(heading);
-      if (along<=wheelbase) continue;
-      ArcPrefix prefix{};
-      double lead=std::min(2*wheelbase,.6*along);
-      auto entry=arc.Advance(start->body,0,-lead,&prefix);
-      if (!entry) {
-        if (prefix.distance<.5*wheelbase) continue;
-        entry=prefix.end;
-        lead=prefix.distance;
-      }
-      const auto aligned=arc.Advance(entry->body,0,lead);
-      const auto bent=aligned ? arc.Advance(aligned->body,curvature,length) : std::nullopt;
-      const auto finish=bent ? arc.Advance(bent->body,0,run) : std::nullopt;
-      if (!finish) continue;
-      const auto aim=goal.CenterAt(finish->body.rotation),at=finish->body.position;
-      if (std::hypot(at.x-aim.x,at.z-aim.z)>goal.radius) continue;
-      const bool terrain=world.IsTerrainSurface(entry->surface);
-      VehiclePathPoint join{entry->body.position,.35,.8,terrain ? 0 : entry->surface,terrain,VehiclePathUse::Transit};
-      auto arrival=goal;
-      arrival.use=VehiclePathUse::ForwardArc;
-      arrival.arc=arc.Guide(*finish,0);
-      return WheeledArrival{join,arc.AxlePoint(*aligned,true,0),arc.AxlePoint(*bent,true,curvature),arrival};
+    const auto end=arc.AtMarker(goal,yaw,side);
+    if (!end) return {};
+    // Finish straight to keep the outside front tyre inland while turning.
+    const double run=2*wheelbase;
+    // The entry tangent and the exit straight point along the two
+    // headings of an arc of at most pi. Project the displacement onto
+    // their bisector. Even without the entry straight the projection is
+    // run*cos(turn/2) + 2*R*sin(turn/2) >= min(run, 2*R).
+    // Advance walks back along the fitted heading. Allow the full axle
+    // offset and any heading difference before doing the suspension casts.
+    const auto p=end->body.position;
+    const double fixed=std::abs(body.chassis.axles[body.chassis.trailingSupportAxles].attachment.z);
+    const double drift=2*run*std::abs(std::sin(.5*(Heading(end->body.rotation)-yaw)));
+    if (std::hypot(p.x-from.x,p.z-from.z)+fixed+drift+PhysicsWorld::ContactSkin <
+        std::min(run,2*std::abs(signedRadius))) return {};
+    const auto tangent=arc.Advance(end->body,0,-run);
+    if (!tangent) return {};
+    // The incoming straight is tangent to the fixed axle's turn circle.
+    // Aiming at the marker instead can put the chassis across the entry lane.
+    const auto axle=arc.Guide(*tangent,0).axleEnd;
+    const double dx=axle.x+signedRadius*std::cos(yaw)-from.x;
+    const double dz=axle.z-signedRadius*std::sin(yaw)-from.z;
+    const double span=std::hypot(dx,dz);
+    if (span<=std::abs(signedRadius)) return {};
+    const double heading=std::atan2(dx,dz)-std::asin(signedRadius/span);
+    const double curvature=1/signedRadius,length=signedRadius*std::remainder(yaw-heading,2*pi);
+    if (length<=.1 || length>pi*std::abs(signedRadius)) return {};
+    const auto start=arc.Advance(tangent->body,curvature,-length);
+    if (!start) return {};
+    const double along=(start->body.position.x-from.x)*std::sin(heading)+(start->body.position.z-from.z)*std::cos(heading);
+    if (along<=wheelbase) return {};
+    ArcPrefix prefix{};
+    double lead=std::min(2*wheelbase,.6*along);
+    auto entry=arc.Advance(start->body,0,-lead,&prefix);
+    if (!entry) {
+      if (prefix.distance<.5*wheelbase) return {};
+      entry=prefix.end;
+      lead=prefix.distance;
+    }
+    const auto aligned=arc.Advance(entry->body,0,lead);
+    const auto bent=aligned ? arc.Advance(aligned->body,curvature,length) : std::nullopt;
+    const auto finish=bent ? arc.Advance(bent->body,0,run) : std::nullopt;
+    if (!finish) return {};
+    const auto aim=goal.CenterAt(finish->body.rotation),at=finish->body.position;
+    if (std::hypot(at.x-aim.x,at.z-aim.z)>goal.radius) return {};
+    const bool terrain=world.IsTerrainSurface(entry->surface);
+    VehiclePathPoint join{entry->body.position,.35,.8,terrain ? 0 : entry->surface,terrain,VehiclePathUse::Transit};
+    auto arrival=goal;
+    arrival.use=VehiclePathUse::ForwardArc;
+    arrival.arc=arc.Guide(*finish,0);
+    return WheeledArrival{join,arc.AxlePoint(*aligned,true,0),arc.AxlePoint(*bent,true,curvature),arrival};
+  };
+  const double sides[]={0.,.7*goal.radius,-.7*goal.radius};
+  while (approach_<approachCount) {
+    // A completed region may have spent the entire allowance. Without
+    // that work, always let a fresh search try at least one approach.
+    if (arc.WheelCasts()>=castBudget && (marker_ || arc.WheelCasts())) return false;
+    const auto i=approach_++;
+    if (!i) {
+      if (arc.AtMarker(goal,incoming)) return true;
+    } else {
+      result=tryTurn(arrivalAngles[(i-1)/3]*(pi/32),sides[(i-1)%3]);
+      if (result) return true;
     }
   }
-  return {};
+  return true;
+}
+
+void WheeledDetourSearch::WriteState(archive::Writer& out) const {
+  out(approach_,bool(marker_));
+  if (marker_) marker_->WriteState(out);
+}
+WheeledDetourSearch WheeledDetourSearch::ReadState(archive::Reader& in) {
+  WheeledDetourSearch search;
+  bool marker=false;
+  in(search.approach_,marker);
+  if (marker) search.marker_=WheeledMarkerSearch::ReadState(in,true);
+  archive::Expect(search.approach_<approachCount && (marker || search.approach_) &&
+      (!marker || !search.approach_ || search.marker_->Finished()));
+  return search;
+}
+
+std::optional<WheeledArrival> FindWheeledArrival(const PhysicsWorld& world,BodyHandle vehicle,
+    const BodyDefinition& body,Point3 from,const VehiclePathPoint& goal,std::optional<Point3> next,bool terrainOnly) {
+  std::optional<WheeledArrival> result;
+  WheeledDetourSearch search;
+  search.FitArrival(world,vehicle,body,from,goal,next,terrainOnly,(std::numeric_limits<unsigned>::max)(),result);
+  return result;
 }
 
 std::vector<VehiclePathPoint> FindWheeledParkingLane(const GroundNavMesh& mesh,GroundEndpoint departure,

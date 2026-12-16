@@ -87,12 +87,14 @@ private:
     std::optional<std::size_t> repeat;
     std::unique_ptr<navigation::GroundVehicleFollower> vehicle;
     std::optional<navigation::GroundBake> groundBake;
+    std::optional<navigation::WheeledDetourSearch> detourSearch;
     std::optional<navigation::WalkerWallSearch> wallSearch;
     std::optional<navigation::WheeledMarkerSearch> markerSearch;
     std::optional<navigation::WheeledTurnaround> turnaround;
     std::optional<navigation::WheeledApproachSearch> steeringSearch;
     void CancelSearches() {
       groundBake.reset();
+      detourSearch.reset();
       wallSearch.reset();
       markerSearch.reset();
       turnaround.reset();
@@ -147,6 +149,8 @@ private:
   void BuildWaypoints(Route& route,const LegacyBodyBinding& binding,const BodyDefinition& body,const BodyState& state);
   enum class Entry { Marker, MarkerRegion, FitTurn };
   struct MarkerFit {
+    navigation::WheeledDetourSearch search;
+    unsigned remaining=768;
     bool checked=false;
     std::optional<navigation::VehiclePathPoint> region;
   };

@@ -695,8 +695,8 @@ examines at most 75 poses (25 points and three headings), even when layer
 selection rejects every pose before a cast. The last pose may overshoot
 the threshold. This is a work limit and gives no hard time guarantee.
 The first leg of a new or resumed direct patrol uses the same queue and
-checks all three centre headings. A detour still needs its entry point to
-build a corridor, so it runs the search synchronously.
+checks all three centre headings. A stopped driver uses the separate
+[detour search](#fitting-a-detour-over-several-ticks) before starting a corridor.
 
 Only a completed search can insert a steering point. Entering the original
 disc makes a late correction unnecessary. Changing the target, yielding or
@@ -730,15 +730,52 @@ local to the query. No failure flag survives a tick or a save.
 
 A missing destination or an incomplete corridor can trigger `FitTurn`
 during the same retry. Both attempts in one `Prepare` call use the same
-pose and marker. They share the region fit, including a failed fit. A
-later call starts fresh. If a fitted turn requires additional tiles, the
-deferred bake covers both the marker region and the new entry. On the
+pose and marker. They share the region fit, including a failed fit.
+If a fitted turn requires additional tiles, the deferred bake covers
+both the marker region and the new entry. On the
 next tick that finishes a bake, preparation starts at the marker again.
 Keeping both endpoints in the same sector avoids alternating requests
 for incompatible coverage. No new search state is saved. The driver
 still checks tyre support, clearance and physical arrival on every
 accepted corridor. From the second attempt it can also fit a steering
 arc to a nearby corner after completing the retreat.
+
+### Fitting a detour over several ticks
+
+A stopped wheeled driver spends up to 768 suspension casts before
+starting another heading or approach. The current trial always finishes.
+One trial can exceed the allowance, especially when a long arc must be
+driven backwards and then checked forwards. The threshold counts failed
+casts too. It does not bound milliseconds. The moving patrol's 1536-cast
+allowance is separate.
+
+The marker and the arrival share this allowance. A heading contributes
+to the score only after its support check. After the region is known,
+try the incoming heading first. If the car cannot enter head-on, try twelve
+exit headings, each at the centre and at two lateral offsets. The order
+and the test for a supported turn match the single-call version.
+No partial turn is exposed to the follower.
+
+A deferred driver brakes and joins the ground queue. On its turn it
+rebuilds waypoints, reads the live pose and retries the corridor if needed.
+The marker search retains its headings and scores. A completed search
+recovers the selected offset on the current goal without repeating the
+suspension solves. Each remaining approach uses the current departure.
+An already completed sector can stay with the driver until the entry is
+known. The usual coverage and traffic validation still applies. Cancelling
+the leg drops both searches and the sector.
+
+The optional `DTR1` section stores the candidate index and the marker
+search, if any, for each pending driver. An approach can only follow a
+finished marker search or a goal without one. A completed sector can appear
+in a route checkpoint only with a deferred entry. Loading rebuilds it
+from its bake inputs, including the original traffic cuts. No native mesh,
+clock time or provisional path is serialized. The quay tests compare the
+chosen region and complete turn after loading against uninterrupted fits.
+Use `check_shared_patrol.py --detour-replay` with the usual arguments
+to exercise both the completed sector and pending entry on retail 04D.
+
+### Widening the corridor
 
 When one patrol leg exceeds the rectangular tile budget, the deferred
 search uses the same strip along the leg as a point order. For a dense

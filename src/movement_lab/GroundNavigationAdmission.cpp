@@ -1073,6 +1073,18 @@ void DriveAroundBankCorner(bool mirrored) {
       "supported tyre could not drive through the marker and leave the bank");
 }
 
+void ReloadDetour(WheeledDetourSearch& search) {
+  archive::Writer out;
+  search.WriteState(out);
+  const auto bytes=out.Seal();
+  auto in=archive::Reader::Open(bytes);
+  search=WheeledDetourSearch::ReadState(in);
+  Require(in.pos==in.end,"detour search left trailing state");
+  archive::Writer replay;
+  search.WriteState(replay);
+  Require(replay.Seal()==bytes,"detour checkpoint changed on load");
+}
+
 void FitThroughMarkerAtQuayEdge(bool mirrored) {
   const double side=mirrored ? -1. : 1.;
   auto scene=Scene("through-marker-at-quay-edge");
@@ -1119,6 +1131,24 @@ void FitThroughMarkerAtQuayEdge(bool mirrored) {
   WritePath(continuous,{*fit});
   WritePath(restored,{*chosen});
   Require(continuous.bytes==restored.bytes,"staged steering changed the quay approach");
+  WheeledDetourSearch detour;
+  unsigned slices=0;
+  for (;;) {
+    unsigned remaining=1;
+    if (detour.FitRegion(world,unit.body,car,start,corner,end.center,remaining,chosen)) break;
+    Require(!chosen && !remaining && ++slices<75,"detour advanced a partially fitted marker");
+    ReloadDetour(detour);
+  }
+  Require(slices && chosen,"detour did not resume its marker search");
+  // The region can finish just as the allowance runs out. After loading,
+  // reuse the winning offset without spending a second suspension budget.
+  ReloadDetour(detour);
+  unsigned remaining=99;
+  Require(detour.FitRegion(world,unit.body,car,start,corner,end.center,remaining,chosen) && chosen && remaining==99,
+      "finished marker search ran again");
+  archive::Writer region;
+  WritePath(region,{*chosen});
+  Require(continuous.bytes==region.bytes,"detour selected a different region on load");
   const double shift=std::hypot(corner.marker->position.x-fit->marker->position.x,corner.marker->position.z-fit->marker->position.z);
   Require(shift+fit->radius<=corner.radius+1.e-9,"steering region exceeds the authored radius");
   auto wrongDeck=corner;
@@ -1200,7 +1230,31 @@ void TurnAlongQuay() {
   const auto arrival=FindWheeledArrival(approachWorld,approaching.body,lorry,{32,0,-53},goal,
       Point3{41,0,-12.5},false);
   Require(arrival && arrival->entry.center.z<-20,"lorry could not plan a supported arrival before the edge");
-  GroundVehicleFollower approach(approachWorld,approaching.body,{arrival->entry,arrival->turnStart,arrival->turnEnd,arrival->arrival},4.);
+  WheeledDetourSearch staged;
+  std::optional<WheeledArrival> resumed;
+  unsigned slices=0;
+  while (!staged.FitArrival(approachWorld,approaching.body,lorry,{32,0,-53},goal,Point3{41,0,-12.5},false,1,resumed)) {
+    Require(!resumed && ++slices<37,"incomplete detour published an entry or lost progress");
+    ReloadDetour(staged);
+  }
+  Require(slices && resumed,"lorry did not finish a staged entry");
+  // A saved cursor can point to the last trial, never beyond it.
+  archive::Writer invalid;
+  invalid(37u,false);
+  const auto bytes=invalid.Seal();
+  auto input=archive::Reader::Open(bytes);
+  bool rejected=false;
+  try { WheeledDetourSearch::ReadState(input); }
+  catch (const archive::BadArchive&) { rejected=true; }
+  Require(rejected,"detour accepted an exhausted arrival cursor");
+  const auto pathFor=[](const WheeledArrival& a) {
+    return std::vector<VehiclePathPoint>{a.entry,a.turnStart,a.turnEnd,a.arrival};
+  };
+  archive::Writer directPath,resumedPath;
+  WritePath(directPath,pathFor(*arrival));
+  WritePath(resumedPath,pathFor(*resumed));
+  Require(directPath.bytes==resumedPath.bytes,"loading changed the turn into a quay");
+  GroundVehicleFollower approach(approachWorld,approaching.body,pathFor(*resumed),4.);
   status=VehicleFollowStatus::Driving;
   for (unsigned i=0;i<3000 && status==VehicleFollowStatus::Driving;++i) {
     status=approach.Update(); approachWorld.Tick();
@@ -4188,6 +4242,14 @@ void CookedTileCases() {
     GroundBake cancelled(scene,body,all,settings);
     Require(!cancelled.Advance(2),"two tiles completed an eight-tile sector");
     Require(!next.Advance(3) && next.Report().tiles==4 && next.Advance(9),"ground bake lost its cursor");
+    Require(next.Finished(),"complete job did not expose its sector");
+    auto saved=next.Checkpoint();
+    GroundBake ready(scene,body,saved,nullptr,world);
+    Require(ready.Finished() && ready.CompletedMesh().Report().contentHash==next.CompletedMesh().Report().contentHash,
+        "checkpoint changed a completed sector awaiting a turn");
+    ++saved.tilesBuilt;
+    ExpectBakeFailure(GroundReason::InvalidInput,[&] { GroundBake invalid(scene,body,saved,nullptr,world); },
+        "ground sector accepted an impossible tile count");
     auto mesh=next.TakeMesh();
     const auto path=Route(mesh,world,body,{4,0,-8},{20,0,-8});
     Require(mesh.Report().contentHash==cold.report.contentHash && path.corners.size()==cold.corners.size(),

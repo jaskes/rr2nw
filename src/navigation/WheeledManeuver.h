@@ -26,15 +26,33 @@ class WheeledMarkerSearch {
       const VehiclePathPoint& goal,physics::Point3 next,bool keepClearApproach);
   // Always test one pose, even with a zero budget or no support layer.
   std::optional<VehiclePathPoint> Advance(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
-      const physics::BodyDefinition& body,const VehiclePathPoint& goal,unsigned castBudget);
+      const physics::BodyDefinition& body,const VehiclePathPoint& goal,unsigned castBudget,unsigned* spent=nullptr);
   bool Finished() const { return point_==pointCount; }
   void WriteState(physics::archive::Writer& out) const;
-  static WheeledMarkerSearch ReadState(physics::archive::Reader& in);
+  static WheeledMarkerSearch ReadState(physics::archive::Reader& in,bool detour=false);
  private:
   static constexpr unsigned pointCount=1+3*8;
   double incoming_=0,outgoing_=0;
   unsigned point_=0,heading_=0,hits_=0,best_=0,winner_=0;
   bool keepClear_=false;
+};
+// A stationary driver can yield after a complete heading or approach. A
+// completed region fits both the corridor and its turning fallback. Only
+// search progress survives a tick, never a path through moving traffic.
+class WheeledDetourSearch {
+ public:
+  // False means pending. True with an empty output keeps the original target.
+  bool FitRegion(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,const physics::BodyDefinition& body,
+      const physics::Pose& start,const VehiclePathPoint& goal,physics::Point3 next,
+      unsigned& remaining,std::optional<VehiclePathPoint>& result);
+  bool FitArrival(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,const physics::BodyDefinition& body,
+      physics::Point3 from,const VehiclePathPoint& goal,std::optional<physics::Point3> next,
+      bool terrainOnly,unsigned castBudget,std::optional<WheeledArrival>& result);
+  void WriteState(physics::archive::Writer& out) const;
+  static WheeledDetourSearch ReadState(physics::archive::Reader& in);
+ private:
+  std::optional<WheeledMarkerSearch> marker_;
+  unsigned approach_=0;
 };
 // A stopped vehicle needs the entry point before building its detour.
 std::optional<VehiclePathPoint> FitWheeledMarkerRegion(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,

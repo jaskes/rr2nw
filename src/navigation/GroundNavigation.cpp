@@ -1025,7 +1025,7 @@ GroundBake::GroundBake(std::shared_ptr<const WorldDefinition> definition,const B
     const GroundBakeCheckpoint& saved,const GroundTileArchive* archive,const PhysicsWorld& world)
     :GroundBake(std::move(definition),profile,saved.area,saved.grid,archive,&world) {
   auto& mesh=*impl_->mesh;
-  Require(saved.tilesBuilt<mesh.TileCount() && (mesh.hasMechanisms || saved.movingSurfaces.empty()),
+  Require(saved.tilesBuilt<=mesh.TileCount() && (mesh.hasMechanisms || saved.movingSurfaces.empty()),
       GroundReason::InvalidInput,"invalid ground bake checkpoint");
   for (const auto& b:saved.movingSurfaces)
     Require(Finite(b.minimum) && Finite(b.maximum) && b.minimum.x<=b.maximum.x && b.minimum.y<=b.maximum.y &&
@@ -1072,10 +1072,15 @@ bool GroundBake::Advance(std::uint32_t maximumTiles) try {
   impl_.reset();
   throw;
 }
+bool GroundBake::Finished() const {
+  return impl_ && impl_->mesh->report.tiles==impl_->mesh->TileCount();
+}
+GroundNavMesh GroundBake::CompletedMesh() const {
+  Require(Finished(),GroundReason::InvalidInput,"ground bake is incomplete");
+  return GroundNavMesh(impl_->mesh);
+}
 GroundNavMesh GroundBake::TakeMesh() {
-  Require(impl_ && impl_->mesh->report.tiles==impl_->mesh->TileCount(),
-      GroundReason::InvalidInput,"ground bake is incomplete");
-  GroundNavMesh result(std::move(impl_->mesh));
+  auto result=CompletedMesh();
   impl_.reset();
   return result;
 }

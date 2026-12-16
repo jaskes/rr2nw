@@ -160,6 +160,9 @@ class GroundBake {
   const GroundBakeReport& Report() const;
   bool HasTraffic() const;
   GroundBakeCheckpoint Checkpoint() const;
+  // A driver may need several ticks to test entries against a finished sector.
+  bool Finished() const;
+  GroundNavMesh CompletedMesh() const;
   GroundNavMesh TakeMesh();
  private:
   struct Impl;
