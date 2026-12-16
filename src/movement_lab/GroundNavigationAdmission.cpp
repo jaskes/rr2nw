@@ -3035,7 +3035,50 @@ void RejoinAfterRetreat(double side,bool oncoming,bool roadGap=false) {
   }
   Require(status==VehicleFollowStatus::Arrived,"driver could not pass after retreat");
 }
-void QueueBeforeTurn(bool park,double side) {
+void QueueOnBend(double offset,bool split,bool toward) {
+  auto scene=Scene("bend beside a parked car");
+  scene->bounds={{0,-10,-64},{64,50,0}};
+  Floor(*scene,0,64,-64,0);
+  PhysicsWorld world(scene);
+  auto car=Chassis(MotionKind::Wheeled);
+  const auto lead=world.Spawn(Request(car,{32-offset,0,-30}));
+  ++car.unit;
+  const auto rear=world.Spawn(Request(car,{32,0,toward ? -44. : -36.3}));
+  Require(lead.status==SpawnStatus::Created && rear.status==SpawnStatus::Created,"could not place vehicles before a bend");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state,parked;
+  UnitId obstacle=0;
+  double gap=0;
+  Require(world.Read(rear.body,state) && world.Read(lead.body,parked) &&
+      world.ChassisHullClearance(rear.body,20.,car.chassis.slopeRadians,gap,&obstacle) &&
+      obstacle==lead.body.unit,"parked car did not overlap the incoming lane");
+  // Aim at the parked car or turn 45 degrees away from it. A short
+  // intermediate segment should not change which driver needs room.
+  const auto p=state.pose.position;
+  const Point3 bend{p.x,p.y,p.z+gap-.15};
+  const auto end=toward ? parked.pose.position : Point3{p.x+std::copysign(5.,offset),p.y,bend.z+5.};
+  const auto point=[&](double t) {
+    const Point3 at{bend.x+t*(end.x-bend.x),p.y,bend.z+t*(end.z-bend.z)};
+    return VehiclePathPoint{at,.25,.6,0,false,VehiclePathUse::Transit};
+  };
+  std::vector<VehiclePathPoint> path{point(0)};
+  if (split) path.push_back(point(.04));
+  path.push_back(point(1.));
+  GroundVehicleFollower driver(world,rear.body,path,3.);
+  auto status=VehicleFollowStatus::Driving;
+  for (unsigned i=0;i<800 && (status=driver.Update())==VehicleFollowStatus::Driving;++i) {
+    world.Tick();
+    BodyContacts contacts;
+    Require(world.ReadContacts(rear.body,contacts,false) && contacts.units.empty(),"bend struck the parked car");
+  }
+  if (toward) {
+    Require(status==VehicleFollowStatus::Stalled &&
+        world.ChassisHullClearance(rear.body,20.,car.chassis.slopeRadians,gap,&obstacle) &&
+        obstacle==lead.body.unit && gap>=car.chassis.MinimumTurnRadius(),"bend into the queue took the leader's turning room");
+  } else Require(status==VehicleFollowStatus::Arrived,"queue hold prevented a turn out of the lane");
+}
+
+void QueueBeforeTurn(bool park,double side,unsigned vertices) {
   auto scene=Scene("wheeled traffic on a narrow approach to a T junction");
   scene->bounds={{0,-10,-64},{64,50,0}};
   Floor(*scene,30.4,33.6,-64,-32);
@@ -3058,13 +3101,22 @@ void QueueBeforeTurn(bool park,double side) {
   const auto p=state.pose.position;
   const Point3 target{p.x,p.y,p.z-(park ? 3.85 : 1.6)};
   VehiclePathPoint goal{target,.35,.6,0,false,VehiclePathUse::Destination,VehicleRouteMarker{target,{}}};
-  GroundVehicleFollower follower(world,rear.body,{goal},6.);
+  // The same approach can be split into short segments by the funnel.
+  std::vector<VehiclePathPoint> path;
+  for (unsigned i=vertices;i>0;--i)
+    path.push_back({{p.x,p.y,p.z-4.-i},.25,.6,0,false,VehiclePathUse::Transit});
+  path.push_back(goal);
+  GroundVehicleFollower follower(world,rear.body,path,6.);
   const auto status=DriveUntilStopped(world,follower);
   if (park) {
     Require(status==VehicleFollowStatus::Arrived,"room for a turn prevented parking in a free spot");
     return;
   }
   Require(status==VehicleFollowStatus::Stalled && world.Read(lead.body,state),"rear driver ignored occupied target");
+  UnitId obstacle=0;
+  double gap=0;
+  Require(world.ChassisHullClearance(rear.body,12.,car.chassis.slopeRadians,gap,&obstacle) &&
+      obstacle==lead.body.unit && gap>=car.chassis.MinimumTurnRadius(),"rear driver took the leader's turning room");
   VehiclePathPoint turn{{p.x+side,p.y,p.z},.35,.6,0,false,VehiclePathUse::Transit};
   WheeledApproachSearch search(world,lead.body,state,1);
   const auto steps=search.Advance(world,lead.body,car,turn,false,2000);
@@ -5221,9 +5273,15 @@ int main(int argc,char** argv) {
       RejoinAfterRetreat(side,true);
       RejoinAfterRetreat(side,true,true);
     }
-    QueueBeforeTurn(false,-8.);
-    QueueBeforeTurn(false,8.);
-    QueueBeforeTurn(true,0.);
+    for (bool split:{false,true}) {
+      for (double side:{-2.,-1.7,1.7,2.}) QueueOnBend(side,split,false);
+      for (double side:{-1.65,-.65,.65,1.65}) QueueOnBend(side,split,true);
+    }
+    for (unsigned vertices:{0u,1u,12u}) {
+      QueueBeforeTurn(false,-8.,vertices);
+      QueueBeforeTurn(false,8.,vertices);
+      QueueBeforeTurn(true,0.,vertices);
+    }
     BackOutOfNarrowDeck(false); BackOutOfNarrowDeck(true);
     ClearOncomingLane(false);
     ClearOncomingLane(false,true);

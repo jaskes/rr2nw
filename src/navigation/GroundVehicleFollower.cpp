@@ -768,7 +768,25 @@ void GroundVehicleFollower::ReserveTurningRoom(const Pose& pose,Point3 goal,doub
   const auto lane=span(own,across),otherLane=span(traffic,across);
   if (lane.second+.25<otherLane.first || otherLane.second+.25<lane.first) return;
   const double gap=span(traffic,along).first-span(own,along).second;
-  if (gap>=length || gap-headway>=clearance) return;
+  if (gap-headway>=clearance) return;
+  // Test the continuation up to one wheelbase past the projected
+  // bumper gap. A bend leaving our lane or a stop before the queue
+  // still uses the ordinary hull sweep and braking distance.
+  const auto& point=(*path_)[cursor_.next];
+  const double preview=gap+chassis_.SteeringWheelbase()-length;
+  if (preview>0 && !point.marker && point.use==VehiclePathUse::Transit) {
+    const auto exit=LookAhead(*path_,cursor_.next+1,goal,pose.rotation,preview);
+    const double shift=across(exit)-across(p);
+    const double lateral=across(state.pose.position)-across(p);
+    if (along(exit)-along(p)<=gap || std::abs(lateral-shift)>std::abs(lateral)+.25) return;
+    // Beyond a bend, reserve reversing room only for a queue on
+    // the outgoing course. Moving or crossing traffic still gets
+    // the normal stopping distance until we enter the new lane.
+    if (gap>=length && std::abs(shift)>.25) {
+      const double x=exit.x-goal.x,z=exit.z-goal.z;
+      if (along(state.linearVelocity)>.3 || x*axis.x+z*axis.z<.8*std::hypot(x,z)) return;
+    }
+  } else if (gap>=length) return;
   // Bounding boxes can overlap across the road even when the actual
   // wheel guards leave a lane beside a parked vehicle. Keep the ordinary
   // stopping distance when the whole approach fits that lane.
