@@ -1945,6 +1945,21 @@ defers its search for at least one tick. This covers the case where both
 drivers entered the same update with a retry due. The existing passing
 state holds the lane while the other driver moves.
 
+When the other vehicle parks during that first wait, the priority driver
+still remembers the original bumper contact. Before requesting a detour,
+a wheeled patrol checks the parked footprint against the approaching
+lane and its bends. This check uses the final pose of the other wheeled
+vehicle. The planned berth can differ from where it actually stopped.
+
+The driver resumes the authored leg only for the same marker and body
+generation, with a front obstruction and no other recorded blockers.
+If the parked footprint still overlaps the course, the first retry remains
+available. The regular controller checks support, steering and collisions
+as it moves. All inputs to this decision already travel in the route
+archive. [The 02N replay](../../../tools/physics/check_shared_patrol.py)
+saves during parking and checks that both the waiting driver and its
+follower move forward after loading.
+
 A shoulder outside the original lane can still block the priority
 driver when reversing or turning. If that driver exhausts its detours
 against the parked car, it asks for a new berth from the current poses.
