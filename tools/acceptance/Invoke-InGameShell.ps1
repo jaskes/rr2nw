@@ -181,7 +181,7 @@ foreach ($configurationName in $Configuration) {
         Press-Key $window 0x1B
         Press-Key $window 0x1B
 
-        # Apply 960x720, confirm it, then return to 640x480 and confirm.
+        # Confirm the next window scale (1280x960), then return to 640x480 and confirm.
         Press-Key $window 0x1B
         Press-Down $window 5
         Press-Key $window 0x0D

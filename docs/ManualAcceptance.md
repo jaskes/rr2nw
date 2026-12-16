@@ -200,10 +200,14 @@ Continue they resume only after a new physical press.
    PageUp/PageDown text navigation. Their shared gameplay keys must work in the
    correct context rather than appear as false conflicts. Change mouse X and Y
    sensitivity separately, enable invert-Y, restart and verify persistence.
-3. In Video, apply 960x720 or 1280x960 and confirm it. The image must retain
-   4:3 geometry. Apply another size and do nothing for 15 seconds; the last
-   confirmed mode must return automatically. Borderless must letterbox on a
-   non-4:3 desktop rather than stretch the scene.
+3. In Video, select Windowed. Check that Window size cycles through 640x480,
+   1280x960 and 1920x1440. Apply a size that fits the desktop and select
+   Keep this video mode. Apply a different size and wait 15 seconds without
+   confirming. The previous size must return automatically. Select Borderless
+   fullscreen and confirm it. With the original 640x480 renderer the image
+   must retain 4:3 geometry with side bars on a widescreen desktop. Restart
+   and verify the confirmed mode persists. Test exclusive mode separately
+   using the physical presentation procedure below.
 4. Confirm ordinary startup has no Developer entry. Restart with
    `--developer-mode`; the Developer page must show fixed actions plus Spawn,
    Spawn-and-enter and fresh-Level subcatalogs. Rows that do not apply to the

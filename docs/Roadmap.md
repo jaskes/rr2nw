@@ -18,6 +18,39 @@ CTI, покупаемые армии, стратегический режим и
 Это порядок этапов, а не назначение версии 2.0. Критерии и границы находятся в
 [NavigationAndCampaignPlan.md](NavigationAndCampaignPlan.md).
 
+### Разрешение и полноэкранный режим
+
+После стабилизации физики и навигации, перед итоговой проверкой плавности,
+добавить широкоформатный рендер. Сначала замерить время кадра при 640×480
+в окне и на полном экране на одном и том же маршруте.
+
+**Уже доступно.** В `Esc → Video → Window mode` стрелками ← и → можно
+выбрать окно, `Borderless fullscreen` или, при наличии подходящего режима
+монитора, `Exclusive fullscreen`. Выбрать `Apply` и подтвердить
+`Keep this video mode` в течение 15 секунд. Внутренний кадр остаётся
+640×480 с пропорциями 4:3. На широком экране по бокам остаются поля.
+
+**Порядок работ и приёмка**
+
+1. Разделить в меню режим вывода, размер окна и разрешение 3D-сцены.
+   Показывать фактический размер кадра. В режиме без рамки занимать
+   выбранный монитор при его текущем разрешении. Для эксклюзивного режима
+   предлагать только доступные сочетания разрешения и частоты.
+2. Сохранить исходный режим 4:3. Для 16:9 и 16:10 расширять обзор по
+   горизонтали с сохранением вертикального угла. Проверить 1280×720,
+   1920×1080, 2560×1440 и 1920×1200. При одинаковой позиции камеры
+   должны быть видны дополнительные участки мира по бокам. Проверить, что
+   круги остаются круглыми, а сверху и снизу кадр не обрезается.
+3. Проверить пеший режим, кабины, прицел, карту, меню и попадание курсора
+   в элементы интерфейса. Для роликов и исходных двухмерных панелей
+   сохранить пропорции. Проверить переключение режима в игре, Alt+Tab,
+   смену монитора и масштаб Windows 100%, 125% и 150%.
+4. В [проверке на Windows 10 и 11](ManualAcceptance.md#in-game-shell-and-settings-pass)
+   подтвердить сохранение выбора после перезапуска, откат через 15 секунд
+   без подтверждения и восстановление рабочего стола при выходе.
+   Для каждого разрешения сравнить [время кадров](#плавность-движения-в-игровом-окне)
+   с базовым прогоном. До этих замеров сохранить 640×480 по умолчанию.
+
 ### Плавность движения в игровом окне
 
 После исправлений физики и навигации проверить движение пешком и в технике
@@ -875,8 +908,8 @@ The first playable slice is now implemented on the recovered Windows runtime:
   map scrolling, follow, mission and text navigation. Conflicts are checked in
   the actual gameplay/map context, defaults restore exactly, and separate mouse
   X/Y sensitivity plus invert-Y follow the recovered retail bounds.
-- Video exposes windowed and borderless presentation plus 640x480, 960x720 and
-  1280x960 4:3 client sizes, and a distinct exclusive mode backed by the
+- Video offers 640x480, 1280x960 and 1920x1440 window sizes, borderless
+  fullscreen and a distinct exclusive mode backed by the
   monitor's bounded exact 4:3 `DEVMODE` catalog. The retail 640x480 software
   framebuffer remains the internal ABI; presentation scales and letterboxes it
   without stretching. Apply owns a last-known-good snapshot and automatically
