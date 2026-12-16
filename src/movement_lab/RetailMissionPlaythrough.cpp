@@ -771,6 +771,7 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
   struct Target { std::string name; KR_ObjectID id; double radius; bool armoured; };
   std::vector<Target> enemies;
   constexpr std::size_t riverApproach=28;
+  constexpr double watchRadius=225.;
   const auto meetTraffic=[&](UnitId driver,Point3 at) {
     std::optional<LegacyRouteObservation> nearby;
     for (const auto& order:movement.ObserveRoutes()) {
@@ -817,7 +818,7 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
     if (tick%20==0) {
       enemies.clear();
       ct_SubjectFindData nearby;
-      g_arena.findFirstSubject(nearby,p.x-225.,p.z-225.,p.x+225.,p.z+225.);
+      g_arena.findFirstSubject(nearby,p.x-watchRadius,p.z-watchRadius,p.x+watchRadius,p.z+watchRadius);
       for (int i=0;i<nearby.getCount();++i) {
         const KR_ObjectID id=nearby[i];
         auto* actor=static_cast<IUnit*>(context.queryInterface(id,IUnitIID));
@@ -848,7 +849,7 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
     CFVector3 delta=travel;
     const char* selected=nullptr;
     bool armoured=false;
-    double closest=225.;
+    double closest=watchRadius;
     double angularTolerance=.035;
     for (const auto& [name,id,radius,hasHull]:enemies) {
       BodyHandle other; BodyState tank;
@@ -856,7 +857,10 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
       const auto at=tank.pose.position;
       const CFVector3 aim(at.x-muzzle.x,at.y-muzzle.y,at.z-muzzle.z);
       const double distance=Abs(aim);
-      if (distance>=closest || !world.ClearFireLine(own,other,{muzzle.x,muzzle.y,muzzle.z},at)) continue;
+      // Keep the automated escort focused on a visible vehicle even
+      // when a nearer pedestrian enters the road. Break ties by range.
+      if (distance>=watchRadius || (selected && (hasHull==armoured ? distance>=closest : armoured)) ||
+          !world.ClearFireLine(own,other,{muzzle.x,muzzle.y,muzzle.z},at)) continue;
       closest=distance;
       selected=name.c_str();
       armoured=hasHull;

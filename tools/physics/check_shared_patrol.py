@@ -54,7 +54,7 @@ def check_wagons(before, after):
     print(f"02N wagons {sorted(units)} moved forward after unit {peer} parked at tick {parked}")
 
 
-def check_convoy(scene):
+def check_convoy(scene, *, legacy_encounters=False):
     startup = set(lines(scene / "rr2nw-startup.log"))
     if not {"graph_output=offscreen", "new_movement=1", "runtime_shutdown=clean",
             "actek_escort=success project=ProjectG0"} <= startup:
@@ -64,6 +64,23 @@ def check_convoy(scene):
     for path, target in zip(patrol.values(), (32, 27, 25, 26)):
         if path[-1].node < target:
             raise RuntimeError(f"unit {path[-1].unit} fell behind the G0 control at target {target}")
+    if not legacy_encounters:
+        check_turn_exit(events)
+        previous = 0
+        for unit, path in patrol.items():
+            approach = next((s for s in path if s.node == 26), None)
+            exit_sample = next((s for s in path if s.node == 27), None)
+            if not approach or not exit_sample or not previous < approach.tick < exit_sample.tick:
+                raise RuntimeError(f"unit {unit} missed its turn through marker 26")
+            previous = exit_sample.tick
+            if max((s.distance(approach) for s in path if s.tick >= previous), default=0) < 10:
+                raise RuntimeError(f"unit {unit} did not leave the marker 26 approach")
+        if any(row.startswith(f"Movement route {ROUTE} ") and
+               ("blocked at node" in row or "yielding to " in row) for row in events):
+            raise RuntimeError("G0 patrol required a parking manoeuvre or exhausted detours")
+        print("G0 cleared marker 26 in convoy order with no parking manoeuvres")
+        return
+
     pattern = re.compile(r"Movement route Route\.car22 early passage unit (\d+) yielding to unit (\d+) "
                          r"node 26 tick (\d+)")
     pairs = set()
@@ -87,6 +104,47 @@ def check_convoy(scene):
     if len(pairs) < 2 or f"Movement route {ROUTE} blocked at node 26 after three detours" in events:
         raise RuntimeError(f"expected two completed encounters without exhausting detours at 26, got {pairs}")
     print(f"G0 passed marker 26 with {len(pairs)} different pairs")
+
+
+def check_turn_queue(before, after):
+    # The bypass returns to marker 16 across its own exit. The lead and
+    # the second car should already be clear at the old parking checkpoint.
+    units = list(tracks(before))
+    wait = re.compile(r"Movement route Route\.car22 waiting before turn node 16 unit (\d+) tick (\d+)")
+
+    def waiting(events, start):
+        return [(int(m[1]), int(m[2])) for row in events if (m := wait.fullmatch(row)) and int(m[2]) >= start]
+
+    if {u for u, _ in waiting(before, 0)} != set(units[1:]):
+        raise RuntimeError("expected all three followers to queue before the reversing turn")
+    if any("yielding to Route.car22 node 17 " in row for row in before):
+        raise RuntimeError("patrol entered the reversing lane and had to park at marker 17")
+    expected = [(units[-1], tick) for tick in range(6900, 7000, 20)]
+    if waiting(before, 6900) != expected or waiting(after, 0) != expected:
+        raise RuntimeError("last driver did not keep the queue through the reload")
+    replay = [s for row in after if (s := read(row))]
+    if replay != [s for row in before if (s := read(row)) and s.tick >= 6900]:
+        raise RuntimeError("turn traffic changed after reloading the queue")
+    for unit, target in zip(units, (19, 17, 16)):
+        path = [s for s in replay if s.unit == unit]
+        if ([s.tick for s in path] != list(range(6900, 7000, 20)) or path[-1].node < target
+                or max(s.distance(path[0]) for s in path) < 1):
+            raise RuntimeError(f"unit {unit} did not continue through the queued turn toward {target}")
+    if any(s.unit == units[-1] for s in replay):
+        raise RuntimeError("last driver tried to move through the queue")
+    print(f"04D unit {units[-1]} waited at marker 16 while the three leaders continued")
+
+
+def check_turn_exit(before):
+    # Follow actual unit identities to the next two markers. A turn wait
+    # without a release, an overtake, or one moving car cannot pass.
+    previous = (0, 0)
+    for unit, path in tracks(before).items():
+        times = tuple(next((s.tick for s in path if s.node == target), 0) for target in (17, 18))
+        if not (previous[0] < times[0] < times[1] and previous[1] < times[1] < 10160):
+            raise RuntimeError(f"unit {unit} failed to clear the turn in convoy order at {times}")
+        previous = times
+        print(f"04D unit {unit} headed for markers 17 and 18 at ticks {times}")
 
 
 def check_parking(before, after):
@@ -154,6 +212,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("retail", "pack", "lab", "game", "logs"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--legacy-encounters", action="store_true",
+                        help="check the two parking scenarios in a pre-queue control build")
     args = parser.parse_args()
     folder = args.logs.resolve()
     folder.mkdir(parents=True)
@@ -163,7 +223,8 @@ def main():
     replay_patrol(folder / "wagons", [args.lab.resolve(), args.retail.resolve() / "Level.02N"],
                   mod, WAGON_SAVE, check_wagons)
     os.environ["RR2NW_ROUTE_TRACE"] = ROUTE
-    replay_patrol(folder / "park-replay", lab, mod, 6900, check_parking)
+    replay_patrol(folder / "park-replay", lab, mod, 6900,
+                  check_parking if args.legacy_encounters else check_turn_queue)
     replay_patrol(folder / "pass-archive", lab, mod, 10160, check_free_patrol)
     scene = folder / "g0"
     scene.mkdir()
@@ -171,7 +232,9 @@ def main():
     run(scene / "console.log", [args.game.resolve(), "--new-movement", "--start-level", "Level.04D",
         "--skip-level-briefing", "--data-dir", args.retail.resolve(), *mod, "--settings-file", scene / "settings.ini",
         "--save-dir", scene / "slots", "--diagnostics-dir", scene, "--actek-escort-smoke"])
-    check_convoy(scene)
+    if not args.legacy_encounters:
+        check_turn_exit(lines(folder / "pass-archive" / "write.log"))
+    check_convoy(scene, legacy_encounters=args.legacy_encounters)
 
 
 if __name__ == "__main__":
