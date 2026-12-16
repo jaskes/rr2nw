@@ -911,16 +911,20 @@ void DriveAlongBevel(MotionKind kind,bool narrowSlopeLimit=false) {
   GroundVehicleFollower driver(world,unit.body,{goal},3.);
   auto status=VehicleFollowStatus::Driving;
   bool bevelContact=false;
+  unsigned stopped=0;
   std::vector<WheelState> wheels;
   for (int i=0;i<900 && status==VehicleFollowStatus::Driving;++i) {
     status=driver.Update(); world.Tick();
     Require(world.Read(unit.body,state) && world.ReadWheels(unit.body,wheels),"bevel road lost body");
     for (const auto& w:wheels) if (w.bearing && w.contactPoint.y<-.08) bevelContact=true;
+    stopped=std::hypot(state.linearVelocity.x,state.linearVelocity.z)<.1 ? stopped+1 : 0;
   }
   if (narrowSlopeLimit) {
     const auto blocker=driver.Obstruction();
     Require(status==VehicleFollowStatus::Stalled && state.pose.position.x>5 && state.pose.position.x<20 &&
         !blocker.unit && !blocker.surface,"driver exceeded the allowed bank across the axle");
+    Require(stopped*PhysicsWorld::TickSeconds<=.5,
+        "wheeled driver waited at an unsupported bank instead of requesting a new approach");
   } else Require(status==VehicleFollowStatus::Arrived && bevelContact,"driver failed to follow a road along its bevel");
 }
 void LeaveSteepContact() {
@@ -2125,6 +2129,47 @@ void RampOntoBridge() {
   }
   Require(status==VehicleFollowStatus::Arrived && state.pose.position.z>-17,
       "vehicle stopped at a flush ramp-to-deck joint");
+}
+void QueueAtTurnback(bool mirrored) {
+  auto scene=Scene("queue-at-turnback");
+  scene->bounds={{0,-5,-64},{64,10,0}};
+  Floor(*scene,0,64,-64,0);
+  PhysicsWorld world(scene);
+  auto truck=Chassis(MotionKind::Wheeled);
+  const auto car=[&](double x,double z) {
+    ++truck.unit;
+    const auto spawned=world.Spawn(Request(truck,{x,0,z}));
+    Require(spawned.status==SpawnStatus::Created,"turnback staging failed");
+    return spawned.body;
+  };
+  const auto lead=car(32,-32),waiting=car(32,-38),far=car(32,-50);
+  const auto outbound=car(32,-26);
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(waiting,state),"turnback lost the waiting vehicle");
+  const auto point=[&](double x,double z,bool marker) {
+    VehiclePathPoint p{{x,state.pose.position.y,z},.4,.5};
+    if (marker) p.marker=VehicleRouteMarker{p.center,{}};
+    else p.use=VehiclePathUse::Transit;
+    return p;
+  };
+  const auto corner=point(mirrored ? 30 : 34,-27,false);
+  const auto gate=point(32,-32,true),exit=point(32,-15,true);
+  GroundVehicleFollower follower(world,waiting,{corner,gate,exit},4.);
+  GroundVehicleFollower distant(world,far,{corner,gate,exit},4.);
+  GroundVehicleFollower past(world,outbound,{corner,gate,exit},4.);
+  GroundVehicleFollower straight(world,waiting,{point(32,-36,false),gate,exit},4.);
+  Require(follower.WaitAtTurnback(lead,false) && follower.WaitAtTurnback(lead,true),
+      "queue entered a turn occupied on arrival or departure");
+  Require(!follower.WaitAtTurnback(far,false) && !follower.WaitAtTurnback(far,true) &&
+      !distant.WaitAtTurnback(lead,true) && !straight.WaitAtTurnback(lead,true) &&
+      !past.WaitAtTurnback(lead,false),"turnback held free or departing traffic");
+  for (unsigned i=0;i<200;++i) {
+    Require(follower.Hold()==VehicleFollowStatus::Driving,"turnback queue failed to brake");
+    world.Tick();
+  }
+  Require(world.Remove(lead) && !follower.WaitAtTurnback(lead,true) &&
+      follower.Update()==VehicleFollowStatus::Driving,"queue did not release after the turn cleared");
 }
 void OncomingWheeledTraffic() {
   auto scene=Scene("oncoming-wheeled-traffic");
@@ -5348,6 +5393,7 @@ int main(int argc,char** argv) {
     DriveAcrossPavingCorner(true);
     DriveAcrossPavingCorner(false);
     RampOntoBridge();
+    QueueAtTurnback(false); QueueAtTurnback(true);
     OncomingWheeledTraffic();
     for (double gear:{-1.,1.}) for (double steering:{0.,.5,1.}) HillStart(gear,steering);
     for (double grade:{-.55,0.,.55}) for (double travel:{-6.,6.}) StraightArcOnGrade(grade,travel);

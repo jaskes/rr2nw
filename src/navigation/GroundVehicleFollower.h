@@ -125,6 +125,7 @@ class GroundVehicleFollower {
   // Patrol markers at a fork can lead down a single lane and back.
   std::optional<std::size_t> WalkerSpurExit(const std::vector<physics::Point3>& course,
       std::size_t previous,std::size_t entry,std::optional<std::size_t> repeat) const;
+  bool WaitAtTurnback(physics::BodyHandle leader,bool leaving) const;
   bool WaitAtSpur(physics::Point3 entry,const GroundVehicleFollower& other,bool inside) const;
   std::optional<VehicleRetreatLane> RetreatLane(double bodyRadius,physics::BodyHandle priority) const;
   bool Approaches(const VehicleRetreatLane& lane,physics::Point3 destination,double speed) const;

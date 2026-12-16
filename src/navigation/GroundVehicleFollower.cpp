@@ -900,9 +900,14 @@ VehicleFollowStatus GroundVehicleFollower::Drive(const BodyState& state,double t
     }
   }
   obstacle.behind=target<0;
+  bool tyreLimit=false;
   if (requested && !supportChecked && IsChassis(motion_)) {
     const double supported=SupportedStepDistance(state,{sideTarget/requested,0,target/requested},clearance);
-    if (supported<clearance) { clearance=supported; obstacle={}; }
+    if (supported<clearance) {
+      tyreLimit=motion_==MotionKind::Wheeled && target>0 && supported>0 && !obstacle.unit;
+      clearance=supported;
+      obstacle={};
+    }
   }
   cursor_.obstacle=requested && clearance<horizon ? obstacle : VehicleObstruction{};
   if (IsChassis(motion_) && requested>0 && (point.marker || point.use==VehiclePathUse::Destination) &&
@@ -927,6 +932,13 @@ VehicleFollowStatus GroundVehicleFollower::Drive(const BodyState& state,double t
       }
     }
   }
+  // A car at rest cannot steer past the end of its supported lane.
+  // Let the planner try another approach once the suspension settles.
+  // Use the final braking reserve, including any close arrival allowance.
+  if (tyreLimit && clearance<=reserve && !cursor_.shunting && !point.arc &&
+      point.use!=VehiclePathUse::PullForward && speed<.1 && std::abs(state.linearVelocity.y)<.1 &&
+      (world_.TickNumber()-cursor_.progressTick)*PhysicsWorld::TickSeconds>.25)
+    return Stop(VehicleFollowStatus::Stalled);
   // Backed against a wall, the next shunt pulls forward on opposite
   // lock. A second post beside the steering axle can trap both ends.
   // Keep the straight exit for the planner while it is still supported.
@@ -1251,6 +1263,36 @@ bool GroundVehicleFollower::WaitAtSpur(Point3 entry,const GroundVehicleFollower&
   const auto v=state.linearVelocity;
   const double braking=(v.x*v.x+v.z*v.z)/(2*brakeAcceleration_);
   return gap<=turnClearance_+other.turnClearance_+std::max(turnClearance_,braking)+.35;
+}
+
+bool GroundVehicleFollower::WaitAtTurnback(BodyHandle leader,bool leaving) const {
+  if (motion_!=MotionKind::Wheeled || cursor_.status!=VehicleFollowStatus::Driving ||
+      leader.unit==vehicle_.unit || cursor_.repeating) return false;
+  // A bypass can reach a through marker from the far side. Its last
+  // segment then doubles back across the departure, even on a straight patrol.
+  auto i=cursor_.next;
+  while (i<path_->size() && !(*path_)[i].marker) ++i;
+  if (!i || i>=path_->size() || (*path_)[i-1].use!=VehiclePathUse::Transit) return false;
+  const auto next=i+1<path_->size() ? i+1 : traversal_.repeatFrom.value_or(path_->size());
+  if (next>=path_->size() || !(*path_)[next].marker) return false;
+  const auto& marker=(*path_)[i];
+  const auto turn=marker.center,a=(*path_)[i-1].center,b=(*path_)[next].center;
+  const double dx=a.x-turn.x,dz=a.z-turn.z,ex=b.x-turn.x,ez=b.z-turn.z;
+  const double approach=std::hypot(dx,dz),exit=std::hypot(ex,ez);
+  if (approach<=marker.radius || exit<=marker.radius || dx*ex+dz*ez<.5*approach*exit) return false;
+
+  BodyState state,ahead;
+  if (!world_.Read(vehicle_,state) || !world_.Read(leader,ahead)) return false;
+  // Waiting on the outgoing side would block the very exit we need to clear.
+  const auto p=state.pose.position,q=ahead.pose.position;
+  const double gap=std::hypot(p.x-turn.x,p.z-turn.z);
+  const double room=2*turnClearance_+chassis_.MinimumTurnRadius();
+  const auto v=state.linearVelocity;
+  const double braking=(v.x*v.x+v.z*v.z)/(2*std::min(roadBrakingDeceleration,brakeAcceleration_));
+  if ((p.x-turn.x)*ex+(p.z-turn.z)*ez>=0 || gap>room+braking) return false;
+  const double remaining=std::hypot(q.x-turn.x,q.z-turn.z);
+  if (leaving) return remaining<=room;
+  return remaining<gap || (remaining==gap && leader.unit<vehicle_.unit);
 }
 
 std::optional<VehicleRetreatLane> GroundVehicleFollower::RetreatLane(double bodyRadius,BodyHandle priority) const {

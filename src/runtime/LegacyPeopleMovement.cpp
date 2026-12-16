@@ -1864,6 +1864,19 @@ bool LegacyPeopleMovement::AdvanceSteeringSearch(Route& r,const LegacyBodyBindin
   return true;
 }
 
+bool LegacyPeopleMovement::WaitAtWheeledTurn(const Route& r) const {
+  if (r.motion!=MotionKind::Wheeled || !r.Patrol() || !r.detourAttempts || !r.vehicle ||
+      r.finished || r.passing || r.blocked) return false;
+  for (const auto& [unit,other]:routes_) {
+    if (&other==&r || other.motion!=MotionKind::Wheeled || !other.Patrol() || other.finished ||
+        other.passing || other.blocked || other.source.name!=r.source.name) continue;
+    const bool leaving=other.Previous()==r.Next();
+    if (!leaving && (other.Next()!=r.Next() || other.Previous()!=r.Previous())) continue;
+    if (r.vehicle->WaitAtTurnback(session_.World().Find(unit),leaving)) return true;
+  }
+  return false;
+}
+
 bool LegacyPeopleMovement::WaitAtWalkerSpur(const Route& r) const {
   const auto direct=[](const Route& route) {
     return route.walkingChassis && route.Patrol() && route.vehicle && !route.finished &&
@@ -1900,12 +1913,13 @@ void LegacyPeopleMovement::Update() {
   }
   // Keep the priority vehicle stationary until the yielding chassis is parked.
   std::set<UnitId> waitingForShoulder;
-  std::set<UnitId> waitingForSpur;
+  std::set<UnitId> waitingForSpur,waitingForTurn;
   struct Reservation { UnitId yielding,priority; VehicleRetreatLane lane; };
   std::vector<Reservation> retreats;
   std::vector<UnitId> steeringQueue,groundQueue,markerQueue,wallQueue;
   for (const auto& entry:routes_) {
     const auto& route=entry.second;
+    if (WaitAtWheeledTurn(route)) waitingForTurn.insert(entry.first);
     if (WaitAtWalkerSpur(route)) waitingForSpur.insert(entry.first);
     if (route.steeringSearch || route.turnaround) steeringQueue.push_back(entry.first);
     if (route.markerSearch) markerQueue.push_back(entry.first);
@@ -1970,8 +1984,22 @@ void LegacyPeopleMovement::Update() {
         }
       }
     }
+    // A stationary queue is temporary. Do not spend a detour attempt
+    // trying to pass a driver held at this same turn.
+    bool waitForTurn=waitingForTurn.count(entry.first)!=0;
+    if (!waitingForTurn.empty() && !waitForTurn && r.vehicle && r.Patrol() && !r.passing &&
+        !r.finished && !r.blocked && r.motion==MotionKind::Wheeled) {
+      const auto hit=r.vehicle->Obstruction();
+      if (!hit.behind && waitingForTurn.count(hit.unit)) {
+        const auto& ahead=routes_.at(hit.unit);
+        waitForTurn=ahead.source.name==r.source.name && ahead.Next()==r.Next() && ahead.Previous()==r.Previous();
+      }
+    }
     if ((waitForCompanion && !r.passing) || (r.follow && r.follow->waiting) ||
-        (!r.passing && waitingForSpur.count(entry.first))) {
+        waitForTurn || (!r.passing && waitingForSpur.count(entry.first))) {
+      if (r.trace && waitForTurn && world.TickNumber()%20==0)
+        echo("Movement route %s waiting before turn node %d unit %llu tick %llu",r.source.name.c_str(),r.Next(),
+            static_cast<unsigned long long>(entry.first),static_cast<unsigned long long>(world.TickNumber()));
       if (r.trace && waitingForSpur.count(entry.first) && world.TickNumber()%20==0)
         echo("Movement route %s waiting before spur node %d unit %llu tick %llu",r.source.name.c_str(),r.Next(),
             static_cast<unsigned long long>(entry.first),static_cast<unsigned long long>(world.TickNumber()));
