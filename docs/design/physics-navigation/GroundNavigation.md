@@ -1089,6 +1089,25 @@ the destination hull at its actual height. A free parking spot short of
 the queue needs no extra room. `QueueBeforeTurn` exercises both exits of
 a T junction, a close parking order and the height filter.
 
+A short path segment can end before the leading car while the route
+continues into its footprint. At an unmarked transit point the driver
+uses the steering preview up to one wheelbase beyond the projected bumper
+gap. An additional straight vertex does not cancel the reversing space.
+A stop before the gap or a turn that increases lateral separation from
+the leader by more than 0.25 m keeps the normal braking distance. A
+turn towards the other car can still enter the queue.
+
+For a bend before the gap (more than 0.25 m of lateral travel in the
+preview), reserve space on the outgoing leg only when
+the other vehicle's forward speed along the approach is at most 0.3 m/s
+and its heading aligns with that leg (dot product at least 0.8).
+Otherwise the driver reassesses the traffic as it turns. This rule affects
+only the extra room. The normal hull sweep and braking remain active.
+`QueueBeforeTurn` repeats each approach with 0, 1 and 12 intermediate
+vertices, measures the gap and checks that the front car can drive out.
+`QueueOnBend` tests both turning away from a parked car and turning into
+its lane, with and without a short segment at the bend.
+
 The projected boxes can overlap when there is still a lane beside the
 leader. For a forward order beyond the leader, `FitsTrafficLane` checks
 the chassis along the sloping chord with 0.25 m tracking allowance.
