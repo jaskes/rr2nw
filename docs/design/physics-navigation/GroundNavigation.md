@@ -1983,12 +1983,24 @@ distance used to inspect its upcoming route. Starting at the farthest
 supported station, the driver tests a reversing turn on each side. The
 wheel fits and hull sweeps must succeed throughout both legs.
 
-The approaching traffic yields room for this manoeuvre. Each simulation
-step derives the occupied lane from the reversing driver's path. The lane
-covers the straight, the bend, the chassis width and the outward sweep of
-the turn. An approaching driver accounts for braking distance and leaves
-room for the priority vehicle to emerge. The test uses physical height
-intervals so traffic on a separate deck can continue.
+A wheeled driver reserves a lane for a reverse that takes the body
+centre beyond its initial turning envelope. The radius is the distance
+from the centre to the farthest corner of the bounds. For shorter
+single moves the usual hull sweeps and braking apply. Otherwise a small
+adjustment near the entrance can stop an entire queue.
+
+A straight or a turn can each be the entire manoeuvre. For a turn,
+expand the body radius by the sagitta of the arc between the two centre
+positions. The centre rotates about the same point as the fixed axle
+and the arc spans less than half a circle. Approaching drivers account
+for braking distance and leave enough room for the priority vehicle
+to exit. The height intervals must overlap, so traffic on another deck
+can continue.
+
+A single reverse releases the lane when the car parks. The next
+driver can then approach and negotiate another berth. A two-leg
+retreat still holds the narrow lane until the priority vehicle passes.
+The parked body remains an obstacle in both cases.
 
 On the final turn, the driver brakes as soon as its actual footprint
 clears the priority course on supported wheels. Once it stops, the
