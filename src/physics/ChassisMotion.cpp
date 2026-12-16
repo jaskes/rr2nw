@@ -140,9 +140,9 @@ public:
   bool Collide(JPH::PhysicsSystem& world,const JPH::VehicleConstraint& vehicle,JPH::uint wheel,
       JPH::RVec3Arg origin,JPH::Vec3Arg direction,const JPH::BodyID& owner,JPH::Body*& surface,
       JPH::SubShapeID& face,JPH::RVec3& point,JPH::Vec3& normal,float& distance) const override {
-    // Keep the nearest hit. A foot touching a riser cannot brace on
-    // it or reach through it to a lower floor. Report a free leg and
-    // leave the rigid hull responsible for collisions with the wall.
+    // Test the nearest hit only. On rejection the leg stays free.
+    // Recasting could place a foot below the obstruction. The rigid
+    // hull still collides with the wall.
     JPH::Body* hit=nullptr;
     JPH::SubShapeID part;
     JPH::RVec3 at;
@@ -151,7 +151,15 @@ public:
     if (!VehicleCollisionTesterCastCylinder::Collide(world,vehicle,wheel,origin,direction,owner,hit,part,at,axis,length))
       return false;
     axis=ChassisContactNormal(*hit,part,at,direction,length,axis);
-    if (footMinimumUp_ && axis.GetY()<*footMinimumUp_) return false;
+    if (footMinimumUp_ && axis.GetY()<*footMinimumUp_) {
+      // Outside the standing cone a single passive foot can still
+      // brace on the bank if its friction cone contains the vertical.
+      // Upright feet use the same friction along and across the sole.
+      const auto* pad=static_cast<const JPH::WheelTV*>(vehicle.GetWheels()[wheel])->GetSettings();
+      const float frictionSquared=pad->mLongitudinalFriction*hit->GetFriction();
+      const float up=axis.GetY();
+      if (up<=0 || up*up*(1+frictionSquared)<1) return false;
+    }
     surface=hit;
     face=part;
     point=at;
@@ -544,9 +552,12 @@ void ChassisMotion::DistributeLegLoad() {
     const auto* foot=feet[i];
     if (!foot->HasContact()) continue;
     const auto normal=foot->GetContactNormal();
-    // Upright walkers already discarded steep hits before the spring
-    // solver. Other mounts keep their passive suspension on banks.
-    if (normal.GetY()<minimumUp) return;
+    if (normal.GetY()<minimumUp) {
+      // One sole can touch the side of a bank while the remaining three
+      // still support an upright body. Keep that leg on its passive spring.
+      if (profile.chassis.uprightOnFeet) continue;
+      return;
+    }
     ids[count++]=i;
     vertical[i]=normal.GetY()*std::max(.1f,normal.Dot(bodyUp));
     compression[i]=std::max(0.f,legSprings_[i]->mSuspensionMaxLength-foot->GetSuspensionLength());

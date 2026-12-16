@@ -14,6 +14,8 @@ CASES = (
     ("01N-fast-track-deck-bend", "HiwayRace.02", "3756 181.25 -3434.35 .75"),
     ("01N-quarry-climb", "Buldoser.05", "3760 41.25 -3040 1"),
     ("01N-walker-deck-joint", "Rbt_Patrol.01", "3650 157 -3700 2 record-moving"),
+    # Cross the foot of the spaceport ramp. Y is measured on the road at the far patrol marker.
+    ("01N-walker-ramp-edge", "Rbt_Patrol.06", "3635.997 34.49964 -4371.502 3 hold"),
     ("02D-dragon", "k.unit.mdef.ap00", "2860 147 -3335 .4"),
     ("02N-dragon", "k.unit.mdef.ap00", "2890 148 -3337 .4"),
     ("02N-knight-hillside", "KP.02", "2403.501 62.5 -2458.8 1"),

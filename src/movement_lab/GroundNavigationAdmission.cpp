@@ -2496,7 +2496,7 @@ void BipedRampEdge(double side,bool wall) {
   c.suspensionMinimum=.15; c.suspensionMaximum=2.15; c.restCompression=1.;
   c.axles={{{2.,-1.65,-.36},.2,.4},{{2.,-1.65,.36},.2,.4}};
   c.speed=c.reverseSpeed=15.;
-  c.strafeSpeed=15.; c.pivotTurnRate=3.5; c.slopeRadians=kPi/3;
+  c.strafeSpeed=15.; c.pivotTurnRate=3.5; c.slopeRadians=35*kPi/180;
   auto request=Request(body,{12-24*side,0,-2},4.);
   request.pose.rotation={0,side*std::sin(kPi/4),0,std::cos(kPi/4)};
   const auto spawn=world.Spawn(request);
@@ -2510,16 +2510,24 @@ void BipedRampEdge(double side,bool wall) {
       {{12,y,-2},.35,.8,0,false,VehiclePathUse::Transit},
       {{12+24*side,y,-2},.6,.8}};
   GroundVehicleFollower driver(world,spawn.body,path,6.);
+  // Jolt track pad on the static road. Even a passive leg needs
+  // enough grip for a vertical reaction at the edge of its stroke.
+  const double frictionAngle=std::atan(std::sqrt(4.*.8));
+  bool touchedBank=false;
   std::vector<WheelState> feet;
   auto status=VehicleFollowStatus::Driving;
   for (unsigned i=0;i<1500 && (status=driver.Update())==VehicleFollowStatus::Driving;++i) {
     world.Tick();
     Require(world.Read(spawn.body,state) && world.ReadWheels(spawn.body,feet),"lost walker on the ramp");
     Require(RotateVector(state.pose.rotation,{0,1,0}).y>.98,"walker tipped at the ramp edge");
-    for (const auto& foot:feet)
-      Require(!foot.contact || foot.contactNormal.y>=float(std::cos(c.slopeRadians)),"leg braced against a riser");
+    for (const auto& foot:feet) {
+      if (!foot.contact) continue;
+      Require(foot.contactNormal.y>=std::cos(frictionAngle)-1e-6,"leg braced against a riser");
+      if (foot.contactNormal.y<std::cos(c.slopeRadians)) touchedBank=true;
+    }
     if (wall) Require(side*(state.pose.position.x-12)<-1,"walker crossed a solid wall");
   }
+  Require(touchedBank,"walker discarded a passive foot on a bank with grip");
   if (wall) Require(status==VehicleFollowStatus::Stalled && !driver.AtDestination(),"walker ignored the wall");
   else Require(status==VehicleFollowStatus::Arrived && driver.AtDestination(),"walker stuck at the ramp edge");
 }
