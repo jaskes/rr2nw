@@ -525,9 +525,11 @@ distance. If that test fails and the waypoint is below the capsule centre,
 `WalkingRouteSpeed` can request a single descent. A vertical snap would
 also change stair handling. Instead, the only command is a horizontal
 velocity. Its magnitude is limited to `sqrt(g * radius)`, the speed at
-which the capsule covers one radius while falling half a radius. This cap
-also applies during downward motion toward a lower target, except when
-swimming. It can slightly change a landing after an ordinary loss of contact.
+which the capsule covers one radius while falling half a radius. Once
+airborne toward a lower target, a walking character keeps the previous
+command speed as a ceiling even before vertical velocity becomes negative.
+A runner leaving the ground at full speed thus keeps the running pace.
+Swimming uses its own controller.
 
 `PhysicsWorld::PreviewWalkingDescent` advances a private Jolt character
 from the current pose and velocity using the same `StepCharacter` as the
@@ -551,6 +553,34 @@ a position or advances game time.
 landings, a drop without a shelf, a short shelf, flooding, another character,
 a level destination and a target too close to stop. See the
 [retail descent](Progress.md#спуск-пешего-патруля-с-площадки).
+
+### Continuing a point order after a descent
+
+A patrol can already be steering toward a lower marker when it encounters
+an edge. A point order first needs a plan. When the current mesh returns a
+partial walking path with no error, no traffic obstacle and no retreat,
+`FindWalkingDescent` checks one downhill transition from the live stance
+toward the actual destination. A missing tile, occupied route or incomplete
+search budget still follows the normal recovery policy.
+
+The steering point is the far end of the verified braking strip, at the
+predicted settled height. A spawn fit includes clearance above the floor.
+Reusing that extra millimetre as the minimum landing height could reject
+the same step on its next check. The point must reduce horizontal distance
+to the goal. Its arrival disc has one capsule radius and a 10 cm vertical
+tolerance. The controller still requires physical contact to arrive.
+
+The transit point carries no mission marker. `WalkingPrefix` discards the
+short leg when the walker arrives and queries the next leg from its new
+support. A second ledge needs a new preview. The point order remains live
+until the actual destination and stop checks pass. The existing route
+archive stores the transit point and the original order. The solver stores
+the previous movement command. No additional save state is required.
+
+This local transition does not search for a ledge on another side of a
+building or plan a climb back up. A safe first landing cannot guarantee
+that the rest of the journey will be reachable. See the
+[straight and diagonal orders](Progress.md#приказ-на-улицу-с-верхней-площадки).
 
 ### Stopping on the selected floor at an edge
 
