@@ -14,6 +14,50 @@ bool MissingGeometry(GroundReason reason) {
   return reason==GroundReason::NoPolygon || reason==GroundReason::UnknownCoverage;
 }
 }
+std::optional<Point3> FindWalkingBypass(const PhysicsWorld& world,BodyHandle walker,
+    BodyHandle blocker,const VehiclePathPoint& goal) {
+  BodyState other,state;
+  CharacterSupport foot;
+  SpawnRequest probe;
+  auto& body=probe.body;
+  if (walker.unit==blocker.unit || !world.Read(blocker,other) || !world.Read(walker,state) ||
+      !world.ReadDefinition(walker,body) || body.motion!=MotionKind::Character ||
+      !world.ReadCharacterSupport(walker,foot) || !foot.grounded) return {};
+  const auto v=other.linearVelocity,w=other.angularVelocity;
+  if (std::hypot(v.x,v.y,v.z)>=.15 || std::hypot(w.x,w.y,w.z)>=.05) return {};
+  if (goal.terrainOnly ? !world.IsTerrainSurface(foot.surface) :
+      !goal.requiredSurface || goal.requiredSurface!=foot.surface) return {};
+
+  // A rectangle cut from the navigation mesh can cover free space next
+  // to a parked hull. Bound this local check before querying either leg.
+  const auto p=state.pose.position,q=goal.center;
+  const double dx=q.x-p.x,dz=q.z-p.z,length=std::hypot(dx,dz);
+  const double radius=body.dimensions.x;
+  constexpr unsigned offsets=6;
+  const double step=2*std::min(1.,radius);
+  if (length<=radius || length>2*offsets*step) return {};
+
+  probe.terrainOnly=goal.terrainOnly;
+  probe.requiredSurface=goal.requiredSurface;
+  probe.maximumSlopeRadians=body.character.slopeRadians;
+  probe.pose.position=q;
+  const double floor=q.y-body.dimensions.y-radius;
+  const double band=radius*std::tan(body.character.slopeRadians)+.025;
+  probe.supportMinimumY=floor-band;
+  probe.supportMaximumY=floor+band;
+  if (world.CheckPlacement(probe).status!=SpawnStatus::Created ||
+      FitWalkingLeg(world,walker,probe,p,q)) return {};
+
+  for (unsigned i=1;i<=offsets;++i) for (double side:{1.,-1.}) {
+    const double scale=side*i*step/length;
+    const auto bend=FitWalkingLeg(world,walker,probe,p,{p.x+scale*dz,p.y,p.z-scale*dx});
+    if (!bend) continue;
+    const auto end=FitWalkingLeg(world,walker,probe,*bend,q);
+    if (end && std::abs(end->y-q.y)<=goal.verticalTolerance) return bend;
+  }
+  return {};
+}
+
 double WalkingApproachSpeed(double maximumSpeed,double acceleration,double distance) {
   const double dv=acceleration*dt;
   return std::min(maximumSpeed,std::sqrt(dv*dv+2*acceleration*distance)-dv);

@@ -1381,14 +1381,28 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
       r.wallSearch.reset();
     }
   }
-  if (approach) {
-    r.path[1].step=approach->arrival;
-    r.path.insert(r.path.begin()+1,approach->turnSite);
+  // Try one short walk before baking around the blocker's full footprint.
+  // A finished bake or another stall goes through the corridor search.
+  std::optional<Point3> sidestep;
+  if (!ready && body.motion==MotionKind::Character && r.detourAttempts==1 && r.blocker.unit && r.path.size()>1)
+    sidestep=FindWalkingBypass(world,handle,r.blocker,r.path[1]);
+  if (sidestep || approach) {
+    // Transit points belong to this visit. Only the original node can
+    // trigger a mission event or start another lap.
+    auto& goal=r.path[1];
+    if (approach) goal.step=approach->arrival;
+    const auto via=sidestep ? VehiclePathPoint{*sidestep,body.dimensions.x*.5,goal.verticalTolerance,
+        goal.requiredSurface,goal.terrainOnly,VehiclePathUse::Transit} : approach->turnSite;
+    r.path.insert(r.path.begin()+1,via);
     r.nodes.insert(r.nodes.begin()+1,std::nullopt);
     if (r.repeat && *r.repeat>=1) ++*r.repeat;
     ++r.detours;
-    if (r.trace) echo("Movement route %s turning at %.2f %.2f for node %d heading %.3f",r.source.name.c_str(),
-        approach->turnSite.center.x,approach->turnSite.center.z,r.Next(),approach->arrival.heading);
+    if (r.trace && approach)
+      echo("Movement route %s turning at %.2f %.2f for node %d heading %.3f",r.source.name.c_str(),
+          via.center.x,via.center.z,r.Next(),approach->arrival.heading);
+    if (r.trace && sidestep)
+      echo("Movement walking bypass %s tick %llu node %d via %.4f %.4f %.4f",r.source.name.c_str(),
+          static_cast<unsigned long long>(world.TickNumber()),r.Next(),sidestep->x,sidestep->y,sidestep->z);
   } else if (body.motion==MotionKind::Drum || r.detourAttempts ||
       (r.pointOrder && (IsChassis(body.motion) || body.motion==MotionKind::Character))) {
     GroundBakeSettings bake;

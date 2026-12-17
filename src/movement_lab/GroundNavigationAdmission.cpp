@@ -3726,6 +3726,81 @@ void WalkerTurnPastPost() {
   std::cout<<"PASS walker turn catches a thin post between clear headings\n";
 }
 
+// A long parked body has a transverse beam across the walking line. The
+// target is inside its rectangular navigation footprint but clear of both
+// solids. Reflect the assembly to require both left and right departures.
+enum class BypassTest { Ground, Deck, Water, Moving, Edge, Narrow };
+void WalkingAroundParkedBody(int side,BypassTest test) {
+  auto scene=Scene("parked-elbow");
+  const bool deck=test==BypassTest::Deck || test==BypassTest::Edge;
+  if (deck) Floor(*scene,0,test==BypassTest::Edge ? 17.6 : 32.);
+  else {
+    scene->terrain={32,16,1.,.25,{}};
+    scene->terrain.samples.resize(32*16);
+    if (test==BypassTest::Water) scene->scene.waterHeight=.25;
+    if (test==BypassTest::Narrow) Box(*scene,{17.6,0,-14},{18,3,-3});
+  }
+  const auto part=[&](double x0,double x1,double z0,double z1) {
+    std::vector<Point3> vertices;
+    for (double x:{x0,x1}) for (double y:{-.5,.5}) for (double z:{z0,z1})
+      vertices.push_back({side*x,y,z});
+    return vertices;
+  };
+  PhysicsWorld world(scene);
+  BodyDefinition parked;
+  parked.unit=2; parked.profile=2; parked.mass=1000;
+  parked.shape=ShapeKind::VehicleHull;
+  parked.vehicleHull=PrepareLandingHull({part(-1.8,1.2,-.2,.2),part(-2.2,-1.8,-2.,4.)});
+  const auto obstacle=world.Spawn(Request(parked,{16,0,-9}));
+  const auto person=Soldier();
+  const auto walker=world.Spawn(Request(person,{16,0,-9.65}));
+  Require(obstacle.status==SpawnStatus::Created && walker.status==SpawnStatus::Created,
+      "failed to place the parked body and pedestrian");
+  for (unsigned i=0;i<12;++i) world.Tick();
+  const VehiclePathPoint goal{{16,1.05,-5.8},.35,.8,deck ? world.SurfaceForPlacement(0) : 0,!deck};
+  BodyState state;
+  GroundObstacle footprint;
+  Require(world.Read(walker.body,state) && world.ReadObstacle(obstacle.body,footprint) &&
+      footprint.Envelope().maximum.z>goal.center.z &&
+      !world.ClearCharacterSweep(walker.body,state.pose.position,goal.center),
+      "the parked body must block the direct walk and cover the goal in the coarse footprint");
+  const auto via=FindWalkingBypass(world,walker.body,obstacle.body,goal);
+  if (test==BypassTest::Water || test==BypassTest::Narrow || test==BypassTest::Edge) {
+    Require(!via,"pedestrian planned through water, a narrow gap or past a deck edge");
+    return;
+  }
+  Require(via && (via->x-16)*side>0,"no walking bypass on the open side of a parked body");
+  if (test==BypassTest::Moving) {
+    Require(world.ApplyImpulse(obstacle.body,{2000,0,0}) &&
+        !FindWalkingBypass(world,walker.body,obstacle.body,goal),"planned against a moving obstacle");
+    return;
+  }
+  const auto rejects=[&](VehiclePathPoint point) {
+    return !FindWalkingBypass(world,walker.body,obstacle.body,point);
+  };
+  auto occupied=goal;
+  occupied.center.z=-9;
+  Require(rejects(occupied),"walk bypass accepted a goal inside the beam");
+  auto otherLayer=goal;
+  otherLayer.center.y+=3;
+  Require(rejects(otherLayer),"walk bypass changed the destination floor");
+
+  for (const auto target:{*via,goal.center}) {
+    for (unsigned tick=0;tick<160;++tick) {
+      Require(world.Read(walker.body,state),"lost pedestrian in bypass");
+      const auto p=state.pose.position;
+      const double dx=target.x-p.x,dz=target.z-p.z,d=std::hypot(dx,dz);
+      if (d<person.dimensions.x*.5) break;
+      Require(world.MoveCharacter(walker.body,{2*dx/d,0,2*dz/d}),"walking command refused");
+      world.Tick();
+    }
+    CharacterSupport foot;
+    Require(world.ReadCharacterSupport(walker.body,foot) && foot.grounded &&
+        std::hypot(state.pose.position.x-target.x,state.pose.position.z-target.z)<person.dimensions.x*.5,
+        "pedestrian did not physically walk the fitted legs");
+  }
+}
+
 void PedestrianPassingPlace() {
   const auto person=Soldier();
   for (bool shoulder:{false,true}) {
@@ -5624,6 +5699,9 @@ int main(int argc,char** argv) {
       for (double yaw:{0.,.8,1.57,2.4}) WheeledTurn(1.,yaw,side,TurnSpace::Bend);
     }
     std::cout<<"PASS wheeled turnarounds and loaded departures\n";
+    for (const auto test:{BypassTest::Ground,BypassTest::Moving,BypassTest::Water,BypassTest::Narrow,BypassTest::Edge})
+      WalkingAroundParkedBody(1,test);
+    WalkingAroundParkedBody(-1,BypassTest::Deck);
     PedestrianPassingPlace();
     WalkerPassingPlace();
     WalkerStepHeight();

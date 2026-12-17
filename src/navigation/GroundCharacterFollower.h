@@ -23,6 +23,10 @@ double WalkingApproachSpeed(double maximumSpeed,double acceleration,double dista
 bool HasWalkingApproach(const physics::PhysicsWorld& world,physics::BodyHandle walker,const physics::BodyState& state,
     const physics::CharacterSupport& foot,Point3 target);
 
+// A short, supported sidestep when a stationary body obstructs a walking leg.
+std::optional<physics::Point3> FindWalkingBypass(const physics::PhysicsWorld& world,
+    physics::BodyHandle walker,physics::BodyHandle blocker,const VehiclePathPoint& goal);
+
 struct GroundPassingPlace {
   Point3 via,destination,trafficDirection;
   double rearClearance;

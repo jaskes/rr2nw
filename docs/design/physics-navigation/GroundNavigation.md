@@ -232,6 +232,32 @@ saved and restored world fingerprints both read `16832812398213266463`.
 The physics-and-controls p95/p99 times were 9.84/14.90 ms and 9.92/15.56 ms,
 above the 6.25/12.5 ms targets.
 
+## Short walks around a stationary body
+
+A traffic rectangle can cover a sheltered spot beside a parked wing or
+between landing skids. On a pedestrian's first retry after physical contact,
+`FindWalkingBypass` checks the live collision shapes before requesting a
+new mesh. The blocker must still exist and move below 0.15 m/s and 0.05 rad/s.
+The walker must stand on the target terrain or the specified deck. The
+original steering point must fit, and a direct walk must be obstructed.
+
+The search tries left and right at successive capsule diameters, capped
+at 2 m per increment. It stops at six increments per side and skips goals
+farther away than twice that reach. At most twelve candidates go through
+`FitWalkingLeg`. Both legs must fit on the selected layer, with capsule
+sweeps, dry support, step checks and a final height within tolerance. The
+first valid turn becomes a transit point for the current visit. A moving
+blocker, a failed local search or another stall leaves the regular mesh
+planner in charge. Real movement still uses the character controller.
+
+The transit point has no script node. The existing route archive stores
+the point and the current target index. Only arrival at the original
+marker advances the script. `WalkingAroundParkedBody` exercises opposite
+turns on terrain and a deck, an impulse applied to the blocker, an occupied
+goal, a height mismatch, flooding, a missing shoulder and a narrow gap.
+`RR2NW_ROUTE_TRACE` emits `Movement walking bypass` on selection and
+`Movement walking patrol` on actual arrival.
+
 ## Walking up to a missing patrol marker
 
 A pedestrian projects upcoming patrol markers onto walkable surfaces. If a
