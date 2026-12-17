@@ -38,13 +38,50 @@ class SteeringController final : public JPH::WheeledVehicleController {
  public:
   SteeringController(const JPH::WheeledVehicleControllerSettings& settings,JPH::VehicleConstraint& car,const ChassisProfile& p)
       : WheeledVehicleController(settings,car),base_(p.SteeringWheelbase()),
-        fixed_(float(p.axles[p.trailingSupportAxles].attachment.z)),angle_(p.SteeringLimit()) {}
+        fixed_(float(p.axles[p.trailingSupportAxles].attachment.z)),angle_(p.SteeringLimit()),
+        minimumUp_(float(std::cos(p.slopeRadians))),freeFall_(p.gravity*PhysicsWorld::TickSeconds) {}
   JPH::Wheel* ConstructWheel(const JPH::WheelSettings& wheel) const override {
     return new ContactWheel<JPH::WheelWV>(static_cast<const JPH::WheelSettingsWV&>(wheel));
   }
   void PreCollide(float dt,JPH::PhysicsSystem& system) override {
     WheeledVehicleController::PreCollide(dt,system);
     if (GetRightInput()) ApplySteering();
+  }
+  bool StaticGrip(const JPH::Wheel& wheel) const {
+    const auto n=wheel.GetContactNormal();
+    const float up=n.GetY();
+    if (GetBrakeInput()!=1 || up<minimumUp_ || up>=1) return false;
+    // Cover the tangential speed gravity can add in one unopposed tick.
+    const auto v=GetConstraint().GetVehicleBody()->GetPointVelocity(wheel.GetContactPosition())-wheel.GetContactPointVelocity();
+    return (v-v.Dot(n)*n).LengthSq()<freeFall_*freeFall_*(1-up*up);
+  }
+  void PostCollide(float dt,JPH::PhysicsSystem& system) override {
+    WheeledVehicleController::PostCollide(dt,system);
+    // Only after the drivetrain has paid the torque needed to stop each wheel
+    // do we know whether the remaining brake impulse can hold the chassis.
+    const auto& wheels=GetConstraint().GetWheels();
+    holding_=GetBrakeInput()==1 && std::all_of(wheels.begin(),wheels.end(),[this](const JPH::Wheel* w) {
+      return !w->HasContact() || (static_cast<const JPH::WheelWV*>(w)->mBrakeImpulse>0 && StaticGrip(*w));
+    });
+  }
+  bool SolveLongitudinalAndLateralConstraints(float dt) override {
+    if (!holding_) return WheeledVehicleController::SolveLongitudinalAndLateralConstraints(dt);
+    // Near zero the slip can change sign between solver iterations. A
+    // one-sided brake then drops its accumulated reaction on alternate
+    // iterations. A locked tyre can resist either sign within the same budget.
+    bool impulse=false;
+    const auto& wheels=GetConstraint().GetWheels();
+    for (unsigned i=0;i<wheels.size();++i) {
+      auto& w=static_cast<JPH::WheelWV&>(*wheels[i]);
+      if (!w.HasContact()) continue;
+      float longitudinal,lateral;
+      GetTireMaxImpulseCallback()(i,longitudinal,lateral,w.GetSuspensionLambda(),
+          w.mCombinedLongitudinalFriction,w.mCombinedLateralFriction,w.mLongitudinalSlip,w.mLateralSlip,dt);
+      const float limit=std::min(longitudinal,w.mBrakeImpulse);
+      impulse|=w.SolveLongitudinalConstraintPart(GetConstraint(),-limit,limit);
+      impulse|=w.SolveLateralConstraintPart(GetConstraint(),-lateral,lateral);
+    }
+    return impulse;
   }
   void ApplySteering() {
     // Ackermann geometry in the local XZ plane, valid in both gears.
@@ -57,6 +94,9 @@ class SteeringController final : public JPH::WheeledVehicleController {
   }
  private:
   const double base_,fixed_,angle_;
+  const float minimumUp_;
+  const double freeFall_;
+  bool holding_=false;
 };
 class SteeringSettings final : public JPH::WheeledVehicleControllerSettings {
  public:
@@ -453,23 +493,13 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
     // Undriven feet step freely until braking. A planted sole can resist
     // sliding up to the same dry friction limit as a locked road wheel.
     const auto combine=vehicle->GetCombineFriction();
-    const auto* driver=static_cast<const JPH::WheeledVehicleController*>(vehicle->GetController());
-    const float minimumUp=float(std::cos(p.slopeRadians));
-    const double freeFall=p.gravity*PhysicsWorld::TickSeconds;
-    vehicle->SetCombineFriction([this,driver,combine,minimumUp,freeFall,soles=count-drivenWheels](unsigned index,float& longitudinal,
+    const auto* driver=static_cast<const SteeringController*>(vehicle->GetController());
+    vehicle->SetCombineFriction([this,driver,combine,soles=count-drivenWheels](unsigned index,float& longitudinal,
         float& lateral,const JPH::Body& ground,const JPH::SubShapeID& face) {
       if (index<soles && driver->GetBrakeInput()>0) longitudinal=1;
       // Jolt's rolling tyre curves start at zero slip. A parked tyre
       // needs static grip even before gravity starts it sliding on a bank.
-      if (driver->GetBrakeInput()==1) {
-        const auto* wheel=vehicle->GetWheel(index);
-        const auto v=vehicle->GetVehicleBody()->GetPointVelocity(wheel->GetContactPosition())-wheel->GetContactPointVelocity();
-        const auto n=wheel->GetContactNormal();
-        const auto tangent=v-v.Dot(n)*n;
-        // Cover the tangential speed gravity can add in one unopposed tick.
-        const float up=n.GetY();
-        if (up>=minimumUp && tangent.LengthSq()<freeFall*freeFall*(1-up*up)) longitudinal=lateral=1;
-      }
+      if (driver->StaticGrip(*vehicle->GetWheel(index))) longitudinal=lateral=1;
       combine(index,longitudinal,lateral,ground,face);
     });
   }

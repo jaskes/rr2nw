@@ -134,7 +134,10 @@ void SuspensionOnGrade(double yaw,double width) {
   const auto spawn=world.Spawn(car);
   Require(spawn.status==SpawnStatus::Created,"grade fit and spawn disagreed");
   double peak=0,drift=0;
-  for (int tick=0;tick<400;++tick) {
+  Point3 halfway{};
+  double creep=0;
+  constexpr int halfMinute=30*PhysicsWorld::TicksPerSecond;
+  for (int tick=1;tick<=2*halfMinute;++tick) {
     world.Tick();
     BodyState state;
     Require(world.Read(spawn.body,state),"lost chassis at rest");
@@ -142,10 +145,14 @@ void SuspensionOnGrade(double yaw,double width) {
     const auto p=state.pose.position;
     peak=std::max(peak,std::hypot(u.x-up.x,u.y-up.y,u.z-up.z));
     drift=std::max(drift,std::hypot(p.x,p.y-fit.pose.position.y,p.z));
+    if (tick==halfMinute) halfway=p;
+    if (tick>halfMinute) creep=std::max(creep,std::hypot(p.x-halfway.x,p.y-halfway.y,p.z-halfway.z));
   }
-  std::cout<<"grade-rest yaw="<<yaw<<" half_track="<<width<<" peak_up_change="<<peak<<" drift_m="<<drift<<'\n';
+  std::cout<<"grade-rest yaw="<<yaw<<" half_track="<<width<<" peak_up_change="<<peak
+      <<" drift_m="<<drift<<" creep_m="<<creep<<'\n';
   Require(peak<.01,"grade spawn snapped to a different tilt");
   Require(drift<.05,"grade spawn slid before its first command");
+  Require(creep<.01,"locked wheels did not settle on the grade");
 }
 void BridgeJoint() {
   auto def=std::make_shared<WorldDefinition>();
