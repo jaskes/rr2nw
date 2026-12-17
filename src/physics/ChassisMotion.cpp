@@ -317,19 +317,27 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
   // Wheel gearing below converts tyre surface speed to the speed of the
   // reference wheel. In this direct drive the engine uses the same units.
   engine.mMinRPM=tracked ? 100.f : 0.f;
-  const double ratedWheelRPM=std::max(p.speed,p.reverseSpeed)/referenceRadius*JPH::VehicleEngine::cAngularVelocityToRPM;
-  engine.mMaxRPM=tracked ? 10000.f : float(1.25*ratedWheelRPM);
+  constexpr double overrun=.25;
+  const double ratedOmega=std::max(p.speed,p.reverseSpeed)/referenceRadius;
+  engine.mMaxRPM=tracked ? 10000.f : float((1+overrun)*ratedOmega*JPH::VehicleEngine::cAngularVelocityToRPM);
   engine.mMaxTorque=float(profile.mass*p.acceleration*referenceRadius);
   ratedTorque_=engine.mMaxTorque;
   ratedRPM_=engine.mMaxRPM;
   engine.mNormalizedTorque.Clear();
   engine.mNormalizedTorque.AddPoint(0,1);
-  if (!tracked) engine.mNormalizedTorque.AddPoint(.8f,1);
+  if (!tracked) engine.mNormalizedTorque.AddPoint(float(1/(1+overrun)),1);
   engine.mNormalizedTorque.AddPoint(1,tracked ? 1.f : 0.f);
   auto& transmission=tracked ? tv->mTransmission : wv->mTransmission;
   transmission.mMode=JPH::ETransmissionMode::Manual;
   transmission.mGearRatios={1}; transmission.mReverseGearRatios={-1};
   transmission.mClutchStrength=float(profile.mass);
+  if (!tracked) {
+    // Jolt transmits torque = clutch strength * angular slip. Keep the
+    // existing coupling where adequate, but let even large wheels transmit
+    // full torque within the speed margin between rated RPM and cutoff.
+    const float minimum=float(engine.mMaxTorque/(overrun*ratedOmega));
+    transmission.mClutchStrength=std::max(transmission.mClutchStrength,minimum);
+  }
   const float stiffness=float(profile.mass*p.gravity/(count*p.restCompression));
   const float damping=2*std::sqrt(stiffness*float(profile.mass/count));
   const bool pairedLegs=HasPairedLegSprings(p);

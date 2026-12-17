@@ -363,6 +363,36 @@ void CheckRetailMountSlope(const LegacyMovementProfile& profile) {
   std::cout<<"mount-ramp "<<profile.name<<" grade=0.25 headings=16 PASS"<<std::endl;
 }
 
+void CheckRetailCartSlope(const LegacyMovementProfile& profile) {
+  // Exercise the decoded radii and gearing on the same grade, independently
+  // of route choice. The ramp rises along +X in both directions of drive.
+  constexpr double grade=.65;
+  PhysicsWorld world(PlanarRamp(grade));
+  for (int gear:{-1,1}) {
+    SpawnRequest request;
+    request.body=profile.body;
+    request.maximumSlopeRadians=profile.body.chassis.slopeRadians;
+    request.supportMaximumY=.3;
+    const double halfYaw=gear*std::acos(-1.)/4;
+    request.pose.rotation={0,std::sin(halfYaw),0,std::cos(halfYaw)};
+    if (!world.SelectGroundLayer(request,false)) throw std::runtime_error("cart ramp missing");
+    const auto car=world.Spawn(request);
+    if (car.status!=SpawnStatus::Created) throw std::runtime_error("cart ramp spawn failed");
+    for (unsigned tick=0;tick<40;++tick) world.Tick();
+    if (!world.Drive(car.body,gear*4.,0)) throw std::runtime_error("cart drive refused");
+    for (unsigned tick=0;tick<160;++tick) world.Tick();
+    BodyState start,end;
+    if (!world.Read(car.body,start)) throw std::runtime_error("missing cart on ramp");
+    for (unsigned tick=0;tick<80;++tick) world.Tick();
+    if (!world.Read(car.body,end)) throw std::runtime_error("lost cart on ramp");
+    const auto a=start.pose.position,b=end.pose.position;
+    const double pace=((b.x-a.x)+grade*(b.y-a.y))/std::hypot(1.,grade)*PhysicsWorld::TicksPerSecond/80;
+    std::cout<<"cart-ramp "<<profile.name<<" grade="<<grade<<" gear="<<gear<<" mean_mps="<<pace<<std::endl;
+    if (!(std::abs(pace-4.)<=.25)) throw std::runtime_error("cart failed sustained climb");
+    if (!world.Remove(car.body)) throw std::runtime_error("could not clear the ramp");
+  }
+}
+
 void CheckRetailRotorSlopes(SimulationContext& context) {
   std::set<unsigned> tested;
   unsigned feasible=0,staticPass=0,flightPass=0;
