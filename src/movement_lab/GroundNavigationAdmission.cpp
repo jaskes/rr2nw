@@ -3506,6 +3506,76 @@ void PassingOnStackedRoads(double grade,bool upper) {
   for (unsigned i=0;i<40;++i) world.Tick();
   Require(driver.AtDestination(),"vehicle did not stay on its own deck");
 }
+enum class Approach { Clear, Post, Gap, Traffic };
+void AlignedRoute(MotionKind kind,Approach obstruction) {
+  auto scene=Scene("aligned vehicle order");
+  scene->bounds={{0,-10,-64},{64,20,0}};
+  if (obstruction==Approach::Gap) {
+    Floor(*scene,0,64,-64,-38);
+    Floor(*scene,0,64,-34,0);
+  } else Floor(*scene,0,64,-64,0);
+  if (obstruction==Approach::Post) Box(*scene,{31.9,0,-36.1},{32.1,3,-35.9});
+  PhysicsWorld world(scene);
+  auto body=Chassis(kind);
+  const auto vehicle=world.Spawn(Request(body,{32,0,-48})).body;
+  Require(vehicle.unit,"failed to place driver facing the goal");
+  if (obstruction==Approach::Traffic) {
+    ++body.unit;
+    Require(world.Spawn(Request(body,{32,0,-36})).body.unit,"could not park on direct approach");
+  }
+  for (unsigned tick=0;tick<40;++tick) world.Tick();
+  BodyState state;
+  Require(world.Read(vehicle,state),"lost vehicle facing goal");
+  const auto y=state.pose.position.y;
+  const VehiclePathPoint via{{38,y,-36},.35,.8,0,false,VehiclePathUse::Transit};
+  const VehiclePathPoint end{{32,y,-24},1.,.8,0,false,VehiclePathUse::PlannedDestination};
+  const auto before=world.Capture();
+  GroundVehicleFollower driver(world,vehicle,{via,end},4.);
+  Require(driver.Next()==(obstruction==Approach::Clear ? 1u : 0u),"wrong approach past optional corner");
+  if (obstruction!=Approach::Clear) return;
+  const auto keep=[&](VehiclePathPoint corner,VehiclePathPoint stop) {
+    GroundVehicleFollower checked(world,vehicle,{corner,stop},4.);
+    Require(checked.Next()==0,"discarded a required corner or changed destination layer");
+  };
+  auto corner=via;
+  corner.marker=VehicleRouteMarker{via.center,{}};
+  keep(corner,end);
+  corner=via;
+  corner.use=VehiclePathUse::Destination;
+  keep(corner,end);
+  corner=via;
+  corner.terrainOnly=true;
+  keep(corner,end);
+  corner=via;
+  corner.use=VehiclePathUse::PullForward;
+  keep(corner,end);
+  auto other=end;
+  other.center.y+=5.;
+  keep(via,other);
+  other=end;
+  other.center.x+=5.;
+  keep(via,other);
+  other=end;
+  other.marker=VehicleRouteMarker{end.center,{5,0,0}};
+  keep(via,other);
+  other.marker=VehicleRouteMarker{end.center,{}};
+  GroundVehicleFollower marked(world,vehicle,{via,other},4.);
+  Require(marked.Next()==1,"zero-offset point order lost its straight approach");
+  GroundVehicleFollower loop(world,vehicle,{via,end},4.,VehiclePathTraversal{0,0});
+  Require(loop.Next()==0,"discarded a corner on a repeating route");
+  Require(world.SamePhysicalState(before),"straight approach probe moved a vehicle");
+  archive::Writer out;
+  driver.WriteState(out);
+  const auto snapshot=out.Seal();
+  Require(DriveUntilStopped(world,driver)==VehicleFollowStatus::Arrived && driver.AtDestination(),
+      "failed to stop at the original point after clearing an approach");
+  PhysicsWorld replay(scene);
+  Require(replay.Restore(before),"lost vehicle at the start of a straight approach");
+  auto in=archive::Reader::Open(snapshot);
+  auto loaded=GroundVehicleFollower::ReadState(in,replay,replay,vehicle.unit);
+  Require(in.pos==in.end && loaded->Next()==1 && DriveUntilStopped(replay,*loaded)==VehicleFollowStatus::Arrived &&
+      replay.SamePhysicalState(world.Capture()),"reloaded vehicle took a different approach");
+}
 void RearAxleAtExit(double side,bool narrow) {
   auto scene=Scene("rear axle at the exit of a turn");
   scene->bounds={{0,-10,-64},{64,20,0}};
@@ -5895,6 +5965,9 @@ int main(int argc,char** argv) {
       CrossingBesideTruck(side,2.2,.25,true);
     }
     for (double grade:{-.2,0.,.2}) for (bool upper:{false,true}) PassingOnStackedRoads(grade,upper);
+    for (auto kind:{MotionKind::Wheeled,MotionKind::Tracked})
+      for (auto test:{Approach::Clear,Approach::Post,Approach::Gap,Approach::Traffic})
+        AlignedRoute(kind,test);
     for (double side:{-1.,1.}) {
       for (double speed:{3.,7.}) {
         CloseTransitTurns(side,false,speed);

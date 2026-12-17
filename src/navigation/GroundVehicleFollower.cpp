@@ -500,6 +500,7 @@ void GroundVehicleFollower::Start() {
   start_=state.pose.position;
   if (!Configure(profile)) { Submit(0,0); return; }
   cursor_.next=traversal_.firstTarget;
+  if (HasStraightFinish(state)) cursor_.next=path_->size()-1;
   cursor_.progressTick=world_.TickNumber();
   cursor_.bestDistance=std::numeric_limits<double>::infinity();
   cursor_.status=VehicleFollowStatus::Driving;
@@ -1349,6 +1350,33 @@ bool GroundVehicleFollower::Approaches(const VehicleRetreatLane& lane,Point3 des
     return y+lane.topOffset>=footprint.base.front().y && y+lane.bottomOffset<=footprint.top;
   };
   return enters(lane.start,lane.corner) || enters(lane.corner,lane.end);
+}
+bool GroundVehicleFollower::HasStraightFinish(const BodyState& state) {
+  // Only an initial run of unpinned mesh corners can be redundant. A script
+  // marker, fitted manoeuvre or loop still owns every one of its waypoints.
+  if ((motion_!=MotionKind::Wheeled && motion_!=MotionKind::Tracked) || chassis_.articulatedPads ||
+      traversal_.repeatFrom || cursor_.next+1>=path_->size()) return false;
+  const auto& stop=path_->back();
+  if (stop.use!=VehiclePathUse::PlannedDestination || stop.arc || stop.step ||
+      std::hypot(state.linearVelocity.x,state.linearVelocity.z)>.15) return false;
+  for (auto i=cursor_.next;i+1<path_->size();++i) {
+    const auto& p=(*path_)[i];
+    if (p.use!=VehiclePathUse::Transit || p.marker || p.arc || p.step || p.requiredSurface || p.terrainOnly)
+      return false;
+  }
+  const auto q=state.pose.rotation;
+  const auto a=state.pose.position,b=stop.CenterAt(q);
+  auto travel=RotateVector({-q.x,-q.y,-q.z,q.w},{b.x-a.x,b.y-a.y,b.z-a.z});
+  // Limit the one-time probe to a short, already aligned lane. Keep the
+  // proposed line inside the driver's quarter-metre tracking allowance.
+  constexpr double margin=.25;
+  if (travel.z<=stop.radius || travel.z>32 || std::abs(travel.x)>std::min(stop.radius,margin) ||
+      std::abs(travel.y)>margin) return false;
+  travel.y=0;
+  const double length=std::hypot(travel.x,travel.z);
+  // Require both the current and aligned hulls to clear the entire lane.
+  if (!FitsTrafficLane(world_,vehicle_,state.pose,travel,slopeRadians_,length)) return false;
+  return SupportedStepDistance(state,{travel.x/length,0,travel.z/length},length,&stop)>=length;
 }
 bool GroundVehicleFollower::HasClearApproach(const VehiclePathPoint& point) {
   if (motion_!=MotionKind::Wheeled || !point.marker || point.arc) return false;
