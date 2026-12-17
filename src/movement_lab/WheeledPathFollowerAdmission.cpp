@@ -1,5 +1,6 @@
 #include "WheeledPathFollower.h"
 #include "PhysicsArchiveIO.h"
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -15,6 +16,43 @@ SpawnRequest CarAt(Point3 position,double low,double high) {
   r.body.chassis.axles={{{.9,-.25,-1},.45,.2},{{.9,-.25,1},.45,.2}};
   r.pose.position=position; r.supportMinimumY=low; r.supportMaximumY=high;
   return r;
+}
+void DownhillSpeed(int gear) {
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->identity="downhill-speed";
+  scene->bounds={{-50,-50,-50},{50,50,50}};
+  const double angle=std::atan(.6);
+  scene->boxSurfaces.push_back({{{0,0,0},{std::sin(angle/2),0,0,std::cos(angle/2)}},{10,.25,45},1});
+  PhysicsWorld world(scene);
+  auto request=CarAt({0,2,0},-3,3);
+  if (gear<0) request.pose.rotation={0,1,0,0};
+  const auto car=world.Spawn(request);
+  Require(car.status==SpawnStatus::Created,"downhill spawn refused");
+  for (int i=0;i<40;++i) world.Tick();
+  Require(world.Drive(car.body,gear*4.,0),"downhill drive refused");
+  for (int i=0;i<100;++i) world.Tick();
+  const auto moving=world.Capture();
+  double sum=0,peakError=0;
+  for (int i=0;i<80;++i) {
+    world.Tick();
+    BodyState state;
+    Require(world.Read(car.body,state),"downhill body lost");
+    const double pace=state.linearVelocity.z*std::cos(angle)-state.linearVelocity.y*std::sin(angle);
+    sum+=pace;
+    peakError=std::max(peakError,std::abs(pace-4.));
+  }
+  std::cout<<"downhill gear="<<gear<<" mean_mps="<<sum/80<<" peak_error="<<peakError<<'\n';
+  Require(peakError<.25,"driver did not hold the requested downhill speed");
+  const auto end=world.Capture();
+  Require(world.Restore(moving),"downhill checkpoint refused");
+  for (int i=0;i<80;++i) world.Tick();
+  Require(world.SamePhysicalState(end),"restored downhill braking diverged");
+  const auto restored=world.Find(request.body.unit);
+  Require(world.Drive(restored,0,0),"downhill stop refused");
+  for (int i=0;i<120;++i) world.Tick();
+  BodyState parked;
+  Require(world.Read(restored,parked) && std::hypot(parked.linearVelocity.x,parked.linearVelocity.y,
+      parked.linearVelocity.z)<.05,"downhill brake did not hold");
 }
 void BridgeJoint() {
   auto def=std::make_shared<WorldDefinition>();
@@ -251,6 +289,7 @@ void Run() {
 }
 int main() {
   try { Run(); BridgeJoint(); ReversePastPost(); MultiAxleBend(-1); MultiAxleBend(1);
+    for (int gear:{-1,1}) DownhillSpeed(gear);
     for (int gear:{-1,1}) for (int side:{-1,1}) ShallowTransitBend(gear,side);
     std::cout<<"wheeled-path PASS\n"; return 0; }
   catch (const std::exception& e) { std::cerr<<"wheeled-path FAIL "<<e.what()<<'\n'; return 1; }

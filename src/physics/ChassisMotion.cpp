@@ -175,6 +175,24 @@ private:
   std::optional<float> footMinimumUp_;
   float footDrive_=0;
 };
+
+// Fraction of gravity along the drive axis, after removing the road's
+// normal reaction. Only count descent shared by the chassis and all loaded
+// tyres. A single tyre on a bevel cannot establish a downhill lane.
+float DownhillComponent(const JPH::VehicleConstraint& vehicle,JPH::Vec3Arg direction) {
+  float descent=-direction.GetY();
+  bool loaded=false;
+  for (const auto* wheel:vehicle.GetWheels()) {
+    if (!wheel->HasContact() || wheel->GetSuspensionLambda()<=0) continue;
+    const auto n=wheel->GetContactNormal();
+    // A flat contact can still have noisy X/Z components from the cast.
+    if (n.GetY()>=1.f || n.GetY()<=0.f) return 0;
+    descent=std::min(descent,direction.Dot(n)*n.GetY()-direction.GetY());
+    if (descent<=0) return 0;
+    loaded=true;
+  }
+  return loaded ? descent : 0;
+}
 }
 JPH::Vec3 ChassisContactNormal(const JPH::Body& surface,const JPH::SubShapeID& face,JPH::RVec3Arg point,
     JPH::Vec3Arg direction,float distance,JPH::Vec3Arg normal) {
@@ -889,10 +907,15 @@ void ChassisMotion::PrepareStep(bool groundDrive,float seconds,std::optional<dou
   const float sign=speed<0 ? -1.0f : 1.0f;
   const float yawRate=body->GetAngularVelocity().Dot(body->GetRotation()*JPH::Vec3::sAxisY());
   const bool pivotLimit=pivot && yawRate*(steering<0 ? -1 : 1)>=std::abs(steering)*p.pivotTurnRate;
-  // Overcome uphill load at low speed. On a descent the native brakes
-  // engage on overspeed; holding them at rest would pin the feet to a grade.
+  // Keep the uphill torque available from rest.
   const float uphill=std::max(0.f,float(p.gravity)*forward.GetY()*sign);
-  const float acceleration=(float(target)-velocity)*4*sign+uphill;
+  float acceleration=(float(target)-velocity)*4*sign+uphill;
+  if (!tracked && float(target)!=0 && velocity*sign>0 && forward.GetY()*sign<0) {
+    // Speed feedback alone needs overspeed to balance gravity. Fade in
+    // the correction from rest so the brakes release even at a crawl.
+    const float fraction=std::min(1.f,velocity/float(target));
+    acceleration-=float(p.gravity)*DownhillComponent(*vehicle,sign*forward)*fraction;
+  }
   float throttle=pivot ? 1.0f : std::clamp(acceleration/float(p.acceleration*driveFactor_),0.0f,1.0f);
   // A hill start can roll downhill while the brakes release and the
   // tyres take up drive. Allow two ticks of downhill acceleration before
