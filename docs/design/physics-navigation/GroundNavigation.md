@@ -5,6 +5,49 @@ and vehicles. The 03N guides and two original 06N ground patrols have completed
 their scripted routes. Campaign slots retain active routes. A 04D to 01D Portal
 transition has run in the game. See [level continuation](../../LevelContinuation.md).
 
+## Braking distance on descents
+
+[ChassisMotion](../../../src/physics/ChassisMotion.cpp) reuses the
+[downhill component](#holding-speed-downhill-on-wheels) for the requested
+gear. Call this fraction of gravity `s`. On a straight, uniform grade it
+is the sine of the slope angle. For `s > 0` the available deceleration is
+
+```
+grip = g * sqrt(0.8 * (1 - s²))
+available = max(0, min(ratedBrakeAcceleration, grip) - g * s)
+```
+
+Jolt combines the [locked tyre coefficient](https://github.com/jrouwe/JoltPhysics/blob/cf16769bb0ede9c45d57d06068ff0689e9702f5c/Jolt/Physics/Vehicle/WheeledVehicleController.cpp#L48-L50)
+(1 at unit slip) with the dry surface coefficient (0.8) by
+[geometric mean](https://github.com/jrouwe/JoltPhysics/blob/cf16769bb0ede9c45d57d06068ff0689e9702f5c/Jolt/Physics/Vehicle/VehicleConstraint.h#L238-L244).
+The normal load falls on a
+slope and gravity acts along it. At an 80% grade and 9.81 m/s², even strong
+brakes can give only about 0.72 m/s². Without a shared descent, or before
+fresh contacts after a pose reset, the estimate returns the rated value.
+
+[GroundVehicleFollower](../../../src/navigation/GroundVehicleFollower.cpp)
+caps approach deceleration at the smaller of the estimate and 1.5 m/s².
+It limits speed with `v² ≤ v_exit² + 2 a d`, using horizontal room `d`
+to leave some margin. Straight approaches, short corrections and arcs use
+the intended gear. The forward clearance probe caps its own 3 m/s² estimate
+and includes speed along the chassis when braking is limited. With no
+reserve the driver commands a stop and reports a stall. The estimate assumes
+steady dry contact. It does not predict a grade change or grip used by
+cornering. Earlier lookahead for crests and traffic priority still uses
+the nominal limits.
+
+On a chassis with trailing feet the motor still drives only the wheels.
+Each contact gets brake torque `mass * ratedBrakeAcceleration * radius / count`.
+A sole resists longitudinal sliding only while the brake is applied, using
+the locked tyre coefficient. This shares the existing brake force budget
+without adding drive axles or changing lateral grip.
+
+[Wheel admission](../../../src/movement_lab/WheeledPathFollowerAdmission.cpp)
+restores a moving chassis and its driver, then compares the final physics
+state after a stop in either gear. The [fleet descent trial](../../../src/movement_lab/RetailFleetMobility.cpp)
+takes profiles from a retail level and runs them on a straight mesh at the
+requested percent grade. See [runs and limits](Progress.md#остановка-на-спуске).
+
 ## Transmitting torque on large wheels
 
 The direct drive in [ChassisMotion](../../../src/physics/ChassisMotion.cpp)
