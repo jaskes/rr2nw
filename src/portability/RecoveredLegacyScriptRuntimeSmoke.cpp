@@ -21,6 +21,7 @@
 
 #include "RecoveredLegacyScriptHost.h"
 #include "RecoveredLegacyScriptRunner.h"
+#include "LegacyScriptNumber.h"
 
 namespace {
 
@@ -193,6 +194,45 @@ bool RunCase(const char* source, const char* name,
          !context.isExist("Project.fixture") && Route::m_totalNodePos == 0;
 }
 
+bool ExercisePointCoordinates(SRecoveredLegacyScriptRunResult* result) {
+  SimulationContext context(16, 32);
+  g_arena.openSeance(&context, 64.0, 64.0);
+  RecoveredLegacyScriptHost host(&g_arena);
+  const int table = host.AddClassTable("Route", 1);
+  auto id = host.LoadRoute(table, "route-fixture.rt", "Route.fixture");
+  // Full-precision survey endpoints, a radius and both scaling directions.
+  const double values[] = {1482.6050984083713, 122.75, -3758.3177541233304,
+                           .65, .1, 0., 1.e-12, 1.e18};
+  std::string source =
+      "func int s_OpenEventData(int style) extern;\n"
+      "func void s_WriteFloat(int ev,float value) extern;\n"
+      "func void s_CloseEventData(int ev) extern;\n"
+      "func void s_IssueEvent(int ev,int label,float time,int id,int slot) extern;\n"
+      "func void main() var int ev; { ev := s_OpenEventData(1);\n";
+  for (const double value : values)
+    source += "s_WriteFloat(ev," + rr2nw::ScriptFloatExpression(value) + ");\n";
+  source += "s_CloseEventData(ev); s_IssueEvent(ev,42,1.0," +
+            std::to_string(id.id) + "," + std::to_string(id.getCachePos()) + "); }\n";
+  KR_Event event;
+  bool ok = !id.isNUL() && RecoveredLegacyScript_RunMemory(
+      source.c_str(), "point_values", RecoveredLegacyScript_BootstrapProfile(),
+      &context, 0., &host, result) && context.copyEvents(42, g_arena.getObjectID(), &event, 1) == 1;
+  if (ok) {
+    event.data.open(EDO_READ);
+    for (const double expected : values) {
+      double actual = 0.;
+      event.data.getDouble(actual);
+      if (actual != expected) {
+        std::fprintf(stderr, "script number %.17g became %.17g\n", expected, actual);
+        ok = false;
+      }
+    }
+    event.data.close();
+  }
+  g_arena.closeSeance();
+  return ok;
+}
+
 bool ExerciseReclaimedRouteRollback() {
   SimulationContext context(16, 32);
   g_arena.openSeance(&context, 64.0, 64.0);
@@ -347,6 +387,8 @@ int main(int argc, char** argv) {
 
   RecoveredLegacyScriptHost detachedHost(&g_arena);
   SRecoveredLegacyScriptRunResult result = {};
+  if (!ExercisePointCoordinates(&result))
+    return Fail("script event changed a generated coordinate", &result);
   const SRecoveredLegacyScriptProfile profile =
       RecoveredLegacyScript_BootstrapProfile();
   if (RecoveredLegacyScript_RunMemory(nullptr, "invalid", profile, nullptr,

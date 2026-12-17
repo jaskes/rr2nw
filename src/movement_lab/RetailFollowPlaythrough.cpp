@@ -3,6 +3,7 @@
 #include "LegacyPeopleMovement.h"
 #include "RecoveredLegacyScriptHost.h"
 #include "RecoveredLegacyScriptRunner.h"
+#include "LegacyScriptNumber.h"
 #include "kernel/h/context.h"
 #include "kernel/h/Session.h"
 #include "message/peopmsg.h"
@@ -45,9 +46,9 @@ void IssueUnitRoutine(SimulationContext& context,const KR_ObjectID& recipient,co
 void IssuePointRoutine(SimulationContext& context,const KR_ObjectID& recipient,const char* label,int sequence,
     const CFVector3& goal,double radius,double when) {
   std::ostringstream order;
-  order<<std::fixed<<std::setprecision(std::numeric_limits<double>::max_digits10)
-      <<"s_WriteInt(ev,"<<sequence<<"); s_WriteFloat(ev,"<<goal.x<<"); s_WriteFloat(ev,"<<goal.y
-      <<"); s_WriteFloat(ev,"<<goal.z<<"); s_WriteFloat(ev,"<<radius<<");\n";
+  order<<"s_WriteInt(ev,"<<sequence<<");\n";
+  for (double value : {goal.x,goal.y,goal.z,radius})
+    order<<"s_WriteFloat(ev,"<<ScriptFloatExpression(value)<<");\n";
   IssueUnitRoutine(context,recipient,label,order.str(),when);
 }
 
