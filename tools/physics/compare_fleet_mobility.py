@@ -1,4 +1,4 @@
-"""Compare per-vehicle outcomes for matching reference and survey logs."""
+"""Compare per-vehicle outcomes on matching courses, with or without pathfinding."""
 import argparse
 from collections import Counter
 import math
@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 COURSE_LOG = re.compile(r"\d\d[DN]-(?:reference(?:-(\d+))?|survey-(\d+))\.log")
+ROUTE_LOG = re.compile(r"\d\d[DN]-routes-(\d+)\.log")
 SKIPPED = ("unpowered", "outside-steering-envelope")
 BENDS = ("reference-left", "reference-right")
 # Numeric SpawnStatus values in RetailFleetMobility.cpp. Zero is Created.
@@ -41,7 +42,10 @@ def read_report(path):
 
 
 def _read_report(path):
-    radius, seed = COURSE_LOG.fullmatch(path.name).groups()
+    route = ROUTE_LOG.fullmatch(path.name)
+    radius, seed = (None, route[1]) if route else COURSE_LOG.fullmatch(path.name).groups()
+    prefix = "route-" if route else "fleet-"
+    inputs = ("planned",) if route else ("direct", "follower")
     selection = ("seed", seed) if seed else ("radius_m", radius or "32")
     data = path.read_bytes()
     encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
@@ -53,27 +57,27 @@ def _read_report(path):
     summary = None
     missed = set()
     for line in lines:
-        if not line.startswith("fleet-"):
+        if not line.startswith((prefix, "fleet-unmapped ")):
             continue
         row = fields(line, path)
         if summary is not None:
             raise ValueError(f"{path}: extra record after summary")
-        if line.startswith(("fleet-course ", "fleet-summary ")) and selection not in row.items():
+        if line.startswith((prefix + "course ", prefix + "summary ")) and selection not in row.items():
             raise ValueError(f"{path}: wrong survey seed or reference radius")
         if line.startswith("fleet-unmapped "):
             unmapped.append(line)
-        elif line.startswith("fleet-course "):
+        elif line.startswith(prefix + "course "):
             kind = row["kind"]
             if not kind or kind in courses or not {"start", "end", "grade"} <= row.keys():
                 raise ValueError(f"{path}: duplicate or incomplete course {kind}")
             validate_course(row, path)
             courses[kind] = row
-        elif line.startswith("fleet-run "):
+        elif line.startswith(prefix + "run "):
             key = tuple(row[k] for k in ("course", "family", "model", "attribute", "input"))
             if (not all(key) or not row["result"] or key in runs or key[0] not in courses
-                    or key[-1] not in ("direct", "follower")):
+                    or key[-1] not in inputs):
                 raise ValueError(f"{path}: invalid or duplicate run {key}")
-            for field in ("advance_m", "lateral_m", "min_up", "miss_m", "speed_mps"):
+            for field in ("advance_m", "lateral_m", "min_up", "miss_m", "speed_mps", "height_error_m"):
                 if field in row and not math.isfinite(float(row[field])):
                     raise ValueError(f"{path}: invalid {field} for {key}")
             if row["result"] == "start-refused":
@@ -86,7 +90,7 @@ def _read_report(path):
             runs[key] = row["result"]
             if row.get("same_start_direct_arrived") == "1":
                 missed.add(key)
-        elif line.startswith("fleet-summary "):
+        elif line.startswith(prefix + "summary "):
             summary = row
     # A surveyed stretch of water can have no eligible vehicles on this map.
     if not summary or not runs:
@@ -102,13 +106,17 @@ def _read_report(path):
     counts = Counter(runs.values())
     tested = len(runs) - sum(counts[k] for k in SKIPPED)
     totals = dict(courses=len(courses), tested=tested, failed=tested - counts["pass"],
-                  unpowered=counts["unpowered"], outside_steering_envelope=counts["outside-steering-envelope"],
-                  missed_after_direct_arrival=len(missed))
+                  unpowered=counts["unpowered"])
+    if route:
+        totals["stopped_outside_lane"] = counts["left-lane"]
+    else:
+        totals.update(outside_steering_envelope=counts["outside-steering-envelope"],
+                      missed_after_direct_arrival=len(missed))
     for field, value in totals.items():
         if int(summary[field]) != value:
             raise ValueError(f"{path}: inconsistent {field}")
     for key, reason in refusals.items():
-        if key[0] in BENDS:
+        if route or key[0] in BENDS:
             continue
         other = (*key[:-1], "follower" if key[-1] == "direct" else "direct")
         if other in runs and refusals.get(other) != reason:
@@ -116,9 +124,11 @@ def _read_report(path):
     return (courses, sorted(unmapped)), runs, refusals
 
 
-def compare(before, after):
+def compare(before, after, *, planned=False):
+    pattern = ROUTE_LOG if planned else COURSE_LOG
+
     def catalog(folder):
-        return {p.name: p for p in folder.glob("*.log") if COURSE_LOG.fullmatch(p.name)}
+        return {p.name: p for p in folder.glob("*.log") if pattern.fullmatch(p.name)}
 
     old, new = catalog(before), catalog(after)
     if not old or old.keys() != new.keys():
@@ -156,8 +166,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
+    parser.add_argument("--planned", action="store_true", help="compare only the --fleet-routes logs")
     args = parser.parse_args()
     try:
-        raise SystemExit(compare(args.before, args.after))
+        raise SystemExit(compare(args.before, args.after, planned=args.planned))
     except (KeyError, OSError, ValueError) as exc:
         parser.error(str(exc))

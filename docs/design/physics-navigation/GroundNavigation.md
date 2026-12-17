@@ -5,6 +5,33 @@ and vehicles. The 03N guides and two original 06N ground patrols have completed
 their scripted routes. Campaign slots retain active routes. A 04D to 01D Portal
 transition has run in the game. See [level continuation](../../LevelContinuation.md).
 
+## Taking a straight approach to a planned stop
+
+A mesh path may lead away from a clear approach. Steering a long tractor
+through both corners can take it past the destination. When starting a
+non-repeating order, `GroundVehicleFollower` checks once whether a wheeled
+or tracked chassis can keep its heading. Only unpinned `Transit` points
+before a `PlannedDestination` are eligible. A script marker, a required
+surface, a turn, a manoeuvre or a step in that prefix keeps the whole route.
+Articulated walkers use their own foot placement rules.
+
+The driver evaluates the stop at the current orientation, including its
+marker offset. The centre must be ahead by at most 32 m, within 0.25 m of
+the forward axis in both height and lateral offset, and within the requested
+lateral tolerance. A moving patrol must also be travelling forward. Projecting
+its velocity to the finish must miss the centreline by at most 0.25 m.
+The available distance to the inner half of the arrival circle must cover
+one reaction tick and braking at the normal approach deceleration. A yaw
+rate moving the outer hull faster than 0.15 m/s prevents the shortcut.
+
+The ordinary traffic sweep checks both headings with a 0.25 m margin.
+The road probe follows the loaded contact lanes, checking grade, support
+and the destination layer. If either check fails the planned corners stay
+in effect. A successful check advances the existing route cursor. It
+changes neither the stored points nor the body pose. Regular steering,
+traffic checks, braking and arrival tests still run on every update.
+Saves retain that cursor without recomputing a choice on load.
+
 ## Approaching a marker on tracks
 
 A vehicle approaching a terrain marker can be on course to enter the

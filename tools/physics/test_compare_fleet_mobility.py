@@ -26,11 +26,43 @@ class FleetComparison(unittest.TestCase):
         )
         (self.before / self.name).write_text(self.log, encoding="utf-8")
 
-    def run_comparison(self, text):
+    def run_comparison(self, text, *, planned=False):
         (self.after / self.name).write_text(text, encoding="utf-16")
         with redirect_stdout(io.StringIO()) as report:
-            code = compare(self.before, self.after)
+            code = compare(self.before, self.after, planned=planned)
         return code, report.getvalue()
+
+    def planned_log(self):
+        self.name = "03N-routes-2711.log"
+        log = (
+            "route-course seed=2711 kind=incline start=0,0,0 end=0,2,10 grade=.2\n"
+            "route-run course=incline family=wheeled model=van attribute=A input=planned result=left-lane\n"
+            "route-run course=incline family=wheeled model=van attribute=B input=planned result=pass\n"
+            "route-summary seed=2711 courses=1 tested=2 failed=1 unpowered=0 stopped_outside_lane=1\n"
+        )
+        (self.before / self.name).write_text(log, encoding="utf-8")
+        return log
+
+    def test_planned_routes_are_compared_separately_by_attribute(self):
+        log = self.planned_log()
+        swapped = log.replace("attribute=A", "attribute=X").replace(
+            "attribute=B", "attribute=A").replace("attribute=X", "attribute=B")
+        code, report = self.run_comparison(swapped, planned=True)
+        self.assertEqual(code, 1)
+        self.assertIn("reports=1 rows=2 changed=2 gained=1 lost=1", report)
+        code, report = self.run_comparison(log.replace("left-lane", "pass").replace(
+            "failed=1", "failed=0").replace("stopped_outside_lane=1", "stopped_outside_lane=0"), planned=True)
+        self.assertEqual(code, 0)
+        self.assertIn("left-lane -> pass", report)
+
+    def test_planned_routes_require_matching_inputs_and_complete_results(self):
+        log = self.planned_log()
+        for a, b in (("seed=2711", "seed=7439"), ("planned", "direct"),
+                     ("stopped_outside_lane=1", "stopped_outside_lane=0"),
+                     ("end=0,2,10", "end=0,2,11"), ("result=pass", "height_error_m=nan result=pass"),
+                     ("route-summary ", "missing-summary ")):
+            with self.subTest(change=a), self.assertRaises(ValueError):
+                self.run_comparison(log.replace(a, b), planned=True)
 
     def test_one_gain_does_not_cancel_a_loss(self):
         text = self.log.replace("direct result=timeout", "direct result=pass").replace(
