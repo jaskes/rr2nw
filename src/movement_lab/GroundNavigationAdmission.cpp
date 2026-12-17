@@ -2196,6 +2196,65 @@ void WalkOverPavingBevel(double height,PavingCrossing crossing,PavingCheck check
       " blocked="+std::to_string(blocked);
   Require(check==PavingCheck::Stop ? blocked && !arrived : arrived,detail.c_str());
 }
+enum class Descent { Terraces, Deep, Narrow, Flooded, Occupied, LevelGoal, NearGoal };
+void WalkDownTerraces(int sign,Descent test) {
+  auto scene=Scene("walking-descent");
+  const auto x=[&](double along) { return 16+sign*along; };
+  const auto slab=[&](double a,double b,double h) {
+    Box(*scene,{std::min(x(a),x(b)),-4,-12},{std::max(x(a),x(b)),h,-4});
+  };
+  slab(-8,0,3);
+  if (test!=Descent::Deep) slab(0,test==Descent::Narrow ? 1.5 : 2,1.5);
+  slab(test==Descent::Deep ? 0 : 2,12,0);
+  if (test==Descent::Flooded) {
+    scene->terrain={8,4,4.,.25,{}};
+    scene->terrain.samples.resize(32);
+    scene->scene.waterHeight=1.6;
+  }
+  PhysicsWorld world(scene);
+  auto person=Soldier();
+  person.character.speed=4;
+  const auto actor=world.Spawn(Request(person,{x(-4),3,-8}));
+  Require(actor.status==SpawnStatus::Created,"terrace start rejected");
+  if (test==Descent::Occupied) {
+    auto other=person; ++other.unit;
+    Require(world.Spawn(Request(other,{x(1.2),1.5,-8})).status==SpawnStatus::Created,"landing occupant rejected");
+  }
+  const double height=person.dimensions.x+person.dimensions.y;
+  const Point3 goal{x(test==Descent::NearGoal ? .8 : 8),height+(test==Descent::LevelGoal ? 3 : 0),-8};
+  bool stopped=false;
+  unsigned drops=0;
+  double lastFloor=3;
+  unsigned inAir=0;
+  for (unsigned tick=0;tick<260;++tick) {
+    world.Tick();
+    BodyState state;
+    CharacterSupport foot;
+    Require(world.Read(actor.body,state) && world.ReadCharacterSupport(actor.body,foot),"lost terrace walker");
+    const auto p=state.pose.position;
+    if (!foot.grounded) {
+      Require(test==Descent::Terraces,"stepped into unsafe descent");
+      ++inAir;
+    } else if (lastFloor-foot.point.y>1) {
+      Require(inAir>10 && std::abs(lastFloor-foot.point.y-1.5)<.01,"skipped the fall or missed the landing");
+      lastFloor=foot.point.y;
+      ++drops;
+      inAir=0;
+    }
+    if (std::abs(goal.x-p.x)<.2 && foot.grounded) {
+      Require(test==Descent::Terraces && drops==2,"reached goal without two landings");
+      return;
+    }
+    const auto pace=WalkingRouteSpeed(world,actor.body,state,foot,goal,person.character.speed);
+    if (!pace) stopped=true;
+    if (stopped && std::abs(state.linearVelocity.x)<.01) {
+      Require(test!=Descent::Terraces && sign*(p.x-x(0))<0 && foot.grounded,"unexpected terrace stop");
+      return;
+    }
+    Require(world.MoveCharacter(actor.body,{stopped ? 0 : sign*pace.value(),0,0}),"terrace command rejected");
+  }
+  Require(false,"terrace walk did not terminate");
+}
 void StopAtParallelBevels() {
   auto scene=Scene("pedestrian-parallel-bevels");
   // A strip narrower than the capsule ends over a drop. The two samples
@@ -5667,6 +5726,9 @@ int main(int argc,char** argv) {
     }
     WalkToSlabEdge();
     StopAtParallelBevels();
+    for (int sign:{-1,1})
+      for (auto test:{Descent::Terraces,Descent::Deep,Descent::Narrow,Descent::Flooded,Descent::Occupied,Descent::LevelGoal,Descent::NearGoal})
+        WalkDownTerraces(sign,test);
     WalkToFloodedPatrolMarker();
     WalkingMarkerOnBank(1); WalkingMarkerOnBank(-1); WalkingMarkerOnBank(1,true);
     WalkToPavedPatrolMarker();

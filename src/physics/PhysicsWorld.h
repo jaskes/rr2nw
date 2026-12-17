@@ -354,6 +354,8 @@ class PhysicsWorld {
   // Simulate a short grounded approach against the current scene without moving
   // live bodies. The caller shares a substep budget across departure candidates.
   bool PreviewWalkingApproach(BodyHandle walker,Point3 fittedCenter,unsigned& remainingSteps) const;
+  // Follow one horizontal command until the first lower, dry landing.
+  bool PreviewWalkingDescent(BodyHandle walker,Point3 velocity,double minimumCenterY,double distance) const;
   // All character collision shapes are upright and rotationally symmetric.
   bool SetCharacterHeading(BodyHandle handle,double yaw);
   // Signed local forward speed; steering [-1,1], positive yaw turns +Z to +X.

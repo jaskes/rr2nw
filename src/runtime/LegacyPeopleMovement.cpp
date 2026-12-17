@@ -2304,20 +2304,26 @@ void LegacyPeopleMovement::Update() {
       const double ax=target.x-p.x,az=target.z-p.z,length=std::hypot(ax,az);
       double speed=0;
       if (!r.finished && !braking && length>.001) {
-        if (contact.grounded && !HasWalkingApproach(world,handle,state,contact,target)) {
-          if (r.trace) echo("Movement route trace %s stopping before unsupported approach to node %d at %.3f %.3f %.3f foot %.3f surface %u aiming %.3f %.3f %.3f",
-              r.source.name.c_str(),r.Next(),p.x,p.y,p.z,contact.point.y,contact.surface,target.x,target.y,target.z);
-          Retry(r,handle);
-          continue;
-        }
-        if (!aimWithBody) FaceCharacter(world,handle,state,ax,az,binding->turnRate);
         double pace=r.speed;
         if (stopHere) {
           BodyDefinition walker;
           if (!world.ReadDefinition(handle,walker)) throw std::runtime_error("walking route lost its profile");
           pace=WalkingApproachSpeed(pace,walker.character.acceleration,length);
         }
-        speed=(std::min)(pace,length/PhysicsWorld::TickSeconds)/length;
+        pace=(std::min)(pace,length/PhysicsWorld::TickSeconds);
+        const auto allowed=WalkingRouteSpeed(world,handle,state,contact,target,pace);
+        if (!allowed) {
+          if (r.trace) echo("Movement route trace %s stopping before unsupported approach to node %d at %.3f %.3f %.3f foot %.3f surface %u aiming %.3f %.3f %.3f",
+              r.source.name.c_str(),r.Next(),p.x,p.y,p.z,contact.point.y,contact.surface,target.x,target.y,target.z);
+          Retry(r,handle);
+          continue;
+        }
+        if (!aimWithBody) FaceCharacter(world,handle,state,ax,az,binding->turnRate);
+        if (r.trace && *allowed<pace)
+          echo("Movement walking descent %s tick %llu at %.4f %.4f %.4f speed %.3f grounded %d surface %u",
+              r.source.name.c_str(),static_cast<unsigned long long>(world.TickNumber()),
+              p.x,p.y,p.z,*allowed,int(contact.grounded),contact.surface);
+        speed=*allowed/length;
       }
       if (!world.MoveCharacter(handle,{ax*speed,0,az*speed})) throw std::runtime_error("walking route command refused");
     }

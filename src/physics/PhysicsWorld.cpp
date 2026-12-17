@@ -237,6 +237,27 @@ struct WalkingPreviewContacts final : JPH::CharacterContactListener {
   void OnContactPersisted(const JPH::CharacterVirtual*,const JPH::CharacterContact&,
       JPH::CharacterContactSettings& settings) override { settings.mCanReceiveImpulses=false; }
 };
+struct WalkingPreview {
+  WalkingPreviewContacts contacts;
+  JPH::ObjectLayerFilter layers;
+  JPH::IgnoreSingleBodyFilter self;
+  JPH::CharacterVirtualSettings settings;
+  JPH::CharacterVirtual character;
+  static JPH::CharacterVirtualSettings Settings(const JPH::CharacterVirtual& live) {
+    auto copy=live.GetCharacterVirtualSettings();
+    copy.mInnerBodyShape=nullptr;
+    copy.mMass=0;
+    return copy;
+  }
+  WalkingPreview(const JPH::CharacterVirtual& live,JPH::BodyID proxy,JPH::PhysicsSystem& physics,
+      JPH::TempAllocator& allocator)
+      : self(proxy),settings(Settings(live)),character(&settings,live.GetPosition(),live.GetRotation(),&physics) {
+    character.SetListener(&contacts);
+    character.SetLinearVelocity(live.GetLinearVelocity());
+    // Other walkers have solid proxies. Ignore only the one we are copying.
+    character.RefreshContacts({},layers,self,{},allocator);
+  }
+};
 // A half-radius cell has a half-diagonal of 0.354 radii. A capsule of
 // radius 0.6 r at its centre lies inside every standing capsule in that
 // cell at the spawn height. Only an overlap of this core closes the cell.
@@ -1725,18 +1746,8 @@ bool PhysicsWorld::PreviewWalkingApproach(BodyHandle walker,Point3 target,unsign
   if (!unit || impl_->failed || unit->definition.motion!=MotionKind::Character || unit->swimming ||
       !Finite(target) || !remainingSteps) return false;
   const auto& live=*impl_->characters.at(walker.unit).character;
-  auto settings=live.GetCharacterVirtualSettings();
-  settings.mInnerBodyShape=nullptr;
-  settings.mMass=0; // No standing weight on the support.
-  WalkingPreviewContacts contacts;
-  JPH::CharacterVirtual preview(&settings,live.GetPosition(),live.GetRotation(),&impl_->physics);
-  preview.SetListener(&contacts);
-  preview.SetLinearVelocity(live.GetLinearVelocity());
-  // Other characters are represented by their current solid proxies. The
-  // walker being queried already has a proxy in the scene.
-  JPH::ObjectLayerFilter layers;
-  JPH::IgnoreSingleBodyFilter self(unit->body);
-  preview.RefreshContacts({},layers,self,{},impl_->allocator);
+  WalkingPreview trial(live,unit->body,impl_->physics,impl_->allocator);
+  auto& preview=trial.character;
   const auto& body=unit->definition;
   const auto water=impl_->definition->scene.waterHeight;
   const double radius=body.dimensions.x;
@@ -1764,8 +1775,62 @@ bool PhysicsWorld::PreviewWalkingApproach(BodyHandle walker,Point3 target,unsign
     if (!remainingSteps) return false;
     --remainingSteps;
     const double gain=std::min(4.,speed/distance);
-    if (!impl_->StepCharacter(preview,*unit,{dx*gain,0,dz*gain},layers,self)) return false;
+    if (!impl_->StepCharacter(preview,*unit,{dx*gain,0,dz*gain},trial.layers,trial.self)) return false;
   }
+}
+bool PhysicsWorld::PreviewWalkingDescent(BodyHandle walker,Point3 velocity,double minimumCenterY,double distance) const {
+  const auto* unit=impl_->Resolve(walker);
+  if (!unit || impl_->failed || unit->definition.motion!=MotionKind::Character || unit->swimming ||
+      !Finite(velocity) || !Finite(minimumCenterY) || !Finite(distance) || distance<=0 || velocity.y!=0) return false;
+  const auto& live=*impl_->characters.at(walker.unit).character;
+  const auto& body=unit->definition;
+  const double speed=std::hypot(velocity.x,velocity.z);
+  const auto origin=P(live.GetPosition());
+  const double start=origin.y;
+  if (speed<.001 || start-minimumCenterY<=body.character.stepDown) return false;
+  WalkingPreview trial(live,unit->body,impl_->physics,impl_->allocator);
+  auto& ghost=trial.character;
+  const auto water=impl_->definition->scene.waterHeight;
+  bool airborne=false;
+  // A single descent, bounded to 1.2 s including approach and landing.
+  for (unsigned step=0;step<96;++step) {
+    if (!impl_->StepCharacter(ghost,*unit,velocity,trial.layers,trial.self)) return false;
+    const auto p=P(ghost.GetPosition());
+    const double along=((p.x-origin.x)*velocity.x+(p.z-origin.z)*velocity.z)/speed;
+    if (p.y<minimumCenterY-kSkin || along>distance) return false;
+    for (const auto& c:ghost.GetActiveContacts())
+      if (c.mHadCollision && !c.mWasDiscarded && !impl_->Surface(c.mBodyB)) return false;
+    if (ghost.GetGroundState()!=JPH::CharacterVirtual::EGroundState::OnGround) {
+      airborne=true;
+      continue;
+    }
+    const auto surface=impl_->Surface(ghost.GetGroundBodyID());
+    if (!surface || impl_->surfaceTargets.count(surface)) return false;
+    if (!airborne) continue;
+    if (start-p.y<=body.character.stepDown) return false;
+    // A contact with a lip is insufficient. Require dry, walkable ground
+    // under the centre and through a full stop, including one reaction tick.
+    const double floor=p.y-body.dimensions.y-body.dimensions.x;
+    const double radius=body.dimensions.x;
+    const double brake=speed*TickSeconds+speed*speed/(2*body.character.acceleration);
+    if (along+brake>distance || brake>4*radius) return false;
+    SpawnRequest stance;
+    stance.body=body;
+    stance.maximumSlopeRadians=body.character.slopeRadians;
+    stance.supportMinimumY=floor-body.character.stepDown-.025;
+    stance.supportMaximumY=floor+body.character.stepUp+.025;
+    const double stop=radius+brake;
+    const unsigned samples=unsigned(std::ceil(stop/radius));
+    for (unsigned i=0;i<=samples;++i) {
+      const double advance=stop*i/samples/speed;
+      stance.pose.position={p.x+advance*velocity.x,p.y,p.z+advance*velocity.z};
+      const auto fit=CheckPlacement(stance);
+      if (fit.status!=SpawnStatus::Created || impl_->surfaceTargets.count(fit.surface) ||
+          (water && FloorIsSubmerged(fit.pose.position.y-body.dimensions.y-radius,*water))) return false;
+    }
+    return true;
+  }
+  return false;
 }
 bool PhysicsWorld::CanReachCabin(BodyHandle passenger,BodyHandle vehicle,Point3 passengerCenterAtSeat,double activationDistance) const {
   const auto* person=impl_->Resolve(passenger);
