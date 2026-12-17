@@ -1275,6 +1275,35 @@ spring length for load balance. The four-wheel regression drives onto the
 edge at an angle, parks, then spawns again at the observed heading and
 position. Moving just the top surface two metres up must reject the pose.
 
+### Choosing a gear at a cross street
+
+A destination almost at right angles can be just behind the car when the
+preceding marker is accepted. Choosing reverse from the sign of that offset
+alone can send the rear axle into a wall on the way to an open road.
+
+`GroundVehicleFollower` chooses the gear once per leg. The extra check runs
+only for an ordinary wheeled destination within one wheelbase behind the
+vehicle in longitudinal projection, at least 2.5 minimum turn radii away.
+The forward speed allowed by cruise control must exceed reverse speed.
+The existing straight checks for the hull and loaded tyres still apply.
+A blocked reverse departure retains its original forward fallback.
+
+When both straight exits are open, `FitsLevelForwardTurn` previews the fixed
+axle at full steering lock towards the bearing of the destination. It uses
+the same arc geometry as `WheeledTurnaround`. This preview requires an
+upright chassis with every wheel loaded and contact heights within 2 cm of
+the first wheel. The arc covers at most 32 m, with samples at most 1 m
+apart. Each sample checks the floor under the centre and each tyre centre,
+the swept hull between poses and the bumper clearance at the new heading.
+A change in grade or a blocked preview leaves reverse selected.
+
+This is a gear preference. The steering controller follows the current
+target, checks road support and braking space every tick and must still
+reach the original marker. The preview adds no route vertex or saved state.
+`LongCrossingTurn` checks both directions with a blocked rear turn, a
+blocked front turn and a missing outer shoulder. It covers model markers,
+body-centre orders, low speed caps and planned destinations.
+
 ### Turning back along a long road
 
 A patrol can retrace its approach after reaching a marker. Driving in
