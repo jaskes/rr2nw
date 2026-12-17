@@ -557,30 +557,48 @@ a level destination and a target too close to stop. See the
 ### Continuing a point order after a descent
 
 A patrol can already be steering toward a lower marker when it encounters
-an edge. A point order first needs a plan. When the current mesh returns a
-partial walking path with no error, no traffic obstacle and no retreat,
-`FindWalkingDescent` checks one downhill transition from the live stance
-toward the actual destination. A missing tile, occupied route or incomplete
-search budget still follows the normal recovery policy.
+an edge. A point order first needs a plan. `PlanWalkingDescent` runs after
+an ordinary partial search on the current mesh with no error, no traffic
+obstacle and no retreat. A missing tile, a failed search or an exhausted
+budget retains the normal recovery policy.
 
-The steering point is the far end of the verified braking strip, at the
-predicted settled height. A spawn fit includes clearance above the floor.
-Reusing that extra millimetre as the minimum landing height could reject
-the same step on its next check. The point must reduce horizontal distance
-to the goal. Its arrival disc has one capsule radius and a 10 cm vertical
-tolerance. The controller still requires physical contact to arrive.
+1. Prefer a safe descent from the live stance. Otherwise fit the last
+   reachable corner to the physical floor within 10 cm and preview from
+   rest toward the goal. Keep every intermediate corner on the approach.
+2. If the corridor is a single convex polygon, its exposed edges are also
+   candidates. Project the goal onto each unconnected edge, leaving one
+   capsule radius at both ends. The preview moves along the outward normal.
+   Portals and tile seams are excluded. A longer corridor would require a
+   new path to a side exit to avoid cutting corners.
+3. Prefer the shortest sum of approach, descent and remaining horizontal
+   distance. A side exit that gains less than one radius must prove a full
+   onward walk on the loaded mesh. Use the fitted landing floor and the
+   original goal polygon. Each such query is limited to 512 nodes, 256
+   path entries and 256 expansions. Score it with the actual corner lengths.
 
-The transit point carries no mission marker. `WalkingPrefix` discards the
-short leg when the walker arrives and queries the next leg from its new
-support. A second ledge needs a new preview. The point order remains live
-until the actual destination and stop checks pass. The existing route
-archive stores the transit point and the original order. The solver stores
-the previous movement command. No additional save state is required.
+A future stance uses a stationary copy of the same motor. One settling
+substep consumes the spawn clearance and counts against the 96-substep
+preview budget. The approach ends within a quarter of a capsule radius
+on the fitted support. The walker brakes there, then repeats the descent
+check from its actual pose. A changed or occupied landing causes a retry.
 
-This local transition does not search for a ledge on another side of a
-building or plan a climb back up. A safe first landing cannot guarantee
-that the rest of the journey will be reachable. See the
-[straight and diagonal orders](Progress.md#приказ-на-улицу-с-верхней-площадки).
+The landing point is the far end of the verified braking strip, at the
+predicted settled height. Reusing the spawn clearance as the minimum
+landing height could reject the same step on its next check. The arrival
+disc has one capsule radius and a 10 cm vertical tolerance. The controller
+still requires physical contact.
+
+Neither transit point carries a mission marker. `WalkingPrefix` discards
+this leg after landing and starts the next search from the new support.
+The original order retains its destination and radius. The existing route
+archive stores the transit points, the required departure surface and the
+order. The solver stores the previous movement command.
+
+This local search cannot plan a climb back up or prove that a series of
+drops will reach the destination. `PlanSideDescent` covers mirrored
+platforms with one safe shelf, a wall with a way around it and a sealed
+wall. See the [straight and diagonal orders](Progress.md#приказ-на-улицу-с-верхней-площадки)
+and [side exits](Progress.md#выбор-края-для-спуска).
 
 ### Stopping on the selected floor at an edge
 
