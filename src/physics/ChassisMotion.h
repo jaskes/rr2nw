@@ -6,6 +6,10 @@
 namespace rr2nw::physics {
 // Shared by world surface creation and the dry-road braking estimate.
 inline constexpr float DrySurfaceFriction=.8f;
+inline constexpr float MaximumChassisTilt=JPH::DegreesToRadians(80);
+// The static fit and the live tilt constraint share the same support cone.
+std::optional<float> ChassisTippingAngle(const ChassisProfile& profile);
+float SupportedTiltLimit(float tippingAngle,JPH::Vec3Arg normal,JPH::Vec3Arg lean);
 inline SurfaceId RegisteredSurface(const std::vector<JPH::BodyID>& surfaces,JPH::BodyID body) {
   const auto index=body.GetIndex();
   return index<surfaces.size() && surfaces[index]==body ? index+1 : 0;
@@ -63,6 +67,9 @@ bool ValidChassis(const BodyDefinition& definition);
 bool HasPairedLegSprings(const ChassisProfile& profile);
 JPH::Vec3 ChassisContactNormal(const JPH::Body& surface,const JPH::SubShapeID& face,JPH::RVec3Arg point,
     JPH::Vec3Arg direction,float distance,JPH::Vec3Arg normal);
+// Height of a cylinder support point strictly inside the struck triangle.
+std::optional<double> TyreFaceHeight(const JPH::Body& road,const JPH::SubShapeID& face,JPH::Vec3Arg normal,
+    JPH::RVec3Arg center,JPH::Vec3Arg axle,float radius,float halfWidth);
 // Native suspension/traction forces use the fixed neutral wheel center. This
 // avoids an arbitrary contact point along a cylinder's flat supporting line.
 JPH::Vec3 ChassisForcePoint(const ChassisProfile& profile,JPH::Vec3Arg attachment);

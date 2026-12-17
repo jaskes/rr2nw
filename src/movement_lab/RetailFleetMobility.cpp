@@ -216,13 +216,24 @@ const char* Run(PhysicsWorld& world,const Course& course,const LegacyMovementPro
   }
   struct RemoveBody { PhysicsWorld& world; BodyHandle handle; ~RemoveBody() {world.Remove(handle);} } cleanup{world,spawn.body};
   BodyState initial;
+  BodyState parked;
+  if (input==FleetInput::Descent && !world.Read(spawn.body,parked)) throw std::runtime_error("missing descent start");
+  double drift=0.,tiltChange=0.;
   double minUp=1.;
   for (unsigned i=0;i<40;++i) {
     world.Tick();
     if (!world.Read(spawn.body,initial)) throw std::runtime_error("fleet probe lost its body");
-    minUp=std::min(minUp,RotateVector(initial.pose.rotation,{0,1,0}).y);
+    const auto up=RotateVector(initial.pose.rotation,{0,1,0});
+    minUp=std::min(minUp,up.y);
+    if (input==FleetInput::Descent) {
+      const auto p=parked.pose.position,q=initial.pose.position;
+      const auto start=RotateVector(parked.pose.rotation,{0,1,0});
+      drift=std::max(drift,std::hypot(p.x-q.x,p.y-q.y,p.z-q.z));
+      tiltChange=std::max(tiltChange,std::hypot(start.x-up.x,start.y-up.y,start.z-up.z));
+    }
     if (minUp<=0.) return "overturned-at-start";
   }
+  if (input==FleetInput::Descent) std::cout<<" drift_m="<<drift<<" tilt_change="<<tiltChange;
   if (swimmer) {
     bool swimming=false;
     if (!world.ReadSwimming(spawn.body,swimming) || !swimming) return "swim-drive-inactive";

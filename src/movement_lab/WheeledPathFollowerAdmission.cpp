@@ -110,6 +110,43 @@ void DescendingStop(int gear,bool trailing) {
   Require(miss<=1. && std::hypot(v.x,v.y,v.z)<.05,
       "could not stop and hold on the descent");
 }
+void SuspensionOnGrade(double yaw,double width) {
+  const double grade=std::atan(.7);
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->identity="suspension-on-grade";
+  scene->bounds={{-50,-50,-50},{50,50,50}};
+  scene->boxSurfaces.push_back({{{0,0,0},{std::sin(grade/2),0,0,std::cos(grade/2)}},{12,.25,30},1});
+  PhysicsWorld world(scene);
+  auto car=CarAt({0,2,0},-4,4);
+  car.pose.rotation={0,std::sin(yaw/2),0,std::cos(yaw/2)};
+  car.body.dimensions={width-.15,.4,1.4};
+  auto& c=car.body.chassis;
+  c.axles={{{width,-.25,-1.8},.45,.2},{{width,-.25,1.8},.45,.2}};
+  // A road just below 35 degrees can pitch the sprung body beyond 35.
+  car.maximumSlopeRadians=c.slopeRadians=35.*std::acos(-1.)/180.;
+  auto steep=car;
+  steep.maximumSlopeRadians=steep.body.chassis.slopeRadians=std::atan(.69);
+  Require(world.CheckPlacement(steep).status==SpawnStatus::NoSupport,"accepted a road over the slope limit");
+  const auto fit=world.CheckPlacement(car);
+  Require(fit.status==SpawnStatus::Created,"rejected a supported near-limit road");
+  const auto up=RotateVector(fit.pose.rotation,{0,1,0});
+  if (width>1.) Require(up.y<std::cos(c.slopeRadians),"test did not compress the downhill springs");
+  const auto spawn=world.Spawn(car);
+  Require(spawn.status==SpawnStatus::Created,"grade fit and spawn disagreed");
+  double peak=0,drift=0;
+  for (int tick=0;tick<400;++tick) {
+    world.Tick();
+    BodyState state;
+    Require(world.Read(spawn.body,state),"lost chassis at rest");
+    const auto u=RotateVector(state.pose.rotation,{0,1,0});
+    const auto p=state.pose.position;
+    peak=std::max(peak,std::hypot(u.x-up.x,u.y-up.y,u.z-up.z));
+    drift=std::max(drift,std::hypot(p.x,p.y-fit.pose.position.y,p.z));
+  }
+  std::cout<<"grade-rest yaw="<<yaw<<" half_track="<<width<<" peak_up_change="<<peak<<" drift_m="<<drift<<'\n';
+  Require(peak<.01,"grade spawn snapped to a different tilt");
+  Require(drift<.05,"grade spawn slid before its first command");
+}
 void BridgeJoint() {
   auto def=std::make_shared<WorldDefinition>();
   def->identity="bridge-joint";
@@ -137,19 +174,48 @@ void BridgeJoint() {
         "joint arrival selected the wrong driving surface");
   }
 }
-void MultiAxleBend(int turn) {
-  auto scene=std::make_shared<WorldDefinition>();
-  scene->identity="multi-axle-bend";
-  scene->bounds={{-110,-6,-40},{110,25,105}};
-  scene->boxSurfaces.push_back({{{0,-.5,30},{}},{105,.5,69},1});
-  PhysicsWorld world(scene);
+SpawnRequest LongChassis() {
   auto request=CarAt({0,2,0},-1,1);
   request.body.dimensions={2.2,.7,14.};
   request.body.mass=14000;
   auto& chassis=request.body.chassis;
   chassis.axles.clear();
   for (double z:{-15.,-12.,-9.,9.,12.,15.}) chassis.axles.push_back({{2.4,0,z},1.2,.45});
-  const auto spawned=world.Spawn(request);
+  return request;
+}
+void ReverseInsideWheelbase() {
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->identity="reverse-inside-wheelbase";
+  scene->bounds={{-60,-6,-65},{60,25,65}};
+  scene->boxSurfaces.push_back({{{0,-.5,0},{}},{50,.5,60},1});
+  PhysicsWorld world(scene);
+  const auto truck=world.Spawn(LongChassis());
+  Require(truck.status==SpawnStatus::Created,"reverse truck spawn failed");
+  for (int i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(truck.body,state),"missing reverse truck");
+  // The centre can reach the disc by backing straight up. Chasing a
+  // lateral offset with the nose swings the body away from the goal.
+  const Point3 target{.4,state.pose.position.y,-20.};
+  GroundVehicleFollower driver(world,truck.body,{{target,1.,1.}},4.);
+  VehicleFollowStatus status=VehicleFollowStatus::Driving;
+  for (int i=0;i<600 && (status=driver.Update())==VehicleFollowStatus::Driving;++i) {
+    Point3 command;
+    Require(!driver.Shunting() && world.ReadChassisTravel(truck.body,command) && command.z<=0,
+        "reverse truck requested an unnecessary gear change");
+    world.Tick();
+  }
+  Require(status==VehicleFollowStatus::Arrived && world.Read(truck.body,state),"reverse truck missed its stop");
+  const auto p=state.pose.position;
+  Require(std::hypot(p.x-target.x,p.z-target.z)<=1.,"reverse truck left the destination");
+}
+void MultiAxleBend(int turn) {
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->identity="multi-axle-bend";
+  scene->bounds={{-110,-6,-40},{110,25,105}};
+  scene->boxSurfaces.push_back({{{0,-.5,30},{}},{105,.5,69},1});
+  PhysicsWorld world(scene);
+  const auto spawned=world.Spawn(LongChassis());
   Require(spawned.status==SpawnStatus::Created,"long-wheelbase spawn failed");
   for (unsigned i=0;i<40;++i) world.Tick();
   BodyState state;
@@ -345,8 +411,10 @@ void Run() {
 }
 int main() {
   try { Run(); BridgeJoint(); ReversePastPost(); MultiAxleBend(-1); MultiAxleBend(1);
+    ReverseInsideWheelbase();
     for (int gear:{-1,1}) for (bool uphill:{false,true}) RampSpeed(gear,uphill);
     for (bool trailing:{true,false}) for (int gear:{-1,1}) DescendingStop(gear,trailing);
+    for (double width:{1.4,.75}) for (double yaw:{0.,std::acos(-1.),std::acos(-1.)/2}) SuspensionOnGrade(yaw,width);
     for (int gear:{-1,1}) for (int side:{-1,1}) ShallowTransitBend(gear,side);
     std::cout<<"wheeled-path PASS\n"; return 0; }
   catch (const std::exception& e) { std::cerr<<"wheeled-path FAIL "<<e.what()<<'\n'; return 1; }

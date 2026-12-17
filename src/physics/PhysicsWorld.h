@@ -89,6 +89,7 @@ struct ChassisAxle {
   double WheelX(bool positive) const { return single || positive ? attachment.x : -attachment.x; }
 };
 struct ChassisProfile {
+  static constexpr float WheelVelocityResponseSeconds=.25f;
   static constexpr float PadVelocityResponseSeconds=.25f;
   // Fraction of the mean belt speed added to one side and removed
   // from the other at full steering lock, except during a pivot.

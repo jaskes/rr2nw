@@ -105,6 +105,7 @@ struct Fit {
   std::array<const ChassisAxle*,kMaximumWheels> axles{};
   unsigned count=0;
   double halfTrack=0,halfBase=0;
+  std::optional<float> tippingAngle;
   struct HardContact { Point3 local{}; int wheel=-1; };
   std::array<HardContact,3> hardContacts{};
   unsigned hardCount=0;
@@ -126,6 +127,10 @@ struct Fit {
       halfTrack=(std::max)(halfTrack,std::abs(point.x));
       halfBase=(std::max)(halfBase,std::abs(point.z));
     }
+    // A tighter placement request (including level-only) also bounds the body.
+    if (input.body.motion==MotionKind::Wheeled && input.maximumSlopeRadians>0 &&
+        input.maximumSlopeRadians>=input.body.chassis.slopeRadians)
+      tippingAngle=ChassisTippingAngle(input.body.chassis);
   }
   JPH::BodyID CenterSurface() const {
     if (!request.centerSupportY) return {};
@@ -270,20 +275,47 @@ struct Fit {
       if (!lock.Succeeded()) return false;
       const auto& road=lock.GetBody();
       const auto center=start+found.mFraction*JPH::RVec3(cast.mDirection);
-      const double faceUp=road.GetWorldSpaceSurfaceNormal(found.mSubShapeID2,contact.point).GetY();
-      if (faceUp<=0 || contact.point.GetY()>center.GetY() ||
-          !TouchesBevelAndTop(road,probe,wheelRotation,center,contact.point,request,minimumUp,faceUp)) return false;
+      const auto n=road.GetWorldSpaceSurfaceNormal(found.mSubShapeID2,contact.point);
+      if (n.GetY()<=0 || contact.point.GetY()>center.GetY()) return false;
+      const auto height=n.GetY()>=minimumUp && n.Dot(direction)<0 ?
+          TyreFaceHeight(road,found.mSubShapeID2,n,center,rotation*JPH::Vec3::sAxisX(),
+              float(axle.radius),float(axle.width*.5)) : std::nullopt;
+      if (height && *height>=request.supportMinimumY-.0001 && *height<=request.supportMaximumY+.0001)
+        contact.normal=n;
+      else if (!TouchesBevelAndTop(road,probe,wheelRotation,center,contact.point,request,minimumUp,n.GetY())) return false;
     }
     contact.body=found.mBodyID2;
     contact.length=float(distance)*found.mFraction;
     return true;
+  }
+  void ApplyTiltReaction(JPH::Vec3Arg up,Evaluation& state) const {
+    auto normal=JPH::Vec3::sZero();
+    for (unsigned i=0;i<count;++i) {
+      const auto& wheel=state.wheels[i];
+      if (wheel.load>0) normal+=wheel.normal*float(wheel.load*wheel.normal.GetY());
+    }
+    if (normal.GetY()<=0) return;
+    const JPH::Vec3 horizontal(up.GetX(),0,up.GetZ());
+    const auto lean=horizontal.NormalizedOr(JPH::Vec3::sZero());
+    const double angle=std::atan2(horizontal.Length(),up.GetY());
+    const double limit=SupportedTiltLimit(*tippingAngle,normal,lean);
+    // Express moments as lever arms. A negative radial component tips
+    // the body farther outward. At equilibrium either both moments vanish
+    // inside the cone or the stop resists only that component at its rim.
+    const double radial=state.residual[1]*halfTrack*lean.GetX()+state.residual[2]*halfBase*lean.GetZ();
+    const double reaction=std::max(0.,(angle-limit)*std::min(halfTrack,halfBase)-radial);
+    state.residual[1]+=reaction*lean.GetX()/halfTrack;
+    state.residual[2]+=reaction*lean.GetZ()/halfBase;
   }
   bool EvaluateSprings(const double parameters[3],Evaluation& result,bool enforceAttitude) const {
     const auto& p=request.body.chassis;
     const auto rotation=(heading*JPH::Quat::sRotation(JPH::Vec3::sAxisX(),float(parameters[2]))*
         JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),float(parameters[1]))).Normalized();
     const auto up=rotation*JPH::Vec3::sAxisY();
-    const double minimumNormalY=std::cos(request.maximumSlopeRadians);
+    // Hard contacts solve their own moment balance. Keep their attitude
+    // bound and the independent grade test at every tyre in QueryWheel.
+    const bool tiltStop=tippingAngle && !hardCount;
+    const double minimumNormalY=std::cos(tiltStop ? MaximumChassisTilt : request.maximumSlopeRadians);
     if (!std::isfinite(parameters[0]) || !std::isfinite(parameters[1]) ||
         !std::isfinite(parameters[2]) || up.GetY()<=0 ||
         (enforceAttitude && up.GetY()<minimumNormalY)) return false;
@@ -309,6 +341,7 @@ struct Fit {
     }
     if (water && request.body.swim.enabled) result.immersion=HullImmersion(hull,result.pose,*water);
     result.residual[0]-=1-result.immersion;
+    if (tiltStop && up.GetY()<1.f) ApplyTiltReaction(up,result);
     return true;
   }
   bool Evaluate(const double parameters[3],Evaluation& result,bool enforceAttitude=true,bool initialSample=false) const {

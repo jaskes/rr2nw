@@ -134,7 +134,9 @@ struct UnitsOnly final : JPH::ObjectLayerFilter {
 };
 class WheelCylinderTester final : public JPH::VehicleCollisionTesterCastCylinder {
 public:
-  explicit WheelCylinderTester(const ChassisProfile& p):VehicleCollisionTesterCastCylinder(1,0) {
+  explicit WheelCylinderTester(const BodyDefinition& body):VehicleCollisionTesterCastCylinder(1,0) {
+    const auto& p=body.chassis;
+    if (body.motion==MotionKind::Wheeled) tyreMinimumUp_=std::cos(p.slopeRadians);
     if (p.uprightOnFeet) {
       footMinimumUp_=float(std::cos(p.slopeRadians));
       footDrive_=float(p.PadDriveAcceleration()/p.gravity);
@@ -154,6 +156,15 @@ public:
     if (!VehicleCollisionTesterCastCylinder::Collide(world,vehicle,wheel,origin,direction,owner,hit,part,at,axis,length))
       return false;
     axis=ChassisContactNormal(*hit,part,at,direction,length,axis);
+    if (length>0 && axis.GetY()>0 && axis.GetY()<tyreMinimumUp_ && hit->GetObjectLayer()==0) {
+      const auto n=hit->GetWorldSpaceSurfaceNormal(part,at);
+      const auto center=origin+direction*length;
+      if (n.GetY()>=tyreMinimumUp_ && n.Dot(direction)<0 && at.GetY()<=center.GetY()) {
+        const auto axle=vehicle.GetWheelWorldTransform(wheel,JPH::Vec3::sAxisY(),JPH::Vec3::sAxisX()).GetAxisY();
+        const auto* tyre=vehicle.GetWheel(wheel)->GetSettings();
+        if (TyreFaceHeight(*hit,part,n,center,axle,tyre->mRadius,.5f*tyre->mWidth)) axis=n;
+      }
+    }
     if (footMinimumUp_ && axis.GetY()<*footMinimumUp_) {
       // A passive foot must have enough grip to support the upright body
       // while accelerating uphill. Check the worst horizontal direction
@@ -172,6 +183,7 @@ public:
     return true;
   }
 private:
+  double tyreMinimumUp_=0;
   std::optional<float> footMinimumUp_;
   float footDrive_=0;
 };
@@ -204,6 +216,49 @@ JPH::Vec3 ChassisContactNormal(const JPH::Body& surface,const JPH::SubShapeID& f
     if (geometric.Dot(direction)<0 && geometric.Dot(normal)<0) return geometric;
   }
   return normal;
+}
+std::optional<double> TyreFaceHeight(const JPH::Body& road,const JPH::SubShapeID& face,JPH::Vec3Arg normal,
+    JPH::RVec3Arg center,JPH::Vec3Arg axle,float radius,float halfWidth) {
+  // A cylinder cast can return a slightly oblique separation axis on a
+  // flat triangle. Its support point must prove actual contact on the face.
+  JPH::Shape::SupportingFace triangle;
+  road.GetTransformedShape().GetSupportingFace(face,-normal,center,triangle);
+  if (triangle.size()!=3) return {};
+  const auto slope=axle.Dot(normal);
+  const auto radial=normal-axle*slope;
+  if (radial.LengthSq()<1.e-10f) return {};
+  const auto point=-radial.Normalized()*radius-axle*std::copysign(halfWidth,slope);
+  if (point.GetY()>=0 || std::abs(normal.Dot(point-triangle[0]))>PhysicsWorld::ContactSkin) return {};
+  for (unsigned i=0;i<3;++i) {
+    const auto edge=triangle[(i+1)%3]-triangle[i];
+    if (normal.Dot(edge.Cross(point-triangle[i]))<=PhysicsWorld::ContactSkin*edge.Length()) return {};
+  }
+  return center.GetY()+point.GetY();
+}
+std::optional<float> ChassisTippingAngle(const ChassisProfile& p) {
+  if (p.articulatedPads || p.stanceLeanRadians) return {};
+  // On level ground the vertical through the mass centre reaches the
+  // nearest footprint edge at atan(edge distance / mass-centre height).
+  std::vector<Point3> supports,polygon;
+  supports.reserve(2*p.axles.size());
+  double height=0;
+  for (const auto& axle:p.axles) {
+    height=std::max(height,p.suspensionMaximum+axle.radius-axle.attachment.y);
+    for (unsigned i=0;i<axle.WheelCount();++i)
+      supports.push_back({axle.WheelX(i==0),0,axle.attachment.z});
+  }
+  if (height<=0 || !SupportsProjectedCenter(supports,polygon)) return {};
+  double edge=std::numeric_limits<double>::infinity();
+  for (size_t i=0;i<polygon.size();++i) {
+    const auto a=polygon[i],b=polygon[(i+1)%polygon.size()];
+    edge=std::min(edge,(a.x*b.z-a.z*b.x)/std::hypot(b.x-a.x,b.z-a.z));
+  }
+  return float(std::atan2(edge,height));
+}
+float SupportedTiltLimit(float tippingAngle,JPH::Vec3Arg normal,JPH::Vec3Arg lean) {
+  // Only the grade in the direction of lean can raise the tipping limit.
+  const auto grade=std::atan2(std::max(0.f,normal.Dot(lean)),normal.GetY());
+  return std::min(MaximumChassisTilt,std::max(grade,tippingAngle));
 }
 bool IsChassis(MotionKind kind) { return kind==MotionKind::Wheeled || kind==MotionKind::Tracked; }
 bool HasPairedLegSprings(const ChassisProfile& p) {
@@ -286,29 +341,11 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
     if (i>=p.trailingSupportAxles) drivenWheels+=p.axles[i].WheelCount();
   }
   const double referenceRadius=p.axles.back().radius;
-  if (!p.articulatedPads && !p.stanceLeanRadians) {
-    // On level ground the vertical through the mass centre reaches the
-    // nearest footprint edge at atan(edge distance / mass-centre height).
-    std::vector<Point3> supports,polygon;
-    double height=0;
-    for (const auto& axle:p.axles) {
-      height=std::max(height,p.suspensionMaximum+axle.radius-axle.attachment.y);
-      for (unsigned i=0;i<axle.WheelCount();++i)
-        supports.push_back({axle.WheelX(i==0),0,axle.attachment.z});
-    }
-    if (height>0 && SupportsProjectedCenter(supports,polygon)) {
-      double edge=std::numeric_limits<double>::infinity();
-      for (size_t i=0;i<polygon.size();++i) {
-        const auto a=polygon[i],b=polygon[(i+1)%polygon.size()];
-        edge=std::min(edge,(a.x*b.z-a.z*b.x)/std::hypot(b.x-a.x,b.z-a.z));
-      }
-      tippingAngle_=float(std::atan2(edge,height));
-    }
-  }
+  tippingAngle_=ChassisTippingAngle(p);
   const double wheelMass=.1*profile.mass/drivenWheels;
   JPH::VehicleConstraintSettings settings;
   settings.mUserData=profile.unit;
-  settings.mMaxPitchRollAngle=JPH::DegreesToRadians(80);
+  settings.mMaxPitchRollAngle=MaximumChassisTilt;
   const bool belts=tracked && !p.articulatedPads;
   auto* tv=tracked ? new TrackSettings : nullptr;
   auto* wv=tracked ? nullptr : new SteeringSettings(p);
@@ -412,20 +449,33 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
       else combine(index,longitudinal,lateral,ground,face);
     });
   }
-  if (p.trailingSupportAxles) {
+  if (!tracked) {
     // Undriven feet step freely until braking. A planted sole can resist
     // sliding up to the same dry friction limit as a locked road wheel.
     const auto combine=vehicle->GetCombineFriction();
     const auto* driver=static_cast<const JPH::WheeledVehicleController*>(vehicle->GetController());
-    vehicle->SetCombineFriction([driver,combine,soles=count-drivenWheels](unsigned index,float& longitudinal,
+    const float minimumUp=float(std::cos(p.slopeRadians));
+    const double freeFall=p.gravity*PhysicsWorld::TickSeconds;
+    vehicle->SetCombineFriction([this,driver,combine,minimumUp,freeFall,soles=count-drivenWheels](unsigned index,float& longitudinal,
         float& lateral,const JPH::Body& ground,const JPH::SubShapeID& face) {
       if (index<soles && driver->GetBrakeInput()>0) longitudinal=1;
+      // Jolt's rolling tyre curves start at zero slip. A parked tyre
+      // needs static grip even before gravity starts it sliding on a bank.
+      if (driver->GetBrakeInput()==1) {
+        const auto* wheel=vehicle->GetWheel(index);
+        const auto v=vehicle->GetVehicleBody()->GetPointVelocity(wheel->GetContactPosition())-wheel->GetContactPointVelocity();
+        const auto n=wheel->GetContactNormal();
+        const auto tangent=v-v.Dot(n)*n;
+        // Cover the tangential speed gravity can add in one unopposed tick.
+        const float up=n.GetY();
+        if (up>=minimumUp && tangent.LengthSq()<freeFall*freeFall*(1-up*up)) longitudinal=lateral=1;
+      }
       combine(index,longitudinal,lateral,ground,face);
     });
   }
   // One wheel volume for runtime suspension, initial fitting and occupancy.
   // A sphere probe misses the lowered tire edge when the chassis has camber.
-  auto* tester=new WheelCylinderTester(p);
+  auto* tester=new WheelCylinderTester(profile);
   tester->SetObjectLayerFilter(&support);
   vehicle->SetVehicleCollisionTester(tester);
   physics.AddConstraint(vehicle);
@@ -669,7 +719,7 @@ void ChassisMotion::UpdateTiltLimit() {
       stance.Include(arm.GetX(),arm.GetZ());
     }
   }
-  float limit=tippingAngle_ ? JPH::DegreesToRadians(80) : JPH::JPH_PI;
+  float limit=tippingAngle_ ? MaximumChassisTilt : JPH::JPH_PI;
   if (profile.chassis.uprightOnFeet) {
     if (normal.GetY()>0 && stance.SpansBody()) {
       const auto up=rotation*JPH::Vec3::sAxisY();
@@ -692,13 +742,11 @@ void ChassisMotion::UpdateTiltLimit() {
   } else if (normal.GetY()>0) {
     const auto up=rotation*JPH::Vec3::sAxisY();
     const auto lean=JPH::Vec3(up.GetX(),0,up.GetZ()).NormalizedOr(JPH::Vec3::sZero());
-    // The footprint's tipping angle is measured from gravity. The road
-    // already uses part of it. Permit the road attitude itself even on
-    // a steeper bank. Powered feet have a separate slope-relative allowance.
-    const auto grade=std::atan2(std::max(0.f,normal.Dot(lean)),normal.GetY());
-    const float boundary=tippingAngle_ ? std::max(grade,*tippingAngle_) :
-        grade+float(*profile.chassis.stanceLeanRadians);
-    limit=std::min(limit,boundary);
+    if (tippingAngle_) limit=SupportedTiltLimit(*tippingAngle_,normal,lean);
+    else {
+      const auto grade=std::atan2(std::max(0.f,normal.Dot(lean)),normal.GetY());
+      limit=std::min(limit,grade+float(*profile.chassis.stanceLeanRadians));
+    }
   }
   vehicle->SetMaxPitchRollAngle(limit);
 }
@@ -940,7 +988,8 @@ void ChassisMotion::PrepareStep(bool groundDrive,float seconds,std::optional<dou
   const bool pivotLimit=pivot && yawRate*(steering<0 ? -1 : 1)>=std::abs(steering)*p.pivotTurnRate;
   // Keep the uphill torque available from rest.
   const float uphill=std::max(0.f,float(p.gravity)*forward.GetY()*sign);
-  float acceleration=(float(target)-velocity)*4*sign+uphill;
+  const float response=tracked ? ChassisProfile::PadVelocityResponseSeconds : ChassisProfile::WheelVelocityResponseSeconds;
+  float acceleration=(float(target)-velocity)/response*sign+uphill;
   if (!tracked && float(target)!=0 && velocity*sign>0 && forward.GetY()*sign<0) {
     // Speed feedback alone needs overspeed to balance gravity. Fade in
     // the correction from rest so the brakes release even at a crawl.

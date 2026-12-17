@@ -1617,12 +1617,12 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   }
   // The motor controls speed along the road. Using horizontal distance
   // leaves a little margin for brake response on a descent.
-  const auto approach=[&](bool reverse) {
-    return motion_==MotionKind::Wheeled ?
-        std::min(approachDeceleration,world_.WheelBrakingDeceleration(vehicle_,reverse)) : approachDeceleration;
+  const auto availableBraking=[&](bool reverse) {
+    return motion_==MotionKind::Wheeled ? world_.WheelBrakingDeceleration(vehicle_,reverse) : approachDeceleration;
   };
   if (point.use==VehiclePathUse::Retreat || point.use==VehiclePathUse::PullForward) {
-    const double limit=std::min(2.,std::sqrt(2*approach(point.use==VehiclePathUse::Retreat)*(distance-.5*point.radius)));
+    const double deceleration=std::min(approachDeceleration,availableBraking(point.use==VehiclePathUse::Retreat));
+    const double limit=std::min(2.,std::sqrt(2*deceleration*(distance-.5*point.radius)));
     return Drive(state,point.use==VehiclePathUse::Retreat ? -limit : limit,0,speed);
   }
   if (turnRate_) {
@@ -1754,7 +1754,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   }
   if (point.arc) {
     const bool reverse=point.use==VehiclePathUse::ReverseArc;
-    const double deceleration=approach(reverse);
+    const double deceleration=std::min(approachDeceleration,availableBraking(reverse));
     const double limit=std::min({cruise_,2.,std::sqrt(2*deceleration*brakingRoom)});
     const double curvature=CurvatureOnArc(*point.arc,state.pose,chassis_,reverse);
     const auto steer=SteeringForCurvature(chassis_,curvature);
@@ -1842,7 +1842,8 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     const double denominator=x*x+z*z+2*(armSide*u+armAhead*v);
     if (v>0 && denominator>.01) laneCurvature=2*u/denominator;
   }
-  if (corner && cursor_.reverse && !cursor_.shunting && ahead<0 && distance<=wheelbase) {
+  const bool destination=last && !traversal_.repeatFrom && point.use==VehiclePathUse::Destination;
+  if ((corner || (destination && !point.marker)) && cursor_.reverse && !cursor_.shunting && ahead<0 && distance<=wheelbase) {
     // A straight reverse already crosses the disc if the lateral error
     // fits. Near the fixed axle the body centre can swing the other way.
     // Use the axle solution when it needs less lock and fits the steering.
@@ -1892,8 +1893,14 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   double limit=(std::min)(cruise_,std::sqrt(lateralAcceleration/(std::max)(.01,std::abs(curvature))));
   const double cornerSpeed=cursor_.repeating ? repeatSpeedSquared_[cursor_.next-*traversal_.repeatFrom] :
       cornerSpeedSquared_[cursor_.next];
-  limit=std::min(limit,std::sqrt(cornerSpeed+2*approach(cursor_.reverse)*
-      std::max(0.,distance-.5*point.radius)));
+  // On a descent the tyres already spend part of their grip holding speed.
+  // Reserve one speed response interval T before the terminal stop:
+  // v*T + v²/(2*a) <= room. Transit points retain their exit speed.
+  const double available=availableBraking(cursor_.reverse);
+  const double deceleration=std::min(approachDeceleration,available);
+  const double lag=motion_==MotionKind::Wheeled && destination && !cornerSpeed && available<brakeAcceleration_ ?
+      deceleration*ChassisProfile::WheelVelocityResponseSeconds : 0.;
+  limit=std::min(limit,std::sqrt(cornerSpeed+lag*lag+2*deceleration*std::max(0.,distance-.5*point.radius))-lag);
   limit=(std::min)(limit,cursor_.reverse ? chassis_.reverseSpeed : chassis_.speed);
   double target=cursor_.reverse ? -limit : limit;
   target=RoadSpeed(world_,chassis_,state,target,point.terrainOnly);
