@@ -14,6 +14,14 @@ double Heading(Quaternion q) {
   const auto f=RotateVector(q,{0,0,1});
   return std::atan2(f.x,f.z);
 }
+std::optional<double> LevelRoadFloor(const PhysicsWorld& world,BodyHandle vehicle,const Pose& from) {
+  if (RotateVector(from.rotation,{0,1,0}).y<.9999) return {};
+  std::vector<WheelState> wheels;
+  if (!world.ReadWheels(vehicle,wheels) || wheels.empty()) return {};
+  const double floor=wheels.front().contactPoint.y;
+  for (const auto& w:wheels) if (!w.bearing || std::abs(w.contactPoint.y-floor)>.02) return {};
+  return floor;
+}
 struct WheelPose { Pose body; SurfaceId surface; };
 struct ArcPrefix { WheelPose end; double distance; };
 class WheelArc {
@@ -40,6 +48,16 @@ class WheelArc {
         (goal.requiredSurface && fit.surface!=goal.requiredSurface) ||
         (goal.terrainOnly && !world_.IsTerrainSurface(fit.surface))) return {};
     return WheelPose{fit.pose,fit.surface};
+  }
+  // Try a single full-lock departure at the measured ride height.
+  // A change of grade ends the preview instead of starting a suspension
+  // solve. Leave longer turns to the ordinary driver and planner.
+  bool FitsLevelTurn(Pose from,double turn,double floor) {
+    const double length=radius_*std::abs(turn);
+    if (length>32.) return false;
+    UseLevelRoadEstimate(floor,from.position.y);
+    checkLevelTurn_=true;
+    return bool(Advance(from,std::copysign(1/radius_,turn),length));
   }
   void UseLevelRoadEstimate(std::optional<double> floor,double initialY) {
     flatFloor_=floor;
@@ -72,7 +90,7 @@ class WheelArc {
       const auto& chassis=request_.body.chassis;
       if (fit.status!=SpawnStatus::Created ||
           std::abs(fit.pose.position.y-prior.position.y)>(next-done)*std::tan(chassis.slopeRadians)+chassis.suspensionMaximum ||
-          (!flatFloor_ && !world_.ClearHullMotion(handle_,prior,fit.pose))) return {};
+          ((!flatFloor_ || checkLevelTurn_) && !world_.ClearHullMotion(handle_,prior,fit.pose))) return {};
       // The follower can accept a waypoint off centre by its tracking tolerance.
       // Reserve that space beside the tyres as well as the driver's stopping gap.
       double clear=0;
@@ -159,7 +177,8 @@ class WheelArc {
  private:
   PlacementResult Fit(bool levelOnly=false) {
     // On level ground the search can transport the observed ride height.
-    // The selected path still runs the full suspension fit at every sample.
+    // A search validates the selected path with a separate suspension fit.
+    // A gear preview only influences the driver's first choice of direction.
     if (flatFloor_) {
       auto pose=request_.pose;
       SurfaceId surface=0;
@@ -170,6 +189,7 @@ class WheelArc {
         pose.position.y=y+rideHeight_;
         return {SpawnStatus::Created,pose,surface};
       }
+      if (checkLevelTurn_) return {};
     }
     if (!world_.SelectGroundLayer(request_,terrainOnly_)) return {};
     // A through marker needs an approach lane as well as a resting pose.
@@ -216,13 +236,23 @@ class WheelArc {
   }
   const PhysicsWorld& world_;
   BodyHandle handle_;
-  bool terrainOnly_,fitLane_;
+  bool terrainOnly_,fitLane_,checkLevelTurn_=false;
   double axleZ_,radius_;
   SpawnRequest request_;
   unsigned wheelCasts_=0;
   std::optional<double> flatFloor_;
   double rideHeight_=0;
 };
+}
+
+bool FitsLevelForwardTurn(const PhysicsWorld& world,BodyHandle vehicle,const Pose& from,double turn,bool terrainOnly) {
+  const auto floor=LevelRoadFloor(world,vehicle,from);
+  BodyDefinition body;
+  if (!floor || !std::isfinite(turn) || !world.ReadDefinition(vehicle,body) || body.motion!=MotionKind::Wheeled)
+    return false;
+  const auto water=world.Definition()->scene.waterHeight;
+  if (water && !body.chassis.canDriveSubmerged && PhysicsWorld::FloorIsSubmerged(*floor,*water)) return false;
+  return WheelArc(world,vehicle,body,terrainOnly).FitsLevelTurn(from,turn,*floor);
 }
 
 std::optional<WheeledMarkerSearch> WheeledMarkerSearch::Begin(const LegacyTerrain& terrain,const Pose& start,
@@ -722,12 +752,7 @@ std::optional<std::size_t> WheeledApproachTarget(const ChassisProfile& chassis,c
 WheeledApproachSearch::WheeledApproachSearch(const PhysicsWorld& world,BodyHandle vehicle,const BodyState& state,std::size_t target)
     :target_(target) {
   nodes_.push_back({state.pose,0,0,0,0,0,0,true,false});
-  if (RotateVector(state.pose.rotation,{0,1,0}).y<.9999) return;
-  std::vector<WheelState> wheels;
-  if (!world.ReadWheels(vehicle,wheels) || wheels.empty()) return;
-  const double floor=wheels.front().contactPoint.y;
-  for (const auto& w:wheels) if (!w.bearing || std::abs(w.contactPoint.y-floor)>.02) return;
-  flatFloor_=floor;
+  flatFloor_=LevelRoadFloor(world,vehicle,state.pose);
 }
 
 std::optional<std::vector<VehiclePathPoint>> WheeledApproachSearch::Advance(const PhysicsWorld& world,BodyHandle handle,

@@ -1,6 +1,7 @@
 #include "GroundVehicleFollower.h"
 #include "DeckJoint.h"
 #include "GroundCharacterFollower.h"
+#include "WheeledManeuver.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -1735,6 +1736,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   const double radius=chassis_.MinimumTurnRadius();
   const double required=std::min(std::abs(pursuit),std::abs(targetCurvature));
   const bool overLock=required*radius>1.05;
+  const bool closeTurn=distance<2.5*radius;
   const bool corner=point.use==VehiclePathUse::Transit && !point.marker && !last;
   if (cursor_.chooseGear) {
     cursor_.reverse=ahead<0 && chassis_.reverseSpeed>0;
@@ -1747,9 +1749,15 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
         if (!world_.ChassisHullClearance(vehicle_,sign*reach,slopeRadians_,clear)) return 0.;
         return SupportedStepDistance(state,{0,0,sign},clear);
       };
-      // If neither steering arc can reach a corner in reverse, make
-      // room by backing up and take the bend nose first.
-      if ((room(-1)<reach || (corner && overLock)) && room(1)>=reach)
+      // A long cross street can start slightly behind the car. Avoid
+      // reversing down the whole street if the faster forward gear
+      // has a supported turn. Keep short manoeuvres and planned legs
+      // under their existing gear rules.
+      const bool crossStreet=point.use==VehiclePathUse::Destination && !closeTurn &&
+          ahead>=-wheelbase && std::min(cruise_,chassis_.speed)>chassis_.reverseSpeed;
+      const bool reverseBlocked=room(-1)<reach || (corner && overLock);
+      if ((reverseBlocked || crossStreet) && room(1)>=reach &&
+          (reverseBlocked || FitsLevelForwardTurn(world_,vehicle_,state.pose,std::atan2(side,ahead),point.terrainOnly)))
         cursor_.reverse=false;
     }
     cursor_.chooseGear=false;
@@ -1797,7 +1805,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   const bool aligned=alignment>.65 && (std::abs(side)<point.radius*.6 ||
       (!(corner && cursor_.reverse) && required*radius<.75));
   if (laneCurvature || (cursor_.shunting && aligned && (corner || distance>=1.25*wheelbase))) cursor_.shunting=false;
-  if (!laneCurvature && !cursor_.shunting && chassis_.reverseSpeed>0 && distance<2.5*radius &&
+  if (!laneCurvature && !cursor_.shunting && chassis_.reverseSpeed>0 && closeTurn &&
       (alignment<-.1 || (overLock && std::abs(side)>point.radius*.8))) {
     cursor_.shunting=true;
     cursor_.shuntSteer=side>=0 ? -1. : 1.;

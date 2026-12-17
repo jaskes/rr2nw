@@ -779,6 +779,62 @@ void DriveOverRoadCrest(MotionKind motion) {
       "driver did not brake for the crest of a mesh road above flat terrain");
 }
 
+enum class BendSpace { RearWall, FrontWall, OutsideEdge };
+void LongCrossingTurn(double side,BendSpace space,bool authored) {
+  auto scene=Scene("wheeled-crossing-turn");
+  scene->bounds={{0,-10,-64},{80,10,0}};
+  const bool forward=space==BendSpace::RearWall;
+  const double nearX=40+2*side,farX=40+9*side;
+  if (space==BendSpace::OutsideEdge) {
+    Floor(*scene,0,80,-64,-30);
+    Floor(*scene,38,42,-30,0);
+  } else {
+    Floor(*scene,0,80,-64,0);
+    Box(*scene,{std::min(nearX,farX),0,forward ? -41. : -30.},
+        {std::max(nearX,farX),4,forward ? -34. : -23.});
+  }
+  PhysicsWorld world(scene);
+  const auto body=Chassis(MotionKind::Wheeled);
+  const auto car=world.Spawn(Request(body,{40,0,-32}));
+  Require(car.status==SpawnStatus::Created,"wheel turn spawn");
+  for (int i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(car.body,state),"wheel turn initial pose");
+  // Both straight sweeps are clear. Only the turning footprint can
+  // distinguish the blocked side of the intersection.
+  const double reach=body.chassis.SteeringWheelbase();
+  for (double gear:{-1.,1.}) {
+    double clear=0;
+    Require(world.ChassisHullClearance(car.body,gear*reach,body.chassis.slopeRadians,clear) && clear>=reach,
+        "wheel turn fixture blocked a straight departure");
+  }
+  const double ride=state.pose.position.y;
+  VehiclePathPoint goal{{40+24*side,ride,-33},.6,.5,car.surface};
+  if (authored) goal.marker=VehicleRouteMarker{goal.center,{}};
+  if (forward) {
+    // A prescribed approach and a speed cap below reverse speed must
+    // retain the ordinary gear choice, even with an open forward turn.
+    for (bool planned:{false,true}) {
+      auto target=goal;
+      if (planned) target.use=VehiclePathUse::PlannedDestination;
+      VehicleDriveDemand drive;
+      GroundVehicleFollower check(world,car.body,{target},planned ? 7. : 3.,{},drive);
+      Require(check.Update()==VehicleFollowStatus::Driving && drive.speed<0,
+          "gear preview overrode a planned or low speed approach");
+    }
+  }
+  GroundVehicleFollower driver(world,car.body,{goal},7.);
+  auto status=VehicleFollowStatus::Driving;
+  double lead=0;
+  for (int tick=0;tick<900 && status==VehicleFollowStatus::Driving;++tick) {
+    status=driver.Update();
+    world.Tick();
+    Require(world.Read(car.body,state) && std::abs(state.pose.position.y-ride)<.1,"car lost the road in a turn");
+    if (tick==40) lead=state.pose.position.z+32;
+  }
+  Require(forward ? lead>.25 : lead<-.25,"long crossing chose the obstructed turn");
+  Require(status==VehicleFollowStatus::Arrived,"long crossing missed its destination");
+}
 void TurnAwayFromRearDrop() {
   auto scene=Scene("shelf-turn");
   scene->bounds={{0,-10,-64},{64,50,0}};
@@ -5531,6 +5587,9 @@ int main(int argc,char** argv) {
       DriveOverRoadCrest(motion);
     }
     TurnAwayFromRearDrop();
+    for (double side:{-1.,1.}) for (bool authored:{false,true})
+      for (auto space:{BendSpace::RearWall,BendSpace::FrontWall,BendSpace::OutsideEdge})
+        LongCrossingTurn(side,space,authored);
     DoubleSidedDeck();
     TrackAtDeckEdge(false);
     TrackAtDeckEdge(true);

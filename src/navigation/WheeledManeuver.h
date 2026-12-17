@@ -5,6 +5,11 @@
 #include <tuple>
 
 namespace rr2nw::navigation {
+// A gear preference for an almost transverse destination. The normal
+// steering, braking and tyre checks still govern the actual drive.
+bool FitsLevelForwardTurn(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
+    const physics::Pose& from,double turn,bool terrainOnly);
+
 std::optional<VehiclePathPoint> FindWheeledPassingPlace(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
     const physics::GroundObstacle& traffic,const std::vector<physics::Point3>& course,bool forward,bool terrainOnly);
 // Leave a confined lane in reverse, then turn into a wheel-supported shoulder.
