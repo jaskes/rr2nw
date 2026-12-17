@@ -166,29 +166,44 @@ bool FitWalkingMarker(const PhysicsWorld& world,const BodyDefinition& body,
   p=point.center;
   return pavement() || searchRings(pavement);
 }
-std::optional<double> WalkingRouteSpeed(const PhysicsWorld& world,BodyHandle walker,const BodyState& state,
-    const CharacterSupport& foot,Point3 target,double pace) {
-  if (foot.grounded && HasWalkingApproach(world,walker,state,foot,target)) return pace;
-  const auto p=state.pose.position;
-  if (!foot.grounded && (state.linearVelocity.y>=0 || target.y>=p.y)) return pace;
-  if (target.y>=p.y) return {};
-  BodyDefinition body;
-  if (!world.ReadDefinition(walker,body) || body.motion!=MotionKind::Character) return {};
-  // At this pace the walker travels one radius in the time it would
-  // take to fall half a radius. Keep the cap until touchdown.
-  const double radius=body.dimensions.x;
-  const double slow=std::min(pace,std::sqrt(9.81*radius));
-  if (!foot.grounded) {
-    bool swimming=false;
-    return world.ReadSwimming(walker,swimming) && swimming ? pace : slow;
-  }
+namespace {
+// At this pace the walker travels one radius in the time it would take
+// to fall half a radius. Use the same cap through touchdown.
+double DescentSpeed(const BodyDefinition& body,double pace) {
+  return std::min(pace,std::sqrt(9.81*body.dimensions.x));
+}
+}
+std::optional<WalkingDescent> FindWalkingDescent(const PhysicsWorld& world,BodyHandle walker,
+    const BodyDefinition& body,Point3 p,Point3 target,double pace) {
   const double dx=target.x-p.x,dz=target.z-p.z,length=std::hypot(dx,dz);
   // Limit a single descent to three quarters of standing height and
   // never deliberately drop below the destination.
+  const double radius=body.dimensions.x;
   const double drop=std::min(p.y-target.y,1.5*(radius+body.dimensions.y));
-  if (length<=radius || drop<=body.character.stepDown ||
-      !world.PreviewWalkingDescent(walker,{slow*dx/length,0,slow*dz/length},p.y-drop,length)) return {};
-  return slow;
+  if (length<=radius || drop<=body.character.stepDown) return {};
+  const double slow=DescentSpeed(body,pace);
+  const auto landing=world.PreviewWalkingDescent(walker,{slow*dx/length,0,slow*dz/length},p.y-drop,length);
+  if (!landing) return {};
+  return WalkingDescent{slow,*landing};
+}
+std::optional<double> WalkingRouteSpeed(const PhysicsWorld& world,BodyHandle walker,const BodyState& state,
+    const CharacterSupport& foot,Point3 target,double pace) {
+  const auto p=state.pose.position;
+  if (!foot.grounded) {
+    // Preserve takeoff pace during a descent. Briefly losing contact on a
+    // normal run does not start a new descent or impose its approach cap.
+    if (target.y>=p.y) return pace;
+    const auto takeoff=world.WalkingCommandSpeed(walker);
+    // The first unsupported substep can still have zero vertical speed.
+    // Ignore float conversion noise in an unchanged command.
+    return takeoff>0 && takeoff<pace*(1-std::numeric_limits<float>::epsilon()) ? takeoff : pace;
+  }
+  if (HasWalkingApproach(world,walker,state,foot,target)) return pace;
+  BodyDefinition body;
+  if (target.y>=p.y || !world.ReadDefinition(walker,body) || body.motion!=MotionKind::Character) return {};
+  const auto step=FindWalkingDescent(world,walker,body,p,target,pace);
+  if (!step) return {};
+  return step->speed;
 }
 bool HasWalkingApproach(const PhysicsWorld& world,BodyHandle walker,const BodyState& state,
     const CharacterSupport& foot,Point3 target) {

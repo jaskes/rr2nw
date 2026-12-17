@@ -18,6 +18,8 @@ CASES = (
     ("01N-walker-ramp-edge", "Rbt_Patrol.06", "3635.997 34.49964 -4371.502 3 hold"),
     ("02D-dragon", "k.unit.mdef.ap00", "2860 147 -3335 .4"),
     ("02N-dragon", "k.unit.mdef.ap00", "2890 148 -3337 .4"),
+    ("02D-knight-descent", "KP.134", "1824 67.5 -2700.75 .6 record-moving"),
+    ("02N-knight-diagonal", "KP.134", "1825.5 67.5 -2697.25 .7"),
     ("02N-knight-hillside", "KP.02", "2403.501 62.5 -2458.8 1"),
     ("02N-knight-paving-edge", "KP.09", "1961.55 68.75 -3531.57 .35 record-moving"),
     ("02N-paving-junction", "PP.95", "2265.71 65.15822 -2140.57 .35 record-moving"),

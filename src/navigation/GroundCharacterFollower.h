@@ -20,6 +20,13 @@ bool SelectWalkingPatrolFloor(const physics::PhysicsWorld& world,const physics::
     physics::Point3 from,double terrainY,double markerY,VehiclePathPoint& point);
 double WalkingApproachSpeed(double maximumSpeed,double acceleration,double distance);
 
+struct WalkingDescent {
+  double speed;
+  Point3 landing;
+};
+std::optional<WalkingDescent> FindWalkingDescent(const physics::PhysicsWorld& world,physics::BodyHandle walker,
+    const physics::BodyDefinition& body,Point3 from,Point3 target,double pace);
+
 // A lower waypoint may admit a short, physically verified descent.
 // No value means brake and replan. Ordinary ground probes remain strict.
 std::optional<double> WalkingRouteSpeed(const physics::PhysicsWorld& world,physics::BodyHandle walker,

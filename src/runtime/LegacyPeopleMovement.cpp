@@ -1716,6 +1716,23 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
       const auto distanceToGoal=[&](Point3 p) {
         return std::hypot(goals[target].center.x-p.x,goals[target].center.z-p.z);
       };
+      // Two floors can be disconnected for ordinary steps but linked in
+      // the downhill direction. Commit only to the next verified landing.
+      // WalkingPrefix will search again there with the original goal.
+      if (r.pointOrder && body.motion==MotionKind::Character && !avoid && !retreat &&
+          match==GroundSectorMatch::Current && path->status==GroundPathStatus::Partial &&
+          path->reason==GroundReason::None) {
+        const auto p=state.pose.position;
+        const auto step=FindWalkingDescent(world,handle,body,p,goals[target].center,r.speed);
+        if (step && distanceToGoal(step->landing)<distanceToGoal(p)) {
+          if (r.trace) echo("Movement walking order %s descent to %.3f %.3f %.3f tick %llu",
+              r.source.name.c_str(),step->landing.x,step->landing.y,step->landing.z,
+              static_cast<unsigned long long>(world.TickNumber()));
+          r.path.push_back({step->landing,body.dimensions.x,.1,0,false,VehiclePathUse::Transit});
+          r.nodes.push_back({});
+          continue;
+        }
+      }
       const bool prefix=r.pointOrder && body.motion==MotionKind::Character && r.detourAttempts>=2 &&
           match==GroundSectorMatch::Current && path->status==GroundPathStatus::Partial &&
           path->reason==GroundReason::UnknownCoverage && path->corners.size()>=2 &&

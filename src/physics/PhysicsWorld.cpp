@@ -1778,42 +1778,44 @@ bool PhysicsWorld::PreviewWalkingApproach(BodyHandle walker,Point3 target,unsign
     if (!impl_->StepCharacter(preview,*unit,{dx*gain,0,dz*gain},trial.layers,trial.self)) return false;
   }
 }
-bool PhysicsWorld::PreviewWalkingDescent(BodyHandle walker,Point3 velocity,double minimumCenterY,double distance) const {
+std::optional<Point3> PhysicsWorld::PreviewWalkingDescent(BodyHandle walker,Point3 velocity,double minimumCenterY,double distance) const {
   const auto* unit=impl_->Resolve(walker);
   if (!unit || impl_->failed || unit->definition.motion!=MotionKind::Character || unit->swimming ||
-      !Finite(velocity) || !Finite(minimumCenterY) || !Finite(distance) || distance<=0 || velocity.y!=0) return false;
+      !Finite(velocity) || !Finite(minimumCenterY) || !Finite(distance) || distance<=0 || velocity.y!=0) return {};
   const auto& live=*impl_->characters.at(walker.unit).character;
   const auto& body=unit->definition;
   const double speed=std::hypot(velocity.x,velocity.z);
   const auto origin=P(live.GetPosition());
   const double start=origin.y;
-  if (speed<.001 || start-minimumCenterY<=body.character.stepDown) return false;
+  if (speed<.001 || start-minimumCenterY<=body.character.stepDown) return {};
+  if (live.GetGroundState()!=JPH::CharacterVirtual::EGroundState::OnGround ||
+      !impl_->Surface(live.GetGroundBodyID())) return {};
   WalkingPreview trial(live,unit->body,impl_->physics,impl_->allocator);
   auto& ghost=trial.character;
   const auto water=impl_->definition->scene.waterHeight;
   bool airborne=false;
   // A single descent, bounded to 1.2 s including approach and landing.
   for (unsigned step=0;step<96;++step) {
-    if (!impl_->StepCharacter(ghost,*unit,velocity,trial.layers,trial.self)) return false;
+    if (!impl_->StepCharacter(ghost,*unit,velocity,trial.layers,trial.self)) return {};
     const auto p=P(ghost.GetPosition());
     const double along=((p.x-origin.x)*velocity.x+(p.z-origin.z)*velocity.z)/speed;
-    if (p.y<minimumCenterY-kSkin || along>distance) return false;
+    if (p.y<minimumCenterY-kSkin || along>distance) return {};
     for (const auto& c:ghost.GetActiveContacts())
-      if (c.mHadCollision && !c.mWasDiscarded && !impl_->Surface(c.mBodyB)) return false;
+      if (c.mHadCollision && !c.mWasDiscarded && !impl_->Surface(c.mBodyB)) return {};
     if (ghost.GetGroundState()!=JPH::CharacterVirtual::EGroundState::OnGround) {
       airborne=true;
       continue;
     }
     const auto surface=impl_->Surface(ghost.GetGroundBodyID());
-    if (!surface || impl_->surfaceTargets.count(surface)) return false;
+    if (!surface || impl_->surfaceTargets.count(surface)) return {};
     if (!airborne) continue;
-    if (start-p.y<=body.character.stepDown) return false;
+    if (start-p.y<=body.character.stepDown) return {};
     // A contact with a lip is insufficient. Require dry, walkable ground
     // under the centre and through a full stop, including one reaction tick.
     const double floor=p.y-body.dimensions.y-body.dimensions.x;
     const double radius=body.dimensions.x;
     const double brake=speed*TickSeconds+speed*speed/(2*body.character.acceleration);
-    if (along+brake>distance || brake>4*radius) return false;
+    if (along+brake>distance || brake>4*radius) return {};
     SpawnRequest stance;
     stance.body=body;
     stance.maximumSlopeRadians=body.character.slopeRadians;
@@ -1826,11 +1828,13 @@ bool PhysicsWorld::PreviewWalkingDescent(BodyHandle walker,Point3 velocity,doubl
       stance.pose.position={p.x+advance*velocity.x,p.y,p.z+advance*velocity.z};
       const auto fit=CheckPlacement(stance);
       if (fit.status!=SpawnStatus::Created || impl_->surfaceTargets.count(fit.surface) ||
-          (water && FloorIsSubmerged(fit.pose.position.y-body.dimensions.y-radius,*water))) return false;
+          (water && FloorIsSubmerged(fit.pose.position.y-body.dimensions.y-radius,*water))) return {};
+      // CheckPlacement adds a skin for spawning. Navigation follows the
+      // settled capsule centre observed on the first landing.
+      if (i==samples) return Point3{fit.pose.position.x,p.y,fit.pose.position.z};
     }
-    return true;
   }
-  return false;
+  return {};
 }
 bool PhysicsWorld::CanReachCabin(BodyHandle passenger,BodyHandle vehicle,Point3 passengerCenterAtSeat,double activationDistance) const {
   const auto* person=impl_->Resolve(passenger);
@@ -1913,6 +1917,12 @@ bool PhysicsWorld::SetCharacterHeading(BodyHandle handle,double yaw) {
   auto& character=*impl_->characters.at(handle.unit).character;
   character.SetRotation(Q(Quaternion{0,std::sin(.5*yaw),0,std::cos(.5*yaw)}));
   return true;
+}
+double PhysicsWorld::WalkingCommandSpeed(BodyHandle handle) const {
+  const auto* unit=impl_->Resolve(handle);
+  if (!unit || unit->definition.motion!=MotionKind::Character || unit->swimming) return 0;
+  const auto v=impl_->characters.at(handle.unit).desired;
+  return std::hypot(v.x,v.z);
 }
 bool PhysicsWorld::MoveCharacter(BodyHandle handle,Point3 desiredVelocity) {
   const auto* record=impl_->Resolve(handle);

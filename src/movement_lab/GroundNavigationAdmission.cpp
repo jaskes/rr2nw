@@ -2224,6 +2224,7 @@ void WalkDownTerraces(int sign,Descent test) {
   const Point3 goal{x(test==Descent::NearGoal ? .8 : 8),height+(test==Descent::LevelGoal ? 3 : 0),-8};
   bool stopped=false;
   unsigned drops=0;
+  std::optional<WalkingDescent> preview;
   double lastFloor=3;
   unsigned inAir=0;
   for (unsigned tick=0;tick<260;++tick) {
@@ -2237,6 +2238,10 @@ void WalkDownTerraces(int sign,Descent test) {
       ++inAir;
     } else if (lastFloor-foot.point.y>1) {
       Require(inAir>10 && std::abs(lastFloor-foot.point.y-1.5)<.01,"skipped the fall or missed the landing");
+      Require(preview && std::abs(preview->landing.y-p.y)<.01 &&
+          sign*(preview->landing.x-p.x)>0 && sign*(preview->landing.x-p.x)<2*person.dimensions.x,
+          "descent steering target is not on the first braking strip");
+      preview.reset();
       lastFloor=foot.point.y;
       ++drops;
       inAir=0;
@@ -2246,6 +2251,11 @@ void WalkDownTerraces(int sign,Descent test) {
       return;
     }
     const auto pace=WalkingRouteSpeed(world,actor.body,state,foot,goal,person.character.speed);
+    if (foot.grounded && pace && *pace<person.character.speed && !preview) {
+      preview=FindWalkingDescent(world,actor.body,person,p,goal,person.character.speed);
+      Require(preview && preview->speed==*pace && std::abs(preview->landing.y-height-lastFloor+1.5)<.01,
+          "preview skipped a terrace or disagrees with walking command");
+    }
     if (!pace) stopped=true;
     if (stopped && std::abs(state.linearVelocity.x)<.01) {
       Require(test!=Descent::Terraces && sign*(p.x-x(0))<0 && foot.grounded,"unexpected terrace stop");
@@ -2254,6 +2264,29 @@ void WalkDownTerraces(int sign,Descent test) {
     Require(world.MoveCharacter(actor.body,{stopped ? 0 : sign*pace.value(),0,0}),"terrace command rejected");
   }
   Require(false,"terrace walk did not terminate");
+}
+void PreserveWalkingPaceInAir() {
+  auto scene=Scene("walking-airborne-pace");
+  Floor(*scene,0,8,-16,0,1);
+  Floor(*scene,8,32,-16,0,0);
+  PhysicsWorld world(scene);
+  const auto person=Soldier();
+  const auto actor=world.Spawn(Request(person,{6,1,-8}));
+  Require(actor.status==SpawnStatus::Created,"could not start pace check");
+  // Leave the upper floor at a full run without requesting a descent.
+  for (unsigned tick=0;tick<80;++tick) {
+    Require(world.MoveCharacter(actor.body,{person.character.speed,0,0}),"run command rejected");
+    world.Tick();
+    BodyState state;
+    CharacterSupport foot;
+    Require(world.Read(actor.body,state) && world.ReadCharacterSupport(actor.body,foot),"lost airborne runner");
+    if (!foot.grounded && state.linearVelocity.y<0) {
+      const auto speed=WalkingRouteSpeed(world,actor.body,state,foot,{16,1.05,-8},person.character.speed);
+      Require(speed && *speed==person.character.speed,"ordinary run inherited the descent cap");
+      return;
+    }
+  }
+  Require(false,"pace check never left the upper floor");
 }
 void StopAtParallelBevels() {
   auto scene=Scene("pedestrian-parallel-bevels");
@@ -5726,6 +5759,7 @@ int main(int argc,char** argv) {
     }
     WalkToSlabEdge();
     StopAtParallelBevels();
+    PreserveWalkingPaceInAir();
     for (int sign:{-1,1})
       for (auto test:{Descent::Terraces,Descent::Deep,Descent::Narrow,Descent::Flooded,Descent::Occupied,Descent::LevelGoal,Descent::NearGoal})
         WalkDownTerraces(sign,test);

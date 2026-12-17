@@ -349,13 +349,17 @@ class PhysicsWorld {
   // World-space velocity intent; the character controller owns acceleration,
   // gravity and accepted position. Unsupported motion kinds reject the command.
   bool MoveCharacter(BodyHandle handle, Point3 desiredVelocity);
+  // Magnitude of the stored horizontal intent, zero without a walking motor.
+  double WalkingCommandSpeed(BodyHandle handle) const;
   BodyHandle BlockingWalkingContact(BodyHandle walker,Point3 direction) const;
   bool ClearCharacterSweep(BodyHandle handle,Point3 from,Point3 to) const;
   // Simulate a short grounded approach against the current scene without moving
   // live bodies. The caller shares a substep budget across departure candidates.
   bool PreviewWalkingApproach(BodyHandle walker,Point3 fittedCenter,unsigned& remainingSteps) const;
   // Follow one horizontal command until the first lower, dry landing.
-  bool PreviewWalkingDescent(BodyHandle walker,Point3 velocity,double minimumCenterY,double distance) const;
+  // Return the fitted end of the braking strip as a steering target.
+  std::optional<Point3> PreviewWalkingDescent(BodyHandle walker,Point3 velocity,
+      double minimumCenterY,double distance) const;
   // All character collision shapes are upright and rotationally symmetric.
   bool SetCharacterHeading(BodyHandle handle,double yaw);
   // Signed local forward speed; steering [-1,1], positive yaw turns +Z to +X.
