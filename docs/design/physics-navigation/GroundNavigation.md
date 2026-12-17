@@ -5,6 +5,39 @@ and vehicles. The 03N guides and two original 06N ground patrols have completed
 their scripted routes. Campaign slots retain active routes. A 04D to 01D Portal
 transition has run in the game. See [level continuation](../../LevelContinuation.md).
 
+## Holding speed downhill on wheels
+
+A speed controller that compensates only for climbs starts braking on a
+descent once the vehicle exceeds the requested speed. A constant grade
+then leaves a persistent speed error. For a slope of 0.6, the component
+of gravity along the road is about 5.05 m/s². A proportional gain of
+4 s⁻¹ would need about 1.26 m/s of overspeed to counter it in an ideal
+rolling model.
+
+[ChassisMotion](../../../src/physics/ChassisMotion.cpp) estimates that
+acceleration from the previous suspension solve. Let `d` be the chassis
+forward axis signed for the requested gear and `n` the outward unit
+normal at a loaded tyre. Removing the road's normal reaction leaves a
+fraction `dot(d,n) * n.y - d.y` of gravity along the drive axis. Use the
+smallest positive descent shared by the chassis and every loaded tyre.
+A level or opposing contact cancels compensation. An unloaded vehicle
+gets none. A horizontal normal component alone can be cast noise when
+the vertical component rounds to one.
+
+The correction grows from zero to full strength as speed in the chosen
+gear rises to the setpoint. This leaves the brakes free at launch.
+A stop or direction reversal still uses the original braking logic.
+Jolt applies drive and brake torque within the existing force limits.
+This calculation changes neither placement nor the slope allowed for
+pathfinding.
+
+[wheel-path-admission](../../../src/movement_lab/WheeledPathFollowerAdmission.cpp)
+starts from rest in both orientations on a 60% grade. It checks speed
+along the slope on each of 80 ticks after acceleration, restores the
+moving state, replays the same interval and then commands a stop.
+The separate [tyre edge test](../../../src/movement_lab/GroundFitAdmission.cpp)
+exercises a bevel with and without the adjoining slab.
+
 ## Taking a straight approach to a planned stop
 
 A mesh path may lead away from a clear approach. Steering a long tractor
