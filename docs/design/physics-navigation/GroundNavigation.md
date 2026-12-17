@@ -5,6 +5,35 @@ and vehicles. The 03N guides and two original 06N ground patrols have completed
 their scripted routes. Campaign slots retain active routes. A 04D to 01D Portal
 transition has run in the game. See [level continuation](../../LevelContinuation.md).
 
+## Transmitting torque on large wheels
+
+The direct drive in [ChassisMotion](../../../src/physics/ChassisMotion.cpp)
+uses the front axle radius `r` as its reference. Each differential scales
+wheel speed to that radius. With mass `m`, rated acceleration `a` and the
+larger of the forward and reverse speed limits `v`, peak torque is `T = m a r` and
+rated angular speed is `ω = v / r`. Available torque falls from full at
+`ω` to zero at `1.25 ω`.
+
+Jolt's engaged clutch transfers torque proportional to the angular speed
+difference between the engine and the geared wheels. With the original
+coupling `S` numerically equal to mass, the slip required to transfer peak
+torque was `T/S`. Relative to rated speed this grew as `a r² / v`. On the
+mill cart it consumed 83% of rated speed. The engine could enter its torque
+falloff at a walk.
+
+For wheels, require `S >= T / (0.25 ω)` at construction. This bounds the
+slip needed for peak torque by the width of the existing falloff range.
+It does not guarantee peak torque at rated road speed. Boost scales torque
+and RPM together, so the bound stays the same. Tracks keep their own
+coupling. Tyre friction, steering, brakes, placement and permitted slope
+are unchanged.
+
+The [wheel test](../../../src/movement_lab/WheeledPathFollowerAdmission.cpp)
+checks both gears on a 60% climb, including a checkpoint and a stop.
+[`--cart-footing`](../../../src/movement_lab/RetailParkedGround.cpp) also runs
+the decoded mill and wagon on a 65% ramp. The measured speed is displacement
+along the slope over two seconds after four seconds of acceleration.
+
 ## Holding speed downhill on wheels
 
 A speed controller that compensates only for climbs starts braking on a
