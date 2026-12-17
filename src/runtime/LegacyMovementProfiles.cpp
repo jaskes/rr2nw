@@ -294,25 +294,36 @@ SpawnRequest WaterSpawnForLegacyModel(const LegacyUnitProfile& source,const Lega
   request.mode=SpawnMode::Waterborne;
   return request;
 }
-bool SampleLegacyPatrolFloor(const PhysicsWorld& world,Point3 marker,Point3 center,double slope,
-    double& floor,SurfaceId* surface) {
+bool SampleLegacyPatrolFloor(const PhysicsWorld& world,Point3 marker,Point3 center,const BodyDefinition& body,
+    double rideHeight,double& floor,SurfaceId* surface) {
   constexpr double tolerance=.001;
   const double dx=center.x-marker.x,dz=center.z-marker.z;
+  const double slope=body.chassis.slopeRadians;
   const double minUp=std::cos(slope);
-  double atMarker=0;
-  SurfaceId layer=0;
-  Point3 normal;
-  const double low=world.WorldBounds().minimum.y,high=marker.y+tolerance;
-  const bool hit=world.SampleDriveSurface(marker.x,marker.z,low,high,atMarker,&layer,0,false,minUp,nullptr,&normal);
-  if (!hit || world.IsTerrainSurface(layer)) {
+  const auto support=[&](double low,double high)->std::optional<DeckContact> {
+    DeckContact face{};
+    const bool hit=world.SampleDriveSurface(marker.x,marker.z,low,high,face.height,&face.surface,0,false,
+        minUp,nullptr,&face.normal);
+    if (hit && !world.IsTerrainSurface(face.surface)) return face;
     // An object marker may sit exactly on a crack above the terrain.
-    const auto joint=SampleDeckJoint(world,marker.x,marker.z,hit ? atMarker+tolerance : low,high,minUp);
-    if (joint) {
-      atMarker=joint->height;
-      layer=joint->surface;
-      normal=joint->normal;
-    } else if (!hit) return false;
+    if (const auto joint=SampleDeckJoint(world,marker.x,marker.z,hit ? face.height+tolerance : low,high,minUp))
+      return joint;
+    if (hit) return face;
+    return {};
+  };
+  auto base=support(world.WorldBounds().minimum.y,marker.y+tolerance);
+  if (!base) return false;
+  // A buried road marker can see only the terrain below the bridge. Keep
+  // a reachable lower passage, any authored lower deck and all low markers.
+  constexpr double band=LegacyGroundPatrolVerticalTolerance;
+  if (world.IsTerrainSurface(base->surface) && marker.y-base->height>band) {
+    const auto road=support(marker.y+tolerance,marker.y+band);
+    if (road && !world.IsTerrainSurface(road->surface)) {
+      const auto bounds=GroundVehicleBounds(body);
+      if (bounds && road->height-base->height+tolerance<rideHeight+bounds->maximum.y) base=road;
+    }
   }
+  const auto& [layer,atMarker,normal]=*base;
   if (dx==0 && dz==0) {
     floor=atMarker;
     if (surface) *surface=layer;
@@ -346,7 +357,7 @@ std::optional<SpawnRequest> GroundSpawnAtLegacyMarker(const PhysicsWorld& world,
     const auto& marker=source.subjectOrigin;
     const auto& center=request.pose.position;
     double atCenter=0;
-    if (SampleLegacyPatrolFloor(world,marker,center,profile.body.chassis.slopeRadians,atCenter))
+    if (SampleLegacyPatrolFloor(world,marker,center,profile.body,profile.modelCOM.y-profile.soleY,atCenter))
       request.supportMaximumY=atCenter+.001;
   }
   if (source.motionSource=="People.ON_OBJ" && profile.body.motion==MotionKind::Character) {

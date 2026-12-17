@@ -6,6 +6,7 @@
 namespace rr2nw::physics {
 inline constexpr double LegacyAirMarkerRadius=.55;
 inline constexpr double LegacyGroundPatrolRadius=1.;
+inline constexpr double LegacyGroundPatrolVerticalTolerance=.8;
 SpawnRequest LegacyPlayerSpawn(const LegacyUnitProfile& source,UnitId id,const PhysicsWorld& world);
 struct LegacyMovementProfile {
   const char* name;
@@ -65,8 +66,8 @@ SpawnRequest GroundSpawnForLegacyModel(const LegacyUnitProfile& source,const Leg
     double minimumY,double maximumY);
 // Retail ground patrols locate the subject, which can be offset from its chassis.
 // Follow the support beneath the marker to the mass centre, including across mesh seams.
-bool SampleLegacyPatrolFloor(const PhysicsWorld& world,Point3 marker,Point3 center,double slope,
-    double& floor,SurfaceId* surface=nullptr);
+bool SampleLegacyPatrolFloor(const PhysicsWorld& world,Point3 marker,Point3 center,const BodyDefinition& body,
+    double rideHeight,double& floor,SurfaceId* surface=nullptr);
 std::optional<SpawnRequest> FindParkingPlace(const PhysicsWorld& world,const SpawnRequest& request,Point3 origin,SurfaceId support);
 std::optional<SpawnRequest> FitPatrolStart(const PhysicsWorld& world,const SpawnRequest& request,Point3 marker,Point3 modelCOM);
 SpawnRequest WaterSpawnForLegacyModel(const LegacyUnitProfile& source,const LegacyMovementProfile& profile);

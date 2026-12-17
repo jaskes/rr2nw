@@ -221,14 +221,73 @@ void CheckPatrolSeam(DeckSeam kind) {
   PhysicsWorld world(scene);
   double floor=0;
   SurfaceId layer=0;
+  BodyDefinition body;
+  constexpr double ride=5;
+  body.unit=1; body.motion=MotionKind::Tracked; body.dimensions={1,4,2};
+  body.chassis.slopeRadians=.6;
+  body.chassis.axles={{{.85,.6-ride,-1.5},.3,.2},{{.85,.6-ride,1.5},.3,.2}};
   const auto check=[&](double top,bool deck) {
     const Point3 marker{split,top,-15},center{split,top,-14};
-    if (!SampleLegacyPatrolFloor(world,marker,center,.6,floor,&layer) ||
+    if (!SampleLegacyPatrolFloor(world,marker,center,body,ride,floor,&layer) ||
         (deck ? world.IsTerrainSurface(layer) || std::abs(floor-8.2)>.001 : !world.IsTerrainSurface(layer)))
       throw std::runtime_error("patrol chose the wrong level at a deck seam");
   };
-  check(10.,kind==DeckSeam::Joint || kind==DeckSeam::Crossing);
+  const bool joined=kind==DeckSeam::Joint || kind==DeckSeam::Crossing;
+  check(10.,joined);
+  check(7.75,joined);
   check(4.,false);
+}
+
+void CheckEmbeddedMarker(MotionKind motion) {
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->identity="patrol crossing above terrain";
+  scene->bounds={{-2,-5,-45},{45,70,2}};
+  scene->terrain={4,4,10.,.125,std::vector<std::uint8_t>(16,2)};
+  double land=0;
+  if (!SampleTerrainHeight(scene->terrain,15,-15,land)) throw std::runtime_error("missing lower road");
+  const double deck=land+3;
+  StaticModel model;
+  model.mesh.vertices={{5,deck,-25},{5,deck,-5},{25,deck,-5},{25,deck,-25}};
+  model.mesh.triangles={{0,1,2},{0,2,3}};
+  scene->scene.models.push_back(model);
+  StaticPlacement placed{};
+  for (unsigned i=0;i<3;++i) placed.transform[i][i]=1;
+  scene->scene.placements.push_back(placed);
+  PhysicsWorld world(scene);
+  LegacyUnitProfile source{};
+  source.key.family=LegacyUnitFamily::People;
+  source.motionSource="People.ON_OBJ";
+  source.modelOriginKnown=true;
+  source.forward={0,0,1};
+  const auto check=[&](bool tall,double markerY,bool upper,bool fits) {
+    source.subjectOrigin=source.modelOrigin={15,markerY,-15};
+    LegacyMovementProfile profile{};
+    const double ride=tall ? 2. : .9;
+    profile.modelCOM={-.5,ride,0};
+    auto& body=profile.body;
+    body.unit=1; body.motion=motion; body.mass=1500;
+    body.dimensions={1,tall ? 1.5 : .4,2};
+    body.chassis.axles={{{.85,.6-ride,-1.5},.3,.2},{{.85,.6-ride,1.5},.3,.2}};
+    const auto start=GroundSpawnAtLegacyMarker(world,source,profile);
+    if (!start || !start->centerSupportY || std::abs(*start->centerSupportY-(upper ? deck : land))>.001)
+      throw std::runtime_error("buried patrol marker selected the wrong starting floor");
+    if (source.motionSource=="People.ON_OBJ") {
+      double floor=0;
+      SurfaceId surface=0;
+      if (!SampleLegacyPatrolFloor(world,source.subjectOrigin,start->pose.position,body,ride,floor,&surface) ||
+          std::abs(floor-*start->centerSupportY)>.001 || world.IsTerrainSurface(surface)==upper)
+        throw std::runtime_error("chassis changed level on returning to a buried marker");
+    }
+    if ((world.CheckLevelPlacement(*start).status==SpawnStatus::Created)!=fits)
+      throw std::runtime_error("buried patrol marker ignored body clearance");
+  };
+  check(false,deck-.25,false,true); // The lower passage is usable.
+  check(true,deck-1.,false,false); // A distant roof cannot rescue an invalid route.
+  check(true,deck-.7,true,true);
+  check(true,land,false,false);
+  check(true,deck-.25,true,true);
+  source.motionSource="People.ON_LAND";
+  check(true,deck-.25,false,false);
 }
 
 void CheckMarker(double grade,bool roof,bool split) {
@@ -271,11 +330,11 @@ void CheckMarker(double grade,bool roof,bool split) {
   double floor=0;
   SurfaceId surface=0;
   const Point3 center{1.5,0,0};
-  if (!SampleLegacyPatrolFloor(world,source.subjectOrigin,center,body.chassis.slopeRadians,floor,&surface) ||
+  if (!SampleLegacyPatrolFloor(world,source.subjectOrigin,center,body,profile.modelCOM.y,floor,&surface) ||
       std::abs(floor-1.5*grade)>.001 || surface!=world.SurfaceForPlacement(split ? 1 : 0))
     throw std::runtime_error("patrol destination changed floors between its marker and mass centre");
   // A second route through the same X/Z is on the lower deck.
-  if (!SampleLegacyPatrolFloor(world,{0,-3.,0},center,body.chassis.slopeRadians,floor,&surface) ||
+  if (!SampleLegacyPatrolFloor(world,{0,-3.,0},center,body,profile.modelCOM.y,floor,&surface) ||
       std::abs(floor+3.5)>.001 || surface!=world.SurfaceForBox(0))
     throw std::runtime_error("lower patrol destination selected the upper deck");
   for (const auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) {
@@ -308,11 +367,12 @@ int main() {
     CheckPatrolStart(.1,false);
     CheckInfantryStart(false);
     CheckInfantryStart(true);
+    for (auto motion:{MotionKind::Wheeled,MotionKind::Tracked}) CheckEmbeddedMarker(motion);
     for (auto seam:{DeckSeam::Joint,DeckSeam::Edge,DeckSeam::Step,DeckSeam::Gap,DeckSeam::Crossing,DeckSeam::Corners})
       CheckPatrolSeam(seam);
     for (double grade:{-.25,0.,.25}) for (bool roof:{false,true})
       for (bool split:{false,true}) CheckMarker(grade,roof,split);
-    std::cout<<"PASS parking heading and patrol marker on graded deck, lower floor and overhead ledge\n";
+    std::cout<<"PASS parking heading, buried patrol markers, graded deck, lower floor and overhead ledge\n";
     return 0;
   } catch (const std::exception& error) {
     std::cerr<<"patrol marker FAIL "<<error.what()<<'\n';

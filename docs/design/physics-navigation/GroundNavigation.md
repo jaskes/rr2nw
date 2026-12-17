@@ -2971,8 +2971,18 @@ metres away from it. A vertical probe at the chassis centre can therefore hit a
 beam even when the subject's waypoint is on the road beside it.
 
 Ground patrol spawn and wheeled or tracked destinations use
-`SampleLegacyPatrolFloor`. It finds the drivable face beneath the authored
-subject position and projects its plane to the chassis centre. A matching face
+`SampleLegacyPatrolFloor`. It first looks for the drivable face beneath the
+authored subject position. A marker can lie slightly inside a road mesh.
+If the probe finds only terrain more than the patrol's vertical tolerance
+(0.8 m) below the marker, it checks the same tolerance above the marker.
+The upper road must pass the slope and seam checks. It is selected only
+if the gap from terrain to road is smaller than the chassis height at rest
+(ride height plus the top of the local collision envelope, with a 1 mm
+margin for measurement error). A lower object deck, a usable underpass
+or a marker close to terrain keeps its original support. Ground-only
+patrols bypass this choice.
+
+The query projects the chosen plane to the chassis centre. A matching face
 there can belong to an adjoining mesh. Across a change of grade, the query
 looks on the original surface or terrain within the rise permitted by the
 chassis slope limit. When the route data provides no such pair of contacts,
@@ -2989,9 +2999,8 @@ can run along seams. The fallback checks both diagonal pairs at the
 same radius and requires agreement in height. An open edge, two
 opposite corners alone or a real step fail this check.
 
-The patrol floor query bounds the search by the marker height and
-projects the result to the body centre. A marker under the bridge
-keeps the lower road. This affects how a route selects a floor.
+The same joint checks apply above and below a marker. A lower road that
+can accommodate the chassis remains usable under the bridge.
 The static collision mesh and the positions of the markers stay intact.
 
 At arrival an upright walker may straddle the joint. A loaded foot must

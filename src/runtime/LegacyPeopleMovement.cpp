@@ -1257,7 +1257,7 @@ void LegacyPeopleMovement::BuildWaypoints(Route& r,const LegacyBodyBinding& bind
       r.path.push_back({{x,water+binding.subjectToModelY+com.y,z},.65,.8});
       r.path.back().marker=VehicleRouteMarker{marker,LegacyModelToPhysicsLocal(com)};
     } else {
-      // The first support below an ON_OBJ marker retains bridges above terrain.
+      // Use the same object layer at spawn and on later visits to this marker.
       double land=0,floor=0;
       SurfaceId support=0;
       if (!SampleTerrainHeight(level_->terrain,x,z,land)) {
@@ -1278,12 +1278,13 @@ void LegacyPeopleMovement::BuildWaypoints(Route& r,const LegacyBodyBinding& bind
         }
       } else {
         const bool onMarkerFloor=IsChassis(body.motion) &&
-            SampleLegacyPatrolFloor(world,marker,{x,marker.y,z},body.chassis.slopeRadians,floor,&support);
+            SampleLegacyPatrolFloor(world,marker,{x,marker.y,z},body,rideHeight,floor,&support);
         if (!onMarkerFloor && !world.SampleDriveSurface(x,z,land-.1,(std::max)(land+.1,marker.y+2.),floor,&support))
           throw GroundNavigationError(GroundReason::NoSupport,"route node has no support");
       }
       const bool terrain=binding.terrainOnly || world.IsTerrainSurface(support);
-      r.path.push_back({{x,floor+rideHeight,z},body.motion==MotionKind::Character ? .35 : r.arrivalRadius,.8,
+      r.path.push_back({{x,floor+rideHeight,z},body.motion==MotionKind::Character ? .35 : r.arrivalRadius,
+          LegacyGroundPatrolVerticalTolerance,
           terrain ? 0 : support,terrain});
       if (body.motion!=MotionKind::Character)
         r.path.back().marker=VehicleRouteMarker{marker,LegacyModelToPhysicsLocal(com)};
