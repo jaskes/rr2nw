@@ -14,6 +14,10 @@ enum class WalkingMarkerPolicy { KeepLayer, ObjectPatrol };
 // Fit a steering point for the capsule. CenterAt retains the original arrival disc.
 bool FitWalkingMarker(const physics::PhysicsWorld& world,const physics::BodyDefinition& body,
     physics::Point3 from,VehiclePathPoint& point,WalkingMarkerPolicy policy=WalkingMarkerPolicy::KeepLayer);
+// For an object patrol, start with a marker on terrain. Select the floor
+// below the authored height or fit a stance inside the same arrival disc.
+bool SelectWalkingPatrolFloor(const physics::PhysicsWorld& world,const physics::BodyDefinition& body,
+    physics::Point3 from,double terrainY,double markerY,VehiclePathPoint& point);
 double WalkingApproachSpeed(double maximumSpeed,double acceleration,double distance);
 
 bool HasWalkingApproach(const physics::PhysicsWorld& world,physics::BodyHandle walker,const physics::BodyState& state,

@@ -19,6 +19,27 @@ double WalkingApproachSpeed(double maximumSpeed,double acceleration,double dista
   return std::min(maximumSpeed,std::sqrt(dv*dv+2*acceleration*distance)-dv);
 }
 
+bool SelectWalkingPatrolFloor(const PhysicsWorld& world,const BodyDefinition& body,
+    Point3 from,double terrainY,double markerY,VehiclePathPoint& point) {
+  if (body.motion!=MotionKind::Character || !point.terrainOnly || point.requiredSurface || point.marker) return false;
+  const auto p=point.center;
+  // A marker can sit below an awning. Look at most one step above it.
+  const double low=terrainY-.1,high=std::max(terrainY+.1,markerY+body.character.stepUp);
+  double floor=0;
+  SurfaceId support=0;
+  if (!world.SampleWalkingFloor(p.x,p.z,low,high,body.character.slopeRadians,floor,&support)) {
+    // A steep terrain triangle can cut through only part of the disc.
+    // Use the raw face for layer identity only. The capsule must still
+    // fit on walkable ground without switching to another surface.
+    return world.SampleDriveSurface(p.x,p.z,low,high,floor,&support) && world.IsTerrainSurface(support) &&
+        FitWalkingMarker(world,body,from,point,WalkingMarkerPolicy::KeepLayer);
+  }
+  point.center.y+=floor-terrainY;
+  point.terrainOnly=world.IsTerrainSurface(support);
+  point.requiredSurface=point.terrainOnly ? 0 : support;
+  return true;
+}
+
 bool FitWalkingMarker(const PhysicsWorld& world,const BodyDefinition& body,
     Point3 from,VehiclePathPoint& point,WalkingMarkerPolicy policy) {
   if (body.motion!=MotionKind::Character || (!point.terrainOnly && !point.requiredSurface) || point.radius<=0) return false;

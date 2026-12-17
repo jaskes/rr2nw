@@ -1930,6 +1930,39 @@ void WalkToPavedPatrolMarker() {
         other.center.y==height && other.center.x==x,"patrol switched to an unreachable layer");
   }
 }
+void WalkingMarkerOnBank(int side,bool flooded=false) {
+  auto scene=Scene("walking-marker-on-bank");
+  if (flooded) scene->scene.waterHeight=.2;
+  scene->terrain={32,16,1.,.25,{}};
+  for (int z=0;z<16;++z) for (int x=0;x<32;++x)
+    scene->terrain.samples.push_back(static_cast<unsigned char>(4*std::clamp(side*(x-16),0,4)));
+  PhysicsWorld world(scene);
+  const auto person=Soldier();
+  const double height=person.dimensions.x+person.dimensions.y;
+  const Point3 from{16.-3*side,height,-8};
+  for (double offset:{.05,.8}) {
+    const double x=16+side*offset;
+    double floor=0;
+    Require(!world.SampleWalkingFloor(x,-8,offset-.1,offset+.5,person.character.slopeRadians,floor),
+        "steep centre unexpectedly accepted");
+    for (double radius:{.1,.35}) {
+      VehiclePathPoint point{{x,offset+height,-8},radius,.8,0,true};
+      const auto original=point.center;
+      const bool fit=SelectWalkingPatrolFloor(world,person,from,offset,offset+.2,point);
+      if (flooded || offset>radius || radius==.1) {
+        Require(!fit && !point.marker && point.center.x==x,"walking marker escaped a steep disc");
+        continue;
+      }
+      Require(fit && point.marker && point.terrainOnly && !point.requiredSurface &&
+          point.CenterAt({}).x==original.x && point.CenterAt({}).y==original.y &&
+          point.radius==radius && point.verticalTolerance==.8 &&
+          std::hypot(point.center.x-x,point.center.z+8)<=radius,
+          "lost the original walking disc at a bank");
+      Require(world.SampleWalkingFloor(point.center.x,point.center.z,-.1,.5,person.character.slopeRadians,floor)
+          && std::abs(floor)<.001,"steering point remained on the steep face");
+    }
+  }
+}
 void WalkToFloodedPatrolMarker() {
   for (double depth:{0.,.04}) {
     auto scene=Scene("flooded-pavement-at-marker");
@@ -5501,6 +5534,7 @@ int main(int argc,char** argv) {
     WalkToSlabEdge();
     StopAtParallelBevels();
     WalkToFloodedPatrolMarker();
+    WalkingMarkerOnBank(1); WalkingMarkerOnBank(-1); WalkingMarkerOnBank(1,true);
     WalkToPavedPatrolMarker();
     DriveOverPavingBevel(.15,true);
     DriveOverPavingBevel(.85,false);

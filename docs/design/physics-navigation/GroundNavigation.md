@@ -240,6 +240,22 @@ the order. After reaching its last marker the controller retries the next
 authored leg from the new position. The script advances only when the
 character reaches a marker on foot with ground support.
 
+An object patrol can straddle two terrain triangles. If the centre ray
+misses walkable ground, `SelectWalkingPatrolFloor` checks which surface the
+ray actually hit. Only bare terrain qualifies for the fallback. The existing
+capsule placement search must find a stance inside the original disc on
+that terrain, with the same grade, water and collision checks. The steep
+face supplies no support. Steering can aim at the nearby stance, while
+arrival still uses the authored horizontal position, radius, vertical
+tolerance and live foot contact. This rule does not change point orders.
+
+`WalkingMarkerOnBank` checks both orientations of a 45° bank with a 40°
+walking limit. Moving the marker farther up the bank, narrowing its radius
+or flooding the adjacent stance must prevent the fit. To check a live
+patrol set `RR2NW_ROUTE_TRACE` to its route name. The `Movement walking
+patrol` records include the actual position, contact height, supporting
+surface and distance to the original marker at each arrival.
+
 On retail 04D the script assigns `Route/man29.rt` to `Route.man28`. The
 27-point route crosses a plateau. At index 5 the authored height is 138.61 m,
 the original terrain height is 114.40 m, and no original static object face

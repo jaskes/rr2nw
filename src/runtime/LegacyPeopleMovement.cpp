@@ -1258,36 +1258,35 @@ void LegacyPeopleMovement::BuildWaypoints(Route& r,const LegacyBodyBinding& bind
       r.path.back().marker=VehicleRouteMarker{marker,LegacyModelToPhysicsLocal(com)};
     } else {
       // Use the same object layer at spawn and on later visits to this marker.
-      double land=0,floor=0;
-      SurfaceId support=0;
+      double land=0;
       if (!SampleTerrainHeight(level_->terrain,x,z,land)) {
         if (body.motion==MotionKind::Character && r.path.size()>1) break;
         throw GroundNavigationError(GroundReason::NoSupport,"route node has no support");
       }
-      // A walking marker can sit below an awning. Only a surface within the
-      // character's step height above the marker is a possible footfall.
-      if (binding.terrainOnly) floor=land;
-      else if (body.motion==MotionKind::Character) {
-        if (!world.SampleWalkingFloor(x,z,land-.1,(std::max)(land+.1,marker.y+body.character.stepUp),
-            body.character.slopeRadians,floor,&support)) {
+      if (body.motion==MotionKind::Character) {
+        VehiclePathPoint point{{x,land+rideHeight,z},.35,LegacyGroundPatrolVerticalTolerance,0,true};
+        if (!binding.terrainOnly && !SelectWalkingPatrolFloor(world,body,r.path.back().center,land,marker.y,point)) {
           // Keep the supported part of a walking order. Recheck the next
           // marker from the last reached one, including after a slot load.
           if (r.trace) echo("Movement route %s has no walking support at node %u",r.source.name.c_str(),unsigned(to));
           if (r.path.size()>1) break;
           throw GroundNavigationError(GroundReason::NoSupport,"walking marker has no walkable floor");
         }
+        r.path.push_back(point);
       } else {
-        const bool onMarkerFloor=IsChassis(body.motion) &&
-            SampleLegacyPatrolFloor(world,marker,{x,marker.y,z},body,rideHeight,floor,&support);
-        if (!onMarkerFloor && !world.SampleDriveSurface(x,z,land-.1,(std::max)(land+.1,marker.y+2.),floor,&support))
-          throw GroundNavigationError(GroundReason::NoSupport,"route node has no support");
-      }
-      const bool terrain=binding.terrainOnly || world.IsTerrainSurface(support);
-      r.path.push_back({{x,floor+rideHeight,z},body.motion==MotionKind::Character ? .35 : r.arrivalRadius,
-          LegacyGroundPatrolVerticalTolerance,
-          terrain ? 0 : support,terrain});
-      if (body.motion!=MotionKind::Character)
+        double floor=land;
+        SurfaceId support=0;
+        if (!binding.terrainOnly) {
+          const bool onMarkerFloor=IsChassis(body.motion) &&
+              SampleLegacyPatrolFloor(world,marker,{x,marker.y,z},body,rideHeight,floor,&support);
+          if (!onMarkerFloor && !world.SampleDriveSurface(x,z,land-.1,(std::max)(land+.1,marker.y+2.),floor,&support))
+            throw GroundNavigationError(GroundReason::NoSupport,"route node has no support");
+        }
+        const bool terrain=binding.terrainOnly || world.IsTerrainSurface(support);
+        r.path.push_back({{x,floor+rideHeight,z},r.arrivalRadius,LegacyGroundPatrolVerticalTolerance,
+            terrain ? 0 : support,terrain});
         r.path.back().marker=VehicleRouteMarker{marker,LegacyModelToPhysicsLocal(com)};
+      }
     }
     r.nodes.push_back(to);
     from=to;
@@ -1298,7 +1297,7 @@ void LegacyPeopleMovement::BuildWaypoints(Route& r,const LegacyBodyBinding& bind
     if (visited.count(to)) r.repeat=visited.at(to);
   }
   if (r.repeat && *r.repeat==r.path.size()-1) r.repeat.reset();
-  if (body.motion==MotionKind::Character && r.path.size()>1)
+  if (body.motion==MotionKind::Character && r.path.size()>1 && !r.path[1].marker)
     FitWalkingMarker(world,body,state.pose.position,r.path[1],
         r.Patrol() && !binding.terrainOnly ? WalkingMarkerPolicy::ObjectPatrol : WalkingMarkerPolicy::KeepLayer);
 }
@@ -2260,6 +2259,10 @@ void LegacyPeopleMovement::Update() {
           world.MoveCharacter(handle,{});
           continue;
         }
+        if (r.trace && r.Patrol() && r.nodes[r.target])
+          echo("Movement walking patrol %s tick %llu node %u x %.4f y %.4f z %.4f error_m %.5f radius %.3f foot_y %.4f surface %u",
+              r.source.name.c_str(),static_cast<unsigned long long>(world.TickNumber()),unsigned(*r.nodes[r.target]),
+              p.x,p.y,p.z,arrivalDistance,point.radius,contact.point.y,contact.surface);
         advance();
         if (!r.finished && r.nodes[r.target]) {
           BodyDefinition walker;
