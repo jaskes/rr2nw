@@ -1104,6 +1104,34 @@ void SetCharacterDepartureBand(SpawnRequest& request,const CharacterSupport& sup
   request.supportMaximumY=support.point.y+.025;
 }
 
+SurfaceId SelectVehicleDeparture(const PhysicsWorld& world,SpawnRequest& request) {
+  const auto motion=request.body.motion;
+  if (!IsChassis(motion) && motion!=MotionKind::Drum) return 0;
+  const double slope=motion==MotionKind::Drum ? request.body.drum.slopeRadians : request.body.chassis.slopeRadians;
+  const auto p=request.pose.position;
+  double floor=0;
+  SurfaceId surface=0;
+  // An overhead beam can lie inside the nominal suspension/grade band.
+  // The current centre (or fitted retreat centre) is below that beam.
+  const double high=std::min(p.y,request.supportMaximumY);
+  const double minUp=std::cos(slope);
+  const bool hit=world.SampleDriveSurface(p.x,p.z,request.supportMinimumY,high,
+      floor,&surface,request.requiredSurface,request.terrainOnly,minUp);
+  // A ray through a seam may reach the terrain below a supported axle.
+  if (!request.terrainOnly && (!hit || world.IsTerrainSurface(surface))) {
+    const double low=hit ? floor+PhysicsWorld::ContactSkin : request.supportMinimumY;
+    if (const auto joint=SampleDeckJoint(world,p.x,p.z,low,high,minUp,request.requiredSurface)) {
+      surface=joint->surface;
+      floor=joint->height;
+    }
+  }
+  if (!surface) return 0;
+  request.centerSupportY=floor;
+  request.terrainOnly=world.IsTerrainSurface(surface);
+  request.requiredSurface=request.terrainOnly ? 0 : surface;
+  return surface;
+}
+
 std::optional<Point3> FitWalkingLeg(const PhysicsWorld& world,BodyHandle walker,SpawnRequest request,
     Point3 from,Point3 to) {
   const auto& body=request.body;
@@ -1265,8 +1293,16 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
     SurfaceId surface=0;
     if (transit) {
       double y=0;
-      const double low=std::max(request.supportMinimumY,double(projected[1])-tolerance);
-      const double high=std::min(request.supportMaximumY,double(projected[1])+tolerance);
+      double low=std::max(request.supportMinimumY,double(projected[1])-tolerance);
+      double high=std::min(request.supportMaximumY,double(projected[1])+tolerance);
+      // Two storeys can share a surface ID. Bound the change in height
+      // by the actual distance to this polygon, not the full search radius.
+      if (request.requiredSurface && request.centerSupportY) {
+        const double reach=std::sqrt(distance)*std::tan(slope)+PhysicsWorld::ContactSkin;
+        low=std::max(low,*request.centerSupportY-reach);
+        high=std::min(high,*request.centerSupportY+reach);
+        if (low>=high) continue;
+      }
       // A road mesh can have a ceiling above a different navigable floor.
       // Only an upward face within the vehicle's grade limit supports transit.
       const double minUp=std::cos(slope);

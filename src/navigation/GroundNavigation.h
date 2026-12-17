@@ -188,6 +188,8 @@ GroundNavMesh BakeGroundNavigation(std::shared_ptr<const physics::WorldDefinitio
     const std::function<void(const GroundBakeReport&)>& progress={},GroundTileArchive* archive=nullptr,
     const physics::PhysicsWorld* liveWorld=nullptr);
 void SetCharacterDepartureBand(physics::SpawnRequest& request,const physics::CharacterSupport& support);
+// Select the running face below a vehicle centre within the caller's height band.
+physics::SurfaceId SelectVehicleDeparture(const physics::PhysicsWorld& world,physics::SpawnRequest& request);
 // Fit the same capsule at successive supported poses and sweep between them.
 // The returned point is its centre at the far end of the straight leg.
 std::optional<Point3> FitWalkingLeg(const physics::PhysicsWorld& world,physics::BodyHandle walker,

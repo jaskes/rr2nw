@@ -137,8 +137,10 @@ struct Fit {
     if (!physics.GetNarrowPhaseQuery().CastRay(ray,center,{},StaticOnly{},filter)) return {};
     return center.mBodyID;
   }
-  bool Seed(double parameters[3],JPH::BodyID seedSurface={},std::optional<double>* levelSeed=nullptr) const {
+  bool Seed(double parameters[3],JPH::BodyID seedSurface={},std::optional<double>* levelSeed=nullptr,
+      std::optional<double> ceiling={}) const {
     bool offLayer=false,onLayer=false;
+    double lowest=request.supportMaximumY,highest=request.supportMinimumY;
     double matrix[3][3]={},rhs[3]={};
     unsigned contacts=0,otherSurfaces=0;
     double geometryOffset=0;
@@ -147,7 +149,7 @@ struct Fit {
       // The outer tyre can be far uphill while an inner one is still on
       // the deck. Limit each seed ray by its own distance from the chosen
       // layer, so an overhead beam cannot pull the fitted plane off the road.
-      double top=request.supportMaximumY;
+      double top=ceiling.value_or(request.supportMaximumY);
       if (request.centerSupportY) {
         const double span=std::hypot(attachments[i].GetX(),attachments[i].GetZ());
         const auto& suspension=request.body.chassis;
@@ -163,6 +165,8 @@ struct Fit {
       const auto& axle=*axles[i];
       const double offset=axle.radius-axle.attachment.y;
       const double road=ray.GetPointOnRay(hit.mFraction).GetY();
+      lowest=std::min(lowest,road);
+      highest=std::max(highest,road);
       if (levelSeed && request.centerSupportY) {
         const auto& p=request.body.chassis;
         const double travel=p.suspensionMaximum-p.suspensionMinimum;
@@ -178,6 +182,21 @@ struct Fit {
       }
       ++contacts;
     }
+    // A full deck can intercept every wheel ray. Confirm a second surface
+    // above the chosen centre (a hollow has none), then sample once below
+    // that deck. Refit the plane so a ramp under a bridge keeps its grade.
+    const auto& p=request.body.chassis;
+    if (contacts && request.centerSupportY && lowest>*request.centerSupportY+p.suspensionMaximum-p.suspensionMinimum) {
+      constexpr double skin=PhysicsWorld::ContactSkin;
+      const auto center=request.pose.position;
+      const JPH::RRayCast ray({center.x,*request.centerSupportY+skin,center.z},
+          JPH::Vec3(0,float(highest-*request.centerSupportY),0));
+      JPH::RayCastResult hit;
+      if (physics.GetNarrowPhaseQuery().CastRay(ray,hit,{},StaticOnly{},filter)) {
+        const double limit=std::min(lowest,double(ray.GetPointOnRay(hit.mFraction).GetY()))-skin;
+        return !ceiling && limit>*request.centerSupportY && Seed(parameters,seedSurface,levelSeed,limit);
+      }
+    }
     double plane[3];
     if ((!seedSurface.IsInvalid() && !otherSurfaces) || contacts<3 || !Solve(matrix,rhs,plane)) return false;
     // Centre rays can straddle a ridge steeper than the plane supported by
@@ -191,7 +210,6 @@ struct Fit {
     const double normalLength=std::sqrt(1+plane[1]*plane[1]+plane[2]*plane[2]);
     parameters[1]=std::asin(plane[1]/normalLength); // roll
     parameters[2]=std::atan2(-plane[2],1.0);        // pitch
-    const auto& p=request.body.chassis;
     // An outer wheel can see a roof above the road or a floor below
     // a joint between slabs. Use the centre level only as another initial
     // guess. Both solves still need actual suspension contacts.

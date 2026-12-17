@@ -273,6 +273,57 @@ void VehicleDeckLayers(bool lowerRoad) {
         "vehicle transit lost the street beneath the deck");
   }
 }
+void VehicleDepartureJoint() {
+  auto scene=Scene("vehicle-departure-joint");
+  Floor(*scene,0,12-.0003);
+  scene->scene.models.emplace_back();
+  auto right=Identity();
+  right.model=1;
+  scene->scene.placements.push_back(right);
+  const double edge=12+.0003;
+  Quad(scene->scene.models.back().mesh,{edge,0,-16},{edge,0,0},{32,0,0},{32,0,-16});
+  PhysicsWorld world(scene);
+  auto request=Request(Chassis(MotionKind::Tracked),{12,0,-8});
+  double floor=0;
+  Require(!world.SampleDriveSurface(12,-8,-.2,.2,floor),"departure ray did not cross the gap");
+  Require(SelectVehicleDeparture(world,request) && request.centerSupportY &&
+      std::abs(*request.centerSupportY)<.001,"lost supported departure over a deck joint");
+  request.pose.position.x=33;
+  Require(!SelectVehicleDeparture(world,request),"departure continued outside the road");
+}
+void VehicleDepartureLayers(bool sharedMesh) {
+  auto scene=Scene("vehicle-departure-layers");
+  Floor(*scene);
+  if (!sharedMesh) {
+    scene->scene.models.emplace_back();
+    auto deck=Identity();
+    deck.model=1;
+    scene->scene.placements.push_back(deck);
+  }
+  auto& slab=scene->scene.models.back().mesh;
+  Quad(slab,{0,2.8,-16},{32,2.8,-16},{32,2.8,0},{0,2.8,0});
+  Quad(slab,{0,3,-16},{0,3,0},{32,3,0},{32,3,-16});
+  auto car=Chassis(MotionKind::Wheeled);
+  car.chassis.slopeRadians=kPi/3;
+  const auto mesh=BakeGroundNavigation(scene,car,{0,0,4,2},Settings(car));
+  for (double road:{0.,3.}) {
+    PhysicsWorld world(scene);
+    auto request=Request(car,{12,road,-8},.5);
+    request.maximumSlopeRadians=car.chassis.slopeRadians;
+    const auto unit=world.Spawn(request);
+    Require(unit.body.unit && unit.surface,"could not place vehicle on stacked road");
+    for (unsigned i=0;i<40;++i) world.Tick();
+    BodyState state;
+    Require(world.Read(unit.body,state),"lost vehicle on stacked road");
+    request.pose=state.pose;
+    request.supportMinimumY=road-3.5;
+    request.supportMaximumY=road+3.5;
+    Require(SelectVehicleDeparture(world,request)==unit.surface,"vehicle departure picked the other deck");
+    const auto start=ResolveGroundEndpoint(mesh,world,request,2.,GroundEndpointUse::SurfaceTransit);
+    Require(start.reason==GroundReason::None && std::abs(start.point.y-road)<.2,
+        "vehicle departure lost its floor inside a two-storey mesh");
+  }
+}
 void ChassisWallDetour(MotionKind kind,bool parkedVehicle=false) {
   auto scene=Scene("chassis-wall-detour");
   scene->bounds={{0,-5,-48},{48,15,0}};
@@ -5360,6 +5411,7 @@ int main(int argc,char** argv) {
     PhysicalFollowerCases(); EmptyMemory();
     WheeledDeckJoint(); EmptyMemory();
     VehicleDeckLayers(false); VehicleDeckLayers(true); EmptyMemory();
+    VehicleDepartureJoint(); VehicleDepartureLayers(false); VehicleDepartureLayers(true); EmptyMemory();
     ChassisWallDetour(MotionKind::Wheeled); ChassisWallDetour(MotionKind::Tracked); EmptyMemory();
     ChassisWallDetour(MotionKind::Wheeled,true); ChassisWallDetour(MotionKind::Tracked,true); EmptyMemory();
     ChassisRouteChoice(MotionKind::Wheeled); ChassisRouteChoice(MotionKind::Tracked); EmptyMemory();

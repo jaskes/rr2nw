@@ -2989,6 +2989,33 @@ chassis slope limit. When the route data provides no such pair of contacts,
 the caller retains its existing floor probe. Explicit player orders still use
 the floor height selected by the player.
 
+### Keeping the chosen floor at spawn and departure
+
+The chassis solver uses rays at suspension mounts to estimate the initial
+support plane. With a long wheelbase or a high grade limit those rays can
+start above a bridge. Even a perfectly balanced fit on the bridge is wrong
+when the centre probe selected the road underneath.
+
+In `ChassisGroundFit.cpp`, if every seed hit is above the selected floor by
+more than the suspension travel, a ray looks up from that floor through the
+range of hits. Without an overhead hit, raised wheel supports around a hollow
+keep their original plane. With a hit, the solver samples once more below
+both the crossing and the lowest initial hit, leaving one contact skin of
+clearance. It fits the slope again. A rejected lower fit cannot fall back to
+the roof plane. The full tyre casts, load balance and hull checks still apply.
+
+For a new route, `SelectVehicleDeparture` casts down from the current vehicle
+centre or a validated retreat pose. It checks grade and road joints and records
+the height with the surface ID. On a mesh carrying multiple roads the allowed
+height change to a projected polygon is the actual horizontal distance times
+the maximum grade, plus one contact skin. A large search radius alone cannot
+justify a jump between roads at the same horizontal position.
+
+`physics-world-admission` checks the two road levels, grades of ±20%, a
+blocked underpass, raised pads, idle and replay. `ground-navigation-admission`
+checks departure above and below a slab, shared and separate meshes, and a
+deck joint. Neither test requires game data.
+
 ### Patrol markers at road joints
 
 A downward ray exactly between two road meshes can reach the ground

@@ -321,6 +321,43 @@ void BeamOverAxle(MotionKind kind,bool front,bool threeAxles,bool blocked) {
   }
   IdleAndReplay(world,request,threeAxles ? 6 : 4,false,"road and overhead beam on one mesh");
 }
+void ChassisOverHollow(MotionKind kind) {
+  auto scene=Scene();
+  for (double x:{-.85,.85}) for (double z:{-1.5,1.5}) Pad(*scene,x,z,.6);
+  PhysicsWorld world(scene);
+  auto request=Chassis(kind);
+  Require(world.SelectGroundLayer(request,false),"missing floor in hollow");
+  const auto pose=world.CheckPlacement(request);
+  Require(pose.status==SpawnStatus::Created && pose.pose.position.y>1.2,
+      "four elevated pads mistaken for an overhead deck");
+}
+void FullDeckOverChassis(MotionKind kind,bool shared,bool blocked,double grade=0) {
+  auto scene=Scene();
+  for (auto& vertex:scene->scene.models.front().mesh.vertices) vertex.y=grade*(vertex.z-kZ);
+  constexpr double y=2.6;
+  if (shared) {
+    auto& mesh=scene->scene.models.front().mesh;
+    mesh.vertices.insert(mesh.vertices.end(),{Local(-5,y,-5),Local(-5,y,5),Local(5,y,5),Local(5,y,-5)});
+    mesh.triangles.insert(mesh.triangles.end(),{{4,5,6},{4,6,7}});
+  } else Quad(*scene,Local(-5,y,-5),Local(-5,y,5),Local(5,y,5),Local(5,y,-5));
+  if (blocked) Quad(*scene,Local(-.25,0,1),Local(.25,0,1),Local(.25,y,1),Local(-.25,y,1));
+  PhysicsWorld world(scene);
+  auto request=Chassis(kind);
+  request.body.chassis.slopeRadians=1.0471975511965976;
+  for (double floor:{y,0.}) {
+    request.supportMaximumY=floor+.2;
+    Require(world.SelectGroundLayer(request,false) && std::abs(*request.centerSupportY-floor)<.001 &&
+        request.supportMaximumY>y,"failed to select road in wide suspension band");
+    const auto pose=world.CheckPlacement(request);
+    if (blocked && floor==0) {
+      Require(pose.status!=SpawnStatus::Created,"blocked underpass moved the vehicle onto the roof");
+    } else {
+      Require(pose.status==SpawnStatus::Created && pose.pose.position.y>floor && pose.pose.position.y<floor+1.5,
+          "all suspension rays fitted a different storey");
+      if (floor==0 && grade==0) IdleAndReplay(world,request,4,false,"lower road under a complete deck");
+    }
+  }
+}
 void ParkOverCrest(MotionKind kind,bool rear,bool footed=false) {
   auto scene=Scene(-3);
   const double yaw=rear ? .47 : 0.;
@@ -664,6 +701,13 @@ void CheckChassisGroundFit() {
     SplitDeckEdge(kind,false);
     TerrainBelowBridge(kind);
     RoadUnderCrossbeam(kind);
+    ChassisOverHollow(kind);
+    for (bool shared:{false,true}) {
+      FullDeckOverChassis(kind,shared,false);
+      FullDeckOverChassis(kind,shared,true);
+      FullDeckOverChassis(kind,shared,false,.2);
+      FullDeckOverChassis(kind,shared,false,-.2);
+    }
     for (bool front:{false,true}) for (bool threeAxles:{false,true}) {
       BeamOverAxle(kind,front,threeAxles,false);
       BeamOverAxle(kind,front,threeAxles,true);

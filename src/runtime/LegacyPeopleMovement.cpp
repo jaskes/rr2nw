@@ -584,6 +584,8 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
     if (foot.grounded) {
       SetCharacterDepartureBand(request,foot);
       surface=foot.surface;
+      request.terrainOnly=world.IsTerrainSurface(surface);
+      request.requiredSurface=request.terrainOnly ? 0 : surface;
     } else {
       bool swimming=false;
       if (!world.ReadSwimming(unit,swimming) || !swimming) return {};
@@ -593,12 +595,10 @@ std::vector<Point3> LegacyPeopleMovement::GroundApproach(BodyHandle unit,Point3 
     const auto p=state.pose.position;
     const auto bounds=GroundVehicleBounds(request.body);
     request.supportMinimumY=p.y+(bounds ? bounds->minimum.y : -request.body.dimensions.y)-3.5;
-    request.supportMaximumY=p.y+.1;
-    double floor=0;
-    if (!world.SampleDriveSurface(p.x,p.z,request.supportMinimumY,request.supportMaximumY,floor,&surface)) return {};
+    request.supportMaximumY=p.y;
+    surface=SelectVehicleDeparture(world,request);
+    if (!surface) return {};
   }
-  request.terrainOnly=world.IsTerrainSurface(surface);
-  request.requiredSurface=request.terrainOnly ? 0 : surface;
   auto settings=walking ? GroundGrid(.125) : GroundGrid(.25,.1);
   const std::vector<VehiclePathPoint> span{{state.pose.position},{destination}};
   const double margin=radius+(walking ? 12. : 32.);
@@ -1584,15 +1584,8 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
       if ((point.terrainOnly || (!i && !r.pointOrder && binding.terrainOnly)) && !world.SelectGroundLayer(request,true))
         throw GroundNavigationError(GroundReason::NoSupport,"route endpoint outside terrain");
       const bool walkingStart=i==0 && !retreat && body.motion==MotionKind::Character;
-      if (i==0 && !walkingStart && !request.terrainOnly) {
-        SurfaceId under=0;
-        double y=0;
-        world.SampleDriveSurface(point.center.x,point.center.z,request.supportMinimumY,request.supportMaximumY,y,&under);
-        if (under) {
-          request.terrainOnly=world.IsTerrainSurface(under);
-          request.requiredSurface=request.terrainOnly ? 0 : under;
-        }
-      }
+      if (!i && !walkingStart && !request.terrainOnly && !SelectVehicleDeparture(world,request))
+        throw GroundNavigationError(GroundReason::NoSupport,"no road below vehicle departure");
       if (body.motion==MotionKind::Character) request.maximumSlopeRadians=body.character.slopeRadians;
       auto endpoint=walkingStart ? ResolveWalkingDeparture(sector,world,handle,2.) :
           ResolveGroundEndpoint(sector,world,request,2,body.motion==MotionKind::Character
