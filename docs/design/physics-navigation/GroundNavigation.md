@@ -518,6 +518,40 @@ can still leave the original `NoSupport` result. Missing tiles and
 exhausted simulation work are reported separately. See the
 [02N contact section](CampaignOpenings.md#сход-с-узкой-кромки-на-02n).
 
+### Descending to a lower walking waypoint
+
+`HasWalkingApproach` still checks continuous support through the stopping
+distance. If that test fails and the waypoint is below the capsule centre,
+`WalkingRouteSpeed` can request a single descent. A vertical snap would
+also change stair handling. Instead, the only command is a horizontal
+velocity. Its magnitude is limited to `sqrt(g * radius)`, the speed at
+which the capsule covers one radius while falling half a radius. This cap
+also applies during downward motion toward a lower target, except when
+swimming. It can slightly change a landing after an ordinary loss of contact.
+
+`PhysicsWorld::PreviewWalkingDescent` advances a private Jolt character
+from the current pose and velocity using the same `StepCharacter` as the
+live actor. Both walking previews ignore the owner's proxy, retain other
+units and disable impulses from the copy. The preview has at most 96
+substeps (1.2 s). It must leave support and regain it on a lower stationary
+surface. The allowed drop is the smaller of the remaining height difference
+and three quarters of standing height. This is a gameplay limit per landing.
+The automatic step-down distance is unchanged.
+
+At touchdown the capsule needs room for a reaction tick, braking at its
+configured acceleration and a radius of clearance. The brake distance must
+fit before the goal and cannot exceed four radii. The test fits up to six
+standing poses along that strip. Water, an occupied stance or a moving
+support disqualifies the landing. Traffic predictions use the current scene.
+A moving unit may enter the strip later. Each supported tick repeats the
+decision and a second edge needs its own landing. The preview never writes
+a position or advances game time.
+
+`WalkDownTerraces` exercises both directions, two distinct flights and
+landings, a drop without a shelf, a short shelf, flooding, another character,
+a level destination and a target too close to stop. See the
+[retail descent](Progress.md#спуск-пешего-патруля-с-площадки).
+
 ### Stopping on the selected floor at an edge
 
 A ray can reach grass beside a raised slab while the character capsule at
