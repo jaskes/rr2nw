@@ -1719,25 +1719,15 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
       // Two floors can be disconnected for ordinary steps but linked in
       // the downhill direction. Commit only to the next verified landing.
       // WalkingPrefix will search again there with the original goal.
-      if (r.pointOrder && body.motion==MotionKind::Character && !avoid && !retreat &&
-          match==GroundSectorMatch::Current && path->status==GroundPathStatus::Partial &&
-          path->reason==GroundReason::None) {
-        const auto p=state.pose.position;
-        const auto step=FindWalkingDescent(world,handle,body,p,goals[target].center,r.speed);
-        if (step && distanceToGoal(step->landing)<distanceToGoal(p)) {
-          if (r.trace) echo("Movement walking order %s descent to %.3f %.3f %.3f tick %llu",
-              r.source.name.c_str(),step->landing.x,step->landing.y,step->landing.z,
-              static_cast<unsigned long long>(world.TickNumber()));
-          r.path.push_back({step->landing,body.dimensions.x,.1,0,false,VehiclePathUse::Transit});
-          r.nodes.push_back({});
-          continue;
-        }
-      }
+      std::optional<WalkingDescent> descent;
+      if (i==1 && r.pointOrder && !avoid && !retreat && match==GroundSectorMatch::Current)
+        descent=PlanWalkingDescent(world,handle,body,state.pose.position,goals[target].center,
+            r.speed,mesh,*path,endpoints[target]);
       const bool prefix=r.pointOrder && body.motion==MotionKind::Character && r.detourAttempts>=2 &&
           match==GroundSectorMatch::Current && path->status==GroundPathStatus::Partial &&
           path->reason==GroundReason::UnknownCoverage && path->corners.size()>=2 &&
           distanceToGoal(path->corners.back())+bake.tileSize+1.<distanceToGoal(state.pose.position);
-      if ((!prefix && path->status!=GroundPathStatus::Full) || path->corners.empty())
+      if ((!prefix && !descent && path->status!=GroundPathStatus::Full) || path->corners.empty())
         throw GroundNavigationError(path->reason,"incomplete route");
       if (i==1 && avoid) echo("Movement route %s planned past unit %llu surface %u to node %d with %u corners retreat_m %.2f",
           r.source.name.c_str(),static_cast<unsigned long long>(r.blocker.unit),r.bumper.surface,int(*nodes[target]),unsigned(path->corners.size()),
@@ -1746,11 +1736,12 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
       const bool approachStart=i==1 && !retreat && body.motion==MotionKind::Character &&
           std::hypot(p0.x-state.pose.position.x,p0.z-state.pose.position.z)>.35;
       // Keep a displaced approach as a steering point before the original order.
-      const bool useApproach=i==1 && (projectedGoal || path->alternateArrival);
+      const bool useApproach=i==1 && !descent && (projectedGoal || path->alternateArrival);
       if (useApproach && r.trace) echo("Movement route %s arrival area at %.2f %.2f %.2f radius %.2f alternate %d expansions %u",
           r.source.name.c_str(),path->goal.x,path->goal.y,path->goal.z,goals[i].radius,
           int(path->alternateArrival),path->expansions);
-      const auto transitEnd=path->corners.size()-(prefix || useApproach ? 0 : 1);
+      const auto transitEnd=descent && !descent->departure ? 0 :
+          path->corners.size()-(prefix || useApproach ? 0 : 1);
       for (std::size_t j=approachStart ? 0 : 1;j<transitEnd;++j) {
         const auto p=path->corners[j];
         // The last corner may sit against a wall. Hand over to the actual
@@ -1760,7 +1751,20 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
         r.path.push_back({{p.x,p.y+rideHeight,p.z},cornerRadius,.8,0,false,VehiclePathUse::Transit});
         r.nodes.push_back({});
       }
-      if (!wrap && !prefix) {
+      if (descent) {
+        if (descent->departure) {
+          const auto a=*descent->departure;
+          if (r.trace) echo("Movement walking order %s approach to %.3f %.3f %.3f tick %llu",
+              r.source.name.c_str(),a.x,a.y,a.z,static_cast<unsigned long long>(world.TickNumber()));
+          r.path.push_back({a,body.dimensions.x*.25,.1,descent->support,false,VehiclePathUse::Transit});
+          r.nodes.push_back({});
+        }
+        const auto b=descent->landing;
+        if (r.trace) echo("Movement walking order %s descent to %.3f %.3f %.3f tick %llu",
+            r.source.name.c_str(),b.x,b.y,b.z,static_cast<unsigned long long>(world.TickNumber()));
+        r.path.push_back({b,body.dimensions.x,.1,0,false,VehiclePathUse::Transit});
+        r.nodes.push_back({});
+      } else if (!wrap && !prefix) {
         if (repeat && i==*repeat) r.repeat=r.path.size();
         if (i==1 && arrival) {
           r.path.push_back(arrival->entry); r.nodes.push_back({});
@@ -2278,10 +2282,24 @@ void LegacyPeopleMovement::Update() {
       const bool onGoal=arrivalDistance<=point.radius && std::abs(arrival.y-p.y)<=point.verticalTolerance && contact.grounded &&
           (!point.requiredSurface || point.requiredSurface==contact.surface) &&
           (!point.terrainOnly || world.IsTerrainSurface(contact.surface));
-      const bool stopHere=r.pointOrder && r.target+1==r.path.size() && r.nodes[r.target];
+      // A planned takeoff is the only transit pinned to a specific support.
+      const bool takeoff=point.requiredSurface && r.target+2==r.path.size() && r.WalkingPrefix();
+      const bool stopHere=takeoff || (r.pointOrder && r.target+1==r.path.size() && r.nodes[r.target]);
       const bool braking=stopHere && onGoal && std::hypot(state.linearVelocity.x-contact.velocity.x,
           state.linearVelocity.z-contact.velocity.z)>.01;
       if (onGoal && !braking) {
+        if (takeoff) {
+          // The stance may be slightly offset or the landing occupied since planning.
+          BodyDefinition walker;
+          if (!world.ReadDefinition(handle,walker)) throw std::runtime_error("walking route lost its profile");
+          const auto& landing=r.path.back();
+          const auto step=FindWalkingDescent(world,handle,walker,p,landing.center,r.speed);
+          if (!step || std::abs(step->landing.y-landing.center.y)>landing.verticalTolerance ||
+              std::hypot(step->landing.x-landing.center.x,step->landing.z-landing.center.z)>landing.radius) {
+            Retry(r,handle);
+            continue;
+          }
+        }
         if (r.target+1==r.path.size() && r.WalkingPrefix()) {
           if (r.trace) echo("Movement walking order %s reached partial route end at %.2f %.2f %.2f tick %llu",
               r.source.name.c_str(),p.x,p.y,p.z,static_cast<unsigned long long>(world.TickNumber()));

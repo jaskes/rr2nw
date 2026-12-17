@@ -454,6 +454,29 @@ bool GroundNavMesh::PathClearOfMovedSurfaces(const GroundPathResult& path,const 
   }
   return true;
 }
+std::vector<GroundBoundary> GroundNavMesh::WalkingBoundaries(const GroundPathResult& path) const {
+  if (!impl_ || path.meshIdentity!=impl_->report.identity || path.corridor.empty() ||
+      impl_->profile.motion!=MotionKind::Character) return {};
+  const dtMeshTile* tile=nullptr;
+  const dtPoly* poly=nullptr;
+  if (dtStatusFailed(impl_->nav->getTileAndPolyByRef(path.corridor.back(),&tile,&poly)) ||
+      poly->getArea()==kSwimming) return {};
+  std::vector<GroundBoundary> result;
+  for (int i=0;i<poly->vertCount;++i) {
+    if (poly->neis[i]) continue;
+    const auto a=tile->verts+3*poly->verts[i];
+    const auto b=tile->verts+3*poly->verts[(i+1)%poly->vertCount];
+    const double dx=b[0]-a[0],dz=b[2]-a[2],length=std::hypot(dx,dz);
+    if (length<2*impl_->radius) continue;
+    // Detour polygons wind clockwise in X/Z. Project toward the goal
+    // while keeping a capsule radius clear of either corner.
+    const double inset=impl_->radius/length;
+    const double along=((path.goal.x-a[0])*dx+(path.goal.z-a[2])*dz)/(length*length);
+    const double t=std::clamp(along,inset,1-inset);
+    result.push_back({{a[0]+dx*t,a[1]+(b[1]-a[1])*t,a[2]+dz*t},{-dz/length,0,dx/length}});
+  }
+  return result;
+}
 GroundPathSearch::GroundPathSearch(std::unique_ptr<Impl> impl):impl_(std::move(impl)){}
 GroundPathSearch::GroundPathSearch(GroundPathSearch&&) noexcept=default;
 GroundPathSearch& GroundPathSearch::operator=(GroundPathSearch&&) noexcept=default;

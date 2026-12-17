@@ -29,18 +29,20 @@ struct Patrol {
   SurfaceId surface=0;
 };
 bool SampleDestinationFits(const PhysicsWorld& world,const BodyDefinition& body,const CFVector3& goal,double radius) {
-  if (!IsChassis(body.motion)) throw std::runtime_error("placement check requires a chassis");
+  const bool walker=body.motion==MotionKind::Character;
+  if (!walker && !IsChassis(body.motion)) throw std::runtime_error("placement check requires a ground unit");
   SpawnRequest probe;
   probe.body=body;
   probe.supportMinimumY=goal.y-.125; probe.supportMaximumY=goal.y+.125;
-  probe.maximumSlopeRadians=body.chassis.slopeRadians;
+  probe.maximumSlopeRadians=walker ? body.character.slopeRadians : body.chassis.slopeRadians;
   constexpr double pi=3.14159265358979323846;
   // Check the centre and two rings against level collision, without traffic.
   for (unsigned n=0;n<(radius>0 ? 17u : 1u);++n) {
     const double angle=(double(n)-1)*pi/4;
     const double r=n==0 ? 0 : n<=8 ? .5*radius : radius;
     probe.pose.position={goal.x+r*std::cos(angle),goal.y,goal.z+r*std::sin(angle)};
-    for (unsigned i=0;i<32;++i) {
+    // An upright character capsule has the same footprint at every yaw.
+    for (unsigned i=0;i<(walker ? 1u : 32u);++i) {
       const double halfYaw=i*pi/32;
       probe.pose.rotation={0,std::sin(halfYaw),0,std::cos(halfYaw)};
       if (world.PlacementClearOfLevel(probe)) return true;

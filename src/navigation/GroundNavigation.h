@@ -108,6 +108,9 @@ struct GroundPathResult {
   Point3 start{0,0,0},goal{0,0,0};
   bool alternateArrival=false; // Reached another polygon in the specified area.
 };
+struct GroundBoundary {
+  Point3 floor,outward;
+};
 
 class GroundPathSearch;
 class GroundTileArchive;
@@ -126,6 +129,8 @@ class GroundNavMesh {
       const physics::PhysicsWorld* liveWorld=nullptr) const { return Match(profile,area,settings,liveWorld)==GroundSectorMatch::Current; }
   bool PathClearOfMovedSurfaces(const GroundPathResult& path,const physics::PhysicsWorld& world,
       const std::vector<physics::GroundObstacle>& traffic={}) const;
+  // Exposed edges of the final convex polygon. Excludes portals and tile seams.
+  std::vector<GroundBoundary> WalkingBoundaries(const GroundPathResult& path) const;
  private:
   explicit GroundNavMesh(std::shared_ptr<Impl> impl);
   std::shared_ptr<Impl> impl_;

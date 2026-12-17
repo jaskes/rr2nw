@@ -23,9 +23,17 @@ double WalkingApproachSpeed(double maximumSpeed,double acceleration,double dista
 struct WalkingDescent {
   double speed;
   Point3 landing;
+  std::optional<Point3> departure;
+  physics::SurfaceId support=0;
 };
+// An optional corridor endpoint is a floor sample. Check its stance and
+// a drop from rest before committing even to the approach to that edge.
 std::optional<WalkingDescent> FindWalkingDescent(const physics::PhysicsWorld& world,physics::BodyHandle walker,
-    const physics::BodyDefinition& body,Point3 from,Point3 target,double pace);
+    const physics::BodyDefinition& body,Point3 from,Point3 target,double pace,std::optional<GroundBoundary> edge={});
+
+std::optional<WalkingDescent> PlanWalkingDescent(const physics::PhysicsWorld& world,physics::BodyHandle walker,
+    const physics::BodyDefinition& body,Point3 from,Point3 target,double pace,const GroundNavMesh& mesh,
+    const GroundPathResult& path,const GroundEndpoint& goal);
 
 // A lower waypoint may admit a short, physically verified descent.
 // No value means brake and replan. Ordinary ground probes remain strict.

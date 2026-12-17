@@ -174,17 +174,89 @@ double DescentSpeed(const BodyDefinition& body,double pace) {
 }
 }
 std::optional<WalkingDescent> FindWalkingDescent(const PhysicsWorld& world,BodyHandle walker,
-    const BodyDefinition& body,Point3 p,Point3 target,double pace) {
+    const BodyDefinition& body,Point3 p,Point3 target,double pace,std::optional<GroundBoundary> edge) {
+  const double radius=body.dimensions.x;
+  std::optional<Point3> departure;
+  SurfaceId support=0;
+  if (edge) {
+    const auto floor=edge->floor;
+    if (std::hypot(floor.x-p.x,floor.z-p.z)<=radius) return {};
+    SpawnRequest request;
+    request.body=body;
+    request.pose.position=floor;
+    request.maximumSlopeRadians=body.character.slopeRadians;
+    request.supportMinimumY=floor.y-.1;
+    request.supportMaximumY=floor.y+.1;
+    const auto fit=world.CheckPlacement(request);
+    if (fit.status!=SpawnStatus::Created) return {};
+    p=fit.pose.position;
+    departure=p;
+    support=fit.surface;
+  }
   const double dx=target.x-p.x,dz=target.z-p.z,length=std::hypot(dx,dz);
   // Limit a single descent to three quarters of standing height and
   // never deliberately drop below the destination.
-  const double radius=body.dimensions.x;
   const double drop=std::min(p.y-target.y,1.5*(radius+body.dimensions.y));
   if (length<=radius || drop<=body.character.stepDown) return {};
   const double slow=DescentSpeed(body,pace);
-  const auto landing=world.PreviewWalkingDescent(walker,{slow*dx/length,0,slow*dz/length},p.y-drop,length);
+  const auto direction=edge ? edge->outward : Point3{dx/length,0,dz/length};
+  const auto landing=world.PreviewWalkingDescent(walker,{slow*direction.x,0,slow*direction.z},p.y-drop,length,departure);
   if (!landing) return {};
-  return WalkingDescent{slow,*landing};
+  return WalkingDescent{slow,*landing,departure,support};
+}
+std::optional<WalkingDescent> PlanWalkingDescent(const PhysicsWorld& world,BodyHandle walker,
+    const BodyDefinition& body,Point3 from,Point3 target,double pace,const GroundNavMesh& mesh,
+    const GroundPathResult& path,const GroundEndpoint& goal) {
+  if (body.motion!=MotionKind::Character || from.y-target.y<=body.character.stepDown ||
+      path.status!=GroundPathStatus::Partial || path.reason!=GroundReason::None ||
+      path.corners.empty() || path.meshIdentity!=mesh.Report().identity ||
+      goal.reason!=GroundReason::None || goal.meshIdentity!=path.meshIdentity) return {};
+  const auto distance=[](Point3 a,Point3 b) { return std::hypot(a.x-b.x,a.z-b.z); };
+  const double before=distance(from,target);
+  // Prefer an immediate drop, then a straight continuation of the corridor.
+  const auto direct=FindWalkingDescent(world,walker,body,from,target,pace);
+  if (direct && distance(direct->landing,target)<before) return direct;
+  const double radius=body.dimensions.x;
+  const auto edge=path.corners.back();
+  const auto remaining=distance(edge,target);
+  if (remaining>radius && remaining<before) {
+    const GroundBoundary straight{edge,{(target.x-edge.x)/remaining,0,(target.z-edge.z)/remaining}};
+    const auto step=FindWalkingDescent(world,walker,body,from,target,pace,straight);
+    if (step && distance(step->landing,target)+radius<before) return step;
+  }
+  // On one convex polygon, any boundary is accessible from the entry.
+  // Replacing a corner in a longer corridor could cut through a wall.
+  if (path.corridor.size()!=1) return {};
+  std::optional<WalkingDescent> best;
+  double score=std::numeric_limits<double>::infinity();
+  for (const auto& side:mesh.WalkingBoundaries(path)) {
+    const auto trial=FindWalkingDescent(world,walker,body,from,target,pace,side);
+    if (!trial) continue;
+    const auto a=*trial->departure,b=trial->landing;
+    double cost=distance(from,a)+distance(a,b)+distance(b,target);
+    if (cost>=score) continue;
+    // A side exit can lead away from the goal. Only take it if the
+    // loaded mesh already contains a complete onward walk.
+    if (distance(b,target)+radius>=before) {
+      SpawnRequest request;
+      request.body=body;
+      request.pose.position=b;
+      request.maximumSlopeRadians=body.character.slopeRadians;
+      const double floor=b.y-body.dimensions.y-radius;
+      request.supportMinimumY=floor-.1;
+      request.supportMaximumY=floor+.1;
+      const auto start=ResolveGroundEndpoint(mesh,world,request,radius);
+      if (start.reason!=GroundReason::None) continue;
+      auto search=BeginGroundPath(mesh,start,goal,{512,256,256});
+      const auto& onward=AdvanceGroundPath(search,256);
+      if (onward.status!=GroundPathStatus::Full) continue;
+      cost=distance(from,a)+distance(a,b)+distance(b,start.point)+distance(goal.point,target);
+      for (std::size_t i=1;i<onward.corners.size();++i)
+        cost+=distance(onward.corners[i-1],onward.corners[i]);
+    }
+    if (cost<score) { score=cost; best=trial; }
+  }
+  return best;
 }
 std::optional<double> WalkingRouteSpeed(const PhysicsWorld& world,BodyHandle walker,const BodyState& state,
     const CharacterSupport& foot,Point3 target,double pace) {

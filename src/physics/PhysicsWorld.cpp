@@ -250,10 +250,11 @@ struct WalkingPreview {
     return copy;
   }
   WalkingPreview(const JPH::CharacterVirtual& live,JPH::BodyID proxy,JPH::PhysicsSystem& physics,
-      JPH::TempAllocator& allocator)
-      : self(proxy),settings(Settings(live)),character(&settings,live.GetPosition(),live.GetRotation(),&physics) {
+      JPH::TempAllocator& allocator,std::optional<Point3> stance={})
+      : self(proxy),settings(Settings(live)),
+        character(&settings,stance ? R(*stance) : live.GetPosition(),live.GetRotation(),&physics) {
     character.SetListener(&contacts);
-    character.SetLinearVelocity(live.GetLinearVelocity());
+    if (!stance) character.SetLinearVelocity(live.GetLinearVelocity());
     // Other walkers have solid proxies. Ignore only the one we are copying.
     character.RefreshContacts({},layers,self,{},allocator);
   }
@@ -1778,24 +1779,36 @@ bool PhysicsWorld::PreviewWalkingApproach(BodyHandle walker,Point3 target,unsign
     if (!impl_->StepCharacter(preview,*unit,{dx*gain,0,dz*gain},trial.layers,trial.self)) return false;
   }
 }
-std::optional<Point3> PhysicsWorld::PreviewWalkingDescent(BodyHandle walker,Point3 velocity,double minimumCenterY,double distance) const {
+std::optional<Point3> PhysicsWorld::PreviewWalkingDescent(BodyHandle walker,Point3 velocity,double minimumCenterY,
+    double distance,std::optional<Point3> departure) const {
   const auto* unit=impl_->Resolve(walker);
   if (!unit || impl_->failed || unit->definition.motion!=MotionKind::Character || unit->swimming ||
       !Finite(velocity) || !Finite(minimumCenterY) || !Finite(distance) || distance<=0 || velocity.y!=0) return {};
   const auto& live=*impl_->characters.at(walker.unit).character;
   const auto& body=unit->definition;
   const double speed=std::hypot(velocity.x,velocity.z);
-  const auto origin=P(live.GetPosition());
+  const auto origin=departure.value_or(P(live.GetPosition()));
+  if (!Finite(origin)) return {};
   const double start=origin.y;
   if (speed<.001 || start-minimumCenterY<=body.character.stepDown) return {};
   if (live.GetGroundState()!=JPH::CharacterVirtual::EGroundState::OnGround ||
       !impl_->Surface(live.GetGroundBodyID())) return {};
-  WalkingPreview trial(live,unit->body,impl_->physics,impl_->allocator);
+  WalkingPreview trial(live,unit->body,impl_->physics,impl_->allocator,departure);
   auto& ghost=trial.character;
   const auto water=impl_->definition->scene.waterHeight;
+  if (departure) {
+    // Placement leaves a skin above the floor. Let the motor settle that
+    // clearance without treating it as the start of the drop.
+    if (!impl_->StepCharacter(ghost,*unit,{},trial.layers,trial.self) ||
+        ghost.GetGroundState()!=JPH::CharacterVirtual::EGroundState::OnGround ||
+        std::abs(ghost.GetPosition().GetY()-start)>body.character.stepDown) return {};
+    const auto support=impl_->Surface(ghost.GetGroundBodyID());
+    const double floor=ghost.GetPosition().GetY()-body.dimensions.y-body.dimensions.x;
+    if (!support || impl_->surfaceTargets.count(support) || (water && FloorIsSubmerged(floor,*water))) return {};
+  }
   bool airborne=false;
   // A single descent, bounded to 1.2 s including approach and landing.
-  for (unsigned step=0;step<96;++step) {
+  for (unsigned step=departure ? 1 : 0;step<96;++step) {
     if (!impl_->StepCharacter(ghost,*unit,velocity,trial.layers,trial.self)) return {};
     const auto p=P(ghost.GetPosition());
     const double along=((p.x-origin.x)*velocity.x+(p.z-origin.z)*velocity.z)/speed;

@@ -357,9 +357,11 @@ class PhysicsWorld {
   // live bodies. The caller shares a substep budget across departure candidates.
   bool PreviewWalkingApproach(BodyHandle walker,Point3 fittedCenter,unsigned& remainingSteps) const;
   // Follow one horizontal command until the first lower, dry landing.
+  // A fitted departure tests a future stance from rest instead of using
+  // the current position and velocity. Neither preview moves the walker.
   // Return the fitted end of the braking strip as a steering target.
   std::optional<Point3> PreviewWalkingDescent(BodyHandle walker,Point3 velocity,
-      double minimumCenterY,double distance) const;
+      double minimumCenterY,double distance,std::optional<Point3> departure={}) const;
   // All character collision shapes are upright and rotationally symmetric.
   bool SetCharacterHeading(BodyHandle handle,double yaw);
   // Signed local forward speed; steering [-1,1], positive yaw turns +Z to +X.

@@ -2196,6 +2196,53 @@ void WalkOverPavingBevel(double height,PavingCrossing crossing,PavingCheck check
       " blocked="+std::to_string(blocked);
   Require(check==PavingCheck::Stop ? blocked && !arrived : arrived,detail.c_str());
 }
+void PlanSideDescent(int sign,bool wall,bool sealed) {
+  auto scene=Scene("walking-side-descent");
+  Floor(*scene);
+  const auto x=[&](double along) { return 12+sign*along; };
+  const double height=wall ? 1.5 : 3.;
+  Box(*scene,{9,-1,-15},{15,height,-9});
+  if (wall) {
+    // Descending to the side increases the distance to the goal. Prove
+    // that there is a route around the wall before leaving this platform.
+    Box(*scene,{std::min(x(3),x(3.5)),-1,-16},{std::max(x(3),x(3.5)),5,sealed ? 0. : -9.});
+  } else {
+    // Only one of the four edges has an intermediate landing.
+    Box(*scene,{9,-1,-9},{15,1.5,-5});
+  }
+  const auto person=Soldier();
+  PhysicsWorld world(scene);
+  const auto actor=world.Spawn(Request(person,{x(wall ? 1.7 : -2),height,-12}));
+  Require(actor.status==SpawnStatus::Created,"side descent start rejected");
+  world.Tick();
+  BodyState state;
+  Require(world.Read(actor.body,state),"lost side descent walker");
+  const auto before=world.Capture();
+  const auto mesh=BakeGroundNavigation(scene,person,{0,0,4,2},Settings(person));
+  const auto start=ResolveWalkingDeparture(mesh,world,actor.body,2.);
+  const auto request=Request(person,{x(7),0,-12});
+  const auto goal=ResolveGroundEndpoint(mesh,world,request,.5);
+  auto search=BeginGroundPath(mesh,start,goal);
+  auto path=Run(search);
+  Require(path.status==GroundPathStatus::Partial && path.reason==GroundReason::None &&
+      path.corridor.size()==1,"missing disconnected platform");
+  const auto plan=[&] {
+    return PlanWalkingDescent(world,actor.body,person,state.pose.position,request.pose.position,
+        person.character.speed,mesh,path,goal);
+  };
+  const auto step=plan();
+  Require(bool(step)==!sealed,"wrong exit decision from the platform");
+  if (step) {
+    Require(step->departure && step->support && step->departure->z<-9 && step->landing.z>-9 &&
+        std::abs(step->landing.y+1.5-state.pose.position.y)<.01,"missed side landing");
+  }
+  path.reason=GroundReason::UnknownCoverage;
+  Require(!plan(),"side exit attempted across unknown coverage");
+  path.reason=GroundReason::None;
+  path.status=GroundPathStatus::Full;
+  Require(!plan(),"side exit replaced an ordinary path");
+  Require(world.SamePhysicalState(before),"side descent planning moved a body");
+}
 enum class Descent { Terraces, Deep, Narrow, Flooded, Occupied, LevelGoal, NearGoal };
 void WalkDownTerraces(int sign,Descent test) {
   auto scene=Scene("walking-descent");
@@ -2233,6 +2280,24 @@ void WalkDownTerraces(int sign,Descent test) {
     CharacterSupport foot;
     Require(world.Read(actor.body,state) && world.ReadCharacterSupport(actor.body,foot),"lost terrace walker");
     const auto p=state.pose.position;
+    if (!tick) {
+      const auto before=world.Capture();
+      const auto check=[&](Point3 edge) {
+        return FindWalkingDescent(world,actor.body,person,p,goal,person.character.speed,
+            GroundBoundary{edge,{double(sign),0,0}});
+      };
+      Require(!FindWalkingDescent(world,actor.body,person,p,goal,person.character.speed),
+          "live descent exceeded its preview range");
+      const auto landing=check({x(-.65),3.05,-8});
+      Require(bool(landing)==(test==Descent::Terraces),"wrong descent decision from the end of the corridor");
+      if (landing) {
+        Require(std::abs(landing->landing.y-height-1.5)<.01,"future descent missed the first shelf");
+        Require(!check({x(-.65),3.5,-8}),"approach began on an unsupported layer");
+        Require(!FindWalkingDescent(world,actor.body,person,{x(-.75),height+3,-8},goal,
+            person.character.speed,GroundBoundary{{x(-.65),3,-8},{double(sign),0,0}}),"repeated a corner without progress");
+      }
+      Require(world.SamePhysicalState(before),"future descent preview changed the live world");
+    }
     if (!foot.grounded) {
       Require(test==Descent::Terraces,"stepped into unsafe descent");
       ++inAir;
@@ -2255,6 +2320,17 @@ void WalkDownTerraces(int sign,Descent test) {
       preview=FindWalkingDescent(world,actor.body,person,p,goal,person.character.speed);
       Require(preview && preview->speed==*pace && std::abs(preview->landing.y-height-lastFloor+1.5)<.01,
           "preview skipped a terrace or disagrees with walking command");
+      if (!drops) {
+        Require(FindWalkingDescent(world,actor.body,person,p,preview->landing,person.character.speed).has_value(),
+            "live takeoff check rejected the clear landing");
+        auto other=person;
+        ++other.unit;
+        const auto late=world.Spawn(Request(other,{x(1.2),1.5,-8}));
+        Require(late.status==SpawnStatus::Created,"late landing occupant rejected");
+        Require(!FindWalkingDescent(world,actor.body,person,p,preview->landing,person.character.speed),
+            "live takeoff check ignored late landing occupant");
+        Require(world.Remove(late.body),"could not release landing");
+      }
     }
     if (!pace) stopped=true;
     if (stopped && std::abs(state.linearVelocity.x)<.01) {
@@ -5760,6 +5836,11 @@ int main(int argc,char** argv) {
     WalkToSlabEdge();
     StopAtParallelBevels();
     PreserveWalkingPaceInAir();
+    for (int sign:{-1,1}) {
+      PlanSideDescent(sign,false,false);
+      PlanSideDescent(sign,true,false);
+      PlanSideDescent(sign,true,true);
+    }
     for (int sign:{-1,1})
       for (auto test:{Descent::Terraces,Descent::Deep,Descent::Narrow,Descent::Flooded,Descent::Occupied,Descent::LevelGoal,Descent::NearGoal})
         WalkDownTerraces(sign,test);
