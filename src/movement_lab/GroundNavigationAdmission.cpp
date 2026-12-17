@@ -3506,7 +3506,7 @@ void PassingOnStackedRoads(double grade,bool upper) {
   for (unsigned i=0;i<40;++i) world.Tick();
   Require(driver.AtDestination(),"vehicle did not stay on its own deck");
 }
-enum class Approach { Clear, Post, Gap, Traffic };
+enum class Approach { Clear, Rolling, Reversing, Post, Gap, Traffic };
 void AlignedRoute(MotionKind kind,Approach obstruction) {
   auto scene=Scene("aligned vehicle order");
   scene->bounds={{0,-10,-64},{64,20,0}};
@@ -3526,15 +3526,38 @@ void AlignedRoute(MotionKind kind,Approach obstruction) {
   for (unsigned tick=0;tick<40;++tick) world.Tick();
   BodyState state;
   Require(world.Read(vehicle,state),"lost vehicle facing goal");
+  const bool rolling=obstruction==Approach::Rolling;
+  if (rolling || obstruction==Approach::Reversing) {
+    const double sign=rolling ? 1. : -1.;
+    // Let the suspension settle after acceleration, keeping the chassis in motion.
+    bool pitched=false;
+    for (unsigned i=0;i<80;++i) {
+      world.Drive(vehicle,sign*3.,0.);
+      world.Tick();
+      Require(world.Read(vehicle,state),"lost vehicle before receiving order");
+      if (rolling && !pitched && kind==MotionKind::Wheeled && state.linearVelocity.z>=2.) {
+        const double h=state.pose.position.y;
+        VehicleDriveDemand demand;
+        GroundVehicleFollower early(world,vehicle,{
+            {{38,h,-36},.35,.8,0,false,VehiclePathUse::Transit},
+            {{32,h,-24},1.,.8,0,false,VehiclePathUse::PlannedDestination}},4.,{},demand);
+        Require(early.Next()==0,"pitched hull certified a lane outside its height band");
+        pitched=true;
+      }
+    }
+    Require(sign*state.linearVelocity.z>=2.,"vehicle must be moving at order time");
+  }
   const auto y=state.pose.position.y;
   const VehiclePathPoint via{{38,y,-36},.35,.8,0,false,VehiclePathUse::Transit};
   const VehiclePathPoint end{{32,y,-24},1.,.8,0,false,VehiclePathUse::PlannedDestination};
   const auto before=world.Capture();
   GroundVehicleFollower driver(world,vehicle,{via,end},4.);
-  Require(driver.Next()==(obstruction==Approach::Clear ? 1u : 0u),"wrong approach past optional corner");
-  if (obstruction!=Approach::Clear) return;
+  const bool straight=obstruction==Approach::Clear || rolling;
+  Require(driver.Next()==(straight ? 1u : 0u),"wrong approach past optional corner");
+  if (!straight) return;
   const auto keep=[&](VehiclePathPoint corner,VehiclePathPoint stop) {
-    GroundVehicleFollower checked(world,vehicle,{corner,stop},4.);
+    VehicleDriveDemand demand;
+    GroundVehicleFollower checked(world,vehicle,{corner,stop},4.,{},demand);
     Require(checked.Next()==0,"discarded a required corner or changed destination layer");
   };
   auto corner=via;
@@ -3550,6 +3573,11 @@ void AlignedRoute(MotionKind kind,Approach obstruction) {
   corner.use=VehiclePathUse::PullForward;
   keep(corner,end);
   auto other=end;
+  if (rolling) {
+    other.center.z=state.pose.position.z+1.1;
+    keep(via,other); // A stop just outside the radius has insufficient braking room.
+    other=end;
+  }
   other.center.y+=5.;
   keep(via,other);
   other=end;
@@ -5966,7 +5994,7 @@ int main(int argc,char** argv) {
     }
     for (double grade:{-.2,0.,.2}) for (bool upper:{false,true}) PassingOnStackedRoads(grade,upper);
     for (auto kind:{MotionKind::Wheeled,MotionKind::Tracked})
-      for (auto test:{Approach::Clear,Approach::Post,Approach::Gap,Approach::Traffic})
+      for (auto test:{Approach::Clear,Approach::Rolling,Approach::Reversing,Approach::Post,Approach::Gap,Approach::Traffic})
         AlignedRoute(kind,test);
     for (double side:{-1.,1.}) {
       for (double speed:{3.,7.}) {

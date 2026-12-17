@@ -1357,8 +1357,7 @@ bool GroundVehicleFollower::HasStraightFinish(const BodyState& state) {
   if ((motion_!=MotionKind::Wheeled && motion_!=MotionKind::Tracked) || chassis_.articulatedPads ||
       traversal_.repeatFrom || cursor_.next+1>=path_->size()) return false;
   const auto& stop=path_->back();
-  if (stop.use!=VehiclePathUse::PlannedDestination || stop.arc || stop.step ||
-      std::hypot(state.linearVelocity.x,state.linearVelocity.z)>.15) return false;
+  if (stop.use!=VehiclePathUse::PlannedDestination || stop.arc || stop.step) return false;
   for (auto i=cursor_.next;i+1<path_->size();++i) {
     const auto& p=(*path_)[i];
     if (p.use!=VehiclePathUse::Transit || p.marker || p.arc || p.step || p.requiredSurface || p.terrainOnly)
@@ -1366,12 +1365,23 @@ bool GroundVehicleFollower::HasStraightFinish(const BodyState& state) {
   }
   const auto q=state.pose.rotation;
   const auto a=state.pose.position,b=stop.CenterAt(q);
-  auto travel=RotateVector({-q.x,-q.y,-q.z,q.w},{b.x-a.x,b.y-a.y,b.z-a.z});
+  const Quaternion local{-q.x,-q.y,-q.z,q.w};
+  auto travel=RotateVector(local,{b.x-a.x,b.y-a.y,b.z-a.z});
   // Limit the one-time probe to a short, already aligned lane. Keep the
   // proposed line inside the driver's quarter-metre tracking allowance.
   constexpr double margin=.25;
   if (travel.z<=stop.radius || travel.z>32 || std::abs(travel.x)>std::min(stop.radius,margin) ||
       std::abs(travel.y)>margin) return false;
+  // A new order can interrupt a moving patrol. Its momentum must still
+  // point down this lane and leave room for one tick plus normal braking.
+  const auto v=RotateVector(local,state.linearVelocity);
+  const double speed=std::hypot(v.x,v.z);
+  if (std::abs(state.angularVelocity.y)*turnClearance_>.15) return false;
+  if (speed>.15) {
+    const double braking=speed*speed/(2*std::min(approachDeceleration,brakeAcceleration_));
+    if (v.z<=0 || std::abs(v.x*travel.z-v.z*travel.x)>margin*v.z ||
+        braking+speed*PhysicsWorld::TickSeconds>travel.z-.5*stop.radius) return false;
+  }
   travel.y=0;
   const double length=std::hypot(travel.x,travel.z);
   // Require both the current and aligned hulls to clear the entire lane.
