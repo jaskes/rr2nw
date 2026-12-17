@@ -987,7 +987,7 @@ struct PhysicsWorld::Impl {
     JPH::BodyCreationSettings settings(shape,position,rotation,
         kinematic ? JPH::EMotionType::Kinematic : JPH::EMotionType::Static,kStatic);
     // Explicit dry-ground baseline; do not inherit the backend's slippery 0.2.
-    settings.mFriction=0.8f;
+    settings.mFriction=DrySurfaceFriction;
     if (kinematic) {
       // A mesh has no computable volume/inertia. Kinematic movement does not
       // use mass, but the backend requires valid motion properties.
@@ -2002,6 +2002,12 @@ bool PhysicsWorld::Drive(BodyHandle handle,double speed,double steering,double s
     swim.steering=control.steering;
   }
   return true;
+}
+double PhysicsWorld::WheelBrakingDeceleration(BodyHandle handle,bool reverse) const {
+  const auto* record=impl_->Resolve(handle);
+  if (!record || record->definition.motion!=MotionKind::Wheeled) return 0;
+  if (record->poseResetTick==impl_->tick) return record->definition.chassis.brakeAcceleration;
+  return impl_->chassis.at(handle.unit)->WheelBrakingDeceleration(reverse);
 }
 bool PhysicsWorld::ReadWheels(BodyHandle handle,std::vector<WheelState>& wheels) const {
   const auto* record=impl_->Resolve(handle);

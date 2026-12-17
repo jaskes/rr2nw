@@ -390,6 +390,9 @@ class PhysicsWorld {
   // Sweep the solid body between fitted poses. Walking support is checked separately.
   bool ClearHullMotion(BodyHandle handle,const Pose& from,const Pose& to,double clearance=0) const;
   bool ReadWheels(BodyHandle handle,std::vector<WheelState>& wheels) const;
+  // Nominal braking in m/s², reduced for a descent shared by the loaded tyres.
+  // Zero for an invalid wheel drive or a descent with no braking reserve.
+  double WheelBrakingDeceleration(BodyHandle handle,bool reverse) const;
   // The optional geometry uses the same rear/front order as the contacts.
   bool ReadDrumSupports(BodyHandle handle,std::array<DrumSupport,2>& rearAndFront,
       std::array<SupportDrum,2>* geometry=nullptr) const;

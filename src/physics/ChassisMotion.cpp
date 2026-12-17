@@ -362,13 +362,12 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
       else {
         auto* tire=static_cast<JPH::WheelSettingsWV*>(wheel);
         tire->mMaxSteerAngle=float(p.AxleSteerAngle(axle));
-        if (axle<p.trailingSupportAxles) {
-          tire->mLongitudinalFriction.Clear();
-          tire->mMaxBrakeTorque=0;
-        } else {
+        // Share one brake budget across all contacts, including the soles.
+        tire->mMaxBrakeTorque=float(profile.mass*p.brakeAcceleration*geometry.radius/count);
+        if (axle<p.trailingSupportAxles) tire->mLongitudinalFriction.Clear();
+        else {
           // Solid cylinders with a combined rotating mass of ten percent of the vehicle mass.
           tire->mInertia=float(.5*wheelMass*geometry.radius*geometry.radius);
-          tire->mMaxBrakeTorque=float(profile.mass*p.brakeAcceleration*geometry.radius/drivenWheels);
         }
       }
       settings.mWheels.push_back(wheel);
@@ -411,6 +410,17 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
     vehicle->SetCombineFriction([this,combine](unsigned index,float& longitudinal,float& lateral,const JPH::Body& ground,const JPH::SubShapeID& face) {
       if (padTraction_) longitudinal=lateral=0;
       else combine(index,longitudinal,lateral,ground,face);
+    });
+  }
+  if (p.trailingSupportAxles) {
+    // Undriven feet step freely until braking. A planted sole can resist
+    // sliding up to the same dry friction limit as a locked road wheel.
+    const auto combine=vehicle->GetCombineFriction();
+    const auto* driver=static_cast<const JPH::WheeledVehicleController*>(vehicle->GetController());
+    vehicle->SetCombineFriction([driver,combine,soles=count-drivenWheels](unsigned index,float& longitudinal,
+        float& lateral,const JPH::Body& ground,const JPH::SubShapeID& face) {
+      if (index<soles && driver->GetBrakeInput()>0) longitudinal=1;
+      combine(index,longitudinal,lateral,ground,face);
     });
   }
   // One wheel volume for runtime suspension, initial fitting and occupancy.
@@ -504,6 +514,19 @@ bool ChassisMotion::OverlapsWheels(const JPH::Shape& shape,const JPH::RMat44& tr
     if (hit.HadHit() && hit.mHit.mPenetrationDepth>0.0005f) return true;
   }
   return false;
+}
+
+double ChassisMotion::WheelBrakingDeceleration(bool reverse) const {
+  const auto& p=profile.chassis;
+  const auto forward=vehicle->GetVehicleBody()->GetRotation()*JPH::Vec3::sAxisZ();
+  const auto direction=reverse ? -forward : forward;
+  if (direction.GetY()>=0) return p.brakeAcceleration;
+  const double descent=DownhillComponent(*vehicle,direction);
+  if (descent<=0) return p.brakeAcceleration;
+  // The locked-tyre coefficient is 1. Jolt takes the geometric mean
+  // with the road material. Gravity uses part of the available grip.
+  const double grip=p.gravity*std::sqrt(DrySurfaceFriction*std::max(0.,1-descent*descent));
+  return std::max(0.,std::min(p.brakeAcceleration,grip)-p.gravity*descent);
 }
 
 bool ChassisMotion::TravelClear(double forwardSpeed,double lateralSpeed) const {

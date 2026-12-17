@@ -4,6 +4,8 @@
 #include <Jolt/Physics/Vehicle/VehicleConstraint.h>
 
 namespace rr2nw::physics {
+// Shared by world surface creation and the dry-road braking estimate.
+inline constexpr float DrySurfaceFriction=.8f;
 inline SurfaceId RegisteredSurface(const std::vector<JPH::BodyID>& surfaces,JPH::BodyID body) {
   const auto index=body.GetIndex();
   return index<surfaces.size() && surfaces[index]==body ? index+1 : 0;
@@ -19,6 +21,7 @@ class ChassisMotion {
   ChassisMotion& operator=(const ChassisMotion&)=delete;
   void PrepareStep(bool groundDrive,float seconds,std::optional<double>& straightHeading);
   void RestoreWheelSteering();
+  double WheelBrakingDeceleration(bool reverse) const;
   void SetBoost(bool held);
   bool Boosted() const { return driveFactor_!=1.; }
   void ReadWheels(std::vector<WheelState>& output,bool beforeFirstTick,

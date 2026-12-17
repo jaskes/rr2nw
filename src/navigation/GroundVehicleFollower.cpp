@@ -846,7 +846,15 @@ void GroundVehicleFollower::ReserveTurningRoom(const Pose& pose,Point3 goal,doub
 VehicleFollowStatus GroundVehicleFollower::Drive(const BodyState& state,double target,double steering,double speed,double sideTarget) {
   // Probe at least a reaction interval plus braking distance at the current
   // speed. Keep a small hull-to-wall gap even when starting from rest.
-  const double deceleration=std::min(roadBrakingDeceleration,brakeAcceleration_);
+  const double deceleration=std::min(roadBrakingDeceleration,motion_==MotionKind::Wheeled ?
+      world_.WheelBrakingDeceleration(vehicle_,std::signbit(target)) : brakeAcceleration_);
+  if (deceleration<=0) return Stop(VehicleFollowStatus::Stalled);
+  if (motion_==MotionKind::Wheeled && deceleration<roadBrakingDeceleration) {
+    // The clearance sweep measures metres along the chassis.
+    const auto axis=RotateVector(state.pose.rotation,{0,0,1});
+    const auto v=state.linearVelocity;
+    speed=std::max(speed,std::abs(axis.x*v.x+axis.y*v.y+axis.z*v.z));
+  }
   const auto& point=(*path_)[cursor_.next];
   const bool plannedStep=point.step && !cursor_.repeating;
   double reserve=(plannedStep ? .05 : .35)+PhysicsWorld::TickSeconds*speed;
@@ -1607,8 +1615,14 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     const double gain=span>cruise_ ? cruise_/span : 1.;
     return Drive(state,gain*(x*fx+z*fz)/horizontal,steering,speed,gain*(x*fz-z*fx)/horizontal);
   }
+  // The motor controls speed along the road. Using horizontal distance
+  // leaves a little margin for brake response on a descent.
+  const auto approach=[&](bool reverse) {
+    return motion_==MotionKind::Wheeled ?
+        std::min(approachDeceleration,world_.WheelBrakingDeceleration(vehicle_,reverse)) : approachDeceleration;
+  };
   if (point.use==VehiclePathUse::Retreat || point.use==VehiclePathUse::PullForward) {
-    const double limit=std::min(2.,std::sqrt(2*approachDeceleration*(distance-.5*point.radius)));
+    const double limit=std::min(2.,std::sqrt(2*approach(point.use==VehiclePathUse::Retreat)*(distance-.5*point.radius)));
     return Drive(state,point.use==VehiclePathUse::Retreat ? -limit : limit,0,speed);
   }
   if (turnRate_) {
@@ -1740,7 +1754,8 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   }
   if (point.arc) {
     const bool reverse=point.use==VehiclePathUse::ReverseArc;
-    const double limit=std::min({cruise_,2.,std::sqrt(2*approachDeceleration*brakingRoom)});
+    const double deceleration=approach(reverse);
+    const double limit=std::min({cruise_,2.,std::sqrt(2*deceleration*brakingRoom)});
     const double curvature=CurvatureOnArc(*point.arc,state.pose,chassis_,reverse);
     const auto steer=SteeringForCurvature(chassis_,curvature);
     const bool stop=last ? !traversal_.repeatFrom :
@@ -1748,7 +1763,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     // A downhill coast can carry the chassis out of the disc before it
     // comes to rest. Brake while there is still room for the gear change.
     const double rise=RotateVector(q,{0,0,reverse ? -1. : 1.}).y;
-    if (stop && rise<0 && speed*speed>2*std::min(approachDeceleration,brakeAcceleration_)*brakingRoom)
+    if (stop && rise<0 && speed*speed>2*deceleration*brakingRoom)
       return Submit(0,steer) ? cursor_.status : Stop(VehicleFollowStatus::Invalid);
     return Drive(state,reverse ? -limit : limit,steer,speed);
   }
@@ -1877,7 +1892,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   double limit=(std::min)(cruise_,std::sqrt(lateralAcceleration/(std::max)(.01,std::abs(curvature))));
   const double cornerSpeed=cursor_.repeating ? repeatSpeedSquared_[cursor_.next-*traversal_.repeatFrom] :
       cornerSpeedSquared_[cursor_.next];
-  limit=std::min(limit,std::sqrt(cornerSpeed+2*approachDeceleration*
+  limit=std::min(limit,std::sqrt(cornerSpeed+2*approach(cursor_.reverse)*
       std::max(0.,distance-.5*point.radius)));
   limit=(std::min)(limit,cursor_.reverse ? chassis_.reverseSpeed : chassis_.speed);
   double target=cursor_.reverse ? -limit : limit;

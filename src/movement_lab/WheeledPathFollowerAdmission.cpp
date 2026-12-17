@@ -59,6 +59,57 @@ void RampSpeed(int gear,bool uphill) {
   Require(world.Read(restored,parked) && std::hypot(parked.linearVelocity.x,parked.linearVelocity.y,
       parked.linearVelocity.z)<.05,"ramp brake did not hold");
 }
+void DescendingStop(int gear,bool trailing) {
+  const double grade=trailing ? .6 : .8;
+  const double angle=std::atan(grade);
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->identity="descending-stop";
+  scene->bounds={{-50,-50,-50},{50,50,50}};
+  scene->boxSurfaces.push_back({{{0,0,0},{std::sin(angle/2),0,0,std::cos(angle/2)}},{10,.25,45},1});
+  PhysicsWorld world(scene);
+  auto request=CarAt({0,2,0},-4,4);
+  auto& c=request.body.chassis;
+  request.maximumSlopeRadians=c.slopeRadians=std::atan(1.);
+  c.axles={{{1.5,-.45,-2},1.,.4},{{1.5,-.45,2},1.,.4}};
+  if (trailing) {
+    c.axles.back().attachment.z=3;
+    c.axles.insert(c.axles.begin()+1,ChassisAxle{{1.5,-.65,.8},.8,.4});
+    c.trailingSupportAxles=1;
+  }
+  if (gear<0) request.pose.rotation={0,1,0,0};
+  const auto car=world.Spawn(request);
+  Require(car.status==SpawnStatus::Created,"downhill stop spawn refused");
+  for (int i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(car.body,state),"missing downhill start");
+  const Point3 goal{0,state.pose.position.y-24*grade,24};
+  GroundVehicleFollower driver(world,car.body,{{goal,1.,1.}},4.);
+  for (int i=0;i<200;++i) {
+    Require(driver.Update()==VehicleFollowStatus::Driving,"descent ended prematurely");
+    world.Tick();
+  }
+  Point3 command;
+  Require(world.ReadChassisTravel(car.body,command) && gear*command.z>0,"wrong downhill gear");
+  const auto saved=world.Capture();
+  const auto cursor=driver.Capture();
+  const auto finish=[&] {
+    VehicleFollowStatus status=VehicleFollowStatus::Driving;
+    for (int i=200;i<720 && (status=driver.Update())==VehicleFollowStatus::Driving;++i) world.Tick();
+    Require(status==VehicleFollowStatus::Arrived,"downhill driver missed the stop");
+    for (int i=0;i<80;++i) world.Tick();
+  };
+  finish();
+  const auto end=world.Capture();
+  Require(world.Restore(saved) && driver.Restore(cursor),"could not restore downhill approach");
+  finish();
+  Require(world.SamePhysicalState(end),"restored downhill approach diverged");
+  Require(world.Read(world.Find(request.body.unit),state),"lost downhill stop");
+  const auto p=state.pose.position,v=state.linearVelocity;
+  const auto miss=std::hypot(p.x-goal.x,p.z-goal.z);
+  std::cout<<"descending-stop gear="<<gear<<" grade="<<grade<<" miss_m="<<miss<<'\n';
+  Require(miss<=1. && std::hypot(v.x,v.y,v.z)<.05,
+      "could not stop and hold on the descent");
+}
 void BridgeJoint() {
   auto def=std::make_shared<WorldDefinition>();
   def->identity="bridge-joint";
@@ -295,6 +346,7 @@ void Run() {
 int main() {
   try { Run(); BridgeJoint(); ReversePastPost(); MultiAxleBend(-1); MultiAxleBend(1);
     for (int gear:{-1,1}) for (bool uphill:{false,true}) RampSpeed(gear,uphill);
+    for (bool trailing:{true,false}) for (int gear:{-1,1}) DescendingStop(gear,trailing);
     for (int gear:{-1,1}) for (int side:{-1,1}) ShallowTransitBend(gear,side);
     std::cout<<"wheeled-path PASS\n"; return 0; }
   catch (const std::exception& e) { std::cerr<<"wheeled-path FAIL "<<e.what()<<'\n'; return 1; }

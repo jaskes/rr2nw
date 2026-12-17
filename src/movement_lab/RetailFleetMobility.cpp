@@ -27,15 +27,20 @@ struct Course {
   double radius=0.;
 };
 
-std::shared_ptr<WorldDefinition> ReferenceFloor(double radius) {
+std::shared_ptr<WorldDefinition> ReferenceFloor(double radius,double descent=0.) {
   auto scene=std::make_shared<WorldDefinition>();
   scene->identity="fleet-reference";
   const double extent=std::max(95.,radius+30.);
   scene->bounds={{-extent-5,-15,-extent-5},{extent+5,45,100}};
+  if (descent) {
+    scene->bounds.minimum.y=-extent-5;
+    scene->bounds.maximum.y=extent+5;
+  }
   StaticModel floor;
   // A wide deck, an 8% ramp and its crest. Each strip uses actual mesh triangles.
   const std::array<Point3,5> profile={{{0,0,-extent},{0,0,45},{0,.96,57},{0,.96,69},{0,.96,95}}};
-  for (const auto p:profile) {
+  for (auto p:profile) {
+    if (descent) p.y=-descent*p.z;
     const auto i=static_cast<unsigned>(floor.mesh.vertices.size());
     floor.mesh.vertices.push_back({-extent,p.y,p.z});
     floor.mesh.vertices.push_back({ extent,p.y,p.z});
@@ -114,7 +119,7 @@ const char* DriveKind(const BodyDefinition& body) {
   return nullptr;
 }
 
-enum class FleetInput { Direct, Follower, Planned };
+enum class FleetInput { Direct, Follower, Planned, Descent };
 
 // The routed trial uses the same surveyed road and physical finish as the
 // steering trials. Limit the bake to a one-tile apron around the 24 m leg.
@@ -287,7 +292,7 @@ const char* Run(PhysicsWorld& world,const Course& course,const LegacyMovementPro
   const double distance=course.turn ? course.radius*quarterTurn : length;
   const auto limit=unsigned(std::ceil((2*distance/speed+6)*PhysicsWorld::TicksPerSecond));
   const char* result="timeout";
-  bool reportedShunt=false;
+  bool reportedShunt=false,drove=false;
   // A vehicle that arrives on its last driving tick still gets the same
   // two seconds of braking as every other vehicle.
   for (unsigned tick=0;tick<limit || brake;++tick) {
@@ -327,6 +332,12 @@ const char* Run(PhysicsWorld& world,const Course& course,const LegacyMovementPro
           swimmer ? world.Swim(spawn.body,{0,0,command},0) : world.Drive(spawn.body,command,brake ? 0. : steering);
       if (!accepted) { result="command-refused"; break; }
     }
+    if (input==FleetInput::Descent) {
+      Point3 command;
+      if (!world.ReadChassisTravel(spawn.body,command)) return "missing-command";
+      if (command.z*dz<0) return "changed-gear";
+      drove|=command.z!=0;
+    }
     world.Tick();
     if (!world.Read(spawn.body,state)) throw std::runtime_error("fleet drive lost its body");
     const double x=state.pose.position.x-course.start.x,z=state.pose.position.z-course.start.z;
@@ -347,8 +358,9 @@ const char* Run(PhysicsWorld& world,const Course& course,const LegacyMovementPro
       const double miss=std::hypot(state.pose.position.x-course.end.x,state.pose.position.z-course.end.z);
       // A detour can arrive accurately but leave the reference lane. In
       // routed trials qualify the stop and support before scoring the lane.
-      const bool missed=planned ? miss>goal.radius || std::abs(state.pose.position.y-goal.center.y)>goal.verticalTolerance
-                                : miss>2.;
+      const bool missed=(planned || input==FleetInput::Descent) ?
+          miss>goal.radius || std::abs(state.pose.position.y-goal.center.y)>goal.verticalTolerance : miss>2.;
+      if (input==FleetInput::Descent && !drove) return "no-drive";
       result=!planned && sideError>2. ? "left-lane" : missed ? "missed-stop" :
           std::hypot(v.x,v.z)>.2 ? "still-moving" : "pass";
       break;
@@ -604,6 +616,35 @@ void CheckRetailCrestStance(SimulationContext& context,const std::string& attrib
   std::cout<<"crest-idle ticks=120 drift_m="<<drift<<" max_up_delta="<<tilt<<" max_wheel_rad_s="<<spin
       <<" minimum_loaded="<<minimumLoad<<" wheels="<<wheels.size()<<'\n';
   if (drift>.02 || tilt>.01745 || spin>.05 || !minimumLoad) throw std::runtime_error("respawn is not at rest on the road");
+}
+
+void CheckRetailFleetDescent(SimulationContext& context,unsigned percent) {
+  const double grade=percent/100.;
+  PhysicsWorld world(ReferenceFloor(0,grade));
+  const auto people=BuildLegacyPeopleArchetypes(context);
+  const auto taxis=BuildLegacyTaxiArchetypes(context);
+  const auto tanks=BuildLegacyTankArchetypes(context);
+  const auto models=BuildLegacyBodyTemplates(context,people,taxis,tanks);
+  unsigned tested=0,failed=0,excluded=0;
+  for (const auto& [name,model]:models) {
+    const auto& body=model.movement.body;
+    if (body.motion!=MotionKind::Wheeled) continue;
+    for (int gear:{-1,1}) {
+      std::cout<<"descent-run attribute="<<name<<" grade_pct="<<percent<<" gear="<<gear;
+      if (std::atan(grade)>body.chassis.slopeRadians || (gear<0 && !body.chassis.reverseSpeed)) {
+        ++excluded;
+        std::cout<<" result=outside-profile"<<std::endl;
+        continue;
+      }
+      const Course course{{0,0,0},{0,-grade*length,length},gear<0 ? 2*quarterTurn : 0,grade,"descent",false};
+      const std::string_view result=Run(world,course,model.movement,FleetInput::Descent);
+      std::cout<<" result="<<result<<std::endl;
+      ++tested;
+      if (result!="pass") ++failed;
+    }
+  }
+  std::cout<<"descent-summary grade_pct="<<percent<<" tested="<<tested<<" failed="<<failed<<" excluded="<<excluded<<std::endl;
+  if (!tested || failed) throw std::runtime_error("fleet descent incomplete");
 }
 
 void CheckRetailFleetMobility(SimulationContext& context,const std::shared_ptr<const WorldDefinition>& level,
