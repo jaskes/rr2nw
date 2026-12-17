@@ -1,6 +1,66 @@
 --- a/RecastMesh.cpp
 +++ b/RecastMesh.cpp
-@@ -525,6 +525,19 @@
+@@ -237,12 +237,33 @@
+ 	return a[0] == b[0] && a[2] == b[2];
+ }
+ 
++// RR2NW: an edge outside the diagonal's closed bounds cannot intersect it.
++// For a collapsed segment between() tests only Z. Reject on Z first and
++// leave X to the original test if either segment collapses to a point.
++struct rcDiagonalBounds
++{
++	const int xmin, xmax, zmin, zmax;
++
++	rcDiagonalBounds(const int* a, const int* b)
++		: xmin(rcMin(a[0], b[0])), xmax(rcMax(a[0], b[0])),
++		  zmin(rcMin(a[2], b[2])), zmax(rcMax(a[2], b[2])) {}
++
++	bool excludes(const int* a, const int* b) const
++	{
++		if ((a[2] < zmin && b[2] < zmin) || (a[2] > zmax && b[2] > zmax))
++			return true;
++		return ((a[0] < xmin && b[0] < xmin) || (a[0] > xmax && b[0] > xmax)) &&
++		       (xmin != xmax || zmin != zmax) && !vequal(a, b);
++	}
++};
++
+ // Returns T iff (v_i, v_j) is a proper internal *or* external
+ // diagonal of P, *ignoring edges incident to v_i and v_j*.
+ static bool diagonalie(int i, int j, int n, const int* verts, int* indices)
+ {
+ 	const int* d0 = &verts[(indices[i] & 0x0fffffff) * 4];
+ 	const int* d1 = &verts[(indices[j] & 0x0fffffff) * 4];
++	const rcDiagonalBounds bounds(d0, d1);
+ 	
+ 	// For each edge (k,k+1) of P
+ 	for (int k = 0; k < n; k++)
+@@ -254,6 +275,8 @@
+ 			const int* p0 = &verts[(indices[k] & 0x0fffffff) * 4];
+ 			const int* p1 = &verts[(indices[k1] & 0x0fffffff) * 4];
+ 
++			if (bounds.excludes(p0, p1))
++				continue;
+ 			if (vequal(d0, p0) || vequal(d1, p0) || vequal(d0, p1) || vequal(d1, p1))
+ 				continue;
+ 			
+@@ -293,6 +316,7 @@
+ {
+ 	const int* d0 = &verts[(indices[i] & 0x0fffffff) * 4];
+ 	const int* d1 = &verts[(indices[j] & 0x0fffffff) * 4];
++	const rcDiagonalBounds bounds(d0, d1);
+ 	
+ 	// For each edge (k,k+1) of P
+ 	for (int k = 0; k < n; k++)
+@@ -304,6 +328,8 @@
+ 			const int* p0 = &verts[(indices[k] & 0x0fffffff) * 4];
+ 			const int* p1 = &verts[(indices[k1] & 0x0fffffff) * 4];
+ 			
++			if (bounds.excludes(p0, p1))
++				continue;
+ 			if (vequal(d0, p0) || vequal(d1, p0) || vequal(d0, p1) || vequal(d1, p1))
+ 				continue;
+ 			
+@@ -525,6 +551,19 @@
  	int dy = (int)verts[va*3+2] - (int)verts[vb*3+2];
  	
  	return dx*dx + dy*dy;
@@ -20,7 +80,7 @@
  }
  
  static void mergePolyVerts(unsigned short* pa, unsigned short* pb, int ea, int eb,
-@@ -1160,6 +1173,9 @@
+@@ -1160,6 +1199,9 @@
  		// Merge polygons.
  		if (nvp > 3)
  		{
@@ -30,7 +90,7 @@
  			for(;;)
  			{
  				// Find best polygons to merge.
-@@ -1168,20 +1184,30 @@
+@@ -1168,20 +1210,30 @@
  				
  				for (int j = 0; j < npolys-1; ++j)
  				{
@@ -74,7 +134,7 @@
  					}
  				}
  				
-@@ -1190,6 +1216,9 @@
+@@ -1190,6 +1242,9 @@
  					// Found best, merge.
  					unsigned short* pa = &polys[bestPa*nvp];
  					unsigned short* pb = &polys[bestPb*nvp];

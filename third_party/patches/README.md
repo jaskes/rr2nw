@@ -72,6 +72,21 @@ Release and RelWithDebInfo. This verifies the library correction, not a calibrat
 retail chassis or gameplay integration.
 
 
+## Recast contour triangulation
+
+The first part of `recast-polygon-merge.patch` applies to both diagonal tests in
+[RecastMesh.cpp](https://github.com/recastnavigation/recastnavigation/blob/b4554541b658630816dba41466eb1cefb624519e/Recast/Source/RecastMesh.cpp).
+Each diagonal has fixed integer bounds in XZ. Skip edges strictly outside those
+bounds before testing intersection. Equality still needs the original test.
+For a segment that collapses to one point, the pinned `between()` function
+tests only Z. Disjoint Z intervals are always safe to skip. Skip on X only
+when both segments have nonzero length in XZ.
+
+The scan visits the remaining edges in the original order. The change adds
+four integers per active diagonal and no allocations. The existing
+[comparison test](../../src/movement_lab/RecastMergeAdmission.cpp) includes
+a repeated point across a notch that detects an incorrect rejection on X.
+
 ## Recast convex polygon merging
 
 At pinned revision `b4554541b658630816dba41466eb1cefb624519e`, Recast searches every polygon pair in a contour after each convex merge. The score of a pair depends on its two polygons. The patch remembers each row's highest positive score and first winning partner in the triangle-index scratch that Recast has finished reading. A merge changes one polygon and may move the last polygon into a vacated slot. Rows whose winner changed are rescanned. The remaining rows need only score the changed slots. The original pair order breaks equal-score ties. Edge selection and vertex merging still use the upstream functions.

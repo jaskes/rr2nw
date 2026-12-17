@@ -50,7 +50,7 @@ function(rr2nw_add_movement_dependencies)
   rr2nw_patch_recast_source("${rr2nw_recast_SOURCE_DIR}" "${rr2nw_recast_BINARY_DIR}"
     RecastMesh.cpp recast-polygon-merge
     "c1dab1383688cf37398abad47e6897a29e17ae2a00b1d20dc8f95126b1a8725a"
-    "cbf32b30b0bfa476b7339621871e66afaf83721800926303b268b168c06960e6")
+    "52044990c394665799f8445ef72a6332285609519d1a3f3f8c6a878fc1478665")
   rr2nw_patch_recast_source("${rr2nw_recast_SOURCE_DIR}" "${rr2nw_recast_BINARY_DIR}"
     RecastMeshDetail.cpp recast-detail-samples
     "b1fe99540334134a6307ab3c013dcc5c6b5f9ed41309137b7a8635ebcea1ed20"
