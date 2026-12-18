@@ -371,7 +371,14 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
   int drivingTo=-1;
   CFVector3 routeGoal(0,0,0);
   double lastHealth=0.;
-  for (unsigned tick=0;tick<12000;++tick) {
+  const auto remaining=[&] {
+    return std::count_if(rivals.begin(),rivals.end(),[&](KR_ObjectID id) {
+      const auto actor=static_cast<IUnit*>(context.queryInterface(id,IUnitIID));
+      return actor && actor->getDamage()>0.;
+    });
+  };
+  constexpr unsigned battleLimit=12000;
+  for (unsigned tick=0;tick<battleLimit;++tick) {
     BodyState chassis;
     Check(world.Read(ride.body,chassis),"the player's issued S25 jeep was destroyed");
     const auto driver=Inspect(context,player);
@@ -483,21 +490,29 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
     ApplyInput(context,TURN_RIGHT,turn);
     ApplyInput(context,MOVE_FORWARD,drive);
     advance();
-    if (tick%100) continue;
+    // Infantry may still be firing after the last objective falls. Leave
+    // a stationary jeep on the ground while the script processes the result.
+    bool parked=false;
+    if (target<0) {
+      Check(world.Read(ride.body,chassis),"S25 jeep destroyed before dismount");
+      const auto v=chassis.linearVelocity;
+      bool grounded=false;
+      parked=std::hypot(v.x,v.y,v.z)<.25 && world.ReadVehicleGrounded(ride.body,grounded) && grounded;
+    }
+    if (tick%100 && !parked) continue;
     RecruitCenterObjectiveStateSummary mission{};
     BulletRuntimeTelemetry shots{};
     Check(RecruitCenterSubjectState_ObjectiveState(&context,&mission) && mission.missions==1 &&
         !mission.failedMissions && BulletSubjectState_OwnerRuntimeTelemetry(&context,"Vehicle.Default",&shots),
         "S25 mission or player telemetry lost");
-    unsigned alive=0,rivalShots=0,rivalHits=0;
+    const auto alive=remaining();
+    unsigned rivalShots=0,rivalHits=0;
     for (unsigned i=0;i<rivals.size();++i) {
-      auto* actor=static_cast<IUnit*>(context.queryInterface(rivals[i],IUnitIID));
-      if (actor && actor->getDamage()>0.) ++alive;
       BulletRuntimeTelemetry rival{};
       Check(BulletSubjectState_OwnerRuntimeTelemetry(&context,objectives[i],&rival),"S25 lost a rival's shot counters");
       rivalShots+=rival.acceptedStarts;
       rivalHits+=rival.playerImpacts;
-      if (mission.successMissions) {
+      if (parked) {
         const auto& sight=observations[i];
         log<<"S25 rival="<<objectives[i]<<" shots="<<rival.acceptedStarts<<" direct_player_hits="<<rival.playerImpacts
            <<" player_visible_ticks="<<sight.playerVisible<<" selected_player_ticks="<<sight.playerSelected
@@ -509,19 +524,34 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
        <<" visible="<<visible<<" yaw="<<yaw<<" pitch="<<pitch<<" alive="<<alive<<" hp="<<driver.damage
        <<" shots="<<shots.acceptedStarts<<" hits="<<shots.dynamicImpacts<<" secondary_left="<<driver.secondaryBulletCount<<" rival_shots="<<rivalShots
        <<" rival_player_hits="<<rivalHits<<" success="<<mission.successMissions<<std::endl;
-    if (!mission.successMissions) continue;
-    Check(!alive && shots.dynamicImpacts>0,"S25 victory requires three defeated objectives and player impacts");
+    Check(!mission.successMissions || !alive,"S25 victory with surviving objectives");
+    if (alive || !parked) continue;
+    Check(shots.dynamicImpacts>0,"S25 requires player impacts");
     for (int action:{FIRE_PRIMARY,FIRE_SECONDARY,STRAFE_RIGHT,LOOK_DOWN,TURN_RIGHT,MOVE_FORWARD}) ApplyInput(context,action,0.);
-    for (unsigned i=0;i<40;++i) advance();
+    log<<"S25 parked tick="<<tick<<" hp="<<Inspect(context,player).damage<<std::endl;
     ApplyInput(context,CHANGE_VEHICLE,1); ApplyInput(context,CHANGE_VEHICLE,0);
-    for (unsigned i=0;i<4;++i) advance();
+    constexpr unsigned dismountTicks=4;
+    for (unsigned i=0;i<dismountTicks;++i) advance();
     BodyHandle foot;
     BodyState walker;
     CharacterSupport support;
     Check(movement.ReadBody(player,foot,walker) && foot.unit!=ride.body.unit &&
         world.ReadCharacterSupport(foot,support) && support.grounded,"S25 player could not dismount on the arena");
+    unsigned verdictTick=tick+dismountTicks;
+    for (;verdictTick<battleLimit;++verdictTick) {
+      Check(RecruitCenterSubjectState_ObjectiveState(&context,&mission) && mission.missions==1 &&
+          !mission.failedMissions,"lost S25 verdict after dismount");
+      if (mission.successMissions) break;
+      advance();
+    }
+    Check(verdictTick<battleLimit,"S25 script did not confirm victory");
+    Check(world.Read(ride.body,chassis),"S25 jeep destroyed before victory");
+    const auto survivors=remaining();
+    Check(!survivors,"S25 objectives returned after dismount");
+    log<<"S25 victory tick="<<verdictTick<<" alive="<<survivors<<" success="<<mission.successMissions
+       <<" on_foot_hp="<<Inspect(context,player).damage<<std::endl;
     const auto visits=RecruitCenterSubjectState_AdmissionCount(), exits=RecruitCenterSubjectState_EjectionCount();
-    const auto returning=WalkToRecruitment(context,"Marauders.Recruit.0",advance);
+    const auto returning=WalkToRecruitment(context,"Marauders.Recruit.0",advance,&log);
     RecruitCenterMissionProbeSummary briefing{};
     Check(RecruitCenterSubjectState_AdmissionCount()==visits+1 && RecruitCenterSubjectState_EjectionCount()==exits+1 &&
         RecruitCenterSubjectState_LastMissionSummary(&briefing) && std::string(briefing.centerName)=="Marauders.Recruit.0" &&
