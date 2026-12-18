@@ -36,17 +36,36 @@ steady dry contact. It does not predict a grade change or grip used by
 cornering. Earlier lookahead for crests and traffic priority still uses
 the nominal limits.
 
+For a final stop on a descent the speed controller takes time to respond.
+With a speed feedback gain of 4 s⁻¹, the driver reserves one response interval
+`T = 0.25 s`. For horizontal room `d` and available approach deceleration `a`,
+the speed limit follows from `v T + v² / (2 a) ≤ d`. The positive root is
+`sqrt((a T)² + 2 a d) − a T`. Only a terminal point with zero exit speed
+on a non-repeating path uses this allowance. The travel direction and
+loaded contacts must agree on the descent.
+
+Reversing near the destination brings the fixed axle into play. On a long
+chassis, steering toward the centre of a close disc can swing the body out
+of it. Within one wheelbase the driver keeps a straight line if that line
+crosses the disc. Otherwise it can use an arc about the fixed axle when
+the arc fits the steering range and needs less lock. This rule is shared
+with reverse transit corners. Offset markers keep their own geometry.
+
 On a chassis with trailing feet the motor still drives only the wheels.
 Each contact gets brake torque `mass * ratedBrakeAcceleration * radius / count`.
 A sole resists longitudinal sliding only while the brake is applied, using
 the locked tyre coefficient. This shares the existing brake force budget
-without adding drive axles or changing lateral grip.
+without adding drive axles. At rest on a grade the driver can hold a
+[locked contact](PhysicsOwner.md#удержание-на-уклоне) in either direction
+within the available brake and tyre impulses.
 
 [Wheel admission](../../../src/movement_lab/WheeledPathFollowerAdmission.cpp)
 restores a moving chassis and its driver, then compares the final physics
 state after a stop in either gear. The [fleet descent trial](../../../src/movement_lab/RetailFleetMobility.cpp)
 takes profiles from a retail level and runs them on a straight mesh at the
-requested percent grade. See [runs and limits](Progress.md#остановка-на-спуске).
+requested percent grade. The matching `--fleet-park` trial records peak
+displacement over one minute and again from the halfway pose. See
+[runs and limits](Progress.md#опора-и-удержание-на-уклоне).
 
 ## Transmitting torque on large wheels
 
