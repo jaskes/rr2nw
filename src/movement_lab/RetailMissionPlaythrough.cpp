@@ -46,6 +46,16 @@ SRecoveredVehicleRuntimeState Inspect(SimulationContext& context,KR_ObjectID pla
   Check(VehicleRuntimeState_Inspect(&context,player,&s) && !s.dead && s.active,"mission player is unavailable");
   return s;
 }
+std::pair<double,double> WeaponSpeeds(SimulationContext& context) {
+  const auto shotSpeed=[&](int index) {
+    AttributeBullet* round=nullptr;
+    Check(BulletAttributeState_ResolveEncodedIndex(&context,index,&round) && round && round->m_startSpeed>0,
+        "issued vehicle has no usable weapon profile");
+    return round->m_startSpeed;
+  };
+  const auto& weapons=g_vehicle->CurrentAttribute();
+  return {shotSpeed(weapons.m_bulletAttrIndex),shotSpeed(weapons.m_bulletSecAttrIndex)};
+}
 void ApplyInput(SimulationContext& context,int action,double value) {
   if (!VehicleRuntimeState_ApplyControl(&context,action,std::clamp(value,-1.,1.))) {
     std::ostringstream error;
@@ -343,15 +353,7 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
   const auto ride=BoardIssuedTaxi(context,previousTaxis,taxi.c_str(),nullptr,advance);
   ApplyInput(context,FORCEAGE,0);
   log<<"S25 boarded "<<taxi<<" unit="<<ride.body.unit<<" walk_ticks="<<ride.approachTicks<<std::endl;
-  const auto shotSpeed=[&](int index) {
-    AttributeBullet* round=nullptr;
-    Check(BulletAttributeState_ResolveEncodedIndex(&context,index,&round) && round && round->m_startSpeed>0,
-        "S25 issued jeep has no usable weapon profile");
-    return round->m_startSpeed;
-  };
-  const auto& weapons=g_vehicle->CurrentAttribute();
-  const double primarySpeed=shotSpeed(weapons.m_bulletAttrIndex);
-  const double secondarySpeed=shotSpeed(weapons.m_bulletSecAttrIndex);
+  const auto [primarySpeed,secondarySpeed]=WeaponSpeeds(context);
   struct EnemyObservation {
     unsigned playerVisible=0,playerSelected=0,otherSelected=0;
     double bestPlayerAngle=180.,maximumPlayerRange=0.;
@@ -771,7 +773,9 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
   struct Target { std::string name; KR_ObjectID id; double radius; bool armoured; };
   std::vector<Target> enemies;
   constexpr std::size_t riverApproach=28;
-  constexpr double watchRadius=225.;
+  constexpr double watchRadius=225.,closeRange=35.,standOff=145.;
+  const auto [primarySpeed,secondarySpeed]=WeaponSpeeds(context);
+  log<<"escort projectile speeds primary="<<primarySpeed<<" secondary="<<secondarySpeed<<std::endl;
   const auto meetTraffic=[&](UnitId driver,Point3 at) {
     std::optional<LegacyRouteObservation> nearby;
     for (const auto& order:movement.ObserveRoutes()) {
@@ -852,7 +856,7 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
     CFVector3 delta=travel;
     const char* selected=nullptr;
     UnitId target=0;
-    bool armoured=false;
+    bool armoured=false,secondary=false;
     double closest=watchRadius;
     double angularTolerance=.035;
     for (const auto& [name,id,radius,hasHull]:enemies) {
@@ -872,11 +876,18 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
       // At short range the centre may lie outside the steering deadband
       // while the crosshair still covers the target's hull.
       angularTolerance=(std::max)(.035,std::atan2(radius,distance));
-      // The issued walker's primary round travels at 160 m/s in the
-      // retail 04D script and follows the Arena projectile's gravity.
-      const double flight=distance/160.;
+      // The issued walker has explosive barrels for nearby armour.
+      // Keep clear of the blast and reserve them for the stand-off fight.
+      secondary=armoured && driver.secondaryBulletCount>0 && distance>=closeRange && distance<standOff;
       const auto velocity=tank.linearVelocity;
-      delta=aim+CFVector3(velocity.x,velocity.y+4.9*flight,velocity.z)*flight;
+      const double speed=secondary ? secondarySpeed : primarySpeed;
+      double flight=distance/speed;
+      // The slower round benefits from two more flight-time estimates
+      // with target motion and Arena gravity included in the range.
+      for (int i=0;i<(secondary ? 3 : 1);++i) {
+        delta=aim+CFVector3(velocity.x,velocity.y+4.9*flight,velocity.z)*flight;
+        flight=Abs(delta)/speed;
+      }
     }
     const auto yaw=std::atan2(delta*right,delta*forward);
     const auto pitch=std::atan2(delta*up,std::hypot(delta*right,delta*forward));
@@ -893,7 +904,7 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
     // Stop to turn towards a nearby threat only while the view is
     // converging. At the limit of travel the driver must move to regain
     // an angle and leave space for the escort behind it.
-    const bool close=selected && closest<35.;
+    const bool close=selected && closest<closeRange;
     if (!close || target!=watching || fire || error+angularTolerance<bestAngle) {
       watching=close ? target : 0;
       lastTurn=tick;
@@ -906,7 +917,7 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
     CFVector3 drive=hold ? CFVector3(0,0,0) : travel;
     // A walker can still make progress across an opponent's path.
     // Remove just the part of the road input that would close the gap.
-    if (!hold && armoured && closest<145.) {
+    if (!hold && armoured && closest<standOff) {
       const CFVector3 approach(delta.x,0,delta.z);
       const double length2=approach*approach;
       if (length2>0 && drive*approach>0)
@@ -919,7 +930,8 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
     const double travelScale=(std::max)(5.,Abs(drive));
     ApplyInput(context,MOVE_FORWARD,(drive*forward)/travelScale);
     ApplyInput(context,STRAFE_RIGHT,(drive*right)/travelScale);
-    ApplyInput(context,FIRE_PRIMARY,fire ? 1. : 0.);
+    ApplyInput(context,FIRE_PRIMARY,fire && !secondary ? 1. : 0.);
+    ApplyInput(context,FIRE_SECONDARY,fire && secondary ? 1. : 0.);
     advance();
     if (tick%200==0) {
       const auto* pusher=dynamic_cast<const People*>(static_cast<KR_Object*>(context.queryInterface(escort,IUnknownIID)));
@@ -928,6 +940,7 @@ void PlayActekEscort(SimulationContext& context,const std::function<void()>& run
       Check(BulletSubjectState_OwnerRuntimeTelemetry(&context,"Vehicle.Default",&bullets),"missing player projectile telemetry");
       log<<"escort player tick="<<tick<<" waypoint="<<next<<" x="<<p.x<<" y="<<p.y<<" z="<<p.z
           <<" threat="<<(selected ? selected : "-")<<" range="<<closest<<" yaw="<<yaw<<" pitch="<<pitch
+          <<" barrels="<<driver.secondaryBulletCount
           <<" shots="<<bullets.acceptedStarts<<" hits="<<bullets.dynamicImpacts<<" health="<<driver.damage
           <<" escort_node="<<pusher->m_previousRouteNode<<" separation="<<separation
           <<" escort_health="<<pusher->m_damage<<std::endl;
