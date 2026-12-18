@@ -1588,10 +1588,11 @@ int main(int argc,char** argv) {
   const bool walkerRouteFit=mode.rfind(fitPrefix,0)==0 && mode.size()>fitPrefix.size();
   const bool columns=mode=="--ground-columns";
   const std::string fleetPrefix="--fleet-mobility=",radiusPrefix="--fleet-reference=",stancePrefix="--crest-stance=";
-  const std::string routePrefix="--fleet-routes=",descentPrefix="--fleet-descent=";
+  const std::string routePrefix="--fleet-routes=",descentPrefix="--fleet-descent=",parkPrefix="--fleet-park=";
   const bool fleetRoutes=mode.rfind(routePrefix,0)==0;
-  const bool fleetDescent=mode.rfind(descentPrefix,0)==0;
-  const bool fleet=fleetRoutes || fleetDescent || mode=="--fleet-reference" ||
+  const bool fleetPark=mode.rfind(parkPrefix,0)==0;
+  const bool fleetGrade=fleetPark || mode.rfind(descentPrefix,0)==0;
+  const bool fleet=fleetRoutes || fleetGrade || mode=="--fleet-reference" ||
       mode.rfind(radiusPrefix,0)==0 || mode.rfind(fleetPrefix,0)==0;
   const bool withPack=(argc==5 || argc==7) && (fleet || mode.rfind(stancePrefix,0)==0 ||
       mode=="--parked-ground" || templates || missionFooting || missionCatalog || walkerRouteFit || groundRouteFit ||
@@ -1608,6 +1609,7 @@ int main(int argc,char** argv) {
               << "  --fleet-routes=<seed> [--mod-dir path] plans and follows each surveyed dry course with ground vehicles and pedestrians\n"
               << "  --fleet-reference[=radius_m] [--mod-dir path] drives the level's ground profiles on an empty deck, ramp and two turns\n"
               << "  --fleet-descent=<percent> [--mod-dir path] tests wheeled stops downhill in both gears at a 1..100 percent grade\n"
+              << "  --fleet-park=<percent> [--mod-dir path] checks one minute of braked rest on the same grades\n"
               << "  --crest-stance=attribute [--mod-dir path] checks grounded placement at a chassis's measured parking position\n"
               << "  --chassis-order=attribute reads start XYZ, yaw radians, support min/max Y, target XYZ, cruise m/s, tick limit and optional 'hold'\n"
               << "  --chassis-stop=attribute reads start XYZ, yaw radians, support min/max Y, acceleration ticks and maximum tilt degrees\n"
@@ -2357,14 +2359,13 @@ int main(int argc,char** argv) {
       std::uint32_t value=32;
       const auto end=mode.data()+mode.size();
       if (mode!="--fleet-reference") {
-        const auto prefixLength=fleetDescent ? descentPrefix.size() : fleetRoutes ? routePrefix.size() :
-            survey ? fleetPrefix.size() : radiusPrefix.size();
-        const auto parsed=std::from_chars(mode.data()+prefixLength,end,value);
+        // Each accepted numeric fleet option has a single '=' before its value.
+        const auto parsed=std::from_chars(mode.data()+mode.find('=')+1,end,value);
         Require(parsed.ec==std::errc{} && parsed.ptr==end,"fleet course requires an unsigned integer");
       }
-      if (fleetDescent) {
-        Require(value>=1 && value<=100,"descent grade must be 1..100 percent");
-        CheckRetailFleetDescent(*g_super.m_context,value);
+      if (fleetGrade) {
+        Require(value>=1 && value<=100,"grade must be 1..100 percent");
+        CheckRetailFleetGrade(*g_super.m_context,value,fleetPark);
         return 0;
       }
       Require(survey || (value>=1 && value<=1000),"reference turn radius must be 1..1000 metres");

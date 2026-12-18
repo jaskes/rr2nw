@@ -119,7 +119,7 @@ const char* DriveKind(const BodyDefinition& body) {
   return nullptr;
 }
 
-enum class FleetInput { Direct, Follower, Planned, Descent };
+enum class FleetInput { Direct, Follower, Planned, Descent, Park };
 
 // The routed trial uses the same surveyed road and physical finish as the
 // steering trials. Limit the bake to a one-tile apron around the 24 m leg.
@@ -217,23 +217,34 @@ const char* Run(PhysicsWorld& world,const Course& course,const LegacyMovementPro
   struct RemoveBody { PhysicsWorld& world; BodyHandle handle; ~RemoveBody() {world.Remove(handle);} } cleanup{world,spawn.body};
   BodyState initial;
   BodyState parked;
-  if (input==FleetInput::Descent && !world.Read(spawn.body,parked)) throw std::runtime_error("missing descent start");
-  double drift=0.,tiltChange=0.;
+  const bool gradeTest=input==FleetInput::Descent || input==FleetInput::Park;
+  if (gradeTest && !world.Read(spawn.body,parked)) throw std::runtime_error("missing grade start");
+  constexpr unsigned halfMinute=30*PhysicsWorld::TicksPerSecond;
+  const unsigned settleTicks=input==FleetInput::Park ? 2*halfMinute : 40;
+  Point3 halfway{};
+  double drift=0.,tiltChange=0.,creep=0.;
   double minUp=1.;
-  for (unsigned i=0;i<40;++i) {
+  for (unsigned tick=1;tick<=settleTicks;++tick) {
     world.Tick();
     if (!world.Read(spawn.body,initial)) throw std::runtime_error("fleet probe lost its body");
     const auto up=RotateVector(initial.pose.rotation,{0,1,0});
     minUp=std::min(minUp,up.y);
-    if (input==FleetInput::Descent) {
+    if (gradeTest) {
       const auto p=parked.pose.position,q=initial.pose.position;
       const auto start=RotateVector(parked.pose.rotation,{0,1,0});
       drift=std::max(drift,std::hypot(p.x-q.x,p.y-q.y,p.z-q.z));
       tiltChange=std::max(tiltChange,std::hypot(start.x-up.x,start.y-up.y,start.z-up.z));
+      if (tick==halfMinute) halfway=q;
+      if (tick>halfMinute) creep=std::max(creep,std::hypot(q.x-halfway.x,q.y-halfway.y,q.z-halfway.z));
     }
     if (minUp<=0.) return "overturned-at-start";
   }
-  if (input==FleetInput::Descent) std::cout<<" drift_m="<<drift<<" tilt_change="<<tiltChange;
+  if (gradeTest) std::cout<<" drift_m="<<drift<<" tilt_change="<<tiltChange;
+  if (input==FleetInput::Park) {
+    const auto p=parked.pose.position,q=initial.pose.position;
+    std::cout<<" creep_m="<<creep<<" final_drift_m="<<std::hypot(p.x-q.x,p.y-q.y,p.z-q.z);
+    return drift<.05 && creep<.01 ? "pass" : "sliding";
+  }
   if (swimmer) {
     bool swimming=false;
     if (!world.ReadSwimming(spawn.body,swimming) || !swimming) return "swim-drive-inactive";
@@ -629,8 +640,9 @@ void CheckRetailCrestStance(SimulationContext& context,const std::string& attrib
   if (drift>.02 || tilt>.01745 || spin>.05 || !minimumLoad) throw std::runtime_error("respawn is not at rest on the road");
 }
 
-void CheckRetailFleetDescent(SimulationContext& context,unsigned percent) {
+void CheckRetailFleetGrade(SimulationContext& context,unsigned percent,bool park) {
   const double grade=percent/100.;
+  const char* label=park ? "park" : "descent";
   PhysicsWorld world(ReferenceFloor(0,grade));
   const auto people=BuildLegacyPeopleArchetypes(context);
   const auto taxis=BuildLegacyTaxiArchetypes(context);
@@ -641,21 +653,21 @@ void CheckRetailFleetDescent(SimulationContext& context,unsigned percent) {
     const auto& body=model.movement.body;
     if (body.motion!=MotionKind::Wheeled) continue;
     for (int gear:{-1,1}) {
-      std::cout<<"descent-run attribute="<<name<<" grade_pct="<<percent<<" gear="<<gear;
+      std::cout<<label<<"-run attribute="<<name<<" grade_pct="<<percent<<" gear="<<gear;
       if (std::atan(grade)>body.chassis.slopeRadians || (gear<0 && !body.chassis.reverseSpeed)) {
         ++excluded;
         std::cout<<" result=outside-profile"<<std::endl;
         continue;
       }
       const Course course{{0,0,0},{0,-grade*length,length},gear<0 ? 2*quarterTurn : 0,grade,"descent",false};
-      const std::string_view result=Run(world,course,model.movement,FleetInput::Descent);
+      const std::string_view result=Run(world,course,model.movement,park ? FleetInput::Park : FleetInput::Descent);
       std::cout<<" result="<<result<<std::endl;
       ++tested;
       if (result!="pass") ++failed;
     }
   }
-  std::cout<<"descent-summary grade_pct="<<percent<<" tested="<<tested<<" failed="<<failed<<" excluded="<<excluded<<std::endl;
-  if (!tested || failed) throw std::runtime_error("fleet descent incomplete");
+  std::cout<<label<<"-summary grade_pct="<<percent<<" tested="<<tested<<" failed="<<failed<<" excluded="<<excluded<<std::endl;
+  if (!tested || failed) throw std::runtime_error("fleet grade check incomplete");
 }
 
 void CheckRetailFleetMobility(SimulationContext& context,const std::shared_ptr<const WorldDefinition>& level,

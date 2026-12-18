@@ -303,7 +303,13 @@ struct Fit {
     // the body farther outward. At equilibrium either both moments vanish
     // inside the cone or the stop resists only that component at its rim.
     const double radial=state.residual[1]*halfTrack*lean.GetX()+state.residual[2]*halfBase*lean.GetZ();
-    const double reaction=std::max(0.,(angle-limit)*std::min(halfTrack,halfBase)-radial);
+    // Scale the angular gap like the spring moments. A small rotation
+    // changes spring travel by arm * angle, then force acts at that arm.
+    // Using just the arm clips the free derivative even near level on
+    // stiff springs. Use the shorter span as a common scale for both axes.
+    const double arm=std::min(halfTrack,halfBase);
+    const double tiltStiffness=arm*arm/request.body.chassis.restCompression;
+    const double reaction=std::max(0.,(angle-limit)*tiltStiffness-radial);
     state.residual[1]+=reaction*lean.GetX()/halfTrack;
     state.residual[2]+=reaction*lean.GetZ()/halfBase;
   }
