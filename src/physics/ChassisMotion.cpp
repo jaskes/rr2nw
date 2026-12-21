@@ -222,7 +222,10 @@ public:
     if (!VehicleCollisionTesterCastCylinder::Collide(world,vehicle,wheel,origin,direction,owner,hit,part,at,axis,length))
       return false;
     axis=ChassisContactNormal(*hit,part,at,direction,length,axis);
-    if (length>0 && axis.GetY()>0 && tyreMinimumUp_>0 && hit->GetObjectLayer()==0) {
+    // During powered rolling, keep the cast response at bumps. A locked
+    // tyre needs the same inclined support plane as the parking fit.
+    if (length>0 && axis.GetY()>0 && tyreMinimumUp_>0 && hit->GetObjectLayer()==0 &&
+        (axis.GetY()<tyreMinimumUp_ || static_cast<const SteeringController*>(vehicle.GetController())->GetBrakeInput()==1)) {
       const auto n=hit->GetWorldSpaceSurfaceNormal(part,at);
       const auto center=origin+direction*length;
       if (at.GetY()<=center.GetY() && NeedsTyreFaceTest(axis,n,direction,tyreMinimumUp_)) {
