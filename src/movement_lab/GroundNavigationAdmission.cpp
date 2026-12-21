@@ -3528,6 +3528,10 @@ void StopAtWall(MotionKind kind,VehiclePathUse use,WallSpace space) {
   BodyState state;
   Require(world.Read(unit.body,state),"lost chassis approaching wall");
   const VehiclePathPoint goal{{32,state.pose.position.y,-24},1.,.8,unit.surface,false,use};
+  const auto before=world.Capture();
+  const bool direct=space==WallSpace::Reachable && kind==MotionKind::Tracked;
+  Require(GroundVehicleFollower::CanApproachOffMesh(world,unit.body,goal)==direct &&
+      world.SamePhysicalState(before),"wrong direct lane into a constrained arrival");
   GroundVehicleFollower driver(world,unit.body,{goal},4.);
   const auto status=DriveUntilStopped(world,driver);
   Require(world.Read(unit.body,state),"lost chassis at wall");
@@ -3541,6 +3545,34 @@ void StopAtWall(MotionKind kind,VehiclePathUse use,WallSpace space) {
   double clearance=0;
   Require(world.ChassisHullClearance(unit.body,2.,body.chassis.slopeRadians,clearance) &&
       clearance>0 && clearance<1. && (!traffic || clearance>.2),"hull did not stop clear of obstacle");
+}
+void SplitDeckStop(MotionKind kind) {
+  auto scene=Scene("two longitudinal slabs under one chassis");
+  scene->bounds={{0,-5,-40},{32,10,0}};
+  scene->scene.models.resize(2);
+  auto right=Identity();
+  right.model=1;
+  scene->scene.placements.push_back(right);
+  Floor(*scene,0,15.7,-40,0);
+  Quad(scene->scene.models[1].mesh,{15.7,0,-40},{15.7,0,0},{32,0,0},{32,0,-40});
+  PhysicsWorld world(scene);
+  const auto unit=world.Spawn(Request(Chassis(kind),{16,0,-32}));
+  Require(unit.body.unit,"missing chassis on deck joint");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(unit.body,state),"missing chassis before joint approach");
+  VehiclePathPoint stop{{16,state.pose.position.y,-12},1.,.8,world.SurfaceForPlacement(1),false,
+      VehiclePathUse::PlannedDestination};
+  auto wrong=stop;
+  wrong.requiredSurface=world.SurfaceForPlacement(0);
+  Require(!GroundVehicleFollower::CanApproachOffMesh(world,unit.body,wrong),"side contact selected another deck");
+  wrong=stop;
+  wrong.center.y+=5.;
+  Require(!GroundVehicleFollower::CanApproachOffMesh(world,unit.body,wrong),"joint reached the wrong storey");
+  Require(GroundVehicleFollower::CanApproachOffMesh(world,unit.body,stop),"adjacent slab rejected");
+  GroundVehicleFollower driver(world,unit.body,{stop},4.);
+  Require(DriveUntilStopped(world,driver)==VehicleFollowStatus::Arrived && driver.AtDestination(),
+      "chassis failed to stop across two slabs");
 }
 enum class Approach { Clear, Rolling, Reversing, Post, Gap, Traffic };
 void AlignedRoute(MotionKind kind,Approach obstruction) {
@@ -3587,6 +3619,11 @@ void AlignedRoute(MotionKind kind,Approach obstruction) {
   const VehiclePathPoint via{{38,y,-36},.35,.8,0,false,VehiclePathUse::Transit};
   const VehiclePathPoint end{{32,y,-24},1.,.8,0,false,VehiclePathUse::PlannedDestination};
   const auto before=world.Capture();
+  auto fixed=end;
+  fixed.requiredSurface=world.SurfaceForPlacement(0);
+  Require(GroundVehicleFollower::CanApproachOffMesh(world,vehicle,fixed)==(obstruction==Approach::Clear),
+      "unmapped lane ignored traffic, momentum or ground support");
+  Require(!GroundVehicleFollower::CanApproachOffMesh(world,vehicle,end),"unmapped lane had no chosen layer");
   GroundVehicleFollower driver(world,vehicle,{via,end},4.);
   const bool straight=obstruction==Approach::Clear || rolling;
   Require(driver.Next()==(straight ? 1u : 0u),"wrong approach past optional corner");
@@ -6084,6 +6121,7 @@ int main(int argc,char** argv) {
       CrossingBesideTruck(side,2.2,.25,true);
     }
     for (double grade:{-.2,0.,.2}) for (bool upper:{false,true}) PassingOnStackedRoads(grade,upper);
+    for (auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) SplitDeckStop(kind);
     for (auto kind:{MotionKind::Wheeled,MotionKind::Tracked})
       for (auto use:{VehiclePathUse::Destination,VehiclePathUse::PlannedDestination})
         for (auto space:{WallSpace::Reachable,WallSpace::Blocked,WallSpace::Occupied})

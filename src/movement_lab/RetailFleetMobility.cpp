@@ -142,9 +142,11 @@ GroundNavMesh CourseMesh(const PhysicsWorld& world,const Course& course,const Bo
   return BakeGroundNavigation(world.Definition(),body,{x.first,z.first,x.second,z.second},grid,{},nullptr,&world);
 }
 
-const char* PlanDrive(const GroundNavMesh& mesh,const PhysicsWorld& world,const LegacyMovementProfile& profile,
+const char* PlanDrive(const GroundNavMesh& mesh,const PhysicsWorld& world,BodyHandle vehicle,const LegacyMovementProfile& profile,
     const Course& course,Point3 at,VehiclePathPoint& goal,std::vector<VehiclePathPoint>& path) {
-  const auto resolve=[&](Point3 center,double road,double snap) {
+  auto direct=goal;
+  direct.use=VehiclePathUse::PlannedDestination;
+  const auto resolve=[&](Point3 center,double road,double snap,VehiclePathPoint* destination) {
     SpawnRequest request;
     request.body=profile.body;
     request.pose.position=center;
@@ -157,11 +159,23 @@ const char* PlanDrive(const GroundNavMesh& mesh,const PhysicsWorld& world,const 
       return GroundEndpoint{GroundReason::NoSupport};
     request.terrainOnly=world.IsTerrainSurface(surface);
     if (!request.terrainOnly) request.requiredSurface=surface;
+    if (destination) {
+      destination->terrainOnly=request.terrainOnly;
+      destination->requiredSurface=request.requiredSurface;
+    }
     return ResolveGroundEndpoint(mesh,world,request,snap,GroundEndpointUse::SurfaceTransit);
   };
-  const auto start=resolve(at,course.start.y,1.);
-  const auto end=resolve(goal.center,course.end.y,goal.radius);
+  const auto start=resolve(at,course.start.y,1.,nullptr);
+  const auto end=resolve(goal.center,course.end.y,goal.radius,&direct);
   std::cout<<" start_nav="<<GroundReasonName(start.reason)<<" finish_nav="<<GroundReasonName(end.reason);
+  const auto eligible=[](GroundReason r){return r==GroundReason::None || r==GroundReason::NoPolygon;};
+  if ((start.reason==GroundReason::NoPolygon || end.reason==GroundReason::NoPolygon) &&
+      eligible(start.reason) && eligible(end.reason) && !course.turn &&
+      GroundVehicleFollower::CanApproachOffMesh(world,vehicle,direct)) {
+    std::cout<<" physical_lane=1";
+    goal=direct;
+    return nullptr;
+  }
   if (start.reason!=GroundReason::None) return "no-departure";
   if (end.reason!=GroundReason::None) return "no-destination";
   auto search=BeginGroundPath(mesh,start,end);
@@ -298,7 +312,7 @@ const char* Run(PhysicsWorld& world,const Course& course,const LegacyMovementPro
       path.push_back(point);
     }
     if (planned) {
-      if (const auto failure=PlanDrive(*mesh,world,profile,course,at,goal,path)) return failure;
+      if (const auto failure=PlanDrive(*mesh,world,spawn.body,profile,course,at,goal,path)) return failure;
     }
     path.push_back(goal);
     ground.emplace(world,spawn.body,std::move(path),speed);

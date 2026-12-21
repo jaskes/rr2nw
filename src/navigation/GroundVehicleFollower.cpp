@@ -12,6 +12,9 @@ namespace {
 constexpr double lateralAcceleration=3;
 constexpr double roadBrakingDeceleration=3;
 constexpr double crestAcceleration=1.5;
+constexpr double stopGap=.05;
+constexpr double brakingGap=.35;
+constexpr double laneMargin=.25;
 // Leave time for the native transmission and tyres to reach the target speed.
 constexpr double approachDeceleration=1.5;
 // Follow the outgoing lane through closely spaced corners. This changes
@@ -653,6 +656,8 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
   const double grade=std::tan(slopeRadians_);
   const double minimumUp=chassis_.articulatedPads ? 0. : std::cos(slopeRadians_);
   std::array<bool,2> supported{};
+  bool onLayer=false,acrossJoint=false;
+  double lowest=std::numeric_limits<double>::infinity(),highest=-lowest;
   const bool tracks=motion_==MotionKind::Tracked && !chassis_.articulatedPads && chassis_.axles.size()>2;
   if (tracks) rollerTravel_.resize(wheels_.size());
   double common=distance;
@@ -734,24 +739,38 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
     if (arrival) {
       if (std::abs((floor-contactY)-rise)>arrival->verticalTolerance) return 0;
       double y=0;
-      if ((arrival->requiredSurface || arrival->terrainOnly) &&
-          !world_.SampleDriveSurface(x+distance*direction.x,z+distance*direction.z,
-              floor-.02,floor+.02,y,nullptr,arrival->requiredSurface,arrival->terrainOnly)) return 0;
+      if (arrival->requiredSurface || arrival->terrainOnly) {
+        if (world_.SampleDriveSurface(x+distance*direction.x,z+distance*direction.z,
+            floor-.02,floor+.02,y,nullptr,arrival->requiredSurface,arrival->terrainOnly)) onLayer=true;
+        else acrossJoint=true;
+        lowest=std::min(lowest,floor);
+        highest=std::max(highest,floor);
+      }
     }
     supported[i%2]=true;
   }
   if (!supported[0] || !supported[1]) return 0;
+  if (arrival && acrossJoint) {
+    // A wide chassis can load two adjoining slabs. As at arrival, the
+    // requested floor must carry a contact and lie under the centre.
+    const auto p=state.pose.position;
+    double y=0;
+    SurfaceId center=0;
+    if (!onLayer || common<distance || !world_.SampleDriveSurface(p.x+distance*direction.x,p.z+distance*direction.z,
+        lowest-.02,highest+.02,y,&center) || (arrival->terrainOnly ? !world_.IsTerrainSurface(center) :
+        center!=arrival->requiredSurface)) return 0;
+  }
   return tracks && common<distance ? TrackSupportDistance(wheels_,rollerTravel_,common,distance) : distance;
 }
 namespace {
 bool FitsTrafficLane(const PhysicsWorld& world,BodyHandle vehicle,const Pose& pose,Point3 travel,
-    double slope,double departure) {
+    double slope,double departure,double margin=laneMargin) {
   const auto p=pose.position;
   const auto q=pose.rotation;
   const double distance=std::hypot(travel.x,travel.z);
   double clear=0;
   UnitId peer=0;
-  if (!world.ChassisHullClearance(vehicle,travel,slope,clear,&peer,nullptr,nullptr,nullptr,.25))
+  if (!world.ChassisHullClearance(vehicle,travel,slope,clear,&peer,nullptr,nullptr,nullptr,margin))
     return false;
   const bool oblique=clear<distance;
   if (oblique && (!peer || clear<departure)) return false;
@@ -765,10 +784,11 @@ bool FitsTrafficLane(const PhysicsWorld& world,BodyHandle vehicle,const Pose& po
     const Pose facing{p,{c*q.x-s*q.z,c*q.y+s*q.w,c*q.z+s*q.x,c*q.w-s*q.y}};
     const Point3 delta{std::sin(angle-yaw)*distance,0,std::cos(angle-yaw)*distance};
     double room=0;
-    return world.ChassisHullClearance(vehicle,delta,slope,room,nullptr,nullptr,nullptr,&facing,.25) &&
+    return world.ChassisHullClearance(vehicle,delta,slope,room,nullptr,nullptr,nullptr,&facing,margin) &&
         room>=std::hypot(delta.x,delta.z);
   };
-  return fits(angle) && (!oblique || fits(.5*angle));
+  if ((oblique || margin<laneMargin) && !fits(.5*angle)) return false;
+  return fits(angle);
 }
 }
 void GroundVehicleFollower::ReserveTurningRoom(const Pose& pose,Point3 goal,double reach,double headway,
@@ -857,7 +877,7 @@ VehicleFollowStatus GroundVehicleFollower::Drive(const BodyState& state,double t
   }
   const auto& point=(*path_)[cursor_.next];
   const bool plannedStep=point.step && !cursor_.repeating;
-  double reserve=(plannedStep ? .05 : .35)+PhysicsWorld::TickSeconds*speed;
+  double reserve=(plannedStep ? stopGap : brakingGap)+PhysicsWorld::TickSeconds*speed;
   const double horizon=std::min(100.,reserve+.5+speed*speed/(2*deceleration));
   double clearance=0;
   double requested=std::hypot(target,sideTarget);
@@ -926,7 +946,7 @@ VehicleFollowStatus GroundVehicleFollower::Drive(const BodyState& state,double t
       !obstacle.unit && clearance<horizon && !cursor_.shunting) {
     const auto goal=point.CenterAt(state.pose.rotation);
     const auto p=state.pose.position;
-    const double closeGap=.05+PhysicsWorld::TickSeconds*speed;
+    const double closeGap=stopGap+PhysicsWorld::TickSeconds*speed;
     const double dx=goal.x-p.x,dz=goal.z-p.z;
     const double remaining=std::hypot(dx,dz)-point.radius;
     if (remaining>=0 && remaining<chassis_.SteeringWheelbase() && remaining+closeGap<clearance) {
@@ -1373,15 +1393,39 @@ bool GroundVehicleFollower::HasStraightFinish(const BodyState& state,const BodyD
     if (p.use!=VehiclePathUse::Transit || p.marker || p.arc || p.step || p.requiredSurface || p.terrainOnly)
       return false;
   }
+  return HasStraightLane(state,body,stop);
+}
+bool GroundVehicleFollower::CanApproachOffMesh(const PhysicsWorld& world,BodyHandle vehicle,
+    const VehiclePathPoint& stop) {
+  if (stop.terrainOnly==bool(stop.requiredSurface) || stop.step || stop.arc ||
+      (stop.use!=VehiclePathUse::Destination && stop.use!=VehiclePathUse::PlannedDestination)) return false;
+  if (stop.marker) {
+    const auto offset=stop.marker->localOffsetToCenter;
+    if (offset.x || offset.y || offset.z) return false;
+  }
+  BodyState state;
+  BodyDefinition body;
+  if (!world.Read(vehicle,state) || !world.ReadDefinition(vehicle,body) ||
+      !IsChassis(body.motion) || body.chassis.articulatedPads) return false;
+  VehicleDriveDemand demand;
+  GroundVehicleFollower probe(world,vehicle,{stop},1.,{},state.pose.position,nullptr,&demand);
+  if (!probe.Configure(body)) return false;
+  const auto v=state.linearVelocity,w=state.angularVelocity;
+  return RotateVector(state.pose.rotation,{0,1,0}).y>=std::cos(probe.slopeRadians_) &&
+      std::hypot(v.x,v.y,v.z)<=.15 && std::hypot(w.x,w.y,w.z)*probe.turnClearance_<=.15 &&
+      probe.HasStraightLane(state,body,stop);
+}
+bool GroundVehicleFollower::HasStraightLane(const BodyState& state,const BodyDefinition& body,
+    const VehiclePathPoint& stop) {
   const auto q=state.pose.rotation;
   const auto a=state.pose.position,b=stop.CenterAt(q);
   const Quaternion local{-q.x,-q.y,-q.z,q.w};
   auto travel=RotateVector(local,{b.x-a.x,b.y-a.y,b.z-a.z});
-  // Limit the one-time probe to a short, already aligned lane. Keep the
-  // proposed line inside the driver's quarter-metre tracking allowance.
-  constexpr double margin=.25;
+  // The current heading must intersect the arrival disc. Only a short
+  // lane is checked, once, before the first drive command.
+  constexpr double margin=laneMargin;
   if (std::abs(travel.y)>margin) return HasGradedApproach(state,body,stop);
-  if (travel.z<=stop.radius || travel.z>32 || std::abs(travel.x)>std::min(stop.radius,margin)) return false;
+  if (travel.z<=stop.radius || travel.z>32 || std::abs(travel.x)>stop.radius) return false;
   // A new order can interrupt a moving patrol. Its momentum must still
   // point down this lane and leave room for one tick plus normal braking.
   const auto v=RotateVector(local,state.linearVelocity);
@@ -1395,8 +1439,31 @@ bool GroundVehicleFollower::HasStraightFinish(const BodyState& state,const BodyD
   travel.y=0;
   const double length=std::hypot(travel.x,travel.z);
   // Require both the current and aligned hulls to clear the entire lane.
-  if (!FitsTrafficLane(world_,vehicle_,state.pose,travel,slopeRadians_,length)) return false;
-  return SupportedStepDistance(state,{travel.x/length,0,travel.z/length},length,&stop)>=length;
+  const Point3 direction{travel.x/length,0,travel.z/length};
+  if (std::abs(travel.x)<=margin && FitsTrafficLane(world_,vehicle_,state.pose,travel,slopeRadians_,length))
+    return SupportedStepDistance(state,direction,length,&stop)>=length;
+
+  // A wall may prevent the hull reaching the centre even though it can
+  // enter the circle. Only a stationary belt drive can trim its heading
+  // in place. A traffic obstacle must keep the full approach margin.
+  const auto w=state.angularVelocity;
+  if (motion_!=MotionKind::Tracked || stop.marker || std::hypot(speed,v.y)>.15 ||
+      std::hypot(w.x,w.y,w.z)*turnClearance_>.15 ||
+      std::abs(std::atan2(travel.x,travel.z))*turnClearance_>brakingGap) return false;
+  const double enter=length-stop.radius;
+  if (enter<=margin || stop.radius<=2*stopGap) return false;
+  double room=0;
+  SurfaceId wall=0;
+  UnitId peer=0;
+  if (!world_.ChassisHullClearance(vehicle_,travel,slopeRadians_,room,&peer,&wall,nullptr,nullptr,margin) ||
+      peer || !wall || room<enter-margin || room>=length || world_.IsTerrainSurface(wall)) return false;
+  const double reach=enter+stopGap;
+  const double prefix=enter-margin;
+  const Point3 approach{direction.x*prefix,0,direction.z*prefix};
+  const Point3 lane{direction.x*reach,0,direction.z*reach};
+  return FitsTrafficLane(world_,vehicle_,state.pose,approach,slopeRadians_,prefix) &&
+      FitsTrafficLane(world_,vehicle_,state.pose,lane,slopeRadians_,reach,stopGap) &&
+      SupportedStepDistance(state,direction,reach,&stop)>=reach;
 }
 bool GroundVehicleFollower::HasClearApproach(const VehiclePathPoint& point) {
   if (motion_!=MotionKind::Wheeled || !point.marker || point.arc) return false;

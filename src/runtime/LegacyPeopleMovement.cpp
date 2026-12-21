@@ -1638,7 +1638,11 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
         widen();
         return;
       }
-      if (error.Reason()==GroundReason::NoPolygon && endpoints.size()==1 && !avoid && !arrival && body.motion==MotionKind::Wheeled) {
+      if (error.Reason()==GroundReason::NoPolygon && r.pointOrder && !r.follow && !r.detourAttempts &&
+          !avoid && !arrival && !retreat && GroundVehicleFollower::CanApproachOffMesh(world,handle,goals[1])) {
+        parking.push_back(goals[1]);
+        parking.back().use=VehiclePathUse::PlannedDestination;
+      } else if (error.Reason()==GroundReason::NoPolygon && endpoints.size()==1 && !avoid && !arrival && body.motion==MotionKind::Wheeled) {
         const RouteWorkTimer parkingTimer("parking-fit",r.source.name,world.TickNumber());
         const auto goal=goals[1].center;
         const auto next=goals.size()>2 ? goals[2].center : goal;
@@ -1665,7 +1669,8 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
           r.repeat=r.path.size();
           r.path.push_back(goals[i]); r.nodes.push_back(nodes[i]);
         } else r.nodes.back()=nodes[i];
-        if (r.trace) echo("Movement route %s backing into node %d from %.2f %.2f",r.source.name.c_str(),r.Next(),
+        if (r.trace && parking.size()==1) echo("Movement route %s straight approach to node %d",r.source.name.c_str(),r.Next());
+        if (r.trace && parking.size()>1) echo("Movement route %s backing into node %d from %.2f %.2f",r.source.name.c_str(),r.Next(),
             parking[parking.size()-2].center.x,parking[parking.size()-2].center.z);
         continue;
       }

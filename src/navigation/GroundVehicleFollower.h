@@ -130,6 +130,10 @@ class GroundVehicleFollower {
   std::optional<VehicleRetreatLane> RetreatLane(double bodyRadius,physics::BodyHandle priority) const;
   bool Approaches(const VehicleRetreatLane& lane,physics::Point3 destination,double speed) const;
   bool HasClearApproach(const VehiclePathPoint& marker);
+  // A missing polygon can leave a short physical lane outside the eroded
+  // mesh. Only for a stationary point order with an identified floor.
+  static bool CanApproachOffMesh(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
+      const VehiclePathPoint& stop);
   bool OnRetreatTurn() const;
   VehicleFollowStatus ParkOutside(const physics::GroundObstacle& traffic,const std::vector<physics::Point3>& course);
   std::size_t Next() const { return cursor_.next; }
@@ -148,6 +152,8 @@ class GroundVehicleFollower {
  private:
   void Start();
   bool HasStraightFinish(const physics::BodyState& state,const physics::BodyDefinition& body);
+  bool HasStraightLane(const physics::BodyState& state,const physics::BodyDefinition& body,
+      const VehiclePathPoint& stop);
   bool HasGradedApproach(const physics::BodyState& state,const physics::BodyDefinition& body,
       const VehiclePathPoint& goal);
   bool Submit(double speed,double steering,double lateralSpeed=0);
