@@ -9,31 +9,28 @@ namespace rr2nw::navigation {
 using namespace physics;
 namespace {
 constexpr double laneMargin=.25;
-struct Lane {
-  Point3 contact;
-  double side,along,rise;
-};
 
 // Fit changes in height, not absolute tyre positions. The real suspension
 // already supplies the starting attitude, ride height and loaded footprint.
 // The lowest plane above all samples is carried by a supporting triangle.
 // A roller over a hollow need not stay loaded. At most 12 bearings.
 struct GradeChange { double rise,bank,pitch; };
-std::optional<GradeChange> SupportPlane(const std::vector<Lane>& lanes) {
+// X and Z are offsets from the mass centre. Y is the change in support height.
+std::optional<GradeChange> SupportPlane(const std::vector<Point3>& lanes) {
   GradeChange best{std::numeric_limits<double>::infinity(),0,0};
   for (std::size_t i=0;i<lanes.size();++i) {
     const auto& p=lanes[i];
     for (auto j=i+1;j<lanes.size();++j) for (auto k=j+1;k<lanes.size();++k) {
       const auto& q=lanes[j];
       const auto& r=lanes[k];
-      const double x=q.side-p.side,y=q.rise-p.rise,z=q.along-p.along;
-      const double u=r.side-p.side,v=r.rise-p.rise,w=r.along-p.along;
+      const double x=q.x-p.x,y=q.y-p.y,z=q.z-p.z;
+      const double u=r.x-p.x,v=r.y-p.y,w=r.z-p.z;
       const double det=x*w-z*u;
       if (std::abs(det)<1e-8) continue;
       const double bank=(y*w-v*z)/det,pitch=(x*v-u*y)/det;
-      const double rise=p.rise-bank*p.side-pitch*p.along;
-      if (rise>=best.rise || std::any_of(lanes.begin(),lanes.end(),[&](const Lane& s) {
-        return s.rise>rise+bank*s.side+pitch*s.along+1e-6;
+      const double rise=p.y-bank*p.x-pitch*p.z;
+      if (rise>=best.rise || std::any_of(lanes.begin(),lanes.end(),[&](const Point3& s) {
+        return s.y>rise+bank*s.x+pitch*s.z+1e-6;
       })) continue;
       best={rise,bank,pitch};
     }
@@ -63,6 +60,18 @@ bool ClearSegment(const PhysicsWorld& world,BodyHandle vehicle,double slope,doub
 }
 }
 
+bool GroundVehicleFollower::FitsArrivalPlane(const BodyState& state,const std::vector<Point3>& changes,
+    double rise,double tolerance) const {
+  // The arrival band belongs to the mass centre. One belt can run below
+  // that band on a crossfall while both belts still support the hull.
+  const auto up=RotateVector(state.pose.rotation,{0,1,0});
+  if (up.y<std::cos(slopeRadians_) || !SupportsProjectedCenter(changes)) return false;
+  const auto plane=SupportPlane(changes);
+  if (!plane || std::abs(plane->rise-rise)>tolerance) return false;
+  const double dx=plane->bank-up.x/up.y,dz=plane->pitch-up.z/up.y;
+  return std::hypot(dx,dz)<=std::tan(slopeRadians_);
+}
+
 bool GroundVehicleFollower::HasGradedApproach(const BodyState& state,const BodyDefinition& body,
     const VehiclePathPoint& goal) {
   // A tilted chassis can put a stop directly ahead to one side in local
@@ -82,16 +91,15 @@ bool GroundVehicleFollower::HasGradedApproach(const BodyState& state,const BodyD
   const auto bounds=GroundVehicleBounds(body);
   if (!bounds || !world_.ReadWheels(vehicle_,wheels_)) return false;
   const double radius=std::hypot(turnClearance_,std::max(-bounds->minimum.y,bounds->maximum.y));
-  std::vector<Lane> lanes;
-  std::vector<Point3> supports;
+  std::vector<Point3> lanes,contacts;
   for (const auto& wheel:wheels_) if (wheel.bearing) {
     if (!wheel.surface) return false;
     const auto p=wheel.contactPoint;
     const double dx=p.x-a.x,dz=p.z-a.z;
-    lanes.push_back({p,dx*fz-dz*fx,dx*fx+dz*fz,0});
-    supports.push_back({dx,0,dz});
+    lanes.push_back({dx*fz-dz*fx,0,dx*fx+dz*fz});
+    contacts.push_back(p);
   }
-  if (!SupportsProjectedCenter(std::move(supports))) return false;
+  if (!SupportsProjectedCenter(lanes)) return false;
 
   const auto heading=JPH::Quat::sRotation(JPH::Vec3::sAxisY(),float(std::atan2(fx,fz)));
   const double bank=-(up.x*fz-up.z*fx)/up.y,pitch=-(up.x*fx+up.z*fz)/up.y;
@@ -100,12 +108,13 @@ bool GroundVehicleFollower::HasGradedApproach(const BodyState& state,const BodyD
   Pose from=state.pose;
   for (unsigned i=1;i<=steps;++i) {
     const double dx=x*i/steps,dz=z*i/steps;
-    for (auto& lane:lanes) {
-      const double px=lane.contact.x+dx,pz=lane.contact.z+dz,last=lane.contact.y+lane.rise;
+    for (std::size_t j=0;j<lanes.size();++j) {
+      const auto p=contacts[j];
+      const double px=p.x+dx,pz=p.z+dz,last=p.y+lanes[j].y;
       double floor=0;
       if (!world_.SampleDriveSurface(px,pz,last-band,last+band,floor,nullptr,0,false,minUp) ||
           (waterline_ && PhysicsWorld::FloorIsSubmerged(floor,*waterline_))) return false;
-      lane.rise=floor-lane.contact.y;
+      lanes[j].y=floor-p.y;
       if (i==steps && (goal.requiredSurface || goal.terrainOnly) &&
           !world_.SampleDriveSurface(px,pz,floor-.02,floor+.02,floor,nullptr,goal.requiredSurface,goal.terrainOnly))
         return false;

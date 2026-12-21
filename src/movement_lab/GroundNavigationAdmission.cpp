@@ -3574,6 +3574,35 @@ void SplitDeckStop(MotionKind kind) {
   Require(DriveUntilStopped(world,driver)==VehicleFollowStatus::Arrived && driver.AtDestination(),
       "chassis failed to stop across two slabs");
 }
+void TrackCrossfallStop(double sign) {
+  auto scene=Scene("tracked stop on a crossfall");
+  scene->bounds={{0,-5,-40},{32,10,0}};
+  Floor(*scene,0,32,-40,-24);
+  auto& mesh=scene->scene.models[0].mesh;
+  // The flat approach blends into a crossfall. At the stop each belt
+  // differs from the centre by more than the 15 cm vertical tolerance.
+  const auto edge=[&](double x,double z) { return Point3{x,sign*.25*(x-16),z}; };
+  for (double x:{0.,16.}) Quad(mesh,{x,0,-24},edge(x,-16),edge(x+16,-16),{x+16,0,-24});
+  Quad(mesh,edge(0,-16),edge(0,0),edge(32,0),edge(32,-16));
+  PhysicsWorld world(scene);
+  auto body=Chassis(MotionKind::Tracked);
+  body.chassis.axles.insert(body.chassis.axles.begin()+1,{{.9,-.25,0},.45,.2});
+  const auto unit=world.Spawn(Request(body,{16,0,-32}));
+  Require(unit.body.unit,"missing chassis before crossfall");
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(unit.body,state),"lost chassis before crossfall");
+  VehiclePathPoint stop{{16,state.pose.position.y,-8},1.,.15,unit.surface,false,VehiclePathUse::PlannedDestination};
+  Require(GroundVehicleFollower::CanApproachOffMesh(world,unit.body,stop),"belt height used as centre height");
+  auto high=stop;
+  high.center.y+=.22;
+  Require(!GroundVehicleFollower::CanApproachOffMesh(world,unit.body,high),"accepted high belt as centre");
+  GroundVehicleFollower driver(world,unit.body,{stop},3.);
+  Require(DriveUntilStopped(world,driver)==VehicleFollowStatus::Arrived && driver.AtDestination(),
+      "failed to stop on crossfall");
+  for (unsigned i=0;i<80;++i) world.Tick();
+  Require(driver.AtDestination(),"tracked vehicle drifted off its stop");
+}
 enum class Approach { Clear, Rolling, Reversing, Post, Gap, Traffic };
 void AlignedRoute(MotionKind kind,Approach obstruction) {
   auto scene=Scene("aligned vehicle order");
@@ -6121,6 +6150,7 @@ int main(int argc,char** argv) {
       CrossingBesideTruck(side,2.2,.25,true);
     }
     for (double grade:{-.2,0.,.2}) for (bool upper:{false,true}) PassingOnStackedRoads(grade,upper);
+    for (double sign:{-1.,1.}) TrackCrossfallStop(sign);
     for (auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) SplitDeckStop(kind);
     for (auto kind:{MotionKind::Wheeled,MotionKind::Tracked})
       for (auto use:{VehiclePathUse::Destination,VehiclePathUse::PlannedDestination})

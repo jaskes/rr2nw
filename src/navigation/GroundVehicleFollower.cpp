@@ -660,6 +660,9 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
   double lowest=std::numeric_limits<double>::infinity(),highest=-lowest;
   const bool tracks=motion_==MotionKind::Tracked && !chassis_.articulatedPads && chassis_.axles.size()>2;
   if (tracks) rollerTravel_.resize(wheels_.size());
+  std::vector<Point3> changes;
+  bool checkPlane=false;
+  if (arrival && tracks && !arrival->marker) changes.reserve(wheels_.size());
   double common=distance;
   std::size_t axle=0,firstWheel=0;
   for (std::size_t i=0;i<wheels_.size();++i) {
@@ -737,7 +740,12 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
     // Only discard an existing detour when the loaded tyres actually
     // reach the marker's height band and surface on this approach.
     if (arrival) {
-      if (std::abs((floor-contactY)-rise)>arrival->verticalTolerance) return 0;
+      if (tracks && !arrival->marker)
+        changes.push_back({x-state.pose.position.x,floor-contactY,z-state.pose.position.z});
+      if (std::abs((floor-contactY)-rise)>arrival->verticalTolerance) {
+        if (changes.empty()) return 0;
+        checkPlane=true;
+      }
       double y=0;
       if (arrival->requiredSurface || arrival->terrainOnly) {
         if (world_.SampleDriveSurface(x+distance*direction.x,z+distance*direction.z,
@@ -750,6 +758,8 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
     supported[i%2]=true;
   }
   if (!supported[0] || !supported[1]) return 0;
+  if (arrival && checkPlane && (common<distance || acrossJoint ||
+      !FitsArrivalPlane(state,changes,rise,arrival->verticalTolerance))) return 0;
   if (arrival && acrossJoint) {
     // A wide chassis can load two adjoining slabs. As at arrival, the
     // requested floor must carry a contact and lie under the centre.

@@ -154,6 +154,8 @@ class GroundVehicleFollower {
   bool HasStraightFinish(const physics::BodyState& state,const physics::BodyDefinition& body);
   bool HasStraightLane(const physics::BodyState& state,const physics::BodyDefinition& body,
       const VehiclePathPoint& stop);
+  bool FitsArrivalPlane(const physics::BodyState& state,const std::vector<physics::Point3>& changes,
+      double rise,double tolerance) const;
   bool HasGradedApproach(const physics::BodyState& state,const physics::BodyDefinition& body,
       const VehiclePathPoint& goal);
   bool Submit(double speed,double steering,double lateralSpeed=0);
