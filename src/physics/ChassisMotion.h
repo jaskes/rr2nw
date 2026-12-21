@@ -67,10 +67,12 @@ bool ValidChassis(const BodyDefinition& definition);
 bool HasPairedLegSprings(const ChassisProfile& profile);
 JPH::Vec3 ChassisContactNormal(const JPH::Body& surface,const JPH::SubShapeID& face,JPH::RVec3Arg point,
     JPH::Vec3Arg direction,float distance,JPH::Vec3Arg normal);
-// Keep equivalent cast normals stable during iterative fitting. Always
-// verify the face if the difference straddles the legal grade limit.
+// An inclined face sets the tangential gravity that static grip must balance.
+// Keep the cast response on level ground and for equivalent normals, unless
+// the cast would reject the wheel at the grade limit.
 inline bool NeedsTyreFaceTest(JPH::Vec3Arg axis,JPH::Vec3Arg face,JPH::Vec3Arg direction,double minimumUp) {
-  return face.GetY()>=minimumUp && face.Dot(direction)<0 && (axis.GetY()<minimumUp || !axis.IsClose(face));
+  return face.GetY()>=minimumUp && face.Dot(direction)<0 &&
+      (axis.GetY()<minimumUp || (face.GetY()<1 && !axis.IsClose(face)));
 }
 // Height of a cylinder support point strictly inside the struck triangle.
 std::optional<double> TyreFaceHeight(const JPH::Body& road,const JPH::SubShapeID& face,JPH::Vec3Arg normal,

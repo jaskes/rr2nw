@@ -186,6 +186,16 @@ void ParkOnTyreEdge() {
   PhysicsWorld gap(separate);
   Require(gap.CheckPlacement(request).status==SpawnStatus::NoSupport,
       "an upper road on the same mesh supplied contact to an isolated steep bevel");
+  // Bracket the lip independently of the stopping pose. With both front
+  // tyres square to it, the radius fixes where they first touch its edge.
+  const auto& front=request.body.chassis.axles.back();
+  const double rise=vertices[5].y-vertices[4].y;
+  const double reach=std::sqrt(rise*(2*front.radius-rise));
+  const double touch=vertices[5].z-front.attachment.z-reach;
+  request.pose={{0,1,touch-.02},{}};
+  Require(gap.CheckPlacement(request).status==SpawnStatus::Created,"lower floor before the bevel was rejected");
+  request.pose.position.z=touch+.02;
+  Require(gap.CheckPlacement(request).status==SpawnStatus::NoSupport,"isolated steep bevel supported the front axle");
 }
 void WheelStopOnFlatRoad() {
   PhysicsWorld world(Scene());
