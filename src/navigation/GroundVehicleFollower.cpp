@@ -500,7 +500,7 @@ void GroundVehicleFollower::Start() {
   start_=state.pose.position;
   if (!Configure(profile)) { Submit(0,0); return; }
   cursor_.next=traversal_.firstTarget;
-  if (HasStraightFinish(state)) cursor_.next=path_->size()-1;
+  if (HasStraightFinish(state,profile)) cursor_.next=path_->size()-1;
   cursor_.progressTick=world_.TickNumber();
   cursor_.bestDistance=std::numeric_limits<double>::infinity();
   cursor_.status=VehicleFollowStatus::Driving;
@@ -1359,7 +1359,7 @@ bool GroundVehicleFollower::Approaches(const VehicleRetreatLane& lane,Point3 des
   };
   return enters(lane.start,lane.corner) || enters(lane.corner,lane.end);
 }
-bool GroundVehicleFollower::HasStraightFinish(const BodyState& state) {
+bool GroundVehicleFollower::HasStraightFinish(const BodyState& state,const BodyDefinition& body) {
   // Only an initial run of unpinned mesh corners can be redundant. A script
   // marker, fitted manoeuvre or loop still owns every one of its waypoints.
   if ((motion_!=MotionKind::Wheeled && motion_!=MotionKind::Tracked) || chassis_.articulatedPads ||
@@ -1378,8 +1378,8 @@ bool GroundVehicleFollower::HasStraightFinish(const BodyState& state) {
   // Limit the one-time probe to a short, already aligned lane. Keep the
   // proposed line inside the driver's quarter-metre tracking allowance.
   constexpr double margin=.25;
-  if (travel.z<=stop.radius || travel.z>32 || std::abs(travel.x)>std::min(stop.radius,margin) ||
-      std::abs(travel.y)>margin) return false;
+  if (std::abs(travel.y)>margin) return HasGradedApproach(state,body,stop);
+  if (travel.z<=stop.radius || travel.z>32 || std::abs(travel.x)>std::min(stop.radius,margin)) return false;
   // A new order can interrupt a moving patrol. Its momentum must still
   // point down this lane and leave room for one tick plus normal braking.
   const auto v=RotateVector(local,state.linearVelocity);

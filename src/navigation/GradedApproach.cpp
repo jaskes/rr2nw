@@ -1,0 +1,129 @@
+#include "GroundVehicleFollower.h"
+#include <Jolt/Jolt.h>
+#include <Jolt/Math/Quat.h>
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace rr2nw::navigation {
+using namespace physics;
+namespace {
+constexpr double laneMargin=.25;
+struct Lane {
+  Point3 contact;
+  double side,along,rise;
+};
+
+// Fit changes in height, not absolute tyre positions. The real suspension
+// already supplies the starting attitude, ride height and loaded footprint.
+// The lowest plane above all samples is carried by a supporting triangle.
+// A roller over a hollow need not stay loaded. At most 12 bearings.
+struct GradeChange { double rise,bank,pitch; };
+std::optional<GradeChange> SupportPlane(const std::vector<Lane>& lanes) {
+  GradeChange best{std::numeric_limits<double>::infinity(),0,0};
+  for (std::size_t i=0;i<lanes.size();++i) {
+    const auto& p=lanes[i];
+    for (auto j=i+1;j<lanes.size();++j) for (auto k=j+1;k<lanes.size();++k) {
+      const auto& q=lanes[j];
+      const auto& r=lanes[k];
+      const double x=q.side-p.side,y=q.rise-p.rise,z=q.along-p.along;
+      const double u=r.side-p.side,v=r.rise-p.rise,w=r.along-p.along;
+      const double det=x*w-z*u;
+      if (std::abs(det)<1e-8) continue;
+      const double bank=(y*w-v*z)/det,pitch=(x*v-u*y)/det;
+      const double rise=p.rise-bank*p.side-pitch*p.along;
+      if (rise>=best.rise || std::any_of(lanes.begin(),lanes.end(),[&](const Lane& s) {
+        return s.rise>rise+bank*s.side+pitch*s.along+1e-6;
+      })) continue;
+      best={rise,bank,pitch};
+    }
+  }
+  if (!std::isfinite(best.rise)) return {};
+  return best;
+}
+
+// Sweep using the same road, wall, tyre and traffic filters as the live
+// drive. Inflate for both rotation about the midpoint attitude and the
+// difference between a tangent sweep and the actual change in height.
+bool ClearSegment(const PhysicsWorld& world,BodyHandle vehicle,double slope,double radius,
+    const Pose& from,const Pose& to) {
+  const auto a=from.rotation,b=to.rotation;
+  const double sign=a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w<0 ? -1. : 1.;
+  const auto square=[](double v){return v*v;};
+  const double chord=std::sqrt(square(a.x-sign*b.x)+square(a.y-sign*b.y)+
+      square(a.z-sign*b.z)+square(a.w-sign*b.w));
+  const Pose mid{from.position,InterpolateRotation(a,b,.5)};
+  const auto f=RotateVector(mid.rotation,{0,0,1});
+  const double dx=to.position.x-from.position.x,dy=to.position.y-from.position.y,dz=to.position.z-from.position.z;
+  const double reach=dx*f.x+dy*f.y+dz*f.z;
+  const double offset=std::hypot(dx-f.x*reach,dy-f.y*reach,dz-f.z*reach);
+  double room=0;
+  return reach>0 && world.ChassisHullClearance(vehicle,{0,0,reach},slope,room,nullptr,nullptr,nullptr,
+      &mid,laneMargin+radius*chord+offset) && room>=reach;
+}
+}
+
+bool GroundVehicleFollower::HasGradedApproach(const BodyState& state,const BodyDefinition& body,
+    const VehiclePathPoint& goal) {
+  // A tilted chassis can put a stop directly ahead to one side in local
+  // coordinates. Only try another approach from rest, in the yaw plane.
+  const auto v=state.linearVelocity,w=state.angularVelocity;
+  if (std::hypot(v.x,v.y,v.z)>.15 || std::hypot(w.x,w.y,w.z)*turnClearance_>.15) return false;
+  const auto a=state.pose.position;
+  const auto q=state.pose.rotation;
+  const auto end=goal.CenterAt(q),f=RotateVector(q,{0,0,1}),up=RotateVector(q,{0,1,0});
+  const double span=std::hypot(f.x,f.z),minUp=std::cos(slopeRadians_);
+  if (span<.1 || up.y<minUp) return false;
+  const double fx=f.x/span,fz=f.z/span;
+  const double x=end.x-a.x,z=end.z-a.z,distance=std::hypot(x,z);
+  if (distance>32. || x*fx+z*fz<=goal.radius || std::abs(x*fz-z*fx)>std::min(goal.radius,laneMargin))
+    return false;
+
+  const auto bounds=GroundVehicleBounds(body);
+  if (!bounds || !world_.ReadWheels(vehicle_,wheels_)) return false;
+  const double radius=std::hypot(turnClearance_,std::max(-bounds->minimum.y,bounds->maximum.y));
+  std::vector<Lane> lanes;
+  std::vector<Point3> supports;
+  for (const auto& wheel:wheels_) if (wheel.bearing) {
+    if (!wheel.surface) return false;
+    const auto p=wheel.contactPoint;
+    const double dx=p.x-a.x,dz=p.z-a.z;
+    lanes.push_back({p,dx*fz-dz*fx,dx*fx+dz*fz,0});
+    supports.push_back({dx,0,dz});
+  }
+  if (!SupportsProjectedCenter(std::move(supports))) return false;
+
+  const auto heading=JPH::Quat::sRotation(JPH::Vec3::sAxisY(),float(std::atan2(fx,fz)));
+  const double bank=-(up.x*fz-up.z*fx)/up.y,pitch=-(up.x*fx+up.z*fz)/up.y;
+  const auto steps=unsigned(std::ceil(distance));
+  const double band=(distance/steps)*std::tan(slopeRadians_)+PhysicsWorld::ContactSkin;
+  Pose from=state.pose;
+  for (unsigned i=1;i<=steps;++i) {
+    const double dx=x*i/steps,dz=z*i/steps;
+    for (auto& lane:lanes) {
+      const double px=lane.contact.x+dx,pz=lane.contact.z+dz,last=lane.contact.y+lane.rise;
+      double floor=0;
+      if (!world_.SampleDriveSurface(px,pz,last-band,last+band,floor,nullptr,0,false,minUp) ||
+          (waterline_ && PhysicsWorld::FloorIsSubmerged(floor,*waterline_))) return false;
+      lane.rise=floor-lane.contact.y;
+      if (i==steps && (goal.requiredSurface || goal.terrainOnly) &&
+          !world_.SampleDriveSurface(px,pz,floor-.02,floor+.02,floor,nullptr,goal.requiredSurface,goal.terrainOnly))
+        return false;
+    }
+    const auto plane=SupportPlane(lanes);
+    if (!plane) return false;
+    const double side=bank+plane->bank,along=pitch+plane->pitch;
+    const double normal=std::sqrt(1+side*side+along*along);
+    if (normal*minUp>1.) return false;
+    const auto r=heading*JPH::Quat::sRotation(JPH::Vec3::sAxisX(),float(-std::atan(along)))*
+        JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),float(std::asin(side/normal)));
+    const Pose next{{a.x+dx,a.y+plane->rise,a.z+dz},{r.GetX(),r.GetY(),r.GetZ(),r.GetW()}};
+    if (!ClearSegment(world_,vehicle_,slopeRadians_,radius,from,next)) return false;
+    from=next;
+  }
+  const auto target=goal.CenterAt(from.rotation);
+  const auto y=goal.ArrivalHeight(world_.Definition()->terrain,target);
+  return y && std::abs(from.position.y-*y)<=goal.verticalTolerance &&
+      std::hypot(target.x-end.x,target.z-end.z)<=std::min(goal.radius,laneMargin);
+}
+}

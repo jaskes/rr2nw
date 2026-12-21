@@ -3604,6 +3604,61 @@ void AlignedRoute(MotionKind kind,Approach obstruction) {
   Require(in.pos==in.end && loaded->Next()==1 && DriveUntilStopped(replay,*loaded)==VehicleFollowStatus::Arrived &&
       replay.SamePhysicalState(world.Capture()),"reloaded vehicle took a different approach");
 }
+void BankedRoute(MotionKind kind,Approach obstruction,double sign) {
+  auto scene=Scene("straight order across a banked grade change");
+  scene->bounds={{0,-16,-64},{64,24,0}};
+  const auto road=[&](double x,double z) {
+    return Point3{x,sign*(.16*(x-32)+.12*std::min(z+48.,12.)),z};
+  };
+  auto& mesh=scene->scene.models[0].mesh;
+  const double left=obstruction==Approach::Gap ? -38. : -36.;
+  const double right=obstruction==Approach::Gap ? -34. : -36.;
+  Quad(mesh,road(0,-64),road(0,left),road(64,left),road(64,-64));
+  Quad(mesh,road(0,right),road(0,0),road(64,0),road(64,right));
+  if (obstruction==Approach::Post) Box(*scene,{31.95,-3,-29.2},{32.05,6,-29.1});
+  PhysicsWorld world(scene);
+  auto body=Chassis(kind);
+  const auto unit=world.Spawn(Request(body,road(32,-48),2.));
+  Require(unit.body.unit && unit.surface,"driver failed to spawn on bank");
+  if (obstruction==Approach::Traffic) {
+    ++body.unit;
+    Require(world.Spawn(Request(body,road(32,-29),2.)).body.unit,"traffic failed to spawn on bank");
+  }
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(unit.body,state),"lost chassis on bank");
+  auto end=road(32,-24);
+  end.y+=state.pose.position.y;
+  const auto q=state.pose.rotation;
+  const auto a=state.pose.position;
+  const auto local=RotateVector({-q.x,-q.y,-q.z,q.w},{end.x-a.x,end.y-a.y,end.z-a.z});
+  Require(std::abs(local.y)>.25,"test must cross a change in grade");
+  const VehiclePathPoint stop{end,1.,.8,unit.surface,false,VehiclePathUse::PlannedDestination};
+  const VehiclePathPoint via{{38,end.y,-36},.35,.8,0,false,VehiclePathUse::Transit};
+  const auto before=world.Capture();
+  GroundVehicleFollower driver(world,unit.body,{via,stop},4.);
+  const bool straight=obstruction==Approach::Clear;
+  Require(driver.Next()==(straight ? 1u : 0u),"wrong approach on a banked grade change");
+  Require(world.SamePhysicalState(before),"driver moved the body during a grade probe");
+  if (!straight) return;
+  VehicleDriveDemand demand;
+  auto other=stop;
+  other.center.y+=5.;
+  GroundVehicleFollower wrongHeight(world,unit.body,{via,other},4.,{},demand);
+  Require(wrongHeight.Next()==0,"banked approach ignored the requested height");
+  other=stop;
+  other.requiredSurface=0;
+  other.terrainOnly=true;
+  GroundVehicleFollower wrongLayer(world,unit.body,{via,other},4.,{},demand);
+  Require(wrongLayer.Next()==0,"banked approach treated the bridge as terrain");
+  auto pinned=via;
+  pinned.marker=VehicleRouteMarker{via.center,{}};
+  GroundVehicleFollower scripted(world,unit.body,{pinned,stop},4.,{},demand);
+  Require(scripted.Next()==0,"banked approach discarded a marker");
+  Require(DriveUntilStopped(world,driver)==VehicleFollowStatus::Arrived,"failed to reach stop on bank");
+  for (unsigned i=0;i<80;++i) world.Tick();
+  Require(driver.AtDestination(),"chassis left its stop on bank");
+}
 void RearAxleAtExit(double side,bool narrow) {
   auto scene=Scene("rear axle at the exit of a turn");
   scene->bounds={{0,-10,-64},{64,20,0}};
@@ -5996,6 +6051,10 @@ int main(int argc,char** argv) {
     for (auto kind:{MotionKind::Wheeled,MotionKind::Tracked})
       for (auto test:{Approach::Clear,Approach::Rolling,Approach::Reversing,Approach::Post,Approach::Gap,Approach::Traffic})
         AlignedRoute(kind,test);
+    for (auto kind:{MotionKind::Wheeled,MotionKind::Tracked})
+      for (double sign:{-1.,1.})
+        for (auto test:{Approach::Clear,Approach::Post,Approach::Gap,Approach::Traffic})
+          BankedRoute(kind,test,sign);
     for (double side:{-1.,1.}) {
       for (double speed:{3.,7.}) {
         CloseTransitTurns(side,false,speed);

@@ -147,7 +147,9 @@ class GroundVehicleFollower {
       physics::PhysicsWorld& owner,const physics::PhysicsWorld& candidate,physics::UnitId expected);
  private:
   void Start();
-  bool HasStraightFinish(const physics::BodyState& state);
+  bool HasStraightFinish(const physics::BodyState& state,const physics::BodyDefinition& body);
+  bool HasGradedApproach(const physics::BodyState& state,const physics::BodyDefinition& body,
+      const VehiclePathPoint& goal);
   bool Submit(double speed,double steering,double lateralSpeed=0);
   GroundVehicleFollower(const physics::PhysicsWorld& owner,physics::BodyHandle vehicle,
       std::vector<VehiclePathPoint> points,double cruise,VehiclePathTraversal traversal,physics::Point3 start,
