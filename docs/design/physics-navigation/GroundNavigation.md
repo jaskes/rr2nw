@@ -143,8 +143,11 @@ Articulated walkers use their own foot placement rules.
 
 The driver evaluates the stop at the current orientation, including its
 marker offset. For a stop within 0.25 m of the chassis plane, the centre
-must lie at most 32 m ahead. Lateral offset must fit both the requested
-radius and the 0.25 m margin. A moving patrol must also be travelling forward. Projecting
+must lie at most 32 m ahead. The ordinary straight approach requires
+the lateral offset to fit both the requested radius and the 0.25 m margin.
+A stationary tracked vehicle next to a wall can also check the [near edge of
+the circle](#a-short-lane-outside-the-eroded-mesh). A moving patrol must
+also be travelling forward. Projecting
 its velocity to the finish must miss the centreline by at most 0.25 m.
 The available distance to the inner half of the arrival circle must cover
 one reaction tick and braking at the normal approach deceleration. A yaw
@@ -244,9 +247,10 @@ The nearest qualifying projection becomes a transit corner. The original
 order stays last and retains its arrival checks, including physical
 support. A successful query alone cannot complete an order. If the
 nearest polygon cannot be reached, the [divided order search](#reaching-the-accessible-side-of-an-order)
-can select a different polygon. Departures, patrols, fitted parking
-approaches, following a moving unit and pedestrian placement keep
-their own rules.
+can select a different polygon. When the normal endpoint search returns
+`NoPolygon` at departure or arrival, an initial fixed point order can
+still check the physical lane below. Patrols, fitted parking approaches,
+following a moving unit and pedestrian placement keep their own rules.
 
 To repeat the 03N comparison, run `tools/physics/check_point_orders.py`
 with the retail directory, placement pack, movement lab and a fresh log
@@ -255,6 +259,58 @@ directory. Select `--case 03N-jeep-wall --case 03N-jeep-wall-approach
 orders use the same actor and centre. They check rejection at 0.10 m,
 a four-second hold at 8 m and a moving save with fresh-process reload
 at 10 m. The pocket checks a valid placement without an accessible path.
+
+### A short lane outside the eroded mesh
+
+Erosion shrinks a road by the half-width of the chassis, rounded up to
+a whole number of cells. A body resting across adjacent slabs can be
+more than a projection radius away from a polygon. A wall can also put
+the centre of an order out of reach while leaving room to park just
+inside the requested circle.
+
+For an initial fixed vehicle order with a missing polygon, the client can
+ask `GroundVehicleFollower::CanApproachOffMesh` about one short straight
+lane. The fleet test calls the same query, logs both original endpoint
+reasons and marks a successful proposal with `physical_lane=1`. Neither
+caller widens the arrival circle. A failed proposal leaves normal recovery
+and reporting intact. A live obstruction, a fitted approach, following a
+moving leader or a retry does not use this fallback. It cannot resolve
+missing ground, an ambiguous layer or an exhausted search budget.
+
+The probe reads the current body and its loaded wheels without submitting
+motor commands. It requires a wheeled or tracked vehicle at rest, an
+identified road layer and the same short-lane checks as a planned stop.
+Where wheels straddle a joint, at least one projected contact and the
+support under the mass centre must belong to the requested road. The
+remaining lanes still need continuous sampled support at compatible heights.
+The ordinary arrival test checks actual contacts when the vehicle stops.
+
+On a crossfall the stop height describes the centre of the hull. When
+an individual loaded roller of a tracked chassis with three or more axles
+would miss the height band, a body-centre stop has one more check. Every
+loaded lane must reach the end on the same layer. Its height change and
+horizontal offset give one sample for the same supporting plane used on
+changing grades. The contact polygon must contain the projected mass
+centre. The fitted rise at that centre must meet the original height
+tolerance, and the predicted slope must be driveable. A marker or a
+mixed-layer stop still requires the per-contact check.
+
+A stopped belt drive facing a static wall can try the near edge of the
+circle. The displacement from the heading correction at the outer hull
+must fit the normal 0.35 m braking reserve. The approach retains the
+0.25 m margin until 0.25 m before the circle. The last sweep checks
+the original, intermediate and final headings to 0.05 m inside the circle
+with a 0.05 m clearance. The normal driver still checks traffic, support,
+stopping distance and motor response every tick. For direct and planned
+body-centre stops the close braking allowance applies only if the swept
+translation can enter the circle. A vehicle ahead retains the normal
+braking reserve.
+
+[Ground navigation admission](../../../src/movement_lab/GroundNavigationAdmission.cpp)
+checks a stationary start, moving starts, a post, a gap, another
+vehicle, adjacent decks and both signs of a crossfall. The crossfall
+case rejects an order 22 cm too high and verifies the real stop again
+after another 80 physics ticks.
 
 ## Reaching the accessible side of an order
 
