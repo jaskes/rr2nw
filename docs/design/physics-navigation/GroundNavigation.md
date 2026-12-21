@@ -63,8 +63,10 @@ within the available brake and tyre impulses.
 restores a moving chassis and its driver, then compares the final physics
 state after a stop in either gear. The [fleet descent trial](../../../src/movement_lab/RetailFleetMobility.cpp)
 takes profiles from a retail level and runs them on a straight mesh at the
-requested percent grade. The matching `--fleet-park` trial records peak
-displacement over one minute and again from the halfway pose. See
+requested percent grade. The matching `--fleet-park` trial tests eight headings
+in 45° steps, including broadside and mirrored diagonal stops. It records
+peak displacement over one minute and from the halfway pose, plus the
+maximum change of the chassis up vector since spawn. See
 [runs and limits](Progress.md#опора-и-удержание-на-уклоне).
 
 ## Transmitting torque on large wheels
