@@ -142,9 +142,9 @@ surface, a turn, a manoeuvre or a step in that prefix keeps the whole route.
 Articulated walkers use their own foot placement rules.
 
 The driver evaluates the stop at the current orientation, including its
-marker offset. The centre must be ahead by at most 32 m, within 0.25 m of
-the forward axis in both height and lateral offset, and within the requested
-lateral tolerance. A moving patrol must also be travelling forward. Projecting
+marker offset. For a stop within 0.25 m of the chassis plane, the centre
+must lie at most 32 m ahead. Lateral offset must fit both the requested
+radius and the 0.25 m margin. A moving patrol must also be travelling forward. Projecting
 its velocity to the finish must miss the centreline by at most 0.25 m.
 The available distance to the inner half of the arrival circle must cover
 one reaction tick and braking at the normal approach deceleration. A yaw
@@ -157,6 +157,32 @@ in effect. A successful check advances the existing route cursor. It
 changes neither the stored points nor the body pose. Regular steering,
 traffic checks, braking and arrival tests still run on every update.
 Saves retain that cursor without recomputing a choice on load.
+
+### Checking a change of grade from rest
+
+A destination above or below the initial chassis plane by more than
+0.25 m takes a separate path through `GradedApproach.cpp`. It is only
+considered when both translation speed and angular speed times the turn
+radius are at most 0.15 m/s. Check alignment in the horizontal plane.
+The centre must lie ahead, outside the arrival circle, within 32 m and
+within the smaller of 0.25 m and the requested radius of the heading.
+
+Use the current load-bearing contacts as the starting footprint. Take
+a sample at intervals of at most 1 m along each contact lane. Reject a
+missing, submerged or excessively steep surface. Limit the change of
+floor height at each step by the allowed grade and contact skin. Find
+the lowest plane at the chassis centre that covers the **changes** in
+contact heights. Testing non-collinear triples is bounded by the number
+of loaded wheels. Adding this plane to the starting attitude preserves
+the initial suspension offset. No second physics simulation runs.
+
+For each segment, sweep the chassis in the midpoint orientation. Add
+space for rotation, displacement off that tangent and 0.25 m of tracking
+error. Keep the planned turns if the sweep reports an obstacle, the
+predicted tilt exceeds the profile, or the stop fails its layer, height
+or marker-offset checks. This is a sampled preview. It cannot establish
+continuous contact between samples or predict moving traffic. The live
+controller and suspension still govern every tick.
 
 ## Approaching a marker on tracks
 
