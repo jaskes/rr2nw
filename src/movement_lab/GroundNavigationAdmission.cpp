@@ -3506,6 +3506,42 @@ void PassingOnStackedRoads(double grade,bool upper) {
   for (unsigned i=0;i<40;++i) world.Tick();
   Require(driver.AtDestination(),"vehicle did not stay on its own deck");
 }
+enum class WallSpace { Reachable, Blocked, Occupied };
+void StopAtWall(MotionKind kind,VehiclePathUse use,WallSpace space) {
+  const bool traffic=space==WallSpace::Occupied;
+  auto scene=Scene("last part of the arrival circle before a wall");
+  scene->bounds={{0,-10,-64},{64,20,0}};
+  Floor(*scene,0,64,-64,0);
+  // The hull extends 1.5 m beyond its centre. The wall leaves either
+  // 20 cm inside the arrival circle or no room to enter the circle.
+  const double face=space==WallSpace::Blocked ? -23.65 : -23.30;
+  if (!traffic) Box(*scene,{20,0,face},{44,4,face+.5});
+  PhysicsWorld world(scene);
+  auto body=Chassis(kind);
+  const auto unit=world.Spawn(Request(body,{32,0,-36}));
+  Require(unit.body.unit && unit.surface,"missing vehicle approaching wall");
+  if (traffic) {
+    ++body.unit;
+    Require(world.Spawn(Request(body,{32,0,face+1.5})).body.unit,"missing vehicle at stop");
+  }
+  for (unsigned i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(unit.body,state),"lost chassis approaching wall");
+  const VehiclePathPoint goal{{32,state.pose.position.y,-24},1.,.8,unit.surface,false,use};
+  GroundVehicleFollower driver(world,unit.body,{goal},4.);
+  const auto status=DriveUntilStopped(world,driver);
+  Require(world.Read(unit.body,state),"lost chassis at wall");
+  if (space==WallSpace::Reachable) {
+    Require(status==VehicleFollowStatus::Arrived && driver.AtDestination(),"stopped short of a reachable circle");
+    for (unsigned i=0;i<80;++i) world.Tick();
+    Require(driver.AtDestination(),"drifted out of the arrival circle at a wall");
+  } else {
+    Require(status==VehicleFollowStatus::Stalled && !driver.AtDestination(),"closed arrival or traffic admitted");
+  }
+  double clearance=0;
+  Require(world.ChassisHullClearance(unit.body,2.,body.chassis.slopeRadians,clearance) &&
+      clearance>0 && clearance<1. && (!traffic || clearance>.2),"hull did not stop clear of obstacle");
+}
 enum class Approach { Clear, Rolling, Reversing, Post, Gap, Traffic };
 void AlignedRoute(MotionKind kind,Approach obstruction) {
   auto scene=Scene("aligned vehicle order");
@@ -6048,6 +6084,10 @@ int main(int argc,char** argv) {
       CrossingBesideTruck(side,2.2,.25,true);
     }
     for (double grade:{-.2,0.,.2}) for (bool upper:{false,true}) PassingOnStackedRoads(grade,upper);
+    for (auto kind:{MotionKind::Wheeled,MotionKind::Tracked})
+      for (auto use:{VehiclePathUse::Destination,VehiclePathUse::PlannedDestination})
+        for (auto space:{WallSpace::Reachable,WallSpace::Blocked,WallSpace::Occupied})
+          StopAtWall(kind,use,space);
     for (auto kind:{MotionKind::Wheeled,MotionKind::Tracked})
       for (auto test:{Approach::Clear,Approach::Rolling,Approach::Reversing,Approach::Post,Approach::Gap,Approach::Traffic})
         AlignedRoute(kind,test);

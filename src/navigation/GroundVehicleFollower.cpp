@@ -920,7 +920,9 @@ VehicleFollowStatus GroundVehicleFollower::Drive(const BodyState& state,double t
     }
   }
   cursor_.obstacle=requested && clearance<horizon ? obstacle : VehicleObstruction{};
-  if (IsChassis(motion_) && requested>0 && (point.marker || point.use==VehiclePathUse::Destination) &&
+  // Routing via a polygon does not change the final stopping circle.
+  const bool destination=use==VehiclePathUse::Destination || use==VehiclePathUse::PlannedDestination;
+  if (IsChassis(motion_) && requested>0 && (point.marker || destination) &&
       !obstacle.unit && clearance<horizon && !cursor_.shunting) {
     const auto goal=point.CenterAt(state.pose.rotation);
     const auto p=state.pose.position;
