@@ -434,18 +434,25 @@ void PlayS25Arena(SimulationContext& context,const std::vector<KR_ObjectID>& pre
       velocity={rival.linearVelocity.x,rival.linearVelocity.y,rival.linearVelocity.z};
     }
     const auto aimAngles=[&](double speed) {
-      if (!visible) return std::pair{0.,0.};
-      const double flight=Abs(at+velocity*(nearest/speed)-muzzle)/speed;
-      const auto delta=at+velocity*flight+CFVector3(0,4.9*flight*flight,0)-muzzle;
+      CFVector3 delta;
+      if (visible) {
+        const double flight=Abs(at+velocity*(nearest/speed)-muzzle)/speed;
+        delta=at+velocity*flight+CFVector3(0,4.9*flight*flight,0)-muzzle;
+      } else {
+        // Return the gun to the nose while rounding cover. Holding the
+        // last shot's bearing can cost the next firing window.
+        const auto nose=RotateVector(chassis.pose.rotation,{0,0,1});
+        delta={nose.x,nose.y,nose.z};
+      }
       return std::pair{std::atan2(delta*right,delta*forward),std::atan2(delta*up,std::hypot(delta*right,delta*forward))};
     };
     const auto [yaw,pitch]=aimAngles(primarySpeed);
-    ApplyInput(context,STRAFE_RIGHT,visible ? 3*yaw : 0.);
-    ApplyInput(context,LOOK_DOWN,visible ? 3*pitch : 0.);
+    ApplyInput(context,STRAFE_RIGHT,3*yaw);
+    ApplyInput(context,LOOK_DOWN,3*pitch);
     const double tolerance=visible ? std::atan2(aimRadii[target],nearest) : 0.;
     ApplyInput(context,FIRE_PRIMARY,visible && std::hypot(yaw,pitch)<tolerance ? 1. : 0.);
     const auto [secondaryYaw,secondaryPitch]=aimAngles(secondarySpeed);
-    ApplyInput(context,FIRE_SECONDARY,driver.secondaryBulletCount>0 && std::hypot(secondaryYaw,secondaryPitch)<tolerance ? 1. : 0.);
+    ApplyInput(context,FIRE_SECONDARY,visible && driver.secondaryBulletCount>0 && std::hypot(secondaryYaw,secondaryPitch)<tolerance ? 1. : 0.);
     const bool approach=target>=0 && !visible;
     double drive=0.,turn=0.;
     if (approach) {
