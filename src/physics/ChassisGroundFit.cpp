@@ -269,21 +269,22 @@ struct Fit {
           float(distance)*found.mFraction,contact.normal);
     }
     const double minimumUp=std::cos(request.maximumSlopeRadians);
-    if (contact.normal.GetY()<minimumUp) {
-      if (request.body.motion!=MotionKind::Wheeled || found.mFraction<=0 || contact.normal.GetY()<=0) return false;
+    const bool steep=contact.normal.GetY()<minimumUp;
+    if (request.body.motion==MotionKind::Wheeled && found.mFraction>0 && contact.normal.GetY()>0) {
       JPH::BodyLockRead lock(physics.GetBodyLockInterface(),found.mBodyID2);
       if (!lock.Succeeded()) return false;
       const auto& road=lock.GetBody();
       const auto center=start+found.mFraction*JPH::RVec3(cast.mDirection);
       const auto n=road.GetWorldSpaceSurfaceNormal(found.mSubShapeID2,contact.point);
-      if (n.GetY()<=0 || contact.point.GetY()>center.GetY()) return false;
-      const auto height=n.GetY()>=minimumUp && n.Dot(direction)<0 ?
+      const bool below=contact.point.GetY()<=center.GetY();
+      if (steep && (!below || n.GetY()<=0)) return false;
+      const auto height=below && NeedsTyreFaceTest(contact.normal,n,direction,minimumUp) ?
           TyreFaceHeight(road,found.mSubShapeID2,n,center,rotation*JPH::Vec3::sAxisX(),
               float(axle.radius),float(axle.width*.5)) : std::nullopt;
       if (height && *height>=request.supportMinimumY-.0001 && *height<=request.supportMaximumY+.0001)
         contact.normal=n;
-      else if (!TouchesBevelAndTop(road,probe,wheelRotation,center,contact.point,request,minimumUp,n.GetY())) return false;
-    }
+      else if (steep && !TouchesBevelAndTop(road,probe,wheelRotation,center,contact.point,request,minimumUp,n.GetY())) return false;
+    } else if (steep) return false;
     contact.body=found.mBodyID2;
     contact.length=float(distance)*found.mFraction;
     return true;

@@ -47,6 +47,7 @@ class SteeringController final : public JPH::WheeledVehicleController {
     WheeledVehicleController::PreCollide(dt,system);
     if (GetRightInput()) ApplySteering();
   }
+  bool Holding() const { return holding_; }
   bool StaticGrip(const JPH::Wheel& wheel) const {
     const auto n=wheel.GetContactNormal();
     const float up=n.GetY();
@@ -97,6 +98,31 @@ class SteeringController final : public JPH::WheeledVehicleController {
   const float minimumUp_;
   const double freeFall_;
   bool holding_=false;
+};
+class WheelConstraint final : public JPH::VehicleConstraint {
+ public:
+  using VehicleConstraint::VehicleConstraint;
+  void WarmStartVelocityConstraint(float ratio) override {
+    VehicleConstraint::WarmStartVelocityConstraint(ratio);
+    if (!static_cast<const SteeringController*>(GetController())->Holding()) return;
+    // Jolt discards drive impulses but retains lateral impulses. On a bank
+    // this can leave opposing reactions at different axle heights. Start
+    // both axes from the vertical load supported by each locked tyre.
+    // Normal solver iterations can still redistribute or release the load.
+    for (auto* wheel:GetWheels()) {
+      auto& w=static_cast<JPH::WheelWV&>(*wheel);
+      if (!w.HasContact()) continue;
+      const float load=w.GetSuspensionLambda();
+      if (load<=0) continue;
+      const float vertical=load/w.GetContactNormal().GetY();
+      const float forwardLimit=std::min(w.mBrakeImpulse,w.mCombinedLongitudinalFriction*load);
+      const float sideLimit=w.mCombinedLateralFriction*load;
+      const float forward=std::clamp(vertical*w.GetContactLongitudinal().GetY(),-forwardLimit,forwardLimit);
+      const float side=std::clamp(vertical*w.GetContactLateral().GetY(),-sideLimit,sideLimit);
+      w.SolveLongitudinalConstraintPart(*this,forward,forward);
+      w.SolveLateralConstraintPart(*this,side,side);
+    }
+  }
 };
 class SteeringSettings final : public JPH::WheeledVehicleControllerSettings {
  public:
@@ -196,10 +222,10 @@ public:
     if (!VehicleCollisionTesterCastCylinder::Collide(world,vehicle,wheel,origin,direction,owner,hit,part,at,axis,length))
       return false;
     axis=ChassisContactNormal(*hit,part,at,direction,length,axis);
-    if (length>0 && axis.GetY()>0 && axis.GetY()<tyreMinimumUp_ && hit->GetObjectLayer()==0) {
+    if (length>0 && axis.GetY()>0 && tyreMinimumUp_>0 && hit->GetObjectLayer()==0) {
       const auto n=hit->GetWorldSpaceSurfaceNormal(part,at);
       const auto center=origin+direction*length;
-      if (n.GetY()>=tyreMinimumUp_ && n.Dot(direction)<0 && at.GetY()<=center.GetY()) {
+      if (at.GetY()<=center.GetY() && NeedsTyreFaceTest(axis,n,direction,tyreMinimumUp_)) {
         const auto axle=vehicle.GetWheelWorldTransform(wheel,JPH::Vec3::sAxisY(),JPH::Vec3::sAxisX()).GetAxisY();
         const auto* tyre=vehicle.GetWheel(wheel)->GetSettings();
         if (TyreFaceHeight(*hit,part,n,center,axle,tyre->mRadius,.5f*tyre->mWidth)) axis=n;
@@ -474,8 +500,9 @@ ChassisMotion::ChassisMotion(JPH::PhysicsSystem& world,JPH::BodyID body,const Bo
   {
     JPH::BodyLockWrite lock(physics.GetBodyLockInterface(),body);
     if (!lock.Succeeded()) throw std::runtime_error("chassis body unavailable");
-    vehicle=belts ? new TrackConstraint(lock.GetBody(),settings) :
-        new JPH::VehicleConstraint(lock.GetBody(),settings);
+    if (belts) vehicle=new TrackConstraint(lock.GetBody(),settings);
+    else if (tracked) vehicle=new JPH::VehicleConstraint(lock.GetBody(),settings);
+    else vehicle=new WheelConstraint(lock.GetBody(),settings);
   }
   if (pairedLegs) {
     vehicle->SetPostCollideCallback([this](auto&,const auto&){DistributeLegLoad();});

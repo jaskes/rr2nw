@@ -243,6 +243,7 @@ const char* Run(PhysicsWorld& world,const Course& course,const LegacyMovementPro
   if (input==FleetInput::Park) {
     const auto p=parked.pose.position,q=initial.pose.position;
     std::cout<<" creep_m="<<creep<<" final_drift_m="<<std::hypot(p.x-q.x,p.y-q.y,p.z-q.z);
+    if (tiltChange>=.01) return "tilt-change";
     return drift<.05 && creep<.01 ? "pass" : "sliding";
   }
   if (swimmer) {
@@ -652,14 +653,17 @@ void CheckRetailFleetGrade(SimulationContext& context,unsigned percent,bool park
   for (const auto& [name,model]:models) {
     const auto& body=model.movement.body;
     if (body.motion!=MotionKind::Wheeled) continue;
-    for (int gear:{-1,1}) {
+    for (int heading:{180,0,-45,45,-90,90,-135,135}) {
+      const int gear=heading==180 ? -1 : heading==0 ? 1 : 0;
+      if (!park && !gear) continue;
       std::cout<<label<<"-run attribute="<<name<<" grade_pct="<<percent<<" gear="<<gear;
-      if (std::atan(grade)>body.chassis.slopeRadians || (gear<0 && !body.chassis.reverseSpeed)) {
+      if (park) std::cout<<" heading_deg="<<heading;
+      if (std::atan(grade)>body.chassis.slopeRadians || (!park && gear<0 && !body.chassis.reverseSpeed)) {
         ++excluded;
         std::cout<<" result=outside-profile"<<std::endl;
         continue;
       }
-      const Course course{{0,0,0},{0,-grade*length,length},gear<0 ? 2*quarterTurn : 0,grade,"descent",false};
+      const Course course{{0,0,0},{0,-grade*length,length},heading/90.*quarterTurn,grade,"descent",false};
       const std::string_view result=Run(world,course,model.movement,park ? FleetInput::Park : FleetInput::Descent);
       std::cout<<" result="<<result<<std::endl;
       ++tested;

@@ -1609,7 +1609,7 @@ int main(int argc,char** argv) {
               << "  --fleet-routes=<seed> [--mod-dir path] plans and follows each surveyed dry course with ground vehicles and pedestrians\n"
               << "  --fleet-reference[=radius_m] [--mod-dir path] drives the level's ground profiles on an empty deck, ramp and two turns\n"
               << "  --fleet-descent=<percent> [--mod-dir path] tests wheeled stops downhill in both gears at a 1..100 percent grade\n"
-              << "  --fleet-park=<percent> [--mod-dir path] checks one minute of braked rest on the same grades\n"
+              << "  --fleet-park=<percent> [--mod-dir path] checks one minute of braked rest at eight headings\n"
               << "  --crest-stance=attribute [--mod-dir path] checks grounded placement at a chassis's measured parking position\n"
               << "  --chassis-order=attribute reads start XYZ, yaw radians, support min/max Y, target XYZ, cruise m/s, tick limit and optional 'hold'\n"
               << "  --chassis-stop=attribute reads start XYZ, yaw radians, support min/max Y, acceleration ticks and maximum tilt degrees\n"

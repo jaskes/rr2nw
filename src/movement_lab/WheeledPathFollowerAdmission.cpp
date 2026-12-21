@@ -110,6 +110,32 @@ void DescendingStop(int gear,bool trailing) {
   Require(miss<=1. && std::hypot(v.x,v.y,v.z)<.05,
       "could not stop and hold on the descent");
 }
+void CheckParking(PhysicsWorld& world,const SpawnRequest& car,const PlacementResult& fit,double yaw,double width) {
+  const auto up=RotateVector(fit.pose.rotation,{0,1,0});
+  const auto spawn=world.Spawn(car);
+  Require(spawn.status==SpawnStatus::Created,"grade fit and spawn disagreed");
+  double peak=0,drift=0;
+  Point3 halfway{};
+  double creep=0;
+  constexpr int halfMinute=30*PhysicsWorld::TicksPerSecond;
+  for (int tick=1;tick<=2*halfMinute;++tick) {
+    world.Tick();
+    BodyState state;
+    Require(world.Read(spawn.body,state),"lost chassis at rest");
+    const auto u=RotateVector(state.pose.rotation,{0,1,0});
+    const auto p=state.pose.position;
+    peak=std::max(peak,std::hypot(u.x-up.x,u.y-up.y,u.z-up.z));
+    const auto start=fit.pose.position;
+    drift=std::max(drift,std::hypot(p.x-start.x,p.y-start.y,p.z-start.z));
+    if (tick==halfMinute) halfway=p;
+    if (tick>halfMinute) creep=std::max(creep,std::hypot(p.x-halfway.x,p.y-halfway.y,p.z-halfway.z));
+  }
+  std::cout<<"grade-rest yaw="<<yaw<<" half_track="<<width<<" peak_up_change="<<peak
+      <<" drift_m="<<drift<<" creep_m="<<creep<<'\n';
+  Require(peak<.01,"grade spawn snapped to a different tilt");
+  Require(drift<.05,"grade spawn slid before its first command");
+  Require(creep<.01,"locked wheels did not settle on the grade");
+}
 void SuspensionOnGrade(double yaw,double width) {
   const double grade=std::atan(.7);
   auto scene=std::make_shared<WorldDefinition>();
@@ -131,28 +157,55 @@ void SuspensionOnGrade(double yaw,double width) {
   Require(fit.status==SpawnStatus::Created,"rejected a supported near-limit road");
   const auto up=RotateVector(fit.pose.rotation,{0,1,0});
   if (width>1.) Require(up.y<std::cos(c.slopeRadians),"test did not compress the downhill springs");
-  const auto spawn=world.Spawn(car);
-  Require(spawn.status==SpawnStatus::Created,"grade fit and spawn disagreed");
-  double peak=0,drift=0;
-  Point3 halfway{};
-  double creep=0;
-  constexpr int halfMinute=30*PhysicsWorld::TicksPerSecond;
-  for (int tick=1;tick<=2*halfMinute;++tick) {
-    world.Tick();
-    BodyState state;
-    Require(world.Read(spawn.body,state),"lost chassis at rest");
-    const auto u=RotateVector(state.pose.rotation,{0,1,0});
-    const auto p=state.pose.position;
-    peak=std::max(peak,std::hypot(u.x-up.x,u.y-up.y,u.z-up.z));
-    drift=std::max(drift,std::hypot(p.x,p.y-fit.pose.position.y,p.z));
-    if (tick==halfMinute) halfway=p;
-    if (tick>halfMinute) creep=std::max(creep,std::hypot(p.x-halfway.x,p.y-halfway.y,p.z-halfway.z));
-  }
-  std::cout<<"grade-rest yaw="<<yaw<<" half_track="<<width<<" peak_up_change="<<peak
-      <<" drift_m="<<drift<<" creep_m="<<creep<<'\n';
-  Require(peak<.01,"grade spawn snapped to a different tilt");
-  Require(drift<.05,"grade spawn slid before its first command");
-  Require(creep<.01,"locked wheels did not settle on the grade");
+  CheckParking(world,car,fit,yaw,width);
+}
+// A planar pair of triangles isolates contact precision from road edges.
+// Check mirrored approaches, including a chassis whose front and rear
+// suspension forces act at different heights.
+void BankedParking(double grade,double width,double yaw,bool unequal) {
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->identity="banked-parking";
+  scene->bounds={{-100,-100,-100},{100,100,100}};
+  StaticModel floor;
+  floor.mesh.vertices={{-95,95*grade,-95},{95,95*grade,-95},{-95,-45*grade,45},{95,-45*grade,45}};
+  floor.mesh.triangles={{0,2,3},{0,3,1}};
+  scene->scene.models.push_back(std::move(floor));
+  StaticPlacement placement{};
+  for (int i=0;i<3;++i) placement.transform[i][i]=1;
+  scene->scene.placements.push_back(placement);
+  PhysicsWorld world(scene);
+  auto car=CarAt({0,0,0},-4,4);
+  car.pose.rotation={0,std::sin(yaw/2),0,std::cos(yaw/2)};
+  car.body.mass=1000;
+  car.body.dimensions={.5,.4,1.4};
+  auto& c=car.body.chassis;
+  c.suspensionMaximum=2.15;
+  c.restCompression=.5;
+  c.brakeAcceleration=75;
+  car.maximumSlopeRadians=c.slopeRadians=50.*std::acos(-1.)/180.;
+  if (unequal) c.axles={{{width,1.25,-1.7},1.,.275},{{1.3,.8,1.3},.55,.275}};
+  else c.axles={{{width,1.25,-2.},.45,.18},{{width,1.25,2.},.45,.18}};
+  auto steep=car;
+  steep.maximumSlopeRadians=steep.body.chassis.slopeRadians=std::atan(grade-.01);
+  Require(world.CheckPlacement(steep).status==SpawnStatus::NoSupport,"banked parking ignored the slope limit");
+  const auto fit=world.CheckPlacement(car);
+  Require(fit.status==SpawnStatus::Created,"banked parking rejected");
+  CheckParking(world,car,fit,yaw,width);
+  const auto stop=world.Capture();
+  const auto release=[&] {
+    for (int i=0;i<PhysicsWorld::TicksPerSecond;++i) world.Tick();
+    Require(world.Drive(world.Find(car.body.unit),2.,0.),"banked departure refused");
+    for (int i=0;i<80;++i) world.Tick();
+  };
+  release();
+  BodyState moving;
+  Require(world.Read(world.Find(car.body.unit),moving),"lost banked departure");
+  const auto p=moving.pose.position,start=fit.pose.position;
+  Require((p.x-start.x)*std::sin(yaw)+(p.z-start.z)*std::cos(yaw)>1.,"parking brake did not release");
+  const auto end=world.Capture();
+  Require(world.Restore(stop),"banked parking checkpoint refused");
+  release();
+  Require(world.SamePhysicalState(end),"banked departure diverged after load");
 }
 void BridgeJoint() {
   auto def=std::make_shared<WorldDefinition>();
@@ -421,6 +474,9 @@ int main() {
     ReverseInsideWheelbase();
     for (int gear:{-1,1}) for (bool uphill:{false,true}) RampSpeed(gear,uphill);
     for (bool trailing:{true,false}) for (int gear:{-1,1}) DescendingStop(gear,trailing);
+    const double rad=std::acos(-1.)/180;
+    for (double width:{.85,.95}) for (int angle:{-150,150}) BankedParking(.7,width,angle*rad,false);
+    for (int angle:{0,-45,45,90}) BankedParking(.35,1.,angle*rad,true);
     for (double width:{1.4,.75}) for (double yaw:{0.,std::acos(-1.),std::acos(-1.)/2}) SuspensionOnGrade(yaw,width);
     for (int gear:{-1,1}) for (int side:{-1,1}) ShallowTransitBend(gear,side);
     std::cout<<"wheeled-path PASS\n"; return 0; }
