@@ -3546,22 +3546,33 @@ void StopAtWall(MotionKind kind,VehiclePathUse use,WallSpace space) {
   Require(world.ChassisHullClearance(unit.body,2.,body.chassis.slopeRadians,clearance) &&
       clearance>0 && clearance<1. && (!traffic || clearance>.2),"hull did not stop clear of obstacle");
 }
-void SplitDeckStop(MotionKind kind) {
+void SplitDeckStop(MotionKind kind,double rise) {
   auto scene=Scene("two longitudinal slabs under one chassis");
   scene->bounds={{0,-5,-40},{32,10,0}};
   scene->scene.models.resize(2);
   auto right=Identity();
   right.model=1;
   scene->scene.placements.push_back(right);
-  Floor(*scene,0,15.7,-40,0);
-  Quad(scene->scene.models[1].mesh,{15.7,0,-40},{15.7,0,0},{32,0,0},{32,0,-40});
+  // The longitudinal joint continues across the ramp. Only the right
+  // slab lies under the centre, each slab carries one side of the body.
+  for (unsigned i=0;i<2;++i) {
+    auto& mesh=scene->scene.models[i].mesh;
+    const double l=i ? 15.7 : 0.,r=i ? 32. : 15.7;
+    if (rise==0) {
+      Quad(mesh,{l,0,-40},{l,0,0},{r,0,0},{r,0,-40});
+      continue;
+    }
+    Quad(mesh,{l,0,-40},{l,0,-24},{r,0,-24},{r,0,-40});
+    Quad(mesh,{l,0,-24},{l,rise,-16},{r,rise,-16},{r,0,-24});
+    Quad(mesh,{l,rise,-16},{l,rise,0},{r,rise,0},{r,rise,-16});
+  }
   PhysicsWorld world(scene);
   const auto unit=world.Spawn(Request(Chassis(kind),{16,0,-32}));
   Require(unit.body.unit,"missing chassis on deck joint");
   for (unsigned i=0;i<40;++i) world.Tick();
   BodyState state;
   Require(world.Read(unit.body,state),"missing chassis before joint approach");
-  VehiclePathPoint stop{{16,state.pose.position.y,-12},1.,.8,world.SurfaceForPlacement(1),false,
+  VehiclePathPoint stop{{16,state.pose.position.y+rise,-12},1.,.8,world.SurfaceForPlacement(1),false,
       VehiclePathUse::PlannedDestination};
   auto wrong=stop;
   wrong.requiredSurface=world.SurfaceForPlacement(0);
@@ -6151,7 +6162,8 @@ int main(int argc,char** argv) {
     }
     for (double grade:{-.2,0.,.2}) for (bool upper:{false,true}) PassingOnStackedRoads(grade,upper);
     for (double sign:{-1.,1.}) TrackCrossfallStop(sign);
-    for (auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) SplitDeckStop(kind);
+    for (auto kind:{MotionKind::Wheeled,MotionKind::Tracked})
+      for (double rise:{0.,1.,-1.}) SplitDeckStop(kind,rise);
     for (auto kind:{MotionKind::Wheeled,MotionKind::Tracked})
       for (auto use:{VehiclePathUse::Destination,VehiclePathUse::PlannedDestination})
         for (auto space:{WallSpace::Reachable,WallSpace::Blocked,WallSpace::Occupied})

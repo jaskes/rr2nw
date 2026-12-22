@@ -60,6 +60,29 @@ bool ClearSegment(const PhysicsWorld& world,BodyHandle vehicle,double slope,doub
 }
 }
 
+void GroundVehicleFollower::ArrivalLayer::Include(const PhysicsWorld& world,const VehiclePathPoint& goal,
+    double x,double z,double floor) {
+  if (!goal.requiredSurface && !goal.terrainOnly) return;
+  if (!onLayer && !acrossJoint) lowest=highest=floor;
+  lowest=std::min(lowest,floor);
+  highest=std::max(highest,floor);
+  double y=0;
+  if (world.SampleDriveSurface(x,z,floor-.02,floor+.02,y,nullptr,goal.requiredSurface,goal.terrainOnly))
+    onLayer=true;
+  else acrossJoint=true;
+}
+
+// A chassis can span several adjoining slabs. As at arrival, require a
+// projected bearing and the centre on the chosen layer at deck height.
+bool GroundVehicleFollower::ArrivalLayer::Fits(const PhysicsWorld& world,const VehiclePathPoint& goal,
+    double x,double z) const {
+  if (!acrossJoint) return true;
+  double y=0;
+  SurfaceId center=0;
+  return onLayer && world.SampleDriveSurface(x,z,lowest-.02,highest+.02,y,&center) &&
+      (goal.terrainOnly ? world.IsTerrainSurface(center) : center==goal.requiredSurface);
+}
+
 bool GroundVehicleFollower::FitsArrivalPlane(const BodyState& state,const std::vector<Point3>& changes,
     double rise,double tolerance) const {
   // The arrival band belongs to the mass centre. One belt can run below
@@ -106,6 +129,7 @@ bool GroundVehicleFollower::HasGradedApproach(const BodyState& state,const BodyD
   const auto steps=unsigned(std::ceil(distance));
   const double band=(distance/steps)*std::tan(slopeRadians_)+PhysicsWorld::ContactSkin;
   Pose from=state.pose;
+  ArrivalLayer layer;
   for (unsigned i=1;i<=steps;++i) {
     const double dx=x*i/steps,dz=z*i/steps;
     for (std::size_t j=0;j<lanes.size();++j) {
@@ -115,9 +139,7 @@ bool GroundVehicleFollower::HasGradedApproach(const BodyState& state,const BodyD
       if (!world_.SampleDriveSurface(px,pz,last-band,last+band,floor,nullptr,0,false,minUp) ||
           (waterline_ && PhysicsWorld::FloorIsSubmerged(floor,*waterline_))) return false;
       lanes[j].y=floor-p.y;
-      if (i==steps && (goal.requiredSurface || goal.terrainOnly) &&
-          !world_.SampleDriveSurface(px,pz,floor-.02,floor+.02,floor,nullptr,goal.requiredSurface,goal.terrainOnly))
-        return false;
+      if (i==steps) layer.Include(world_,goal,px,pz,floor);
     }
     const auto plane=SupportPlane(lanes);
     if (!plane) return false;
@@ -132,7 +154,7 @@ bool GroundVehicleFollower::HasGradedApproach(const BodyState& state,const BodyD
   }
   const auto target=goal.CenterAt(from.rotation);
   const auto y=goal.ArrivalHeight(world_.Definition()->terrain,target);
-  return y && std::abs(from.position.y-*y)<=goal.verticalTolerance &&
+  return y && std::abs(from.position.y-*y)<=goal.verticalTolerance && layer.Fits(world_,goal,end.x,end.z) &&
       std::hypot(target.x-end.x,target.z-end.z)<=std::min(goal.radius,laneMargin);
 }
 }

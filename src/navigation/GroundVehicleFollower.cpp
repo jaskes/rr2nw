@@ -656,8 +656,7 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
   const double grade=std::tan(slopeRadians_);
   const double minimumUp=chassis_.articulatedPads ? 0. : std::cos(slopeRadians_);
   std::array<bool,2> supported{};
-  bool onLayer=false,acrossJoint=false;
-  double lowest=std::numeric_limits<double>::infinity(),highest=-lowest;
+  ArrivalLayer layer;
   const bool tracks=motion_==MotionKind::Tracked && !chassis_.articulatedPads && chassis_.axles.size()>2;
   if (tracks) rollerTravel_.resize(wheels_.size());
   std::vector<Point3> changes;
@@ -746,29 +745,16 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
         if (changes.empty()) return 0;
         checkPlane=true;
       }
-      double y=0;
-      if (arrival->requiredSurface || arrival->terrainOnly) {
-        if (world_.SampleDriveSurface(x+distance*direction.x,z+distance*direction.z,
-            floor-.02,floor+.02,y,nullptr,arrival->requiredSurface,arrival->terrainOnly)) onLayer=true;
-        else acrossJoint=true;
-        lowest=std::min(lowest,floor);
-        highest=std::max(highest,floor);
-      }
+      layer.Include(world_,*arrival,x+distance*direction.x,z+distance*direction.z,floor);
     }
     supported[i%2]=true;
   }
   if (!supported[0] || !supported[1]) return 0;
-  if (arrival && checkPlane && (common<distance || acrossJoint ||
+  if (arrival && checkPlane && (common<distance || layer.acrossJoint ||
       !FitsArrivalPlane(state,changes,rise,arrival->verticalTolerance))) return 0;
-  if (arrival && acrossJoint) {
-    // A wide chassis can load two adjoining slabs. As at arrival, the
-    // requested floor must carry a contact and lie under the centre.
+  if (arrival && layer.acrossJoint) {
     const auto p=state.pose.position;
-    double y=0;
-    SurfaceId center=0;
-    if (!onLayer || common<distance || !world_.SampleDriveSurface(p.x+distance*direction.x,p.z+distance*direction.z,
-        lowest-.02,highest+.02,y,&center) || (arrival->terrainOnly ? !world_.IsTerrainSurface(center) :
-        center!=arrival->requiredSurface)) return 0;
+    if (common<distance || !layer.Fits(world_,*arrival,p.x+distance*direction.x,p.z+distance*direction.z)) return 0;
   }
   return tracks && common<distance ? TrackSupportDistance(wheels_,rollerTravel_,common,distance) : distance;
 }

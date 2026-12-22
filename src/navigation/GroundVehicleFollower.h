@@ -154,6 +154,12 @@ class GroundVehicleFollower {
   bool HasStraightFinish(const physics::BodyState& state,const physics::BodyDefinition& body);
   bool HasStraightLane(const physics::BodyState& state,const physics::BodyDefinition& body,
       const VehiclePathPoint& stop);
+  struct ArrivalLayer {
+    bool onLayer=false,acrossJoint=false;
+    double lowest=0,highest=0;
+    void Include(const physics::PhysicsWorld& world,const VehiclePathPoint& goal,double x,double z,double floor);
+    bool Fits(const physics::PhysicsWorld& world,const VehiclePathPoint& goal,double x,double z) const;
+  };
   bool FitsArrivalPlane(const physics::BodyState& state,const std::vector<physics::Point3>& changes,
       double rise,double tolerance) const;
   bool HasGradedApproach(const physics::BodyState& state,const physics::BodyDefinition& body,
