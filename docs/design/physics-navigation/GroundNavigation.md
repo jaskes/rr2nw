@@ -187,6 +187,16 @@ or marker-offset checks. This is a sampled preview. It cannot establish
 continuous contact between samples or predict moving traffic. The live
 controller and suspension still govern every tick.
 
+Straight and graded approaches share the endpoint layer check in
+`ArrivalLayer`. When the footprint spans adjoining slabs, require at
+least one projected bearing on the requested layer and that layer
+under the centre within the sampled height band. The road below a
+bridge and the slab under only one side cannot select the destination.
+[SplitDeckStop](../../../src/movement_lab/GroundNavigationAdmission.cpp)
+checks both wheels and tracks over a longitudinal joint on level ground
+and on an 8 m ramp with a 1 m rise or fall. Each case also rejects
+the adjacent slab and a destination 5 m above the road.
+
 ## Approaching a marker on tracks
 
 A vehicle approaching a terrain marker can be on course to enter the
