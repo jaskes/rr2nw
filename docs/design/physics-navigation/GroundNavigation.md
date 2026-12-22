@@ -247,7 +247,7 @@ Two different support checks handle uneven approaches.
 A ground vehicle can stop inside the ordered circle even when the mesh
 has no polygon near its centre. For a fixed point order the runtime
 first tries the usual 2 m projection. Before pathfinding, only
-`NoPolygon` with a larger order radius triggers a wider projection. `VehicleArrival` uses the
+`NoPolygon` with a larger order radius triggers a wider projection. `ArrivalArea` uses the
 vehicle's transit rules with the radius capped at one tile and the
 existing limit of 256 polygon references. It intersects the support
 band with the order's height tolerance and keeps the terrain or deck
@@ -339,22 +339,42 @@ polygon and the funnel must succeed. This reuses the original search.
 A missing candidate preserves the partial result. Node, work, buffer
 and allocation failures still reject the search.
 
-The nearest valid projection defines the approach. The last steering
-corner keeps at least the ordinary 0.35 m tolerance. Any additional
-clearance comes from the order radius minus the offset of that corner
-from the order centre. A vehicle can then brake inside the circle without
+For a vehicle, the nearest valid projection defines the approach.
+The last steering corner keeps at least the ordinary 0.35 m tolerance.
+Additional clearance comes from the order radius minus the offset of
+that corner from the centre. A vehicle can brake inside the circle without
 having to touch a guide point on the edge of the road. The original
 order still checks its own radius, height and contacts. During a traffic
 replan the local mesh can lose an earlier detour. On the final attempt
 a partial route at an unloaded edge can widen the rectangle once within
 the existing tile limit. The new search retains the traffic obstacles.
 
-`DividedVehicleOrder` separates two mapped roads with a continuous
-barrier. For wheels, tracks and drums, the approach must have the same
-expansion count as the original partial search. Slices of one and 256
-expansions must agree. A small radius, another surface or another height
-must leave the route partial. Exhausting the node pool or work limit
-must still report the corresponding error.
+`DividedGroundOrder` separates two mapped roads with a continuous
+barrier. For pedestrians, wheels, tracks and drums the approach must
+have the same expansion count as the original partial search.
+Slices of one and 256 expansions must agree. A small radius, another
+surface or another height must leave the route partial. Exhausting the
+node pool or work limit must still report the corresponding error.
+
+### Walking to a point beside a wall
+
+A fixed pedestrian order has two positions when a wall clips its circle.
+The script owns the centre and the arrival radius. The pedestrian heads
+towards a stance that fits its capsule on the chosen terrain or deck. An occupied
+centre or a missing polygon can trigger an `ArrivalArea` query. It checks
+each projected stance with `CheckPlacement` in the requested height band.
+When the initial stance is unreachable, the [same search](#reaching-the-accessible-side-of-an-order)
+can return a stance on a polygon already visited by A*.
+The final steering position can change without moving the script marker.
+Only a stopped, grounded actor in the original circle on the requested
+layer can finish the order.
+
+In [GroundCharacterFollower](../../../src/navigation/GroundCharacterFollower.cpp)
+a zero radius keeps the exact target check. A positive radius requires
+either terrain or an explicit surface. The [fleet run](../../../src/movement_lab/RetailFleetMobility.cpp)
+passes the same 1 m radius it uses to score the stop. It checks the support
+again after 80 braking ticks. Spawning a character still requires a valid
+stance at the spawn position.
 
 ## Steering through a marker beside a post
 
