@@ -20,11 +20,12 @@ constexpr double approachDeceleration=1.5;
 
 // A stopped centre can still pitch or roll enough to unload a tyre.
 // Check vertical speed at every spring mount, including unloaded ones.
-// For the wheel springs k = m g / restCompression. Require less than
-// one contact skin of travel at the current speed over sqrt(m/k).
+// Require at most one contact skin of travel at the current speed
+// over the damper time m/c. For our critically damped springs
+// c = 2 sqrt(k*m) and k = m*g / restCompression.
 bool SuspensionSettled(const ChassisProfile& chassis,const BodyState& state,
     const std::vector<WheelState>& wheels) {
-  const double response=std::sqrt(chassis.restCompression/chassis.gravity);
+  const double response=.5*std::sqrt(chassis.restCompression/chassis.gravity);
   const auto omega=state.angularVelocity;
   for (const auto& wheel:wheels) {
     const auto r=wheel.forceArm;
@@ -1642,10 +1643,11 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
           if (target>0) return Drive(state,std::copysign(target,along),0,speed);
         }
       }
-      // Keep the order until the suspension settles or a foot can
-      // finish braking inside the arrival disc.
+      // A temporary stop to change gear or plan a turn is not a
+      // parking order. Preserve its handoff pose for the next manoeuvre.
+      const bool parking=point.use==VehiclePathUse::Destination || point.use==VehiclePathUse::PlannedDestination;
       const bool settling=terminal && (motion_==MotionKind::Wheeled
-          ? !SuspensionSettled(chassis_,state,wheels_)
+          ? parking && !SuspensionSettled(chassis_,state,wheels_)
           : chassis_.uprightOnFeet && speed*ChassisProfile::PadVelocityResponseSeconds>point.radius-distance);
       if (settling || ((point.use==VehiclePathUse::Retreat || point.use==VehiclePathUse::PullForward ||
           plannedStep || changeGear || terminal) && speed>.15)) {
