@@ -89,14 +89,41 @@ For wheels, require `S >= T / (0.25 ω)` at construction. This bounds the
 slip needed for peak torque by the width of the existing falloff range.
 It does not guarantee peak torque at rated road speed. Boost scales torque
 and RPM together, so the bound stays the same. Tracks keep their own
-coupling. Tyre friction, steering, brakes, placement and permitted slope
-are unchanged.
+coupling. This change leaves tyre friction, steering, brakes and placement
+unchanged.
 
 The [wheel test](../../../src/movement_lab/WheeledPathFollowerAdmission.cpp)
 checks both gears on a 60% climb, including a checkpoint and a stop.
 [`--cart-footing`](../../../src/movement_lab/RetailParkedGround.cpp) also runs
 the decoded mill and wagon on a 65% ramp. The measured speed is displacement
 along the slope over two seconds after four seconds of acceleration.
+
+### Checking the working grade of a wheeled profile
+
+For a road grade `g` (rise divided by horizontal distance), the component
+of gravity along the road is `gravity * g / sqrt(1 + g²)`. On a dry plane
+the locked tyre and road material give an effective friction coefficient
+of `sqrt(1 * 0.8)`. At 80% grade this leaves about 0.72 m/s² for slowing
+downhill. At 90% there is no such reserve. The calculation is a bound.
+Axle load transfer, steering and the slope under each tyre still matter.
+
+The [powered mill](../../../src/runtime/LegacyVehiclePlacement.cpp) has
+four driven wheels. Its dry grade limit is `atan(0.80)` (38.66°).
+The wagon has a separate profile with hoof contacts. It retains the
+35° limit. There is no change to tyre friction, engine torque or the
+allowed error at a marker. The planner, placement checks and driver all
+read the profile. The slope is part of the
+[body fingerprint](../../../src/physics/PhysicsFingerprint.cpp).
+
+[Cart checks](../../../src/movement_lab/RetailParkedGround.cpp) retain
+the 65% climb for both profiles. At 80% the mill gets seven seconds
+to accelerate before the two-second speed sample. Both gears must hold
+4 ± 0.25 m/s. Two seconds after applying the brake the body must be
+within 1 m of the braking point and moving at most 0.05 m/s.
+[Downhill and parking runs](../../../src/movement_lab/RetailFleetMobility.cpp)
+separately test a 24 m descent in both gears and a one-minute hold
+in eight orientations. Check the number of tested profiles at each grade.
+An excluded profile has no result at that grade.
 
 ## Holding speed downhill on wheels
 
