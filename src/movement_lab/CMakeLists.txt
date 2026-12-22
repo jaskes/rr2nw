@@ -56,7 +56,7 @@ target_link_libraries(rr2nw_movement_profile_adapter PUBLIC rr2nw_physics rr2nw_
 if(MSVC)
   target_compile_options(rr2nw_movement_profile_adapter PRIVATE /W4 /permissive- /fp:precise)
 endif()
-add_library(rr2nw_mission_playthrough STATIC RetailMissionPlaythrough.cpp RetailFollowPlaythrough.cpp)
+add_library(rr2nw_mission_playthrough STATIC RetailMissionPlaythrough.cpp RetailFollowPlaythrough.cpp RetailPatrolAudit.cpp)
 target_include_directories(rr2nw_mission_playthrough PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(rr2nw_mission_playthrough PRIVATE rr2nw_movement_profile_adapter rr2nw_recovered_game_services_runtime)
 target_compile_definitions(rr2nw_mission_playthrough PRIVATE __NT__ _CRT_NONSTDC_NO_WARNINGS _CRT_SECURE_NO_WARNINGS)

@@ -1961,7 +1961,7 @@ int main(int argc,char** argv) {
       return 0;
     }
     if (routeAudit) {
-      AuditRetailRoutes(*g_super.m_context,auditTicks);
+      rr2nw::AuditRetailRoutes(*g_super.m_context,auditTicks,[]{AdvanceRetailTicks(1);},std::cout);
       if (requestedMission) {
         RecruitCenterObjectiveStateSummary objectives{};
         if (!RecruitCenterSubjectState_ObjectiveState(g_super.m_context,&objectives))

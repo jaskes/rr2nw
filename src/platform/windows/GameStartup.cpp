@@ -111,6 +111,7 @@ struct StartupOptions {
   std::wstring s22Encounter;
   std::wstring walkToCentre;
   std::wstring unitOrder;
+  unsigned patrolAuditTicks=0;
   std::wstring issuedTaxi;
   std::wstring boostTaxi;
   IssuedTaxiCheck taxiCheck=IssuedTaxiCheck::FlyRotor;
@@ -399,6 +400,19 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
       if (options->walkToCentre.empty()) { *failure=L"expected a recruitment centre name"; return false; }
       options->newMovement=true;
       options->runtimeSmoke=true;
+    } else if (argument == L"--audit-patrols") {
+      options->runtimeSmoke=true;
+      std::wstring value;
+      if (!ParseOptionValue(argc,argv,&index,argument.c_str(),&value,failure)) return false;
+      errno=0;
+      wchar_t* end=nullptr;
+      const long ticks=std::wcstol(value.c_str(),&end,10);
+      if (errno || *end || ticks<=0 || options->patrolAuditTicks) {
+        *failure=L"expected one positive tick count for --audit-patrols";
+        return false;
+      }
+      options->patrolAuditTicks=static_cast<unsigned>(ticks);
+      options->newMovement=true;
     } else if (argument == L"--check-unit-order") {
       if (!ParseOptionValue(argc,argv,&index,L"--check-unit-order",&options->unitOrder,failure)) return false;
       if (options->unitOrder.empty()) { *failure=L"expected an actor and world X Y Z radius"; return false; }
@@ -689,7 +703,7 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
       (options->missionNoRewardResultSmoke ||
        options->missionTerminalNoRewardResultSmoke);
   if (int(options->followUnitSmoke)+int(options->actekEscortSmoke)+int(!options->s22Encounter.empty())+
-      int(!options->walkToCentre.empty() || !options->unitOrder.empty())>1) {
+      int(options->patrolAuditTicks!=0)+int(!options->walkToCentre.empty() || !options->unitOrder.empty())>1) {
     *failure=L"select one physical encounter on its retail level";
     return false;
   }
@@ -2288,7 +2302,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                 L"           --mission-natural-combat-smoke |\n"
                 L"           --s22-encounter-smoke open|lethal|guard|covered|entry|exit|sortie | --actek-escort-smoke | --follow-unit-smoke |\n"
                 L"           --walk-to-centre-smoke <centre name> [--fly-issued-rotor <taxi> | --land-issued-rotor <taxi> | --check-issued-turret <taxi> | --play-s25-arena <taxi> | --check-unit-order \"actor X Y Z radius\"] |\n"
-                L"           --check-unit-order \"actor X Y Z radius\" |\n"
+                L"           --audit-patrols <ticks> | --check-unit-order \"actor X Y Z radius\" |\n"
                 L"           --mission-guide-route-smoke |\n"
                 L"           --mission-continuation-smoke |\n"
                  L"           --mission-result-smoke |\n"
@@ -4497,7 +4511,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
   // first physical frame can already put the player inside a recruit centre.
   const bool walkOrOrder=!options.walkToCentre.empty() || !options.unitOrder.empty();
   const bool physicalEncounter=options.followUnitSmoke || options.actekEscortSmoke ||
-      !options.s22Encounter.empty() || walkOrOrder;
+      !options.s22Encounter.empty() || options.patrolAuditTicks || walkOrOrder;
   if (!loopFailed && options.runtimeSmoke && !physicalEncounter &&
       options.startupSaveSlot < 0 && options.startupLoadSlot < 0) {
     const auto checkMap=[&](bool ok,const char* step) {
@@ -4652,7 +4666,8 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
   }
   if (!loopFailed && physicalEncounter) {
     const std::wstring artifact=options.followUnitSmoke ? L"follow-unit" : options.actekEscortSmoke ? L"actek-escort" :
-        !options.walkToCentre.empty() ? L"walk-to-centre" : !options.unitOrder.empty() ? L"unit-order" : L"s22-encounter";
+        options.patrolAuditTicks ? L"patrol-audit" : !options.walkToCentre.empty() ? L"walk-to-centre" :
+        !options.unitOrder.empty() ? L"unit-order" : L"s22-encounter";
     auto key=WideToUtf8(artifact);
     std::replace(key.begin(),key.end(),'-','_');
     std::string result;
@@ -4662,7 +4677,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
         if (!slot || !slot->completedLoads) throw std::runtime_error(
             slot && !slot->lastError.empty() ? slot->lastError : "encounter slot did not finish loading");
       }
-      const bool runInitialFrame=options.startupLoadSlot<0 && options.startupSaveSlot<0;
+      const bool runInitialFrame=!options.patrolAuditTicks && options.startupLoadSlot<0 && options.startupSaveSlot<0;
       const auto recruitment=BeginPhysicalEncounter(*g_super.m_context,runInitialFrame,runCompleteFrame);
       std::function<void()> checkpoint;
       if (saveDuringEncounter) checkpoint=[&] {
@@ -4676,7 +4691,10 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
       };
       std::ofstream report(JoinPath(options.diagnosticsDirectory,(artifact+L".log").c_str()).c_str());
       if (!report) throw std::runtime_error("could not open the encounter report");
-      if (walkOrOrder) {
+      if (options.patrolAuditTicks) {
+        RunPatrolAudit(*g_super.m_context,options.patrolAuditTicks,runCompleteFrame,report);
+        result="observed ticks="+std::to_string(options.patrolAuditTicks);
+      } else if (walkOrOrder) {
         result=RunRecruitmentWalkSmoke(*g_super.m_context,WideToUtf8(options.walkToCentre),WideToUtf8(options.issuedTaxi),
             options.taxiCheck,WideToUtf8(options.unitOrder),recruitment,runCompleteFrame,report);
       } else if (options.actekEscortSmoke) {

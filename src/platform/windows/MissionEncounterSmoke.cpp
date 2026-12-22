@@ -249,6 +249,15 @@ std::string RunBoostedTaxiSmoke(SimulationContext& context,const std::string& ta
   throw std::runtime_error("driving a parked vehicle requires a build with movement enabled");
 #endif
 }
+void RunPatrolAudit(SimulationContext& context,unsigned ticks,const std::function<bool()>& runFrame,std::ostream& report) {
+#ifdef RR2NW_GAME_MOVEMENT
+  report.precision(17);
+  AuditRetailRoutes(context,ticks,[&]{AdvanceEncounterFrame(context,runFrame);},report);
+#else
+  throw std::runtime_error("patrol audit requires a build with movement enabled");
+#endif
+}
+
 void RunFollowUnitSmoke(SimulationContext& context,const std::function<bool()>& runFrame,std::ostream& report) {
 #ifdef RR2NW_GAME_MOVEMENT
   Require(context.movement && context.isExist("Patrol.Peop.37"),"follow check requires populated 04D");

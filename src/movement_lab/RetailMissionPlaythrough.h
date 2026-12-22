@@ -13,6 +13,9 @@ void IssueUnitRoutine(SimulationContext& context,const KR_ObjectID& recipient,co
 void IssuePointRoutine(SimulationContext& context,const KR_ObjectID& recipient,const char* label,int sequence,
     const CFVector3& goal,double radius,double when=0);
 KR_ObjectID WaitForPointOrderActor(SimulationContext& context,const std::string& actor,const std::function<void()>& advance);
+// Observe the ordinary patrols without issuing commands. The caller owns each tick.
+void AuditRetailRoutes(SimulationContext& context,unsigned ticks,const std::function<void()>& advance,
+    std::ostream& report);
 void PlayMissionPointOrder(SimulationContext& context,const std::string& actor,const CFVector3& goal,double radius,
     const std::function<void()>& advance,std::ostream& report);
 void PlayUnitFollowing(SimulationContext& context,const KR_ObjectID& leader,const CFVector3& post,double radius,
