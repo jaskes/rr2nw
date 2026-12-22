@@ -17,6 +17,23 @@ constexpr double brakingGap=.35;
 constexpr double laneMargin=.25;
 // Leave time for the native transmission and tyres to reach the target speed.
 constexpr double approachDeceleration=1.5;
+
+// A stopped centre can still pitch or roll enough to unload a tyre.
+// Check vertical speed at every spring mount, including unloaded ones.
+// For the wheel springs k = m g / restCompression. Require less than
+// one contact skin of travel at the current speed over sqrt(m/k).
+bool SuspensionSettled(const ChassisProfile& chassis,const BodyState& state,
+    const std::vector<WheelState>& wheels) {
+  const double response=std::sqrt(chassis.restCompression/chassis.gravity);
+  const auto omega=state.angularVelocity;
+  for (const auto& wheel:wheels) {
+    const auto r=wheel.forceArm;
+    const double vertical=state.linearVelocity.y+omega.z*r.x-omega.x*r.z;
+    if (std::abs(vertical)*response>PhysicsWorld::ContactSkin) return false;
+  }
+  return true;
+}
+
 // Follow the outgoing lane through closely spaced corners. This changes
 // only the steering reference. The current corner still owns arrival.
 Point3 LookAhead(const std::vector<VehiclePathPoint>& path,std::size_t next,
@@ -160,12 +177,57 @@ double RegainRoad(const PhysicsWorld& world,std::optional<double> water,const Ch
   if (minimumUp<=0 || !world.SampleDriveSurface(p.x,p.z,p.y-travel,p.y+travel,floor,nullptr,wheel.surface,
       false,0,&initialUp) || initialUp>=minimumUp) return 0;
   const double limit=chassis.SteeringWheelbase(),grade=std::tan(chassis.slopeRadians);
+  const double descent=grade*std::hypot(direction.x,direction.z);
+  const double extension=travel-wheel.suspensionLength;
   for (double d=0;d<limit;) {
     const double next=std::min(d+.25,limit);
     double up=0;
     if (!AdvanceRoadSurface(world,water,false,p.x+next*direction.x,p.z+next*direction.z,
         travel+(next-d)*grade,floor,std::max(0.,initialUp-1.e-5),&up)) return 0;
+    // On the lip of a drop the ray can start on the steep face even
+    // while the tyre bears on the road above it. A legal surface far
+    // below the lip is not a reachable exit.
+    if (p.y-floor>next*descent+extension) return 0;
     if (up>=minimumUp) { exitHeight=floor; return next; }
+    d=next;
+  }
+  return 0;
+}
+// On a descent a short hollow can unload one wheel. Only span it if
+// the other tyres carry the centre and the same strip of terrain
+// returns to the rated grade within one wheelbase.
+double SpanDip(const PhysicsWorld& world,std::optional<double> water,const ChassisProfile& chassis,
+    const std::vector<WheelState>& wheels,std::size_t index,Point3 direction,double minimumUp,
+    double begin,double end,double& exitHeight) {
+  const auto& tyre=wheels[index];
+  if (direction.y>=0 || !world.IsTerrainSurface(tyre.surface)) return 0;
+  std::vector<Point3> support;
+  for (const auto& other:wheels)
+    if (&other!=&tyre && other.bearing && other.contactNormal.y>=minimumUp)
+      support.push_back(other.forceArm);
+  if (!SupportsProjectedCenter(std::move(support))) return 0;
+
+  const auto p=tyre.contactPoint;
+  const double limit=chassis.SteeringWheelbase();
+  const double grade=std::tan(chassis.slopeRadians)*std::hypot(direction.x,direction.z);
+  const double extension=chassis.suspensionMaximum-tyre.suspensionLength;
+  double previous=p.y;
+  bool steep=false;
+  for (double d=0;d<limit;) {
+    const double next=std::min(d+.25,d<end ? std::min(end,limit) : limit);
+    const double x=p.x+next*direction.x,z=p.z+next*direction.z;
+    const double low=std::max(p.y-next*grade,previous-(next-d)*grade)-extension;
+    double height=0,up=0;
+    if (!world.SampleDriveSurface(x,z,low,p.y+PhysicsWorld::ContactSkin,height,nullptr,tyre.surface,true,0,&up) ||
+        up<=0 || (water && PhysicsWorld::FloorIsSubmerged(height,*water))) return 0;
+    if (height-previous>(next-d)*grade+extension) return 0;
+    if (up<minimumUp && next>begin) steep=true;
+    if (next>=end && !steep) return 0;
+    if (steep && up>=minimumUp && height>=p.y-next*grade) {
+      exitHeight=height;
+      return next;
+    }
+    previous=height;
     d=next;
   }
   return 0;
@@ -663,6 +725,7 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
   bool checkPlane=false;
   if (arrival && tracks && !arrival->marker) changes.reserve(wheels_.size());
   double common=distance;
+  bool spanning=false;
   std::size_t axle=0,firstWheel=0;
   for (std::size_t i=0;i<wheels_.size();++i) {
     if (i==firstWheel+chassis_.axles[axle].WheelCount()) { firstWheel=i; ++axle; }
@@ -710,6 +773,14 @@ double GroundVehicleFollower::SupportedStepDistance(const BodyState& state,Point
       };
       double y=floor;
       if (!sample(next,d,y)) {
+        if (tyre && !arrival && !spanning && !amphibious_) {
+          const double exit=SpanDip(world_,waterline_,chassis_,wheels_,i,direction,minimumUp,d,next,y);
+          if (exit>0) {
+            spanning=true;
+            d=exit; floor=y;
+            continue;
+          }
+        }
         if (d==0) {
           const double recovered=RegainRoad(world_,waterline_,chassis_,foot,direction,minimumUp,y);
           if (recovered>0) { d=recovered; floor=y; continue; }
@@ -1571,10 +1642,11 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
           if (target>0) return Drive(state,std::copysign(target,along),0,speed);
         }
       }
-      // Keep the order while braking until the remaining
-      // velocity response fits inside it, so a settling foot can be corrected.
-      const bool settling=terminal && chassis_.uprightOnFeet &&
-          speed*ChassisProfile::PadVelocityResponseSeconds>point.radius-distance;
+      // Keep the order until the suspension settles or a foot can
+      // finish braking inside the arrival disc.
+      const bool settling=terminal && (motion_==MotionKind::Wheeled
+          ? !SuspensionSettled(chassis_,state,wheels_)
+          : chassis_.uprightOnFeet && speed*ChassisProfile::PadVelocityResponseSeconds>point.radius-distance);
       if (settling || ((point.use==VehiclePathUse::Retreat || point.use==VehiclePathUse::PullForward ||
           plannedStep || changeGear || terminal) && speed>.15)) {
         Submit(0,0);

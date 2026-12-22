@@ -110,6 +110,94 @@ void DescendingStop(int gear,bool trailing) {
   Require(miss<=1. && std::hypot(v.x,v.y,v.z)<.05,
       "could not stop and hold on the descent");
 }
+// The car brakes with its axles on opposite sides of an oblique crest.
+// The centre can be nearly still before the last transfer of wheel load.
+void StopAcrossCrest(double join,double halfTrack,int gear) {
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->identity="diagonal-crest";
+  scene->bounds={{-80,-80,-80},{80,80,80}};
+  const auto surface=[&](double x,double z) {
+    return Point3{x,-.45*z+.35*x+.35*std::min(0.,z-x-join),z};
+  };
+  StaticModel floor;
+  floor.mesh.vertices={surface(-12,-20),surface(12,-20),surface(-12,join-12),
+      surface(12,join+12),surface(-12,55),surface(12,55)};
+  floor.mesh.triangles={{0,2,3},{0,3,1},{2,4,5},{2,5,3}};
+  scene->scene.models.push_back(std::move(floor));
+  StaticPlacement placement{};
+  for (int i=0;i<3;++i) placement.transform[i][i]=1;
+  scene->scene.placements.push_back(placement);
+  PhysicsWorld world(scene);
+  const double y=surface(0,0).y;
+  auto request=CarAt({0,y+2,0},y-5,y+5);
+  auto& c=request.body.chassis;
+  request.maximumSlopeRadians=c.slopeRadians=std::atan(.8);
+  c.axles={{{halfTrack,-.5,-2},1.,.4},{{halfTrack,-.5,2},1.,.4}};
+  if (gear<0) request.pose.rotation={0,1,0,0};
+  const auto car=world.Spawn(request);
+  Require(car.status==SpawnStatus::Created,"crest approach spawn refused");
+  for (int i=0;i<40;++i) world.Tick();
+  const Point3 goal{0,surface(0,20).y+1.8,20};
+  GroundVehicleFollower driver(world,car.body,{{goal,1.,1.}},5.);
+  VehicleFollowStatus status=VehicleFollowStatus::Driving;
+  for (int i=0;i<560 && (status=driver.Update())==VehicleFollowStatus::Driving;++i) world.Tick();
+  Require(status==VehicleFollowStatus::Arrived,"did not stop on crest");
+  for (int i=0;i<160;++i) {
+    world.Tick();
+    Require(driver.AtDestination(),"crest arrival lost after braking");
+  }
+}
+// One trailing tyre encounters a depression on a 30% descent.
+// A deeper one exceeds the available spring travel. A full-width
+// break leaves no load-bearing triangle on the road.
+void DownhillDip(int gear,int column,int depth) {
+  const bool drop=column<0;
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->identity="one-wheel-dip";
+  scene->bounds={{-10,-15,-55},{50,35,15}};
+  auto& land=scene->terrain;
+  land.width=16; land.height=32; land.cellSize=1; land.heightRatio=.05;
+  for (int row=0;row<32;++row) for (int x=0;x<16;++x) {
+    const bool hollow=drop ? row<16 : row==16 && x==column;
+    land.samples.push_back(static_cast<std::uint8_t>(42+6*row-(hollow ? depth : 0)));
+  }
+  PhysicsWorld world(scene);
+  const int start=drop ? 21 : 16;
+  const double floor=(42+6*start)*land.heightRatio;
+  auto request=CarAt({8,floor+1.,-double(start)},floor-4.,floor+4.);
+  auto& c=request.body.chassis;
+  request.maximumSlopeRadians=c.slopeRadians=std::atan(.8);
+  c.axles={{{2.,-.35,-2},.65,.2},{{2.,-.35,2},.65,.2}};
+  if (gear<0) request.pose.rotation={0,1,0,0};
+  const auto car=world.Spawn(request);
+  Require(car.status==SpawnStatus::Created,"dip approach spawn refused");
+  for (int i=0;i<60;++i) world.Tick();
+  const double finish=floor-3.-(drop ? depth*land.heightRatio : 0.);
+  GroundVehicleFollower driver(world,car.body,{{{8,finish+1.3,10.-start},.6,.8}},3.);
+  VehicleFollowStatus status=VehicleFollowStatus::Driving;
+  for (int i=0;i<480 && (status=driver.Update())==VehicleFollowStatus::Driving;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(car.body,state),"lost dip approach");
+  if (!drop && depth==12) {
+    Require(status==VehicleFollowStatus::Arrived,"failed to cross a short one-wheel dip");
+    for (int i=0;i<80;++i) {
+      world.Tick();
+      Require(driver.AtDestination(),"lost stop beyond dip");
+    }
+  } else {
+    for (int i=0;i<80;++i) world.Tick();
+    Require(status==VehicleFollowStatus::Stalled && world.Read(car.body,state),"failed to stop for a drop");
+    if (drop) {
+      // The body pitches on the slope. Check the actual tyre contacts
+      // against the lip on the upper surface.
+      std::vector<WheelState> wheels;
+      Require(world.ReadWheels(car.body,wheels) && wheels.size()==4,"lost wheels at the lip");
+      for (const auto& wheel:wheels)
+        Require(wheel.bearing && wheel.contactPoint.z<=-16.+PhysicsWorld::ContactSkin,
+            "tyre fell over the lip");
+    } else Require(state.pose.position.z<-14.,"crossed a deep hollow");
+  }
+}
 void CheckParking(PhysicsWorld& world,const SpawnRequest& car,const PlacementResult& fit,double yaw,double width) {
   const auto up=RotateVector(fit.pose.rotation,{0,1,0});
   const auto spawn=world.Spawn(car);
@@ -474,6 +562,15 @@ int main() {
     ReverseInsideWheelbase();
     for (int gear:{-1,1}) for (bool uphill:{false,true}) RampSpeed(gear,uphill);
     for (bool trailing:{true,false}) for (int gear:{-1,1}) DescendingStop(gear,trailing);
+    for (int gear:{-1,1}) {
+      StopAcrossCrest(18.,2.,gear);
+      StopAcrossCrest(23.,2.5,gear);
+      for (int column:{6,10}) {
+        DownhillDip(gear,column,12);
+        DownhillDip(gear,column,24);
+      }
+      DownhillDip(gear,-1,40);
+    }
     const double rad=std::acos(-1.)/180;
     for (double width:{.85,.95}) for (int angle:{-150,150}) BankedParking(.7,width,angle*rad,false);
     for (int angle:{0,-45,45,90}) BankedParking(.35,1.,angle*rad,true);

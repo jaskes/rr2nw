@@ -168,6 +168,8 @@ void CheckRetailPointOrder(SimulationContext& context,const std::string& name,co
         double maxMiss=error,peakSpeed=0;
         for (unsigned parked=1;parked<=160;++parked) {
           AdvanceRetailTicks(1);
+          if (movement.ReadPointOrder(id,2)!=PointMotion::Arrived)
+            throw std::runtime_error(name+" lost its chassis stop after "+std::to_string(parked)+" ticks");
           if (!world.Read(handle,live) || !world.ReadWheels(handle,wheels) ||
               std::none_of(wheels.begin(),wheels.end(),[](const auto& wheel){return wheel.bearing;}))
             throw std::runtime_error("parked chassis lost physical support");
