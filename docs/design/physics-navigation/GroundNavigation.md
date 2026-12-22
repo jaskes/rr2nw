@@ -98,6 +98,51 @@ checks both gears on a 60% climb, including a checkpoint and a stop.
 the decoded mill and wagon on a 65% ramp. The measured speed is displacement
 along the slope over two seconds after four seconds of acceleration.
 
+### Settling a wheeled vehicle and crossing a dip
+
+The horizontal stop speed does not tell us whether the vehicle has
+finished pitching or rolling. During braking a three-wheel support
+polygon can briefly collapse to a diagonal. A later call to
+`AtDestination()` would revoke arrival even with the centre well
+inside the target circle.
+
+At a terminal wheeled stop, [the driver](../../../src/navigation/GroundVehicleFollower.cpp)
+uses the force arm `r` of every wheel in world space, including unloaded
+wheels. Its vertical velocity is `v.y + ω.z r.x − ω.x r.z`. In the
+[suspension model](../../../src/physics/ChassisMotion.cpp) each wheel
+carries a nominal share `m` of the vehicle mass and has stiffness `k = m g / restCompression`.
+The damping coefficient is `c = 2 sqrt(k m)`. The damper response time
+`m/c` is therefore `0.5 sqrt(restCompression / g)`. The driver keeps braking
+until the vertical travel at each current speed over this interval fits within the contact
+skin. This is a settling criterion. It does not predict a future contact.
+The current support polygon, road layer, distance and stop speed must
+still pass. No timer or extra save state is required. The suspension
+check applies to `Destination` and `PlannedDestination`. At a temporary
+stop to reverse or make a turn, waiting for the suspension would move
+the starting pose of the next manoeuvre.
+
+For moving wheels, a single steep triangle in one tyre lane can be
+shorter than the wheelbase. On a descent the driver may span one dip
+per clearance check. The other loaded tyres must support the projected
+centre without that wheel. Samples at most 25 cm apart must stay on the
+same dry terrain body and return to the allowed slope within one
+wheelbase. The elevation checks bound the loss of height from the
+current contact and between samples using the grade limit and remaining
+spring extension. At the exit the overall descent must fit the grade
+without the extension allowance. This check does not grant a destination
+or authorize a shortcut to a different road level.
+
+A separate recovery check handles wheels already on an excessive slope.
+A sample below a ledge can have a legal normal. Recovery also checks
+the vertical reach from the loaded contact, so a floor far below cannot
+be used as the exit.
+
+[Wheel regressions](../../../src/movement_lab/WheeledPathFollowerAdmission.cpp)
+cover both gears, two crest positions, dips on either side and a full-width
+drop. On a retail map, `--runtime-point-order=<actor>` with `hold` on
+the input line checks the live order status for 160 ticks after arrival
+as well as drift, load and speed.
+
 ### Checking the working grade of a wheeled profile
 
 For a road grade `g` (rise divided by horizontal distance), the component
