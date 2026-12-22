@@ -141,6 +141,40 @@ void SplitDeckEdge(MotionKind kind,bool bothSides) {
   else
     Require(world.CheckPlacement(request).status!=SpawnStatus::Created,"one side held a chassis over a drop");
 }
+void SideOfDeck(double yaw) {
+  auto scene=Scene(-3.);
+  scene->boxSurfaces.push_back({{Local(0,-1.,-6),{}},{8,1,6}});
+  PhysicsWorld world(scene);
+  auto request=Chassis(MotionKind::Tracked,yaw);
+  request.body.dimensions={.8,.18,.84};
+  auto& c=request.body.chassis;
+  c.axles.clear();
+  for (double z:{-.73,-.39,.39,.73}) c.axles.push_back({{1.18,-.25,z},.06,.42});
+  c.suspensionMinimum=.01; c.suspensionMaximum=.41; c.restCompression=.20;
+  request.pose.position=Local(0,0,-2.3);
+  const auto unit=world.Spawn(request);
+  Require(unit.status==SpawnStatus::Created && world.Drive(unit.body,.5,0),"deck approach refused");
+  // Stop obliquely with one corner over the edge. The outside roller
+  // pushes against the vertical face while the others carry the hull.
+  bool braking=false,touched=false;
+  std::vector<WheelState> wheels;
+  for (unsigned tick=0; tick<280; ++tick) {
+    world.Tick();
+    if (!braking && Read(world).pose.position.z>=kZ-1.1) {
+      Require(world.Drive(unit.body,0,0),"deck stop refused");
+      braking=true;
+    }
+    Require(world.ReadWheels(unit.body,wheels),"lost deck contacts");
+    for (const auto& wheel:wheels) if (wheel.contact && std::abs(wheel.contactNormal.y)<1e-5) {
+      touched=true;
+      Require(!wheel.bearing,"vertical deck face counted as support");
+      Require(std::any_of(wheels.begin(),wheels.end(),[](const auto& other) {
+        return other.bearing && other.contactNormal.y>.99;
+      }),"lost support on top of deck");
+    }
+  }
+  Require(braking && touched,"did not reach the side of the deck");
+}
 void ParkOnTyreEdge() {
   auto scene=Scene();
   auto& road=scene->scene.models.front().mesh;
@@ -699,6 +733,7 @@ void BipedTraverseBank(double grade,double yaw) {
 
 void CheckChassisGroundFit() {
   CheckAffineTransforms();
+  for (double yaw:{-.59,.59}) SideOfDeck(yaw);
   for (const auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) {
     Uneven(kind,0,false);
     Uneven(kind,0,true);

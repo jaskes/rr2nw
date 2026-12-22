@@ -433,7 +433,7 @@ struct Fit {
         gap[i]=site.GetY()-point.GetY();
       }
       state.hardArms[i]={arm.GetX(),arm.GetY(),arm.GetZ()};
-      if (normal.GetY()<=1e-5f) return false;
+      if (!HasUpwardNormal(normal)) return false;
       // Use the reaction closest to vertical inside the hull/road friction cone.
       // The tyres must counter its remaining horizontal force and yaw moment.
       JPH::Vec3 horizontal(normal.GetX()/normal.GetY(),0,normal.GetZ()/normal.GetY());

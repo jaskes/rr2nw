@@ -6,6 +6,9 @@
 namespace rr2nw::physics {
 // Shared by world surface creation and the dry-road braking estimate.
 inline constexpr float DrySurfaceFriction=.8f;
+// A vertical face can compress the suspension. Ignore roundoff in the
+// upward component of its unit normal when identifying ground support.
+inline bool HasUpwardNormal(JPH::Vec3Arg normal) { return normal.GetY()>1e-5f; }
 inline constexpr float MaximumChassisTilt=JPH::DegreesToRadians(80);
 // The static fit and the live tilt constraint share the same support cone.
 std::optional<float> ChassisTippingAngle(const ChassisProfile& profile);

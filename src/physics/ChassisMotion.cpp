@@ -571,7 +571,8 @@ void ChassisMotion::ReadWheels(std::vector<WheelState>& output,bool beforeFirstT
       else normal=JPH::Vec3::sZero();
     }
     const auto arm=transform.Multiply3x3(settings->mSuspensionForcePoint);
-    const bool loaded=contact && (beforeFirstTick ? length<settings->mSuspensionMaxLength : wheel->GetSuspensionLambda()>0);
+    const bool loaded=contact && HasUpwardNormal(normal) &&
+        (beforeFirstTick ? length<settings->mSuspensionMaxLength : wheel->GetSuspensionLambda()>0);
     output.push_back({wheel->GetRotationAngle(),wheel->GetAngularVelocity(),wheel->GetSteerAngle(),length,
         contact,RegisteredSurface(surfaces,supportBody),loaded,{arm.GetX(),arm.GetY(),arm.GetZ()},
         {point.GetX(),point.GetY(),point.GetZ()},{normal.GetX(),normal.GetY(),normal.GetZ()}});

@@ -257,7 +257,7 @@ struct WheelState {
   double rotation, angularVelocity, steering, suspensionLength;
   bool contact;
   SurfaceId surface=0; // Zero without a registered world support.
-  bool bearing=false;
+  bool bearing=false; // Loaded contact with upward reaction. A side impact is still a contact.
   Point3 forceArm{}; // World-space lever arm of the native suspension force.
   Point3 contactPoint{}; // World-space tyre or foot contact, valid when contact is true.
   Point3 contactNormal{}; // World-space normal at that contact.
