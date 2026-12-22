@@ -273,13 +273,18 @@ const char* Run(PhysicsWorld& world,const Course& course,const LegacyMovementPro
   goal.center.y+=at.y-course.start.y;
   std::optional<GroundNavMesh> mesh;
   std::optional<GroundCharacterFollower> pedestrian;
+  SurfaceId walkingLayer=0;
   std::optional<GroundVehicleFollower> ground;
   if (planned) {
     mesh.emplace(CourseMesh(world,course,body));
     if (foot) {
       pedestrian.emplace(world,*mesh,spawn.body);
       const auto p=course.end;
-      if (!pedestrian->Begin(1,{p.x,p.z,p.y-.3,p.y+.3})) {
+      double floor=0;
+      if (!world.SampleWalkingFloor(p.x,p.z,p.y-.3,p.y+.3,body.character.slopeRadians,floor,&walkingLayer))
+        return "no-destination-layer";
+      const bool terrain=world.IsTerrainSurface(walkingLayer);
+      if (!pedestrian->Begin(1,{p.x,p.z,p.y-.3,p.y+.3,terrain ? 0 : walkingLayer,goal.radius,terrain})) {
         std::cout<<" walk_reason="<<GroundReasonName(pedestrian->Reason());
         return "no-walking-path";
       }
@@ -417,6 +422,13 @@ const char* Run(PhysicsWorld& world,const Course& course,const LegacyMovementPro
       for (const auto& wheel:wheels) std::cout<<(wheel.bearing && wheel.surface ? 'B' : wheel.contact ? 'C' : '-');
       result="no-drive-support";
     }
+  }
+  if (pedestrian && std::string_view(result)=="pass") {
+    CharacterSupport support;
+    if (!world.ReadCharacterSupport(spawn.body,support) || !support.grounded ||
+        std::abs(support.point.y-course.end.y)>.3 ||
+        (world.IsTerrainSurface(walkingLayer) ? !world.IsTerrainSurface(support.surface) : support.surface!=walkingLayer))
+      result="no-walking-support";
   }
   if (planned && std::string_view(result)=="pass" && sideError>2.) result="left-lane";
   if (boat && course.water && std::string_view(result)=="pass") {

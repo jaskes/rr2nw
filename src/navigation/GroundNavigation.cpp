@@ -1250,18 +1250,20 @@ GroundEndpoint QueryEndpoint(const GroundNavMesh::Impl& mesh,const PhysicsWorld&
     const auto z=std::min(mesh.tileRows-1,unsigned((p.z-origin.z)/mesh.settings.tileSize));
     if (!mesh.ContainsTile(x,z)) { result.reason=GroundReason::UnknownCoverage; return result; }
   }
-  if (use==GroundEndpointUse::VehicleArrival) {
+  const bool arrival=use==GroundEndpointUse::ArrivalArea;
+  const bool walkingArea=arrival && request.body.motion==MotionKind::Character;
+  if (arrival) {
     if (!Finite(snap) || snap<0 || request.mode!=SpawnMode::Grounded) return result;
+    if (walkingArea && (snap==0 || request.terrainOnly==bool(request.requiredSurface))) return result;
     snap=std::min(snap,mesh.settings.tileSize);
-    use=GroundEndpointUse::SurfaceTransit;
   }
-  const bool transit=use==GroundEndpointUse::SurfaceTransit;
+  const bool transit=use==GroundEndpointUse::SurfaceTransit || (arrival && !walkingArea);
   const bool swimming=link && link->mode==WalkingLink::Mode::Swim;
-  if (transit) {
-    // A rolling vehicle can pass over a terrain crease where a stationary
-    // four-point spawn has no equilibrium. The eroded terrain polygon owns
-    // the candidate corridor; only measured native contacts authorize arrival.
-    if ((!IsChassis(request.body.motion) && request.body.motion!=MotionKind::Drum) ||
+  if (transit || walkingArea) {
+    // Validate the projected position below. Vehicles can roll over a
+    // crease unsuitable for a stationary spawn. Pedestrians still need a
+    // full capsule fit on the specified layer, even at the edge of a disc.
+    if ((transit && !IsChassis(request.body.motion) && request.body.motion!=MotionKind::Drum) ||
         !Finite(request.pose.position) || !Finite(request.supportMinimumY) || !Finite(request.supportMaximumY) ||
         request.supportMinimumY>=request.supportMaximumY) return result;
   } else if (!link || (!link->previewSteps && !swimming)) {
@@ -1466,7 +1468,7 @@ GroundEndpoint WalkingTrafficExit(const GroundNavMesh::Impl& mesh,const PhysicsW
 GroundEndpoint ResolveGroundEndpoint(const GroundNavMesh& owner,const PhysicsWorld& world,
     const SpawnRequest& request,double snap,GroundEndpointUse use) {
   if (!owner.impl_ || !Finite(snap) || snap<0 || request.mode!=SpawnMode::Grounded) return {};
-  if (use!=GroundEndpointUse::VehicleArrival &&
+  if (use!=GroundEndpointUse::ArrivalArea &&
       (snap>2 || (use!=GroundEndpointUse::Placement && use!=GroundEndpointUse::SurfaceTransit))) return {};
   return QueryEndpoint(*owner.impl_,world,request,snap,use);
 }
@@ -1611,7 +1613,7 @@ const GroundPathResult& AdvanceGroundPath(GroundPathSearch& owner,std::uint32_t 
   if (arrival && search.start.polygon!=search.goal.polygon &&
       !search.query->isInClosedList(dtPolyRef(search.goal.polygon))) {
     const auto end=QueryEndpoint(*search.mesh,arrival->world,arrival->request,arrival->radius,
-        GroundEndpointUse::VehicleArrival,nullptr,&search);
+        GroundEndpointUse::ArrivalArea,nullptr,&search);
     if (end.reason==GroundReason::None) {
       alternate=dtPolyRef(end.polygon);
       search.goal=end;

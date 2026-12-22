@@ -1605,12 +1605,18 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
           ? GroundEndpointUse::Placement : GroundEndpointUse::SurfaceTransit);
       // A point order owns a disc. A wall at its centre can still leave
       // enough space on the requested floor to approach and stop.
-      if (i==1 && r.pointOrder && !r.follow && !arrival && body.motion!=MotionKind::Character) {
+      if (i==1 && r.pointOrder && !r.follow && !arrival) {
+        const bool walking=body.motion==MotionKind::Character;
+        // A fitted walking stance can differ from the centre of the order.
+        if (walking) request.pose.position=point.CenterAt(state.pose.rotation);
         const double floor=point.center.y-rideHeight;
         request.supportMinimumY=(std::max)(request.supportMinimumY,floor-point.verticalTolerance);
         request.supportMaximumY=(std::min)(request.supportMaximumY,floor+point.verticalTolerance);
-        if (endpoint.reason==GroundReason::NoPolygon && point.radius>2.) {
-          endpoint=ResolveGroundEndpoint(sector,world,request,point.radius,GroundEndpointUse::VehicleArrival);
+        if ((endpoint.reason==GroundReason::NoPolygon && (walking || point.radius>2.)) ||
+            (walking && endpoint.reason==GroundReason::Occupied)) {
+          const auto stance=ResolveGroundEndpoint(sector,world,request,point.radius,GroundEndpointUse::ArrivalArea);
+          // Preserve a live obstruction if no other stance was found.
+          if (!walking || stance.reason==GroundReason::None) endpoint=stance;
           projectedGoal=endpoint.reason==GroundReason::None;
         }
         if (endpoint.reason==GroundReason::None)
@@ -1745,8 +1751,9 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
       if (useApproach && r.trace) echo("Movement route %s arrival area at %.2f %.2f %.2f radius %.2f alternate %d expansions %u",
           r.source.name.c_str(),path->goal.x,path->goal.y,path->goal.z,goals[i].radius,
           int(path->alternateArrival),path->expansions);
+      const bool walkingApproach=useApproach && body.motion==MotionKind::Character;
       const auto transitEnd=descent && !descent->departure ? 0 :
-          path->corners.size()-(prefix || useApproach ? 0 : 1);
+          path->corners.size()-(prefix || (useApproach && !walkingApproach) ? 0 : 1);
       for (std::size_t j=approachStart ? 0 : 1;j<transitEnd;++j) {
         const auto p=path->corners[j];
         // The last corner may sit against a wall. Hand over to the actual
@@ -1778,7 +1785,13 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
           r.path.push_back(arrival->arrival); r.nodes.push_back(nodes[i]);
         } else {
           r.path.push_back(goals[i]); r.nodes.push_back(nodes[i]);
-          r.path.back().use=VehiclePathUse::PlannedDestination;
+          auto& stop=r.path.back();
+          stop.use=VehiclePathUse::PlannedDestination;
+          if (walkingApproach) {
+            if (!stop.marker) stop.marker=VehicleRouteMarker{stop.center,{}};
+            stop.center.x=path->goal.x;
+            stop.center.z=path->goal.z;
+          }
         }
       }
     }

@@ -674,7 +674,7 @@ void VehicleArrivalArea(MotionKind motion) {
   auto goal=Request(body,{24,0,-14});
   goal.requiredSurface=world.SurfaceForPlacement(0);
   const auto approach=[&](double radius) {
-    return ResolveGroundEndpoint(mesh,world,goal,radius,GroundEndpointUse::VehicleArrival);
+    return ResolveGroundEndpoint(mesh,world,goal,radius,GroundEndpointUse::ArrivalArea);
   };
   Require(ResolveGroundEndpoint(mesh,world,goal,8,GroundEndpointUse::SurfaceTransit).reason==GroundReason::InvalidInput &&
       approach(2).reason==GroundReason::NoPolygon,"vehicle exceeded the normal endpoint or order radius");
@@ -697,20 +697,22 @@ void VehicleArrivalArea(MotionKind motion) {
   Require(approach(48).reason==GroundReason::NoPolygon,"arrival search exceeded its local tile budget");
 }
 
-void DividedVehicleOrder(MotionKind motion) {
-  auto scene=Scene("divided-vehicle-order");
+void DividedGroundOrder(MotionKind motion) {
+  auto scene=Scene("divided-ground-order");
   scene->bounds={{0,-10,-48},{48,20,0}};
   Floor(*scene,0,48,-48,0);
   Box(*scene,{0,-1,-23},{48,1,-21});
   PhysicsWorld world(scene);
-  const auto body=RoadVehicle(motion);
+  const bool walking=motion==MotionKind::Character;
+  const auto body=walking ? Soldier() : RoadVehicle(motion);
+  const auto use=walking ? GroundEndpointUse::Placement : GroundEndpointUse::SurfaceTransit;
   const auto mesh=BakeGroundNavigation(scene,body,{0,0,6,6},Settings(body));
   auto order=Request(body,{24,0,-18});
   order.requiredSurface=world.SurfaceForPlacement(0);
   auto departure=order;
   departure.pose.position.z=-38;
-  const auto start=ResolveGroundEndpoint(mesh,world,departure,2,GroundEndpointUse::SurfaceTransit);
-  const auto end=ResolveGroundEndpoint(mesh,world,order,2,GroundEndpointUse::SurfaceTransit);
+  const auto start=ResolveGroundEndpoint(mesh,world,departure,2,use);
+  const auto end=ResolveGroundEndpoint(mesh,world,order,2,use);
   Require(start.reason==GroundReason::None && end.reason==GroundReason::None,
       "divided order needs two mapped endpoints");
   auto direct=BeginGroundPath(mesh,start,end);
@@ -726,7 +728,7 @@ void DividedVehicleOrder(MotionKind motion) {
   Require(route.status==GroundPathStatus::Full && route.alternateArrival &&
       route.expansions==baseline.expansions && route.goal.z<-23 && !route.corners.empty() &&
       std::hypot(route.corners.back().x-24,route.corners.back().z+18)<=area.radius,
-      "vehicle missed the reachable side of the order");
+      "unit missed the reachable side of the order");
   const auto sliced=attempt(1);
   Require(sliced.status==route.status && sliced.corridor==route.corridor &&
       sliced.goal.x==route.goal.x && sliced.goal.z==route.goal.z && sliced.expansions==route.expansions,
@@ -738,14 +740,47 @@ void DividedVehicleOrder(MotionKind motion) {
   limited.nodes=4;
   Require(attempt(256,limited).reason==GroundReason::NodeCapacity,"node limit accepted as arrival");
   area.radius=4;
-  Require(attempt(256).status==GroundPathStatus::Partial,"vehicle crossed a closed barrier");
+  Require(attempt(256).status==GroundPathStatus::Partial,"unit crossed a closed barrier");
   area.radius=8;
   area.request.requiredSurface++;
-  Require(attempt(256).status==GroundPathStatus::Partial,"vehicle changed floors at a barrier");
+  Require(attempt(256).status==GroundPathStatus::Partial,"unit changed floors at a barrier");
   area.request=order;
   area.request.supportMinimumY=2;
   area.request.supportMaximumY=3;
-  Require(attempt(256).status==GroundPathStatus::Partial,"vehicle left the specified height band");
+  Require(attempt(256).status==GroundPathStatus::Partial,"unit left the specified height band");
+  if (!walking) return;
+
+  const auto walker=world.Spawn(departure);
+  Require(walker.status==SpawnStatus::Created,"walking order lost its departure");
+  world.Tick();
+  GroundCharacterFollower follower(world,mesh,walker.body);
+  GroundDestination goal{24,-18,-.15,.15,order.requiredSurface,8};
+  Require(follower.Begin(1,goal),"walker refused the reachable side of a divided order");
+  for (unsigned tick=0;tick<600 && follower.Status()!=FollowStatus::Arrived;++tick) {
+    follower.Update();
+    world.Tick();
+    BodyState state;
+    Require(world.Read(walker.body,state) && state.pose.position.z<-23,"walker crossed the solid wall");
+  }
+  BodyState stopped;
+  CharacterSupport support;
+  Require(follower.Status()==FollowStatus::Arrived && world.Read(walker.body,stopped) &&
+      std::hypot(stopped.pose.position.x-goal.x,stopped.pose.position.z-goal.z)<=goal.radius &&
+      world.ReadCharacterSupport(walker.body,support) && support.grounded && support.surface==goal.requiredSurface,
+      "walker reported arrival without stopping inside the original disc on the requested floor");
+
+  // A wall touches the capsule at the centre. A point order must still
+  // fail there, even immediately after successfully following an area order.
+  goal.z=-23.1;
+  goal.radius=0;
+  Require(!follower.Begin(2,goal) && follower.Reason()==GroundReason::Occupied,
+      "exact walking order silently searched around a wall");
+  goal.radius=.1;
+  Require(!follower.Begin(3,goal),"a narrow walking disc crossed the wall");
+  goal.radius=1;
+  Require(follower.Begin(4,goal),"an occupied centre hid a valid walking stance");
+  goal.requiredSurface=0;
+  Require(!follower.Begin(5,goal),"area query lost the required floor");
 }
 
 void DriveOverRoadCrest(MotionKind motion) {
@@ -6015,9 +6050,10 @@ int main(int argc,char** argv) {
     ChassisRouteChoice(MotionKind::Wheeled); ChassisRouteChoice(MotionKind::Tracked); EmptyMemory();
     WalkerChecksDeparture(); WalkerWallStep(false); WalkerWallStep(true);
     AvoidSteepBankAtDeparture();
+    DividedGroundOrder(MotionKind::Character);
     for (const auto motion:{MotionKind::Wheeled,MotionKind::Tracked,MotionKind::Drum}) {
       VehicleArrivalArea(motion);
-      DividedVehicleOrder(motion);
+      DividedGroundOrder(motion);
       DriveOverRoadCrest(motion);
     }
     TurnAwayFromRearDrop();

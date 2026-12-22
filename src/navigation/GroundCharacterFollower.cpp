@@ -421,10 +421,16 @@ GroundReason GroundCharacterFollower::SearchOn(const GroundNavMesh& mesh) {
   request.supportMinimumY=destination_.minimumSupportY;
   request.supportMaximumY=destination_.maximumSupportY;
   request.requiredSurface=destination_.requiredSurface;
-  // Allow conversion to Detour float coordinates, without searching nearby goals.
+  request.terrainOnly=destination_.terrainOnly;
+  if (!std::isfinite(destination_.radius) || destination_.radius<0) return GroundReason::InvalidInput;
+  arrival_.reset();
+  if (destination_.radius>0) arrival_.emplace(GroundArrivalArea{world_,request,destination_.radius});
+  // An exact order allows only conversion to Detour float coordinates.
   const double snap=2*std::numeric_limits<float>::epsilon()*
       (1+std::max(std::abs(destination_.x),std::abs(destination_.z)));
-  const auto goal=ResolveGroundEndpoint(mesh,world_,request,snap);
+  const auto goal=arrival_ ?
+      ResolveGroundEndpoint(mesh,world_,request,arrival_->radius,GroundEndpointUse::ArrivalArea) :
+      ResolveGroundEndpoint(mesh,world_,request,snap);
   if (goal.reason!=GroundReason::None) return goal.reason;
   search_.reset(); // Release the old query's allocation budget before starting another.
   search_.emplace(BeginGroundPath(mesh,start,goal));
@@ -451,7 +457,7 @@ FollowStatus GroundCharacterFollower::Update() {
     Stop(FollowStatus::Rejected,GroundReason::IdentityMismatch);
     return status_;
   }
-  const auto& path=AdvanceGroundPath(*search_);
+  const auto& path=AdvanceGroundPath(*search_,256,arrival_ ? &*arrival_ : nullptr);
   if (path.status==GroundPathStatus::Pending) return status_;
   if (path.status==GroundPathStatus::Partial) {
     const auto local=SearchLocal();
@@ -474,19 +480,25 @@ FollowStatus GroundCharacterFollower::Update() {
     status_=FollowStatus::Moving;
   }
   const bool final=corner_+1==path.corners.size();
-  const double dx=(final ? destination_.x : path.corners[corner_].x)-state.pose.position.x;
-  const double dz=(final ? destination_.z : path.corners[corner_].z)-state.pose.position.z;
+  const auto p=state.pose.position;
+  const bool exact=final && !arrival_;
+  const double dx=(exact ? destination_.x : path.corners[corner_].x)-p.x;
+  const double dz=(exact ? destination_.z : path.corners[corner_].z)-p.z;
   const double distance=std::hypot(dx,dz);
   const auto& movement=profile_.character;
   const double epsilon=std::clamp(.01*(profile_.dimensions.x+profile_.dimensions.y),.001,.02);
+  // A close corner may still be outside the order. Keep moving until the
+  // physical centre enters the original disc, even at its very edge.
+  const bool outside=final && arrival_ && std::hypot(p.x-destination_.x,p.z-destination_.z)>destination_.radius;
   const double radius=final ? std::max(2*epsilon,.5*profile_.dimensions.x) : 2*epsilon;
+  const bool atCorner=!outside && distance<=radius;
   const double speed=std::hypot(std::hypot(state.linearVelocity.x,state.linearVelocity.z),state.linearVelocity.y);
   bool swimming=false;
   if (profile_.swim.enabled) world_.ReadSwimming(body_,swimming);
   const double maxSpeed=swimming ? profile_.swim.speed : movement.speed;
   const bool atSwimCorner=!final && swimming &&
       std::abs(state.pose.position.y-profile_.dimensions.x-profile_.dimensions.y-path.corners[corner_].y)<=profile_.dimensions.x;
-  if (distance<=radius && speed<=.05*maxSpeed && (support.grounded || atSwimCorner)) {
+  if (atCorner && speed<=.05*maxSpeed && (support.grounded || atSwimCorner)) {
     if (!final) {
       ++corner_;
       progressTick_=tick;
@@ -495,7 +507,8 @@ FollowStatus GroundCharacterFollower::Update() {
       return status_;
     }
     if (support.point.y>=destination_.minimumSupportY && support.point.y<=destination_.maximumSupportY &&
-        (!destination_.requiredSurface || support.surface==destination_.requiredSurface)) {
+        (!destination_.requiredSurface || support.surface==destination_.requiredSurface) &&
+        (!destination_.terrainOnly || world_.IsTerrainSurface(support.surface))) {
       Stop(FollowStatus::Arrived);
       return status_;
     }
@@ -512,7 +525,7 @@ FollowStatus GroundCharacterFollower::Update() {
       retries_=0;
     }
   }
-  const bool noFloor=!swimming && support.grounded && distance>radius &&
+  const bool noFloor=!swimming && support.grounded && !atCorner &&
       !HasWalkingApproach(world_,body_,state,support,{state.pose.position.x+dx,state.pose.position.y,state.pose.position.z+dz});
   if (noFloor || tick-progressTick_>=stallTicks) {
     if (!firstStall_) {
@@ -523,7 +536,7 @@ FollowStatus GroundCharacterFollower::Update() {
     return status_;
   }
   Point3 intent{};
-  if (distance>radius) {
+  if (!atCorner && distance>0) {
     const double acceleration=swimming ? profile_.swim.acceleration : movement.acceleration;
     const double targetSpeed=WalkingApproachSpeed(maxSpeed,acceleration,distance);
     intent={dx*targetSpeed/distance,0,dz*targetSpeed/distance};

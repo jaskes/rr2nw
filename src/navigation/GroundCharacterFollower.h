@@ -6,6 +6,9 @@ namespace rr2nw::navigation {
 struct GroundDestination {
   double x=0,z=0,minimumSupportY=0,maximumSupportY=0;
   physics::SurfaceId requiredSurface=0;
+  // Zero requests the exact stance. A disc must identify terrain or one surface.
+  double radius=0;
+  bool terrainOnly=false;
 };
 enum class FollowStatus { Idle, Planning, Moving, Arrived, Stalled, Blocked, Partial, Rejected };
 
@@ -87,6 +90,7 @@ class GroundCharacterFollower {
   physics::BodyHandle body_;
   physics::BodyDefinition profile_;
   GroundDestination destination_;
+  std::optional<GroundArrivalArea> arrival_;
   std::optional<GroundPathSearch> search_;
   FollowStatus status_=FollowStatus::Idle;
   GroundReason reason_=GroundReason::None;
