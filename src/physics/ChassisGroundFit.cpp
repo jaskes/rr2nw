@@ -85,6 +85,8 @@ struct Evaluation {
   Pose pose;
   std::array<WheelContact,kMaximumWheels> wheels;
   std::array<double,3> residual{};
+  JPH::Vec3 sideForce=JPH::Vec3::sZero();
+  double sideYaw=0;
   double immersion=0;
   bool tractionAvailable=true;
   std::array<Point3,3> hardArms{};
@@ -262,7 +264,7 @@ struct Fit {
         found.mPenetrationAxis.LengthSq()<1e-12f) return false;
     contact.normal=-found.mPenetrationAxis.Normalized();
     const auto direction=-(rotation*JPH::Vec3::sAxisY());
-    if (found.mFraction>0 && contact.normal.Dot(direction)>0) {
+    if (found.mFraction>0 && NeedsContactFaceCheck(contact.normal,direction)) {
       JPH::BodyLockRead lock(physics.GetBodyLockInterface(),found.mBodyID2);
       if (!lock.Succeeded()) return false;
       contact.normal=ChassisContactNormal(lock.GetBody(),found.mSubShapeID2,contact.point,direction,
@@ -284,7 +286,14 @@ struct Fit {
       if (height && *height>=request.supportMinimumY-.0001 && *height<=request.supportMaximumY+.0001)
         contact.normal=n;
       else if (steep && !TouchesBevelAndTop(road,probe,wheelRotation,center,contact.point,request,minimumUp,n.GetY())) return false;
-    } else if (steep) return false;
+    } else if (steep) {
+      // A track roller over a lip can meet the vertical side before full
+      // extension. Keep the hit and its travel, never promote it to road.
+      if (request.body.motion!=MotionKind::Tracked || request.body.chassis.articulatedPads ||
+          found.mFraction<=0 || !SideContact(contact.normal) ||
+          contact.normal.Dot(direction)>=0) return false;
+    }
+    if (request.body.motion==MotionKind::Wheeled && !HasUpwardNormal(contact.normal)) return false;
     contact.body=found.mBodyID2;
     contact.length=float(distance)*found.mFraction;
     return true;
@@ -340,8 +349,26 @@ struct Fit {
       // load. This is a static placement model, not another runtime solver.
       double compression=std::max(0.,p.suspensionMaximum-contact.length);
       if (!extrapolateSprings) compression=std::min(compression,p.suspensionMaximum-p.suspensionMinimum);
-      contact.load=stiffness*compression/((std::max)(0.1,double(up.Dot(contact.normal)))*contact.normal.GetY());
+      const double projection=(std::max)(0.1,double(up.Dot(contact.normal)));
       const auto arm=contact.forcePoint-origin;
+      if (!HasUpwardNormal(contact.normal)) {
+        // A braked track can resist downward slip along the wall. Limit
+        // friction to the weaker track direction. Only the rollers on
+        // the road can support the centre or counter the sideways push.
+        const double pressure=stiffness*compression/(weight*projection);
+        const auto push=float(pressure)*JPH::Vec3(contact.normal.GetX(),0,contact.normal.GetZ());
+        result.sideForce+=push;
+        result.sideYaw+=JPH::Vec3(arm).Cross(push).GetY();
+        // Each belt has half the brake torque, shared among its contacts.
+        // Counting every station gives a conservative per-roller budget.
+        const double drag=std::min(std::sqrt(p.trackLateralFriction*DrySurfaceFriction)*pressure,
+            p.brakeAcceleration/(count*p.gravity));
+        result.residual[0]+=drag;
+        result.residual[1]+=(drag*arm.GetX()-push.GetX()*arm.GetY())/halfTrack;
+        result.residual[2]+=(drag*arm.GetZ()-push.GetZ()*arm.GetY())/halfBase;
+        continue;
+      }
+      contact.load=stiffness*compression/(projection*contact.normal.GetY());
       result.residual[0]+=contact.load/weight;
       result.residual[1]+=contact.load*arm.GetX()/(weight*halfTrack);
       result.residual[2]+=contact.load*arm.GetZ()/(weight*halfBase);
@@ -368,7 +395,8 @@ struct Fit {
         if (seedSamples.size()<maximumSeedSamples) seedSamples.push_back({at,enforceAttitude,extrapolateSprings,result});
       }
     } else if (!EvaluateSprings(parameters,result,enforceAttitude)) return false;
-    return (!hardCount || BalanceHardContacts(result)) && std::isfinite(result.Error());
+    const bool side=result.sideForce.LengthSq()>0 || result.sideYaw!=0;
+    return ((!hardCount && !side) || BalanceContacts(result,side)) && std::isfinite(result.Error());
   }
 
   int MostCompressedWheel(const Evaluation& state) const {
@@ -388,7 +416,7 @@ struct Fit {
   // the gap to minimum travel along the wheel cast. Both add a normal
   // reaction to the spring loads. Three independent contacts fix the
   // pose, with their reactions set by vertical force, pitch and roll.
-  bool BalanceHardContacts(Evaluation& state) const {
+  bool BalanceContacts(Evaluation& state,bool side) const {
     std::array<double,3> gap{},x{},z{};
     std::array<JPH::Vec3,kMaximumWheels> arms;
     std::array<std::array<JPH::Vec3,kMaximumWheels>,3> counter;
@@ -408,6 +436,23 @@ struct Fit {
       polar+=(d.GetX()*d.GetX()+d.GetZ()*d.GetZ())*state.wheels[i].load/wheelLoad;
     }
     if (polar<1e-8) return false;
+    // Distribute the opposite force by spring load, then cancel the
+    // remaining yaw with a couple about the centre of pressure.
+    const auto distribute=[&](JPH::Vec3Arg horizontal,double yaw,auto& reactions,double& mx,double& mz) {
+      for (unsigned j=0;j<count;++j) {
+        reactions[j]=-horizontal-float(yaw/polar)*JPH::Vec3::sAxisY().Cross(arms[j]-center);
+        const double height=arms[j].GetY()*state.wheels[j].load/wheelLoad;
+        mx-=height*reactions[j].GetX();
+        mz-=height*reactions[j].GetZ();
+      }
+    };
+    std::array<JPH::Vec3,kMaximumWheels> sideCounter;
+    if (side) {
+      double mx=0,mz=0;
+      distribute(state.sideForce,state.sideYaw-center.Cross(state.sideForce).GetY(),sideCounter,mx,mz);
+      state.residual[1]+=mx/halfTrack;
+      state.residual[2]+=mz/halfBase;
+    }
     for (unsigned i=0;i<hardCount;++i) {
       const auto& contact=hardContacts[i];
       JPH::Vec3 arm,normal;
@@ -440,21 +485,15 @@ struct Fit {
       const double slope=horizontal.Length();
       if (slope<=hullFriction) horizontal=JPH::Vec3::sZero();
       else horizontal*=float((slope-hullFriction)/(slope*(1+slope*hullFriction)));
-      const double yaw=(arm-center).Cross(horizontal).GetY()/polar;
       x[i]=arm.GetX()-arm.GetY()*horizontal.GetX();
       z[i]=arm.GetZ()-arm.GetY()*horizontal.GetZ();
-      for (unsigned j=0;j<count;++j) {
-        counter[i][j]=-horizontal-float(yaw)*JPH::Vec3::sAxisY().Cross(arms[j]-center);
-        const double height=arms[j].GetY()*state.wheels[j].load/wheelLoad;
-        x[i]-=height*counter[i][j].GetX();
-        z[i]-=height*counter[i][j].GetZ();
-      }
+      distribute(horizontal,(arm-center).Cross(horizontal).GetY(),counter[i],x[i],z[i]);
       x[i]/=halfTrack; z[i]/=halfBase;
     }
     const auto residual=state.residual;
     const double load=-residual[0];
     const double mx=residual[1]+load*x[0],mz=residual[2]+load*z[0];
-    state.hardLoads[0]=load;
+    if (hardCount) state.hardLoads[0]=load;
     if (hardCount==1) state.residual={gap[0],mx,mz};
     else if (hardCount==2) {
       const double dx=x[1]-x[0],dz=z[1]-z[0],length=std::hypot(dx,dz);
@@ -462,7 +501,7 @@ struct Fit {
       state.hardLoads[1]=-(mx*dx+mz*dz)/(length*length);
       state.hardLoads[0]-=state.hardLoads[1];
       state.residual={gap[0],gap[1],(mx*dz-mz*dx)/length};
-    } else {
+    } else if (hardCount==3) {
       const double a=x[1]-x[0],b=x[2]-x[0],c=z[1]-z[0],d=z[2]-z[0];
       const double determinant=a*d-b*c;
       if (std::abs(determinant)<1e-6) return false;
@@ -474,9 +513,20 @@ struct Fit {
     const float minimumNormalY=float(std::cos(request.maximumSlopeRadians));
     for (unsigned j=0;j<count;++j) if (state.wheels[j].load>0) {
       auto reaction=JPH::Vec3::sAxisY();
+      if (side) reaction+=float(request.body.mass*request.body.chassis.gravity/wheelLoad)*sideCounter[j];
       for (unsigned i=0;i<hardCount;++i)
         reaction+=float(state.hardLoads[i]*request.body.mass*request.body.chassis.gravity/wheelLoad)*counter[i][j];
       if (reaction.Normalized().Dot(state.wheels[j].normal)<minimumNormalY) state.tractionAvailable=false;
+      if (side) {
+        // Allow for every station using its share of the locked belt's
+        // brake force. The dry friction bound also holds across the belt.
+        const auto& p=request.body.chassis;
+        const auto& wheel=state.wheels[j];
+        const float normal=reaction.Dot(wheel.normal);
+        const auto tangent=(reaction-normal*wheel.normal).Length();
+        if (tangent>normal*std::sqrt(p.trackLateralFriction*DrySurfaceFriction) ||
+            tangent*wheel.load>request.body.mass*p.brakeAcceleration/count) state.tractionAvailable=false;
+      }
     }
     return true;
   }
@@ -733,6 +783,11 @@ ChassisGroundResult ValidatePose(const Fit& fit,const Evaluation& state,const Bo
     if (!wheel.body.IsInvalid()) {
       if (std::min(wheel.length,runtime.length)<p.suspensionMinimum-0.0001 ||
           std::max(wheel.length,runtime.length)>p.suspensionMaximum+0.0001) return result;
+      if (HasUpwardNormal(wheel.normal)!=HasUpwardNormal(runtime.normal)) return result;
+      if (!HasUpwardNormal(runtime.normal)) {
+        if (runtime.body!=wheel.body || runtime.normal.Dot(wheel.normal)<.99999f) return result;
+        continue;
+      }
       if (result.support.IsInvalid()) result.support=runtime.body;
       else if (runtime.body!=result.support && wheel.load>0 && request.centerSupportY) {
         // On a joint, prefer the road beneath the body centre only if a
@@ -751,7 +806,7 @@ ChassisGroundResult ValidatePose(const Fit& fit,const Evaluation& state,const Bo
     for (unsigned i=0; i<fit.count; ++i) {
       WheelContact witness;
       if (fit.QueryWheel(state.pose,i,p.suspensionMaximum+request.maximumSupportGap,witness) &&
-          !witness.body.IsInvalid()) { result.support=witness.body; break; }
+          !witness.body.IsInvalid() && HasUpwardNormal(witness.normal)) { result.support=witness.body; break; }
     }
     if (result.support.IsInvalid()) return result;
   }

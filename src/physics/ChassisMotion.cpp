@@ -156,6 +156,30 @@ class TrackController final : public JPH::TrackedVehicleController {
   JPH::Wheel* ConstructWheel(const JPH::WheelSettings& wheel) const override {
     return new TrackStation(static_cast<const JPH::WheelSettingsTV&>(wheel));
   }
+  void PostCollide(float dt,JPH::PhysicsSystem& system) override {
+    TrackedVehicleController::PostCollide(dt,system);
+    const auto& wheels=GetConstraint().GetWheels();
+    // Jolt assigns a brake budget per roller after stopping each belt.
+    // With both belts locked, an individual contact can reverse slip
+    // between iterations, especially when it presses against a ledge.
+    holding_=GetBrakeInput()==1 && std::all_of(wheels.begin(),wheels.end(),[](const JPH::Wheel* w) {
+      return !w->HasContact() || static_cast<const JPH::WheelTV*>(w)->mBrakeImpulse>0;
+    });
+  }
+  bool SolveLongitudinalAndLateralConstraints(float dt) override {
+    if (!holding_) return TrackedVehicleController::SolveLongitudinalAndLateralConstraints(dt);
+    bool impulse=false;
+    for (auto* wheel:GetConstraint().GetWheels()) if (wheel->HasContact()) {
+      auto& w=static_cast<JPH::WheelTV&>(*wheel);
+      const float limit=std::min(w.mBrakeImpulse,w.GetSuspensionLambda()*w.mCombinedLongitudinalFriction);
+      const float lateral=w.GetSuspensionLambda()*w.mCombinedLateralFriction;
+      impulse|=w.SolveLongitudinalConstraintPart(GetConstraint(),-limit,limit);
+      impulse|=w.SolveLateralConstraintPart(GetConstraint(),-lateral,lateral);
+    }
+    return impulse;
+  }
+ private:
+  bool holding_=false;
 };
 class TrackSettings final : public JPH::TrackedVehicleControllerSettings {
  public:
@@ -280,9 +304,15 @@ JPH::Vec3 ChassisContactNormal(const JPH::Body& surface,const JPH::SubShapeID& f
   // At a positive time of impact a first contact opposes the cast. On thin
   // road triangles GJK occasionally returns the opposite separation axis.
   // Use the struck face only when it independently confirms the entering side.
-  if (distance>0 && normal.Dot(direction)>0) {
+  if (distance>0 && NeedsContactFaceCheck(normal,direction)) {
     const auto geometric=surface.GetWorldSpaceSurfaceNormal(face,point);
-    if (geometric.Dot(direction)<0 && geometric.Dot(normal)<0) return geometric;
+    if (geometric.Dot(direction)<0) {
+      if (normal.Dot(direction)>0 && geometric.Dot(normal)<0) return geometric;
+      // The two cast precisions can straddle zero on a vertical face.
+      // Correct roundoff only when the unit axes agree, never at a bevel.
+      if (SideContact(geometric) && normal.IsClose(geometric,std::numeric_limits<float>::epsilon()))
+        return geometric;
+    }
   }
   return normal;
 }

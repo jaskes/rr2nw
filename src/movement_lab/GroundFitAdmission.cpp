@@ -141,16 +141,23 @@ void SplitDeckEdge(MotionKind kind,bool bothSides) {
   else
     Require(world.CheckPlacement(request).status!=SpawnStatus::Created,"one side held a chassis over a drop");
 }
-void SideOfDeck(double yaw) {
+std::shared_ptr<WorldDefinition> Deck() {
   auto scene=Scene(-3.);
   scene->boxSurfaces.push_back({{Local(0,-1.,-6),{}},{8,1,6}});
-  PhysicsWorld world(scene);
+  return scene;
+}
+SpawnRequest DeckCrawler(double yaw) {
   auto request=Chassis(MotionKind::Tracked,yaw);
   request.body.dimensions={.8,.18,.84};
   auto& c=request.body.chassis;
   c.axles.clear();
   for (double z:{-.73,-.39,.39,.73}) c.axles.push_back({{1.18,-.25,z},.06,.42});
   c.suspensionMinimum=.01; c.suspensionMaximum=.41; c.restCompression=.20;
+  return request;
+}
+void SideOfDeck(double yaw) {
+  PhysicsWorld world(Deck());
+  auto request=DeckCrawler(yaw);
   request.pose.position=Local(0,0,-2.3);
   const auto unit=world.Spawn(request);
   Require(unit.status==SpawnStatus::Created && world.Drive(unit.body,.5,0),"deck approach refused");
@@ -174,6 +181,51 @@ void SideOfDeck(double yaw) {
     }
   }
   Require(braking && touched,"did not reach the side of the deck");
+}
+void ParkAcrossDeckEdge(double yaw,double setback) {
+  PhysicsWorld world(Deck());
+  auto request=DeckCrawler(yaw);
+  request.pose.position=Local(0,0,-setback);
+  request.maximumSlopeRadians=request.body.chassis.slopeRadians=1.0471975511965977;
+  Require(world.SelectGroundLayer(request,false),"missing deck layer");
+  const auto empty=world.Capture();
+  const auto fit=world.CheckPlacement(request);
+  Require(fit.status==SpawnStatus::Created && world.SamePhysicalState(empty),"edge placement failed");
+  auto limited=request;
+  limited.supportMinimumY=-.001;
+  Require(world.CheckPlacement(limited).status!=SpawnStatus::Created && world.SamePhysicalState(empty),
+      "ignored the side contact below the requested band");
+  auto weak=request;
+  weak.body.chassis.brakeAcceleration=.1;
+  Require(world.CheckPlacement(weak).status==SpawnStatus::NoSupport && world.SamePhysicalState(empty),
+      "insufficient brake force held a chassis against a wall");
+  const auto unit=world.Spawn(request);
+  Require(unit.status==SpawnStatus::Created && unit.surface==fit.surface,"deck spawn disagrees with fit");
+  const auto start=Read(world).pose.position;
+  Require(start.x==request.pose.position.x && start.z==request.pose.position.z &&
+      std::abs(start.y-fit.pose.position.y)<1e-5,"deck spawn moved the requested centre");
+  const auto saved=world.Capture();
+  const auto hold=[&] {
+    std::vector<WheelState> wheels;
+    for (unsigned tick=0;tick<=200;++tick) {
+      if (tick) world.Tick();
+      const auto p=Read(world).pose.position;
+      Require(std::hypot(p.x-start.x,p.y-start.y,p.z-start.z)<.02,"braked track slid down deck edge");
+      Require(world.ReadWheels(world.Find(request.body.unit),wheels),"missing parked rollers");
+      unsigned side=0,bearing=0;
+      for (const auto& roller:wheels) {
+        if (roller.contact && std::abs(roller.contactNormal.y)<=1.e-5) ++side;
+        if (roller.bearing) ++bearing;
+        Require(std::abs(roller.angularVelocity)<.05,"parked track spinning");
+      }
+      Require(side==1 && bearing==7,"expected seven supports and one side contact");
+    }
+  };
+  hold();
+  const auto settled=world.Capture();
+  Require(world.Restore(saved),"deck start restore failed");
+  hold();
+  Require(world.SamePhysicalState(settled),"deck brake changed after restore");
 }
 void ParkOnTyreEdge() {
   auto scene=Scene();
@@ -733,7 +785,10 @@ void BipedTraverseBank(double grade,double yaw) {
 
 void CheckChassisGroundFit() {
   CheckAffineTransforms();
-  for (double yaw:{-.59,.59}) SideOfDeck(yaw);
+  for (double yaw:{-.59,.59}) {
+    SideOfDeck(yaw);
+    ParkAcrossDeckEdge(yaw,1.055);
+  }
   for (const auto kind:{MotionKind::Wheeled,MotionKind::Tracked}) {
     Uneven(kind,0,false);
     Uneven(kind,0,true);
