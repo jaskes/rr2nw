@@ -553,6 +553,9 @@ LegacyMovementProfile PrepareLegacyCartPlacement(SimulationContext& context,cons
   auto& c=body.chassis;
   c.speed=LegacySourceValue(source,"m_speed"); c.reverseSpeed=.5*c.speed;
   c.pivotTurnRate=LegacySourceValue(source,"m_rollSpeed");
+  // The powered mill can climb, brake and hold an 80% grade on dry ground.
+  // Keep the wagon's independent limit. Its hoof contacts differ from tyres.
+  if (mill) c.slopeRadians=std::atan(.80);
   const double neutral=c.suspensionMaximum-c.restCompression;
   std::vector<std::vector<Point3>> hulls;
   // Wagon parts 13 to 15 span the gap between the horse's feet. Two

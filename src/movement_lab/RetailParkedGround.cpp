@@ -6,6 +6,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 
 using namespace rr2nw::physics;
 
@@ -363,10 +364,10 @@ void CheckRetailMountSlope(const LegacyMovementProfile& profile) {
   std::cout<<"mount-ramp "<<profile.name<<" grade=0.25 headings=16 PASS"<<std::endl;
 }
 
-void CheckRetailCartSlope(const LegacyMovementProfile& profile) {
+namespace {
+void CheckCartClimb(const LegacyMovementProfile& profile,double grade,unsigned accelerationTicks) {
   // Exercise the decoded radii and gearing on the same grade, independently
   // of route choice. The ramp rises along +X in both directions of drive.
-  constexpr double grade=.65;
   PhysicsWorld world(PlanarRamp(grade));
   for (int gear:{-1,1}) {
     SpawnRequest request;
@@ -380,7 +381,7 @@ void CheckRetailCartSlope(const LegacyMovementProfile& profile) {
     if (car.status!=SpawnStatus::Created) throw std::runtime_error("cart ramp spawn failed");
     for (unsigned tick=0;tick<40;++tick) world.Tick();
     if (!world.Drive(car.body,gear*4.,0)) throw std::runtime_error("cart drive refused");
-    for (unsigned tick=0;tick<160;++tick) world.Tick();
+    for (unsigned tick=0;tick<accelerationTicks;++tick) world.Tick();
     BodyState start,end;
     if (!world.Read(car.body,start)) throw std::runtime_error("missing cart on ramp");
     for (unsigned tick=0;tick<80;++tick) world.Tick();
@@ -389,8 +390,22 @@ void CheckRetailCartSlope(const LegacyMovementProfile& profile) {
     const double pace=((b.x-a.x)+grade*(b.y-a.y))/std::hypot(1.,grade)*PhysicsWorld::TicksPerSecond/80;
     std::cout<<"cart-ramp "<<profile.name<<" grade="<<grade<<" gear="<<gear<<" mean_mps="<<pace<<std::endl;
     if (!(std::abs(pace-4.)<=.25)) throw std::runtime_error("cart failed sustained climb");
+    if (!world.Drive(car.body,0.,0.)) throw std::runtime_error("cart brake refused");
+    for (unsigned tick=0;tick<80;++tick) world.Tick();
+    BodyState stopped;
+    if (!world.Read(car.body,stopped)) throw std::runtime_error("lost braking cart");
+    const auto at=stopped.pose.position,v=stopped.linearVelocity;
+    if (!(std::hypot(at.x-b.x,at.y-b.y,at.z-b.z)<=1. && std::hypot(v.x,v.y,v.z)<=.05))
+      throw std::runtime_error("cart failed to stop on ramp");
     if (!world.Remove(car.body)) throw std::runtime_error("could not clear the ramp");
   }
+}
+}
+
+void CheckRetailCartSlope(const LegacyMovementProfile& profile) {
+  CheckCartClimb(profile,.65,160);
+  // At the upper grade the mill needs seven seconds to reach 4 m/s.
+  if (std::string_view(profile.name)=="mill_cart") CheckCartClimb(profile,.80,280);
 }
 
 void CheckRetailRotorSlopes(SimulationContext& context) {
