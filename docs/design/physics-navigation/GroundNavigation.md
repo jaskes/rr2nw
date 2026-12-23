@@ -2581,6 +2581,48 @@ each vehicle after a second save. The G0 client additionally requires
 all four to clear marker 26 without parking. Use `--legacy-encounters`
 to check the earlier two-berth and two-encounter fixtures on a control build.
 
+### Merging after a detour
+
+Two wheeled patrols approaching the same through marker may reach it
+on different sides of a bypass. The ordinary forward hull sweep sees
+the other body only once their paths overlap. The first vehicle may
+already need to reverse across the approach to line up for the exit.
+
+[QueueWheeledTurn](../../../src/runtime/LegacyPeopleMovement.cpp)
+visits pairs from active wheeled detours on the same patrol route.
+Only the detouring leader can reserve the approach. The other driver
+must be approaching the same marker on the same leg or following the
+leader into the marker it just passed. An agreement to pull over takes
+precedence. Both the reversing bend and merge tests rank cars on one
+leg by horizontal distance to the **authored** marker, then by unit ID.
+The individually fitted turns can put that marker at different distances
+for the two vehicles. Ranking by those would let both drivers yield.
+
+[WaitAtMerge](../../../src/navigation/GroundVehicleFollower.cpp)
+applies when the incoming and outgoing legs have a positive dot product
+in the horizontal plane. A driver already across the marker plane stays
+free to leave. The turning area extends one minimum steering radius of
+the leader plus the two body corner radii around the marker. The following
+driver includes braking distance at its current horizontal speed.
+
+A departing leader can reverse out of the circle towards the waiting
+car. If the leader is still behind the exit plane, measure its distance
+to the segment between the following car and the marker. Keep the lane
+clear while this distance is within the turning radius plus body radii.
+A departure on the exit side or a wide bypass clear of that segment
+releases the queue. The calculation uses existing route and chassis state
+and adds no timer, reservation record or save data.
+
+[MergeAfterDetour](../../../src/movement_lab/WheeledPathFollowerAdmission.cpp)
+mirrors the approach, checks reversing and lateral clearance, removes a
+vehicle and drives both cars through the merge. It tests physical contact
+each tick. [QueueAtTurnback](../../../src/movement_lab/GroundNavigationAdmission.cpp)
+also checks that an offset in a fitted turn cannot invert priority.
+
+Use `--merge-replay` with [the shared patrol replay](../../../tools/physics/check_shared_patrol.py)
+to reload the 02N queue during a reversing turn. It compares the wait
+and motion samples from the same 100 ticks in separate processes.
+
 ### Reversing out of a narrow lane
 
 When a wheeled driver meets oncoming traffic, it first tries a short turn

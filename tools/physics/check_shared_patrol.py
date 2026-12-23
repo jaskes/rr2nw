@@ -10,6 +10,7 @@ from check_traffic_detours import lines, run, trace_reader
 
 WAGONS = "ma.route.tank25"
 WAGON_SAVE = 1220
+MERGE_SAVE = 3140
 DETOUR_SAVE = 6116
 ROUTE = "Route.car22"
 read = trace_reader(ROUTE)
@@ -53,6 +54,34 @@ def check_wagons(before, after):
                 or path[0].distance(path[-1]) < 3):
             raise RuntimeError(f"wagon {unit} did not drive forward after the road cleared")
     print(f"02N wagons {sorted(units)} moved forward after unit {peer} parked at tick {parked}")
+
+
+def check_merge(before, after):
+    # One wagon is reversing after marker 6. The second waits outside
+    # the turn and starts forward again within the recorded branch.
+    read_wagon = trace_reader(WAGONS)
+    wait = re.compile(r"Movement route ma\.route\.tank25 waiting before turn node 6 unit (\d+) tick (\d+)")
+
+    def samples(events):
+        held = [(int(m[1]), int(m[2])) for row in events if (m := wait.fullmatch(row)) and int(m[2]) >= MERGE_SAVE]
+        moving = [s for row in events if (s := read_wagon(row)) and s.tick >= MERGE_SAVE]
+        return held, moving
+
+    held, moving = samples(before)
+    if not held or held[0][1] != MERGE_SAVE or samples(after) != (held, moving):
+        raise RuntimeError("expected the same merge hold and release across the reload")
+    follower = held[0][0]
+    rear = [s for s in moving if s.unit == follower]
+    front = [s for s in moving if s.unit != follower]
+    ticks = list(range(MERGE_SAVE, MERGE_SAVE + 100, 20))
+    if (len({s.unit for s in front}) != 1 or [s.tick for s in front] != ticks
+            or any(s.node != 7 for s in front) or not any(s.speed < -0.1 for s in front)):
+        raise RuntimeError("missing the leading wagon's reversing turn")
+    if (held != [(follower, tick) for tick in ticks[:len(held)]]
+            or [s.tick for s in rear] != ticks[len(held):] or len(rear) < 2
+            or any(s.node != 6 or s.speed <= 0 for s in rear) or rear[0].distance(rear[-1]) < 3):
+        raise RuntimeError("the second wagon did not leave the queue and drive forward")
+    print(f"02N wagon {follower} resumed after the merge hold at tick {rear[0].tick}")
 
 
 def check_convoy(scene, *, legacy_encounters=False):
@@ -239,6 +268,8 @@ def main():
         parser.add_argument(name, type=Path)
     parser.add_argument("--legacy-encounters", action="store_true",
                         help="check the two parking scenarios in a pre-queue control build")
+    parser.add_argument("--merge-replay", action="store_true",
+                        help="also reload the 02N queue as a wagon reverses to leave a shared turn")
     parser.add_argument("--detour-replay", action="store_true",
                         help="also reload the 04D driver while fitting a turn against a completed sector")
     args = parser.parse_args()
@@ -249,6 +280,9 @@ def main():
     os.environ.update(RR2NW_PROFILE_ROUTES="1", RR2NW_ROUTE_TRACE=WAGONS)
     replay_patrol(folder / "wagons", [args.lab.resolve(), args.retail.resolve() / "Level.02N"],
                   mod, WAGON_SAVE, check_wagons)
+    if args.merge_replay:
+        replay_patrol(folder / "merge", [args.lab.resolve(), args.retail.resolve() / "Level.02N"],
+                      mod, MERGE_SAVE, check_merge)
     if args.detour_replay:
         os.environ["RR2NW_ROUTE_TRACE"] = "Route.car2"
         replay_patrol(folder / "detour", lab, mod, DETOUR_SAVE, check_detour)
