@@ -2556,16 +2556,20 @@ void QueueAtTurnback(bool mirrored) {
   GroundVehicleFollower distant(world,far,{corner,gate,exit},4.);
   GroundVehicleFollower past(world,outbound,{corner,gate,exit},4.);
   GroundVehicleFollower straight(world,waiting,{point(32,-36,false),gate,exit},4.);
-  Require(follower.WaitAtTurnback(lead,false) && follower.WaitAtTurnback(lead,true),
+  Require(follower.WaitAtTurnback(lead,gate.center,false) && follower.WaitAtTurnback(lead,gate.center,true),
       "queue entered a turn occupied on arrival or departure");
-  Require(!follower.WaitAtTurnback(far,false) && !follower.WaitAtTurnback(far,true) &&
-      !distant.WaitAtTurnback(lead,true) && !straight.WaitAtTurnback(lead,true) &&
-      !past.WaitAtTurnback(lead,false),"turnback held free or departing traffic");
+  // A bypass can put the fitted turn beyond its original marker.
+  // The car closest to that original marker must still go first.
+  Require(!follower.WaitAtTurnback(lead,{32,gate.center.y,-36},false),
+      "turnback reordered a queue by its private approach");
+  Require(!follower.WaitAtTurnback(far,gate.center,false) && !follower.WaitAtTurnback(far,gate.center,true) &&
+      !distant.WaitAtTurnback(lead,gate.center,true) && !straight.WaitAtTurnback(lead,gate.center,true) &&
+      !past.WaitAtTurnback(lead,gate.center,false),"turnback held free or departing traffic");
   for (unsigned i=0;i<200;++i) {
     Require(follower.Hold()==VehicleFollowStatus::Driving,"turnback queue failed to brake");
     world.Tick();
   }
-  Require(world.Remove(lead) && !follower.WaitAtTurnback(lead,true) &&
+  Require(world.Remove(lead) && !follower.WaitAtTurnback(lead,gate.center,true) &&
       follower.Update()==VehicleFollowStatus::Driving,"queue did not release after the turn cleared");
 }
 void OncomingWheeledTraffic() {

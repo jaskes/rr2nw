@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace rr2nw::navigation {
 using namespace physics;
@@ -1365,7 +1366,48 @@ bool GroundVehicleFollower::WaitAtSpur(Point3 entry,const GroundVehicleFollower&
   return gap<=turnClearance_+other.turnClearance_+std::max(turnClearance_,braking)+.35;
 }
 
-bool GroundVehicleFollower::WaitAtTurnback(BodyHandle leader,bool leaving) const {
+namespace {
+// The fitted approach centres can differ. Both drivers must order the
+// queue by the same authored marker, including on a reversing bypass.
+bool NearerToMarker(Point3 marker,Point3 a,UnitId first,Point3 b,UnitId second) {
+  const auto key=[&](Point3 p,UnitId id) {
+    return std::pair{std::hypot(p.x-marker.x,p.z-marker.z),id};
+  };
+  return key(a,first)<key(b,second);
+}
+}
+bool GroundVehicleFollower::WaitAtMerge(const GroundVehicleFollower& leader,Point3 from,
+    Point3 marker,Point3 exit,bool leaving) const {
+  if (motion_!=MotionKind::Wheeled || leader.motion_!=MotionKind::Wheeled ||
+      cursor_.status!=VehicleFollowStatus::Driving || leader.vehicle_.unit==vehicle_.unit) return false;
+  // The two approaches can converge from opposite sides of the road.
+  // Reserve reversing room before either bumper can see the other.
+  const double dx=marker.x-from.x,dz=marker.z-from.z,ex=exit.x-marker.x,ez=exit.z-marker.z;
+  if (dx*ex+dz*ez<=0) return false;
+  BodyState state,ahead;
+  if (!world_.Read(vehicle_,state) || !world_.Read(leader.vehicle_,ahead)) return false;
+  const auto p=state.pose.position,q=ahead.pose.position;
+  if ((p.x-marker.x)*dx+(p.z-marker.z)*dz>=0) return false;
+  const double gap=std::hypot(p.x-marker.x,p.z-marker.z);
+  const double remaining=std::hypot(q.x-marker.x,q.z-marker.z);
+  const double room=turnClearance_+leader.turnClearance_+leader.chassis_.MinimumTurnRadius();
+  if (!leaving) {
+    if (remaining>room || !NearerToMarker(marker,q,leader.vehicle_.unit,p,vehicle_.unit)) return false;
+  } else if (remaining>room) {
+    // Backing out of the junction crosses the radius in the wrong
+    // direction. The driver still needs the approach to finish its turn.
+    if ((q.x-marker.x)*ex+(q.z-marker.z)*ez>=0) return false;
+    // A wide bypass can clear the entire approach on either side.
+    const double x=p.x-marker.x,z=p.z-marker.z;
+    const double t=std::clamp(((q.x-marker.x)*x+(q.z-marker.z)*z)/(gap*gap),0.,1.);
+    if (std::hypot(q.x-marker.x-t*x,q.z-marker.z-t*z)>room) return false;
+  }
+  const auto v=state.linearVelocity;
+  const double braking=(v.x*v.x+v.z*v.z)/(2*std::min(roadBrakingDeceleration,brakeAcceleration_));
+  return gap<=room+braking;
+}
+
+bool GroundVehicleFollower::WaitAtTurnback(BodyHandle leader,Point3 gate,bool leaving) const {
   if (motion_!=MotionKind::Wheeled || cursor_.status!=VehicleFollowStatus::Driving ||
       leader.unit==vehicle_.unit || cursor_.repeating) return false;
   // A bypass can reach a through marker from the far side. Its last
@@ -1390,9 +1432,8 @@ bool GroundVehicleFollower::WaitAtTurnback(BodyHandle leader,bool leaving) const
   const auto v=state.linearVelocity;
   const double braking=(v.x*v.x+v.z*v.z)/(2*std::min(roadBrakingDeceleration,brakeAcceleration_));
   if ((p.x-turn.x)*ex+(p.z-turn.z)*ez>=0 || gap>room+braking) return false;
-  const double remaining=std::hypot(q.x-turn.x,q.z-turn.z);
-  if (leaving) return remaining<=room;
-  return remaining<gap || (remaining==gap && leader.unit<vehicle_.unit);
+  if (leaving) return std::hypot(q.x-turn.x,q.z-turn.z)<=room;
+  return NearerToMarker(gate,q,leader.unit,p,vehicle_.unit);
 }
 
 std::optional<VehicleRetreatLane> GroundVehicleFollower::RetreatLane(double bodyRadius,BodyHandle priority) const {

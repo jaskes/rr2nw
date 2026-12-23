@@ -1923,17 +1923,28 @@ bool LegacyPeopleMovement::AdvanceSteeringSearch(Route& r,const LegacyBodyBindin
   return true;
 }
 
-bool LegacyPeopleMovement::WaitAtWheeledTurn(const Route& r) const {
+void LegacyPeopleMovement::QueueWheeledTurn(UnitId unit,const Route& r,std::set<UnitId>& waiting) const {
   if (r.motion!=MotionKind::Wheeled || !r.Patrol() || !r.detourAttempts || !r.vehicle ||
-      r.finished || r.passing || r.blocked) return false;
-  for (const auto& [unit,other]:routes_) {
-    if (&other==&r || other.motion!=MotionKind::Wheeled || !other.Patrol() || other.finished ||
+      r.finished || r.passing || r.blocked) return;
+  for (const auto& [peer,other]:routes_) {
+    if (peer==unit || other.motion!=MotionKind::Wheeled || !other.Patrol() || other.finished ||
         other.passing || other.blocked || other.source.name!=r.source.name) continue;
+    const bool sameLeg=other.Next()==r.Next() && other.Previous()==r.Previous();
     const bool leaving=other.Previous()==r.Next();
-    if (!leaving && (other.Next()!=r.Next() || other.Previous()!=r.Previous())) continue;
-    if (r.vehicle->WaitAtTurnback(session_.World().Find(unit),leaving)) return true;
+    if ((sameLeg || leaving) && r.vehicle->WaitAtTurnback(session_.World().Find(peer),
+        r.source.nodes.at(r.Next()),leaving))
+      waiting.insert(unit);
+
+    // A detouring leader can also cut back across a direct approach.
+    // Keep that approach clear while the leader manoeuvres at the merge.
+    const bool departing=r.Previous()==other.Next();
+    if (!other.vehicle || (!sameLeg && !departing)) continue;
+    const auto& points=other.source.nodes;
+    const auto gate=std::size_t(other.Next());
+    const auto exit=gate+1<points.size() ? gate+1 : other.source.repeatFrom.value_or(gate);
+    if (other.vehicle->WaitAtMerge(*r.vehicle,points.at(other.Previous()),points.at(gate),points.at(exit),departing))
+      waiting.insert(peer);
   }
-  return false;
 }
 
 bool LegacyPeopleMovement::WaitAtWalkerSpur(const Route& r) const {
@@ -1978,7 +1989,7 @@ void LegacyPeopleMovement::Update() {
   std::vector<UnitId> steeringQueue,groundQueue,markerQueue,wallQueue;
   for (const auto& entry:routes_) {
     const auto& route=entry.second;
-    if (WaitAtWheeledTurn(route)) waitingForTurn.insert(entry.first);
+    QueueWheeledTurn(entry.first,route,waitingForTurn);
     if (WaitAtWalkerSpur(route)) waitingForSpur.insert(entry.first);
     if (route.steeringSearch || route.turnaround) steeringQueue.push_back(entry.first);
     if (route.markerSearch) markerQueue.push_back(entry.first);
