@@ -41,33 +41,31 @@ void MergeAfterDetour(double side) {
   const Point3 from{0,y,-25},gate{0,y,0},exit{0,y,25};
   GroundVehicleFollower lead(world,first,{{exit,.75,.8}},4.);
   GroundVehicleFollower follow(world,second,{{{0,y,12},.75,.8}},4.);
-  Require(follow.WaitAtMerge(lead,from,gate,exit,false) &&
-      !lead.WaitAtMerge(follow,from,gate,exit,false),"merge priority followed unit ID ahead of distance");
-  Require(!follow.WaitAtMerge(lead,from,gate,from,true) &&
-      !follow.WaitAtMerge(lead,exit,gate,from,true),"queue occupied a return or exit lane");
+  Require(follow.MergeSpeedLimit(first,from,gate,exit,false)==0. &&
+      !lead.MergeSpeedLimit(second,from,gate,exit,false),"merge priority followed unit ID ahead of distance");
+  Require(!follow.MergeSpeedLimit(first,from,gate,from,true) &&
+      !follow.MergeSpeedLimit(first,exit,gate,from,true),"queue occupied a return or exit lane");
   // Crossing the radius backwards into the approach must not
   // release the queue. A bypass well clear of that lane must.
-  GroundVehicleFollower retreat(world,backing,{{exit,.75,.8}},4.);
-  GroundVehicleFollower clear(world,wide,{{exit,.75,.8}},4.);
-  Require(follow.WaitAtMerge(retreat,from,gate,exit,true) &&
-      !follow.WaitAtMerge(retreat,from,gate,exit,false) &&
-      !follow.WaitAtMerge(clear,from,gate,exit,true),"incorrect retreat reservation");
+  Require(follow.MergeSpeedLimit(backing,from,gate,exit,true)==0. &&
+      !follow.MergeSpeedLimit(backing,from,gate,exit,false) &&
+      !follow.MergeSpeedLimit(wide,from,gate,exit,true),"incorrect retreat reservation");
   Require(world.Remove(backing) && world.Remove(wide) &&
-      !follow.WaitAtMerge(retreat,from,gate,exit,true),"stale retreat reservation");
+      !follow.MergeSpeedLimit(backing,from,gate,exit,true),"stale retreat reservation");
   unsigned queued=0;
   bool released=false;
   VehicleFollowStatus front=VehicleFollowStatus::Driving,rear=VehicleFollowStatus::Driving;
   for (int tick=0;tick<560;++tick) {
     Require(world.Read(first,state),"lost merging car");
     const bool leaving=state.pose.position.z>=gate.z;
-    const bool wait=follow.WaitAtMerge(lead,from,gate,exit,leaving);
-    if (wait) {
+    const auto limit=follow.MergeSpeedLimit(first,from,gate,exit,leaving);
+    if (limit==0.) {
       ++queued;
       Require(!released && follow.Hold()==VehicleFollowStatus::Driving,"merge queue failed to hold");
     } else {
       Require(leaving,"released before the car reached the merge");
       released=true;
-      rear=follow.Update();
+      rear=follow.Update({},limit);
     }
     front=lead.Update();
     world.Tick();
@@ -77,6 +75,69 @@ void MergeAfterDetour(double side) {
   }
   Require(queued>0 && released && front==VehicleFollowStatus::Arrived && rear==VehicleFollowStatus::Arrived,
       "did not clear a patrol merge");
+}
+void ApproachOccupiedTurn(double side) {
+  auto scene=std::make_shared<WorldDefinition>();
+  scene->identity="approach-occupied-turn";
+  scene->bounds={{-50,-50,-50},{50,50,50}};
+  scene->boxSurfaces.push_back({{{0,-.25,0},{}},{30,.25,40},1});
+  PhysicsWorld world(scene);
+  auto request=CarAt({0,2,-27},-2,3);
+  const auto bounds=GroundVehicleBounds(request.body);
+  Require(bool(bounds),"queue dimensions missing");
+  const double room=2*std::hypot(bounds->maximum.x,bounds->maximum.z)+request.body.chassis.MinimumTurnRadius();
+  const auto car=world.Spawn(request);
+  request.body.unit=2;
+  request.pose.position={4*side,2,0};
+  const auto other=world.Spawn(request);
+  Require(car.status==SpawnStatus::Created && other.status==SpawnStatus::Created,"queue spawn refused");
+  for (int i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(car.body,state),"queue body missing");
+  const double y=state.pose.position.y;
+  const Point3 from{0,y,-30},gate{0,y,0},exit{0,y,15};
+  GroundVehicleFollower follower(world,car.body,{{exit,.75,.8}},7.);
+  // The leader has a physical body but no active path during a replan.
+  double previous=7.;
+  unsigned braking=0,held=0;
+  for (int i=0;i<480;++i) {
+    const auto limit=follower.MergeSpeedLimit(other.body,from,gate,exit,true);
+    Require(follower.Update({},limit)==VehicleFollowStatus::Driving,"queue consumed the stall timeout");
+    Point3 drive;
+    Require(world.ReadChassisTravel(car.body,drive),"missing queue controls");
+    if (limit) {
+      Require(*limit<=previous && drive.z>=0 && drive.z<=*limit,"driver accelerated into a reserved turn");
+      previous=*limit;
+      if (*limit>0) ++braking;
+      else ++held;
+    } else Require(!braking && !held,"queue released while the turn was occupied");
+    world.Tick();
+  }
+  Require(braking>20 && held>160 && world.Read(car.body,state) && std::abs(state.linearVelocity.z)<.05 &&
+      -state.pose.position.z>=room && -state.pose.position.z<room+.5,"incomplete approach to a reserved turn");
+  // The leader drives away across the exit plane, then reverses back.
+  // Its return must reserve the turn before it re-enters the circle.
+  Require(world.Drive(other.body,4,0),"queue departure failed");
+  for (int i=0;i<120;++i) world.Tick();
+  Require(!follower.MergeSpeedLimit(other.body,from,gate,exit,true) && world.Drive(other.body,-3,0),
+      "clear exit stayed reserved");
+  bool returning=false;
+  for (int i=0;i<160 && !returning;++i) {
+    world.Tick();
+    Require(world.Read(other.body,state),"reversing leader missing");
+    if (follower.MergeSpeedLimit(other.body,from,gate,exit,true)==0.) {
+      returning=true;
+      Require(state.linearVelocity.z<-1 && std::hypot(state.pose.position.x,state.pose.position.z)>room+.5,
+          "late reservation for a reversing leader");
+    }
+  }
+  Require(returning && world.Remove(other.body),"missed the returning leader");
+  auto status=VehicleFollowStatus::Driving;
+  for (int i=0;i<360 && status==VehicleFollowStatus::Driving;++i) {
+    status=follower.Update({},follower.MergeSpeedLimit(other.body,from,gate,exit,true));
+    world.Tick();
+  }
+  Require(status==VehicleFollowStatus::Arrived,"queue did not drive on after the turn cleared");
 }
 void RampSpeed(int gear,bool uphill) {
   auto scene=std::make_shared<WorldDefinition>();
@@ -621,7 +682,10 @@ void Run() {
 int main() {
   try { Run(); BridgeJoint(); ReversePastPost(); MultiAxleBend(-1); MultiAxleBend(1);
     ReverseInsideWheelbase();
-    for (double side:{-1.,1.}) MergeAfterDetour(side);
+    for (double side:{-1.,1.}) {
+      MergeAfterDetour(side);
+      ApproachOccupiedTurn(side);
+    }
     for (int gear:{-1,1}) for (bool uphill:{false,true}) RampSpeed(gear,uphill);
     for (bool trailing:{true,false}) for (int gear:{-1,1}) DescendingStop(gear,trailing);
     for (int gear:{-1,1}) {

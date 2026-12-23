@@ -11,6 +11,7 @@ from check_traffic_detours import lines, run, trace_reader
 WAGONS = "ma.route.tank25"
 WAGON_SAVE = 1220
 MERGE_SAVE = 3140
+MERGE_WAIT = re.compile(r"Movement route ma\.route\.tank25 waiting before turn node 6 unit (\d+) tick (\d+)")
 DETOUR_SAVE = 6116
 ROUTE = "Route.car22"
 read = trace_reader(ROUTE)
@@ -56,14 +57,46 @@ def check_wagons(before, after):
     print(f"02N wagons {sorted(units)} moved forward after unit {peer} parked at tick {parked}")
 
 
+def merge_queue(events):
+    held = [(int(m[1]), int(m[2])) for row in events if (m := MERGE_WAIT.fullmatch(row))]
+    if len(held) < 2:
+        raise RuntimeError("missing the queue before the 02N merge")
+    follower, start = held[0]
+    end = held[-1][1]
+    if held != [(follower, tick) for tick in range(start, end + 1)]:
+        raise RuntimeError("the waiting wagon restarted before the turn was clear")
+    return follower, start, end
+
+
+def check_merge_client(scene):
+    startup = lines(scene / "rr2nw-startup.log")
+    if not {"graph_output=offscreen", "new_movement=1", "runtime_shutdown=clean",
+            "patrol_audit=observed ticks=8400"} <= set(startup):
+        raise RuntimeError("incomplete 02N patrol audit")
+    events = lines(scene / "console.log")
+    follower, start, end = merge_queue(events)
+    # In the game the driver builds another path while occupying the turn.
+    fit = re.compile(r"Movement route ma\.route\.tank25 fitting detour tick (\d+) unit (\d+)")
+    if not any(start < int(m[1]) < end and int(m[2]) != follower
+               for row in events if (m := fit.fullmatch(row))):
+        raise RuntimeError("missing the leader's replan during the merge hold")
+    read_wagon = trace_reader(WAGONS)
+    passed = {s.unit for row in events if (s := read_wagon(row)) and s.tick > end and s.node >= 8}
+    if len(passed) != 2 or follower not in passed:
+        raise RuntimeError("both wagons must clear the turn and the following climb")
+    print(f"02N client held wagon {follower} through the replan, ticks {start} to {end}")
+
+
 def check_merge(before, after):
     # One wagon is reversing after marker 6. The second waits outside
     # the turn and starts forward again within the recorded branch.
     read_wagon = trace_reader(WAGONS)
-    wait = re.compile(r"Movement route ma\.route\.tank25 waiting before turn node 6 unit (\d+) tick (\d+)")
+    _, start, end = merge_queue(before)
+    if not start < MERGE_SAVE < end:
+        raise RuntimeError("the checkpoint must fall inside the merge hold")
 
     def samples(events):
-        held = [(int(m[1]), int(m[2])) for row in events if (m := wait.fullmatch(row)) and int(m[2]) >= MERGE_SAVE]
+        held = [(int(m[1]), int(m[2])) for row in events if (m := MERGE_WAIT.fullmatch(row)) and int(m[2]) >= MERGE_SAVE]
         moving = [s for row in events if (s := read_wagon(row)) and s.tick >= MERGE_SAVE]
         return held, moving
 
@@ -77,8 +110,8 @@ def check_merge(before, after):
     if (len({s.unit for s in front}) != 1 or [s.tick for s in front] != ticks
             or any(s.node != 7 for s in front) or not any(s.speed < -0.1 for s in front)):
         raise RuntimeError("missing the leading wagon's reversing turn")
-    if (held != [(follower, tick) for tick in ticks[:len(held)]]
-            or [s.tick for s in rear] != ticks[len(held):] or len(rear) < 2
+    # Holds are traced every tick. Driving samples arrive every 20 ticks.
+    if ([s.tick for s in rear] != [tick for tick in ticks if tick > end] or len(rear) < 2
             or any(s.node != 6 or s.speed <= 0 for s in rear) or rear[0].distance(rear[-1]) < 3):
         raise RuntimeError("the second wagon did not leave the queue and drive forward")
     print(f"02N wagon {follower} resumed after the merge hold at tick {rear[0].tick}")
@@ -149,7 +182,7 @@ def check_turn_queue(before, after):
         raise RuntimeError("expected all three followers to queue before the reversing turn")
     if any("yielding to Route.car22 node 17 " in row for row in before):
         raise RuntimeError("patrol entered the reversing lane and had to park at marker 17")
-    expected = [(units[-1], tick) for tick in range(6900, 7000, 20)]
+    expected = [(units[-1], tick) for tick in range(6900, 7000)]
     if waiting(before, 6900) != expected or waiting(after, 0) != expected:
         raise RuntimeError("last driver did not keep the queue through the reload")
     replay = [s for row in after if (s := read(row))]
@@ -262,12 +295,22 @@ def replay_patrol(folder, lab, mod, tick, check):
     check(before, after)
 
 
+def run_client(args, scene, level, mod, *checks):
+    scene.mkdir()
+    os.environ["RR2NW_NAV_CACHE"] = str(scene / "cache")
+    run(scene / "console.log", [args.game.resolve(), "--new-movement", "--start-level", level,
+        "--skip-level-briefing", "--data-dir", args.retail.resolve(), *mod, "--settings-file", scene / "settings.ini",
+        "--save-dir", scene / "slots", "--diagnostics-dir", scene, *checks])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("retail", "pack", "lab", "game", "logs"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--legacy-encounters", action="store_true",
                         help="check the two parking scenarios in a pre-queue control build")
+    parser.add_argument("--merge-client", action="store_true",
+                        help="also check the queue across the 02N game client's path rebuild")
     parser.add_argument("--merge-replay", action="store_true",
                         help="also reload the 02N queue as a wagon reverses to leave a shared turn")
     parser.add_argument("--detour-replay", action="store_true",
@@ -291,14 +334,15 @@ def main():
                   check_parking if args.legacy_encounters else check_turn_queue)
     replay_patrol(folder / "pass-archive", lab, mod, 10160, check_free_patrol)
     scene = folder / "g0"
-    scene.mkdir()
-    os.environ["RR2NW_NAV_CACHE"] = str(scene / "cache")
-    run(scene / "console.log", [args.game.resolve(), "--new-movement", "--start-level", "Level.04D",
-        "--skip-level-briefing", "--data-dir", args.retail.resolve(), *mod, "--settings-file", scene / "settings.ini",
-        "--save-dir", scene / "slots", "--diagnostics-dir", scene, "--actek-escort-smoke"])
+    run_client(args, scene, "Level.04D", mod, "--actek-escort-smoke")
     if not args.legacy_encounters:
         check_turn_exit(lines(folder / "pass-archive" / "write.log"))
     check_convoy(scene, legacy_encounters=args.legacy_encounters)
+    if args.merge_client:
+        os.environ["RR2NW_ROUTE_TRACE"] = WAGONS
+        scene = folder / "merge-client"
+        run_client(args, scene, "Level.02N", mod, "--audit-patrols", "8400")
+        check_merge_client(scene)
 
 
 if __name__ == "__main__":

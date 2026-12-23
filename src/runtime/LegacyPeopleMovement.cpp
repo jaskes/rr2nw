@@ -1923,27 +1923,36 @@ bool LegacyPeopleMovement::AdvanceSteeringSearch(Route& r,const LegacyBodyBindin
   return true;
 }
 
-void LegacyPeopleMovement::QueueWheeledTurn(UnitId unit,const Route& r,std::set<UnitId>& waiting) const {
-  if (r.motion!=MotionKind::Wheeled || !r.Patrol() || !r.detourAttempts || !r.vehicle ||
-      r.finished || r.passing || r.blocked) return;
+void LegacyPeopleMovement::QueueWheeledTurn(UnitId unit,const Route& r,std::map<UnitId,double>& limits) const {
+  if (r.motion!=MotionKind::Wheeled || !r.Patrol() || r.finished || r.passing || r.blocked) return;
+  // Reaching the marker resets the retry counter. The planner's stop
+  // can be the marker itself or the fitted approach just before it.
+  const bool justMerged=r.target && r.target<=r.nodes.size() && r.nodes[r.target-1] &&
+      (r.path[r.target-1].use==VehiclePathUse::PlannedDestination ||
+       (r.target>=2 && !r.nodes[r.target-2] && r.path[r.target-2].use==VehiclePathUse::PlannedDestination));
+  if (!r.detourAttempts && !justMerged) return;
+  const auto restrictSpeed=[&](UnitId id,std::optional<double> speed) {
+    if (!speed) return;
+    auto [it,added]=limits.emplace(id,*speed);
+    if (!added) it->second=(std::min)(it->second,*speed);
+  };
   for (const auto& [peer,other]:routes_) {
     if (peer==unit || other.motion!=MotionKind::Wheeled || !other.Patrol() || other.finished ||
         other.passing || other.blocked || other.source.name!=r.source.name) continue;
     const bool sameLeg=other.Next()==r.Next() && other.Previous()==r.Previous();
     const bool leaving=other.Previous()==r.Next();
-    if ((sameLeg || leaving) && r.vehicle->WaitAtTurnback(session_.World().Find(peer),
-        r.source.nodes.at(r.Next()),leaving))
-      waiting.insert(unit);
+    if (r.detourAttempts && r.vehicle && (sameLeg || leaving))
+      restrictSpeed(unit,r.vehicle->TurnbackSpeedLimit(session_.World().Find(peer),r.source.nodes.at(r.Next()),leaving));
 
     // A detouring leader can also cut back across a direct approach.
     // Keep that approach clear while the leader manoeuvres at the merge.
     const bool departing=r.Previous()==other.Next();
-    if (!other.vehicle || (!sameLeg && !departing)) continue;
+    if (!other.vehicle || (!departing && !(r.detourAttempts && sameLeg))) continue;
     const auto& points=other.source.nodes;
     const auto gate=std::size_t(other.Next());
     const auto exit=gate+1<points.size() ? gate+1 : other.source.repeatFrom.value_or(gate);
-    if (other.vehicle->WaitAtMerge(*r.vehicle,points.at(other.Previous()),points.at(gate),points.at(exit),departing))
-      waiting.insert(peer);
+    restrictSpeed(peer,other.vehicle->MergeSpeedLimit(session_.World().Find(unit),points.at(other.Previous()),
+        points.at(gate),points.at(exit),departing));
   }
 }
 
@@ -1983,13 +1992,19 @@ void LegacyPeopleMovement::Update() {
   }
   // Keep the priority vehicle stationary until the yielding chassis is parked.
   std::set<UnitId> waitingForShoulder;
-  std::set<UnitId> waitingForSpur,waitingForTurn;
+  std::set<UnitId> waitingForSpur;
+  std::map<UnitId,double> turnLimits;
+  const auto turnLimit=[&](UnitId unit)->std::optional<double> {
+    const auto it=turnLimits.find(unit);
+    if (it==turnLimits.end()) return {};
+    return it->second;
+  };
   struct Reservation { UnitId yielding,priority; VehicleRetreatLane lane; };
   std::vector<Reservation> retreats;
   std::vector<UnitId> steeringQueue,groundQueue,markerQueue,wallQueue;
   for (const auto& entry:routes_) {
     const auto& route=entry.second;
-    QueueWheeledTurn(entry.first,route,waitingForTurn);
+    QueueWheeledTurn(entry.first,route,turnLimits);
     if (WaitAtWalkerSpur(route)) waitingForSpur.insert(entry.first);
     if (route.steeringSearch || route.turnaround) steeringQueue.push_back(entry.first);
     if (route.markerSearch) markerQueue.push_back(entry.first);
@@ -2056,18 +2071,19 @@ void LegacyPeopleMovement::Update() {
     }
     // A stationary queue is temporary. Do not spend a detour attempt
     // trying to pass a driver held at this same turn.
-    bool waitForTurn=waitingForTurn.count(entry.first)!=0;
-    if (!waitingForTurn.empty() && !waitForTurn && r.vehicle && r.Patrol() && !r.passing &&
+    const auto limit=turnLimit(entry.first);
+    bool waitForTurn=limit==0.;
+    if (!turnLimits.empty() && !waitForTurn && r.vehicle && r.Patrol() && !r.passing &&
         !r.finished && !r.blocked && r.motion==MotionKind::Wheeled) {
       const auto hit=r.vehicle->Obstruction();
-      if (!hit.behind && waitingForTurn.count(hit.unit)) {
+      if (!hit.behind && turnLimit(hit.unit)==0.) {
         const auto& ahead=routes_.at(hit.unit);
         waitForTurn=ahead.source.name==r.source.name && ahead.Next()==r.Next() && ahead.Previous()==r.Previous();
       }
     }
     if ((waitForCompanion && !r.passing) || (r.follow && r.follow->waiting) ||
         waitForTurn || (!r.passing && waitingForSpur.count(entry.first))) {
-      if (r.trace && waitForTurn && world.TickNumber()%20==0)
+      if (r.trace && waitForTurn)
         echo("Movement route %s waiting before turn node %d unit %llu tick %llu",r.source.name.c_str(),r.Next(),
             static_cast<unsigned long long>(entry.first),static_cast<unsigned long long>(world.TickNumber()));
       if (r.trace && waitingForSpur.count(entry.first) && world.TickNumber()%20==0)
@@ -2195,7 +2211,7 @@ void LegacyPeopleMovement::Update() {
       else r.finished=true;
     };
     if (r.vehicle) {
-      const auto status=r.vehicle->Update(walkerAim);
+      const auto status=r.vehicle->Update(walkerAim,limit);
       if (r.trace && world.TickNumber()%20==0 && r.vehicle->Next()<r.path.size()) {
         BodyState actual;
         if (world.Read(handle,actual)) {

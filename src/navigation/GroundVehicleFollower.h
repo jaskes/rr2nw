@@ -120,14 +120,15 @@ class GroundVehicleFollower {
       std::vector<VehiclePathPoint> points,double cruiseSpeed,VehiclePathTraversal traversal={});
   ~GroundVehicleFollower();
   GroundVehicleFollower(const GroundVehicleFollower&)=delete;
-  VehicleFollowStatus Update(std::optional<WalkerAim> weaponAim={});
+  VehicleFollowStatus Update(std::optional<WalkerAim> weaponAim={},std::optional<double> turnLimit={});
   VehicleFollowStatus Hold(double steering=0);
   // Patrol markers at a fork can lead down a single lane and back.
   std::optional<std::size_t> WalkerSpurExit(const std::vector<physics::Point3>& course,
       std::size_t previous,std::size_t entry,std::optional<std::size_t> repeat) const;
-  bool WaitAtMerge(const GroundVehicleFollower& leader,physics::Point3 from,
+  // No limit off the approach, a speed in m/s while closing, zero to hold.
+  std::optional<double> MergeSpeedLimit(physics::BodyHandle leader,physics::Point3 from,
       physics::Point3 marker,physics::Point3 exit,bool leaving) const;
-  bool WaitAtTurnback(physics::BodyHandle leader,physics::Point3 marker,bool leaving) const;
+  std::optional<double> TurnbackSpeedLimit(physics::BodyHandle leader,physics::Point3 marker,bool leaving) const;
   bool WaitAtSpur(physics::Point3 entry,const GroundVehicleFollower& other,bool inside) const;
   std::optional<VehicleRetreatLane> RetreatLane(double bodyRadius,physics::BodyHandle priority) const;
   bool Approaches(const VehicleRetreatLane& lane,physics::Point3 destination,double speed) const;
@@ -153,6 +154,7 @@ class GroundVehicleFollower {
       physics::PhysicsWorld& owner,const physics::PhysicsWorld& candidate,physics::UnitId expected);
  private:
   void Start();
+  std::optional<double> TurnSpeedLimit(double distance) const;
   bool HasStraightFinish(const physics::BodyState& state,const physics::BodyDefinition& body);
   bool HasStraightLane(const physics::BodyState& state,const physics::BodyDefinition& body,
       const VehiclePathPoint& stop);

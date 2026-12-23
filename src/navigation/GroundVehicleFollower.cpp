@@ -577,6 +577,11 @@ GroundVehicleFollower::GroundVehicleFollower(const PhysicsWorld& world,BodyHandl
     PhysicsWorld* motor,VehicleDriveDemand* demand)
     :world_(world),motor_(motor),demand_(demand),vehicle_(vehicle),path_(std::make_shared<const std::vector<VehiclePathPoint>>(std::move(points))),
      traversal_(traversal),start_(start),cruise_(cruiseSpeed) {}
+namespace {
+double CornerRadius(const Bounds& bounds) {
+  return std::hypot(std::max(-bounds.minimum.x,bounds.maximum.x),std::max(-bounds.minimum.z,bounds.maximum.z));
+}
+}
 bool GroundVehicleFollower::Configure(const BodyDefinition& profile) {
   motion_=profile.motion;
   amphibious_=profile.swim.enabled;
@@ -598,7 +603,7 @@ bool GroundVehicleFollower::Configure(const BodyDefinition& profile) {
   chassis_=profile.chassis;
   if (const auto bounds=GroundVehicleBounds(profile)) {
     halfWidth_=std::max(-bounds->minimum.x,bounds->maximum.x);
-    turnClearance_=std::hypot(halfWidth_,std::max(-bounds->minimum.z,bounds->maximum.z));
+    turnClearance_=CornerRadius(*bounds);
   }
   slopeRadians_=motion_==MotionKind::Drum ? profile.drum.slopeRadians : chassis_.slopeRadians;
   brakeAcceleration_=chassis_.brakeAcceleration;
@@ -1375,65 +1380,86 @@ bool NearerToMarker(Point3 marker,Point3 a,UnitId first,Point3 b,UnitId second) 
   };
   return key(a,first)<key(b,second);
 }
+// Leave one wheel response interval before braking at the road rate.
+double StoppingSpeed(double distance,double brakes) {
+  const double a=std::min(roadBrakingDeceleration,brakes);
+  const double lag=a*ChassisProfile::WheelVelocityResponseSeconds;
+  return std::sqrt(lag*lag+2*a*distance)-lag;
 }
-bool GroundVehicleFollower::WaitAtMerge(const GroundVehicleFollower& leader,Point3 from,
+}
+std::optional<double> GroundVehicleFollower::TurnSpeedLimit(double distance) const {
+  // A binary brake at v²/2a would release as soon as the tyres slowed.
+  if (distance<=brakingGap) return 0.;
+  const double limit=StoppingSpeed(distance-stopGap,brakeAcceleration_);
+  if (limit>=std::min(cruise_,chassis_.speed)) return {};
+  return limit;
+}
+std::optional<double> GroundVehicleFollower::MergeSpeedLimit(BodyHandle leader,Point3 from,
     Point3 marker,Point3 exit,bool leaving) const {
-  if (motion_!=MotionKind::Wheeled || leader.motion_!=MotionKind::Wheeled ||
-      cursor_.status!=VehicleFollowStatus::Driving || leader.vehicle_.unit==vehicle_.unit) return false;
+  if (motion_!=MotionKind::Wheeled || cursor_.status!=VehicleFollowStatus::Driving ||
+      leader.unit==vehicle_.unit) return {};
   // The two approaches can converge from opposite sides of the road.
   // Reserve reversing room before either bumper can see the other.
   const double dx=marker.x-from.x,dz=marker.z-from.z,ex=exit.x-marker.x,ez=exit.z-marker.z;
-  if (dx*ex+dz*ez<=0) return false;
+  if (dx*ex+dz*ez<=0) return {};
   BodyState state,ahead;
-  if (!world_.Read(vehicle_,state) || !world_.Read(leader.vehicle_,ahead)) return false;
+  if (!world_.Read(vehicle_,state) || !world_.Read(leader,ahead)) return {};
   const auto p=state.pose.position,q=ahead.pose.position;
-  if ((p.x-marker.x)*dx+(p.z-marker.z)*dz>=0) return false;
+  if ((p.x-marker.x)*dx+(p.z-marker.z)*dz>=0) return {};
   const double gap=std::hypot(p.x-marker.x,p.z-marker.z);
   const double remaining=std::hypot(q.x-marker.x,q.z-marker.z);
-  const double room=turnClearance_+leader.turnClearance_+leader.chassis_.MinimumTurnRadius();
+  // The chassis still occupies the turn while the driver replans.
+  BodyDefinition body;
+  if (!world_.ReadDefinition(leader,body) || body.motion!=MotionKind::Wheeled) return {};
+  const auto bounds=GroundVehicleBounds(body);
+  if (!bounds) return {};
+  const double room=turnClearance_+CornerRadius(*bounds)+body.chassis.MinimumTurnRadius();
   if (!leaving) {
-    if (remaining>room || !NearerToMarker(marker,q,leader.vehicle_.unit,p,vehicle_.unit)) return false;
+    if (remaining>room || !NearerToMarker(marker,q,leader.unit,p,vehicle_.unit)) return {};
   } else if (remaining>room) {
     // Backing out of the junction crosses the radius in the wrong
     // direction. The driver still needs the approach to finish its turn.
-    if ((q.x-marker.x)*ex+(q.z-marker.z)*ez>=0) return false;
-    // A wide bypass can clear the entire approach on either side.
-    const double x=p.x-marker.x,z=p.z-marker.z;
-    const double t=std::clamp(((q.x-marker.x)*x+(q.z-marker.z)*z)/(gap*gap),0.,1.);
-    if (std::hypot(q.x-marker.x-t*x,q.z-marker.z-t*z)>room) return false;
+    if ((q.x-marker.x)*ex+(q.z-marker.z)*ez>=0) {
+      // A car can cross the exit plane while swinging back into the turn.
+      const auto v=ahead.linearVelocity;
+      const double closing=((marker.x-q.x)*v.x+(marker.z-q.z)*v.z)/remaining;
+      if (closing<=StoppingSpeed(remaining-room,body.chassis.brakeAcceleration)) return {};
+    } else {
+      // A wide bypass can clear the entire approach on either side.
+      const double x=p.x-marker.x,z=p.z-marker.z;
+      const double t=std::clamp(((q.x-marker.x)*x+(q.z-marker.z)*z)/(gap*gap),0.,1.);
+      if (std::hypot(q.x-marker.x-t*x,q.z-marker.z-t*z)>room) return {};
+    }
   }
-  const auto v=state.linearVelocity;
-  const double braking=(v.x*v.x+v.z*v.z)/(2*std::min(roadBrakingDeceleration,brakeAcceleration_));
-  return gap<=room+braking;
+  return TurnSpeedLimit(gap-room);
 }
 
-bool GroundVehicleFollower::WaitAtTurnback(BodyHandle leader,Point3 gate,bool leaving) const {
+std::optional<double> GroundVehicleFollower::TurnbackSpeedLimit(BodyHandle leader,Point3 gate,bool leaving) const {
   if (motion_!=MotionKind::Wheeled || cursor_.status!=VehicleFollowStatus::Driving ||
-      leader.unit==vehicle_.unit || cursor_.repeating) return false;
+      leader.unit==vehicle_.unit || cursor_.repeating) return {};
   // A bypass can reach a through marker from the far side. Its last
   // segment then doubles back across the departure, even on a straight patrol.
   auto i=cursor_.next;
   while (i<path_->size() && !(*path_)[i].marker) ++i;
-  if (!i || i>=path_->size() || (*path_)[i-1].use!=VehiclePathUse::Transit) return false;
+  if (!i || i>=path_->size() || (*path_)[i-1].use!=VehiclePathUse::Transit) return {};
   const auto next=i+1<path_->size() ? i+1 : traversal_.repeatFrom.value_or(path_->size());
-  if (next>=path_->size() || !(*path_)[next].marker) return false;
+  if (next>=path_->size() || !(*path_)[next].marker) return {};
   const auto& marker=(*path_)[i];
   const auto turn=marker.center,a=(*path_)[i-1].center,b=(*path_)[next].center;
   const double dx=a.x-turn.x,dz=a.z-turn.z,ex=b.x-turn.x,ez=b.z-turn.z;
   const double approach=std::hypot(dx,dz),exit=std::hypot(ex,ez);
-  if (approach<=marker.radius || exit<=marker.radius || dx*ex+dz*ez<.5*approach*exit) return false;
+  if (approach<=marker.radius || exit<=marker.radius || dx*ex+dz*ez<.5*approach*exit) return {};
 
   BodyState state,ahead;
-  if (!world_.Read(vehicle_,state) || !world_.Read(leader,ahead)) return false;
+  if (!world_.Read(vehicle_,state) || !world_.Read(leader,ahead)) return {};
   // Waiting on the outgoing side would block the very exit we need to clear.
   const auto p=state.pose.position,q=ahead.pose.position;
   const double gap=std::hypot(p.x-turn.x,p.z-turn.z);
   const double room=2*turnClearance_+chassis_.MinimumTurnRadius();
-  const auto v=state.linearVelocity;
-  const double braking=(v.x*v.x+v.z*v.z)/(2*std::min(roadBrakingDeceleration,brakeAcceleration_));
-  if ((p.x-turn.x)*ex+(p.z-turn.z)*ez>=0 || gap>room+braking) return false;
-  if (leaving) return std::hypot(q.x-turn.x,q.z-turn.z)<=room;
-  return NearerToMarker(gate,q,leader.unit,p,vehicle_.unit);
+  if ((p.x-turn.x)*ex+(p.z-turn.z)*ez>=0) return {};
+  if (leaving ? std::hypot(q.x-turn.x,q.z-turn.z)>room : !NearerToMarker(gate,q,leader.unit,p,vehicle_.unit))
+    return {};
+  return TurnSpeedLimit(gap-room);
 }
 
 std::optional<VehicleRetreatLane> GroundVehicleFollower::RetreatLane(double bodyRadius,BodyHandle priority) const {
@@ -1613,10 +1639,13 @@ VehicleFollowStatus GroundVehicleFollower::ParkOutside(const GroundObstacle& tra
   }
   return Update();
 }
-VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weaponAim) {
+VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weaponAim,std::optional<double> turnLimit) {
+  if (turnLimit && (motion_!=MotionKind::Wheeled || !std::isfinite(*turnLimit) || *turnLimit<0))
+    return Stop(VehicleFollowStatus::Invalid);
   if (weaponAim && (!chassis_.articulatedPads || !std::isfinite(weaponAim->steering) || std::abs(weaponAim->steering)>1))
     return Stop(VehicleFollowStatus::Invalid);
   if (weaponAim && weaponAim->holdPosition) return Hold(weaponAim->steering);
+  if (turnLimit==0.) return Hold();
   if (cursor_.status!=VehicleFollowStatus::Driving) return cursor_.status;
   BodyState state;
   if (!world_.Read(vehicle_,state)) return Stop(VehicleFollowStatus::Invalid);
@@ -1640,6 +1669,10 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
        !BeginPivotDeparture(state,goal))) return Stop(VehicleFollowStatus::Stalled);
   const bool last=cursor_.next+1==path_->size();
   const double speed=std::hypot(state.linearVelocity.x,state.linearVelocity.z);
+  const auto drive=[&](double target,double steering,double lateral=0.) {
+    if (turnLimit) target=std::clamp(target,-*turnLimit,*turnLimit);
+    return Drive(state,target,steering,speed,lateral);
+  };
   bool passedTurn=false;
   if (!last && motion_!=MotionKind::Drum && point.use==VehiclePathUse::Transit && distance<=halfWidth_) {
     // A funnel corner guides the centerline. Once the body straddles the
@@ -1681,7 +1714,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
           constexpr double approachSeconds=1.;
           const double gear=along<0 ? chassis_.reverseSpeed : cruise_;
           const double target=std::min({std::abs(along)/approachSeconds,std::abs(closing),cruise_,gear});
-          if (target>0) return Drive(state,std::copysign(target,along),0,speed);
+          if (target>0) return drive(std::copysign(target,along),0);
         }
       }
       // A temporary stop to change gear or plan a turn is not a
@@ -1729,7 +1762,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
         constexpr double approachSeconds=1.;
         const double gear=along<0 ? chassis_.reverseSpeed : chassis_.speed;
         const double target=std::min({std::abs(along)/approachSeconds,limit,cruise_,gear});
-        return Drive(state,std::copysign(target,along),0,speed);
+        return drive(std::copysign(target,along),0);
       }
     }
     // Steering is undefined at the horizontal goal. Let a falling vehicle
@@ -1793,7 +1826,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     }
     const double x=stepTarget.x-p.x,z=stepTarget.z-p.z,span=std::hypot(x,z);
     const double gain=span>cruise_ ? cruise_/span : 1.;
-    return Drive(state,gain*(x*fx+z*fz)/horizontal,steering,speed,gain*(x*fz-z*fx)/horizontal);
+    return drive(gain*(x*fx+z*fz)/horizontal,steering,gain*(x*fz-z*fx)/horizontal);
   }
   // The motor controls speed along the road. Using horizontal distance
   // leaves a little margin for brake response on a descent.
@@ -1803,12 +1836,12 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   if (point.use==VehiclePathUse::Retreat || point.use==VehiclePathUse::PullForward) {
     const double deceleration=std::min(approachDeceleration,availableBraking(point.use==VehiclePathUse::Retreat));
     const double limit=std::min(2.,std::sqrt(2*deceleration*(distance-.5*point.radius)));
-    return Drive(state,point.use==VehiclePathUse::Retreat ? -limit : limit,0,speed);
+    return drive(point.use==VehiclePathUse::Retreat ? -limit : limit,0);
   }
   if (turnRate_) {
     if (weaponAim) {
       const double gain=std::min(1.,cruise_/distance);
-      return Drive(state,gain*ahead,weaponAim->steering,speed,gain*side);
+      return drive(gain*ahead,weaponAim->steering,gain*side);
     }
     const double angle=std::atan2(side,ahead);
     const double limit=std::sqrt(2*std::min(approachDeceleration,brakeAcceleration_)*(distance-.5*point.radius));
@@ -1851,7 +1884,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
         ahead>0 && std::abs(side)<point.radius;
     bool pivot=!intersects && std::abs(headingError)>.45;
     if (motion_==MotionKind::Tracked && !chassis_.articulatedPads && cursor_.shunting) {
-      if (cursor_.bestShuntError>0) return Drive(state,PivotDepartureSpeed(state),0,speed);
+      if (cursor_.bestShuntError>0) return drive(PivotDepartureSpeed(state),0);
       if (!world_.CanPivotInTraffic(vehicle_)) return Stop(VehicleFollowStatus::Stalled);
       pivot=std::abs(headingError)>std::clamp(std::atan2(point.radius,distance),.04,.45);
       cursor_.shunting=pivot;
@@ -1869,7 +1902,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
       }
       if (sidestep) {
         const double gain=std::min(1.,cruise_/distance);
-        return Drive(state,gain*ahead,0,speed,gain*side);
+        return drive(gain*ahead,0,gain*side);
       }
     }
     // With both belts rolling, their speed difference is twice the
@@ -1904,13 +1937,13 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
       // translation when limiting the speed of the outside of the hull.
       if (!transitLeg && far && (pivot || std::abs(state.angularVelocity.y)*turnClearance_>.15)) {
         const double closing=(gx*state.linearVelocity.x+gz*state.linearVelocity.z)/distance;
-        if (closing<-.15) return Drive(state,0.,0.,speed);
+        if (closing<-.15) return drive(0.,0.);
         step=std::min(step,std::max(0.,closing)+brakeAcceleration_*ChassisProfile::PadVelocityResponseSeconds);
         const double maxTurn=std::sqrt(brakeAcceleration_*std::abs(angle)/turnClearance_)/rate;
         turn=std::clamp(steer,-maxTurn,maxTurn);
       }
       const double gain=step/distance;
-      return Drive(state,gain*ahead,turn,speed,gain*side);
+      return drive(gain*ahead,turn,gain*side);
     }
     const double cruise=backing ? -std::min({cruise_,chassis_.reverseSpeed,limit}) : std::min(cruise_,limit);
     double target=pivot ? 0. : cruise*std::cos(headingError);
@@ -1930,7 +1963,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     }
     if (onTracks && target!=0)
       target=RoadSpeed(world_,chassis_,state,target,point.terrainOnly);
-    return Drive(state,target,backing && !pivot ? -steer : steer,speed);
+    return drive(target,backing && !pivot ? -steer : steer);
   }
   if (point.arc) {
     const bool reverse=point.use==VehiclePathUse::ReverseArc;
@@ -1945,7 +1978,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     const double rise=RotateVector(q,{0,0,reverse ? -1. : 1.}).y;
     if (stop && rise<0 && speed*speed>2*deceleration*brakingRoom)
       return Submit(0,steer) ? cursor_.status : Stop(VehicleFollowStatus::Invalid);
-    return Drive(state,reverse ? -limit : limit,steer,speed);
+    return drive(reverse ? -limit : limit,steer);
   }
   const auto segmentStart=cursor_.previous ? (*path_)[*cursor_.previous].center : start_;
   const double sx=goal.x-segmentStart.x,sz=goal.z-segmentStart.z;
@@ -2061,7 +2094,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     const bool forward=cursor_.reverse!=cursor_.alternateShunt;
     const double limit=(std::min)({2.5,cruise_,forward ? chassis_.speed : chassis_.reverseSpeed});
     const double steering=cursor_.alternateShunt ? -cursor_.shuntSteer : cursor_.shuntSteer;
-    return Drive(state,forward ? limit : -limit,aligned ? 0 : steering,speed);
+    return drive(forward ? limit : -limit,aligned ? 0 : steering);
   }
   if (distance<2*radius) aim=goal;
   const double dx=aim.x-p.x,dz=aim.z-p.z;
@@ -2084,6 +2117,6 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   limit=(std::min)(limit,cursor_.reverse ? chassis_.reverseSpeed : chassis_.speed);
   double target=cursor_.reverse ? -limit : limit;
   target=RoadSpeed(world_,chassis_,state,target,point.terrainOnly);
-  return Drive(state,target,steer,speed);
+  return drive(target,steer);
 }
 }

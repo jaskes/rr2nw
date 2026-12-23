@@ -2553,23 +2553,28 @@ void QueueAtTurnback(bool mirrored) {
   const auto corner=point(mirrored ? 30 : 34,-27,false);
   const auto gate=point(32,-32,true),exit=point(32,-15,true);
   GroundVehicleFollower follower(world,waiting,{corner,gate,exit},4.);
+  {
+    GroundVehicleFollower approaching(world,far,{corner,gate,exit},8.);
+    const auto limit=approaching.TurnbackSpeedLimit(lead,gate.center,true);
+    Require(limit && *limit>4. && *limit<8.,"fast approach missed the occupied turn");
+  }
   GroundVehicleFollower distant(world,far,{corner,gate,exit},4.);
   GroundVehicleFollower past(world,outbound,{corner,gate,exit},4.);
   GroundVehicleFollower straight(world,waiting,{point(32,-36,false),gate,exit},4.);
-  Require(follower.WaitAtTurnback(lead,gate.center,false) && follower.WaitAtTurnback(lead,gate.center,true),
+  Require(follower.TurnbackSpeedLimit(lead,gate.center,false)==0. && follower.TurnbackSpeedLimit(lead,gate.center,true)==0.,
       "queue entered a turn occupied on arrival or departure");
   // A bypass can put the fitted turn beyond its original marker.
   // The car closest to that original marker must still go first.
-  Require(!follower.WaitAtTurnback(lead,{32,gate.center.y,-36},false),
+  Require(!follower.TurnbackSpeedLimit(lead,{32,gate.center.y,-36},false),
       "turnback reordered a queue by its private approach");
-  Require(!follower.WaitAtTurnback(far,gate.center,false) && !follower.WaitAtTurnback(far,gate.center,true) &&
-      !distant.WaitAtTurnback(lead,gate.center,true) && !straight.WaitAtTurnback(lead,gate.center,true) &&
-      !past.WaitAtTurnback(lead,gate.center,false),"turnback held free or departing traffic");
+  Require(!follower.TurnbackSpeedLimit(far,gate.center,false) && !follower.TurnbackSpeedLimit(far,gate.center,true) &&
+      !distant.TurnbackSpeedLimit(lead,gate.center,true) && !straight.TurnbackSpeedLimit(lead,gate.center,true) &&
+      !past.TurnbackSpeedLimit(lead,gate.center,false),"turnback held free or departing traffic");
   for (unsigned i=0;i<200;++i) {
     Require(follower.Hold()==VehicleFollowStatus::Driving,"turnback queue failed to brake");
     world.Tick();
   }
-  Require(world.Remove(lead) && !follower.WaitAtTurnback(lead,gate.center,true) &&
+  Require(world.Remove(lead) && !follower.TurnbackSpeedLimit(lead,gate.center,true) &&
       follower.Update()==VehicleFollowStatus::Driving,"queue did not release after the turn cleared");
 }
 void OncomingWheeledTraffic() {
