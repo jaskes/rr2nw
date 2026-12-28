@@ -7,6 +7,7 @@
 
 #include "GameEntryRuntimeState.h"
 #include "RecoveredSoftwareGraph.h"
+#include "PresentationSchedule.h"
 #include "ZavOverallInfoState.h"
 #include "ZavSceneState.h"
 #include "ZavShutdownState.h"
@@ -23,6 +24,18 @@ int Fail(const char* message) {
 }  // namespace
 
 int main() {
+  using Schedule = rr2nw_world::PresentationSchedule;
+  Schedule schedule;
+  const auto period = Schedule::Period();
+  const auto start = Schedule::Time{};
+  const auto first = schedule.Begin(start);
+  if (first != start + period ||
+      schedule.Presented(first + std::chrono::milliseconds(1)) != 0 ||
+      schedule.Begin(first + std::chrono::milliseconds(2)) != first + period ||
+      schedule.Presented(first + 3*period + period*3/4) != 3 ||
+      schedule.Begin(first + 4*period) != first + 5*period)
+    return Fail("late frames must skip expired deadlines without changing phase");
+
   SRecoveredWindowPresentation validPresentation;
   validPresentation.mode = RECOVERED_WINDOW_MODE_WINDOWED;
   validPresentation.clientWidth = 1280;

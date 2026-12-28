@@ -66,7 +66,14 @@ For local profiling, set `RR2NW_FRAME_TRACE` to a writable CSV path. Intervals
 measure completed presentations in gameplay, including any inter-frame wait.
 GPU timestamps cover world draws only. Optional `RR2NW_CAPTURE_BMP` captures
 one frame at or after `RR2NW_CAPTURE_TICK` and stalls that frame for readback.
-Exclude capture and loading from pacing results.
+Exclude capture and loading from pacing results. The interactive QHD loop
+prepares a frame ahead of its 60 Hz presentation deadline and skips expired
+presentation slots. This does not change desktop display settings or the
+simulation clock. When tracing, set `RR2NW_TIMING_BASELINE=1` to compare the
+previous 12.5 ms loop limiter on the same executable. The wait column in
+baseline mode describes the sleep after the preceding frame. Step rows split
+the fixed simulation into Arena and movement work. People and mechanisms are
+subsets of controls, which in turn is part of total movement time.
 
 ## Current status
 

@@ -24,9 +24,8 @@ Buffer<int> ditherTable : register(t6);
 cbuffer Frame : register(b0) {
     float2 size;
     float hazeStart, hazeLength;
-    float depthScale;
     int pitch;
-    uint gouraudBase, hazeBase;
+    uint gouraudBase, hazeBase, padding;
     float2 origin;
 };
 
@@ -101,7 +100,7 @@ uint shade(Varying v) : SV_Target {
         }
     }
     if ((flags & 32) && hazeBase != 0 && v.stq.z > 0) {
-        float distance = depthScale / v.stq.z;
+        float distance = 1 / v.stq.z;
         if (distance > hazeStart) {
             uint layer = uint(clamp((hazeStart+hazeLength-distance)*16/hazeLength,0,15));
             ink = pixels[hazeBase + layer*256 + ink];

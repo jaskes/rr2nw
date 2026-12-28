@@ -9612,8 +9612,17 @@ static int RunFrameInternal(const double* explicitSimulationTime,
 #ifdef RR2NW_GAME_MOVEMENT
     if (g_levelMovement) {
       try {
+        const bool trace = rr2nw_world::Tracing();
+        const auto arenaStart = trace ? FrameClock::now() : FrameClock::time_point{};
         if (!SUA_ProcessEventsAt(*targetTime)) throw std::runtime_error("Arena rejected the fixed tick");
+        const auto movementStart = trace ? FrameClock::now() : FrameClock::time_point{};
         g_levelMovement->Tick(Session::m_viewTime);
+        if (trace) {
+          const auto times = g_levelMovement->LastTickTimes();
+          rr2nw_world::TraceStep(Session::m_simulationTick,
+              std::chrono::duration<double,std::milli>(movementStart-arenaStart).count(),
+              times.controlsMs, times.peopleMs, times.physicsMs, times.mechanismsMs, times.totalMs);
+        }
       } catch (const std::exception& error) {
         g_lastFrameFailure=g_movementFailure=error.what();
         Report(RECOVERED_GAME_SERVICES_FRAME_FAILURE);
@@ -9776,7 +9785,8 @@ static int RunFrameInternal(const double* explicitSimulationTime,
   const FrameClock::time_point presentEnd = FrameClock::now();
   if (rr2nw_world::Tracing()) {
     using Milliseconds = std::chrono::duration<double, std::milli>;
-    rr2nw_world::EndSample(Milliseconds(simulationEnd-inputEnd).count(),
+    rr2nw_world::EndSample(Milliseconds(inputEnd-frameStart).count(),
+        Milliseconds(simulationEnd-inputEnd).count(),
         Milliseconds(sceneEnd-simulationEnd).count(), Milliseconds(renderEnd-sceneEnd).count(),
         Milliseconds(presentEnd-renderEnd).count(), static_cast<double>(Session::m_simulationTick),
         _gr_pScreen, _currPalette);

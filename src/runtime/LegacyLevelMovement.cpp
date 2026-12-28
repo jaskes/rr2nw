@@ -441,6 +441,7 @@ void LegacyLevelMovement::Tick(double time) {
         throw std::runtime_error("walking player command refused");
     }
     impl_->session.ApplyTankOrders([&](UnitId unit){return impl_->people.HasOrder(unit);});
+    const auto startPeople=Clock::now();
     impl_->people.Update();
     const auto startPhysics=Clock::now();
     impl_->session.World().Tick();
@@ -450,7 +451,8 @@ void LegacyLevelMovement::Tick(double time) {
     if (!vehicle->m_dead) impl_->NotifyPlayerContact(start,*vehicle,time);
     impl_->lastTime=time;
     impl_->timings={Milliseconds(startPhysics-startTick).count(),Milliseconds(endPhysics-startPhysics).count(),
-        Milliseconds(Clock::now()-startTick).count(),Milliseconds(endMechanisms-startTick).count()};
+        Milliseconds(Clock::now()-startTick).count(),Milliseconds(endMechanisms-startTick).count(),
+        Milliseconds(startPhysics-startPeople).count()};
   } catch (...) {
     impl_->mechanisms.FailTick();
     throw;

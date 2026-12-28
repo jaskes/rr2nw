@@ -7598,7 +7598,6 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
   if (!loopFailed && !options.runtimeSmoke)
     enableInteractiveAudio("before-interactive-loop");
   typedef std::chrono::steady_clock PresentationClock;
-  HANDLE frameTimer = nullptr;
   PresentationClock::time_point previousPresentationSample =
       PresentationClock::now();
   while (!loopFailed && !options.runtimeSmoke &&
@@ -7612,35 +7611,14 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
       Sleep(1);
       continue;
     }
+    rr2nw_world::BeginInteractiveFrame();
     if (!runScheduledPresentation(elapsedSeconds)) {
       loopFailed = !RecoveredGameServices_QuitRequested();
       break;
     }
-    if (!rr2nw_world::Available()) {
-      Sleep(1);
-      continue;
-    }
-    // Sleep(1) can consume a whole desktop timer quantum. Limit free-running
-    // presentation to two frames per 40 Hz tick without changing that clock.
-    if (!frameTimer) {
-      constexpr DWORD highResolution = 0x00000002;
-      frameTimer = CreateWaitableTimerExW(nullptr, nullptr, highResolution,
-                                         TIMER_MODIFY_STATE | SYNCHRONIZE);
-      if (!frameTimer)
-        frameTimer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
-    }
-    const auto remaining = std::chrono::microseconds(12500) -
-        (PresentationClock::now() - currentPresentationSample);
-    if (remaining > PresentationClock::duration::zero()) {
-      LARGE_INTEGER due{};
-      due.QuadPart = -(std::max)(1LL, std::chrono::duration_cast<
-          std::chrono::nanoseconds>(remaining).count() / 100);
-      if (frameTimer && SetWaitableTimer(frameTimer, &due, 0, nullptr, nullptr, FALSE))
-        WaitForSingleObject(frameTimer, 16);
-      else Sleep(1);
-    }
+    if (rr2nw_world::Available()) rr2nw_world::EndInteractiveFrame();
+    else Sleep(1);
   }
-  if (frameTimer) CloseHandle(frameTimer);
   if (loopFailed) {
     log.Line("game_services_issues=" +
              std::to_string(RecoveredGameServices_Issues()));

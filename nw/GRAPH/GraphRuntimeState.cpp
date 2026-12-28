@@ -591,7 +591,7 @@ int DrawSoftwarePolygon() {
         static_cast<unsigned>(_gr_polygon.dwColor.color & 255),
         static_cast<unsigned>(ClampInt(_gr_polygon.dwOpacity >> 4, 0, 15)),
         blendTable, ditheredBump, (_gr_polygon.dwAddType & GR_POLY_ADD_HAZE) != 0,
-        preparedLights, preparedLightCount});
+        preparedLights, preparedLightCount, g_zPrecision});
     return TRUE;
   }
 
@@ -807,12 +807,12 @@ void BeginViewport() {
   if (!world || world->x!=x || world->y!=y)
     world.reset(GRCreateViewport(x,y,rect));
   GRSetViewport(world.get());
-  Begin({x, y, _gr_pGouraud, _gr_pHaze, g_lightMixTableReady ? g_lightMixTable : nullptr,
-         _gr_pDiserTable, g_ditherTextureStride, float(g_hazeStart), float(g_hazeLength),
-         float(std::ldexp(kFixed16Scale,g_zPrecision))});
+  Begin(x, y, g_lightMixTableReady ? g_lightMixTable : nullptr);
 }
 void EndViewport() {
-  End();
+  // SetWorldCamera selects the above/below-water haze after drawing the sky.
+  End({_gr_pGouraud, _gr_pHaze, _gr_pDiserTable, g_ditherTextureStride,
+       float(g_hazeStart), float(g_hazeLength)});
   _gr_pScreen = savedPixels;
   _gr_nScreenWidth = savedWidth;
   _gr_nScreenHeight = savedHeight;

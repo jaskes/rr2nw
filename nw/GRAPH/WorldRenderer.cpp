@@ -6,6 +6,7 @@
 #include <wrl/client.h>
 
 #include "WorldRenderer.h"
+#include "PresentationSchedule.h"
 #include "WorldShaders.h"
 
 #include <algorithm>
@@ -27,7 +28,7 @@ using Byte = unsigned char;
 struct Diagnostics {
   FILE* trace = nullptr;
   wchar_t capture[MAX_PATH]{};
-  bool gameplay = false;
+  bool gameplay = false, baseline = false;
   unsigned number = 0, capturedAt = 0;
   std::uint64_t requestedTick=0, tick=0;
   double raster = 0, eye[3]{};
@@ -37,7 +38,11 @@ struct Diagnostics {
     const DWORD size=GetEnvironmentVariableW(L"RR2NW_FRAME_TRACE",path,MAX_PATH);
     if (size && size<MAX_PATH &&
         path[0] && _wfopen_s(&trace,path,L"wb")==0) {
-      std::fprintf(trace,"# frame,tick,interval_ms,simulation_ms,scene_ms,raster_ms,hud_ms,present_ms,polygons,draws,eye_x,eye_y,eye_z\n");
+      std::fprintf(trace,"# frame,tick,interval_ms,simulation_ms,scene_ms,raster_ms,hud_ms,present_ms,polygons,draws,eye_x,eye_y,eye_z,input_ms,wait_ms,late_ms,skipped,present_start_ms,present_end_ms\n");
+      wchar_t mode[2]{};
+      baseline=GetEnvironmentVariableW(L"RR2NW_TIMING_BASELINE",mode,2)==1 && mode[0]=='1';
+      std::fprintf(trace,"# pacing %s\n",baseline?"legacy":"deadline");
+      std::fprintf(trace,"# step,tick,arena_ms,controls_ms,people_ms,physics_ms,mechanisms_ms,movement_ms\n");
       if (GetEnvironmentVariableW(L"RR2NW_CAPTURE_BMP",capture,MAX_PATH) >= MAX_PATH)
         capture[0]=0;
       const DWORD n=GetEnvironmentVariableW(L"RR2NW_CAPTURE_TICK",path,MAX_PATH);
@@ -70,15 +75,74 @@ void Check(HRESULT result) {
   if (FAILED(result)) throw result;
 }
 
+using Milliseconds = std::chrono::duration<double,std::milli>;
+
+struct Pacer {
+  HANDLE timer=nullptr;
+  PresentationSchedule schedule;
+  Clock::time_point deadline{},submitted{},finished{};
+  double idleMs=0, lateMs=0;
+  std::uint64_t skipped=0;
+  bool armed=false;
+
+  ~Pacer() { if (timer) CloseHandle(timer); }
+
+  void startFrame() {
+    armed=true;
+    submitted=finished={};
+    skipped=0;
+    lateMs=0;
+    const auto now=Clock::now();
+    deadline=Log().baseline ? now+std::chrono::microseconds(12500) : schedule.Begin(now);
+  }
+
+  void wait() {
+    const auto start=Clock::now();
+    if (!timer) {
+      constexpr DWORD highResolution=0x00000002;
+      timer=CreateWaitableTimerExW(nullptr,nullptr,highResolution,TIMER_MODIFY_STATE|SYNCHRONIZE);
+      if (!timer) timer=CreateWaitableTimerW(nullptr,FALSE,nullptr);
+    }
+    const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(deadline-Clock::now()).count();
+    if (ns>0) {
+      LARGE_INTEGER due{};
+      due.QuadPart=-std::max(1LL,ns/100);
+      if (timer && SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE))
+        WaitForSingleObject(timer,20);
+      else Sleep(static_cast<DWORD>(ns/1000000));
+    }
+    idleMs=Milliseconds(Clock::now()-start).count();
+  }
+
+  void ready(ID3D11DeviceContext* context) {
+    if (!armed) return;
+    if (!Log().baseline) {
+      // Allow the GPU to finish the scene during the wait. The discard
+      // swap chain shares the window with GDI movies and the map.
+      if (context && Clock::now()<deadline) context->Flush();
+      wait();
+    }
+    submitted=Clock::now();
+  }
+
+  void complete() {
+    if (!armed) return;
+    finished=Clock::now();
+    lateMs=Milliseconds(finished-deadline).count();
+    if (!Log().baseline) skipped=schedule.Presented(finished);
+    armed=false;
+  }
+};
+
 struct Vertex {
   float x,y,u,v,z,r,g,b;
   unsigned flags,offset,w,h,fill,blend,firstLight,count;
 };
 struct Light { float n[6],d[6],base; unsigned table; };
 struct Frame {
-  float w,h,hazeStart,hazeLength,depth;
+  float w,h,hazeStart,hazeLength;
   int pitch;
-  unsigned gouraud,haze;
+  unsigned gouraud,haze,padding;
   float originX,originY,pad[2];
 };
 static_assert(sizeof(Vertex)==64 && sizeof(Light)==56 && sizeof(Frame)==48,"HLSL layout");
@@ -152,6 +216,7 @@ struct Layer { unsigned first,end; D3D11_BOX rect; };
 struct Stamp { unsigned offset,size,frame; };
 class Renderer {
  public:
+  Pacer pacer;
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
   ComPtr<IDXGISwapChain> swap;
@@ -265,25 +330,26 @@ class Renderer {
     stamp.frame=frame;
     return stamp.offset;
   }
-  void begin(const Tables& t) {
+  void begin(int x,int y,const Byte* light) {
     ++frame;
     submitted=draws=0;
     pending=false;
     recording=true;
     vertices.clear(); lights.clear(); layers.clear();
     if (shadow.size()>capacity/2) { stamps.clear(); shadow.resize(reserved); }
-    lightTable=t.light;
+    lightTable=light;
+    if (Log().trace && (originX!=x || originY!=y))
+      std::fprintf(Log().trace,"# optical centre %d,%d at tick %llu\n",x,y,Log().tick);
+    originX=float(x); originY=float(y);
+  }
+  void uploadFrame(const Tables& t) {
     auto* ctx=context.Get();
-    if (Log().trace && (originX!=t.originX || originY!=t.originY))
-      std::fprintf(Log().trace,"# optical centre %d,%d at tick %llu\n",
-                   t.originX,t.originY,Log().tick);
-    originX=float(t.originX); originY=float(t.originY);
-    const Frame values{float(width),float(height),t.hazeStart,t.hazeLength,t.depthScale,t.ditherStride,
-        t.gouraud ? gouraud : 0,t.haze && t.hazeStart>0 && t.hazeLength>0 ? haze : 0,originX,originY,{}};
+    const Frame values{float(width),float(height),t.hazeStart,t.hazeLength,t.ditherStride,
+        t.gouraud ? gouraud : 0,t.haze && t.hazeStart>0 && t.hazeLength>0 ? haze : 0,0,originX,originY,{}};
     ctx->UpdateSubresource(constants.Get(),0,nullptr,&values,0,0);
     if (t.gouraud) pixelData.update(ctx,t.gouraud,4096,gouraud);
     if (t.haze) pixelData.update(ctx,t.haze,4096,haze);
-    if (t.light) pixelData.update(ctx,t.light,8*32*256,mix);
+    if (lightTable) pixelData.update(ctx,lightTable,8*32*256,mix);
     if (t.ditherStride) dither.update(ctx,t.dither,4096*4);
   }
   void submit(const Polygon& p) {
@@ -304,12 +370,15 @@ class Renderer {
     v.count=p.lightCount;
     const unsigned first=static_cast<unsigned>(vertices.size());
     const bool perspective=p.type!=4 && p.type!=7;
+    // Terrain and objects choose different fixed-point exponents within
+    // one frame. Convert the entire projective tuple by the same factor.
+    const float scale=p.haze ? std::ldexp(1.f,-16-p.depthShift) : 1.f;
     float x0=width,y0=height,x1=0,y1=0;
     auto add=[&](int i) {
       const auto& a=p.vertices[i];
-      v.x=float(a.x); v.y=float(a.y); v.z=float(a.inverseZ);
-      v.u=float(perspective?a.uInverseZ:a.u);
-      v.v=float(perspective?a.vInverseZ:a.v);
+      v.x=float(a.x); v.y=float(a.y); v.z=float(a.inverseZ)*scale;
+      v.u=perspective ? float(a.uInverseZ)*scale : float(a.u);
+      v.v=perspective ? float(a.vInverseZ)*scale : float(a.v);
       v.r=float(p.type==8?a.red:a.shade);
       v.g=float(a.green); v.b=float(a.blue);
       vertices.push_back(v);
@@ -331,8 +400,9 @@ class Renderer {
       b.create(device.Get(),static_cast<unsigned>(content.size()*2),sizeof(T),DXGI_FORMAT_UNKNOWN);
     b.update(context.Get(),content.data(),bytes);
   }
-  void end() {
+  void end(const Tables& t) {
     recording=false;
+    uploadFrame(t);
     auto* ctx=context.Get();
     upload(vertexData,vertices); upload(lightData,lights);
     if (Log().trace && Log().gameplay) {
@@ -419,7 +489,9 @@ class Renderer {
     ID3D11ShaderResourceView* empty[6]{};
     ctx->PSSetShaderResources(1,6,empty);
     if (Log().snapshot()) readback(nullptr);
+    pacer.ready(ctx);
     Check(swap->Present(0,0));
+    pacer.complete();
     worldPresented=true;
   }
 };
@@ -446,7 +518,18 @@ void Shutdown() { active.reset(); failed=false; }
 bool Available() { return !!active; }
 bool Recording() { return active && active->recording; }
 bool Pending() { return active && active->pending; }
-void Begin(const Tables& t) { active->begin(t); }
+void BeginInteractiveFrame() { if (active) active->pacer.startFrame(); }
+void EndInteractiveFrame() {
+  if (!active) return;
+  auto& pacing=active->pacer;
+  if (pacing.armed) {
+    // The map bypasses the D3D compositor. Limit it once at the loop boundary.
+    pacing.ready(nullptr);
+    pacing.complete();
+  }
+  if (Log().baseline) pacing.wait();
+}
+void Begin(int x,int y,const Byte* light) { active->begin(x,y,light); }
 void Clear(unsigned char color) {
   const float c[]={float(color),0,0,0};
   active->context->ClearRenderTargetView(active->indexTarget.Get(),c);
@@ -456,9 +539,9 @@ void Submit(const Polygon& p) {
   catch (HRESULT hr) { Fail(hr); }
   catch (const std::bad_alloc&) { Fail(E_OUTOFMEMORY); }
 }
-void End() {
+void End(const Tables& t) {
   if (!active) return;
-  try { active->end(); }
+  try { active->end(t); }
   catch (HRESULT hr) { Fail(hr); }
 }
 bool Present(const Byte* overlay,const Byte* palette) {
@@ -488,18 +571,29 @@ void TraceEye(double x,double y,double z) {
   auto& log=Log();
   log.eye[0]=x; log.eye[1]=y; log.eye[2]=z;
 }
-void EndSample(double simulationMs,double sceneMs,double hudMs,double presentMs,double tick,
+void TraceStep(std::uint64_t tick,double arena,double controls,double people,
+               double physics,double mechanisms,double total) {
+  auto& log=Log();
+  if (log.trace)
+    std::fprintf(log.trace,"# step,%llu,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f\n",
+                 tick,arena,controls,people,physics,mechanisms,total);
+}
+void EndSample(double inputMs,double simulationMs,double sceneMs,double hudMs,double presentMs,double tick,
                const Byte* screen,const Byte* palette) {
   auto& log=Log();
   if (!log.trace || !log.gameplay) return;
-  const auto now=Clock::now();
+  const Pacer* p=active && active->pacer.finished!=Clock::time_point{} ? &active->pacer : nullptr;
+  const auto now=p ? p->finished : Clock::now();
   const double dt=log.previous==Clock::time_point{} ? 0 :
       std::chrono::duration<double,std::milli>(now-log.previous).count();
   log.previous=now;
-  std::fprintf(log.trace,"%u,%.0f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%u,%u,%.6f,%.6f,%.6f\n",
-      log.number,tick,dt,simulationMs,sceneMs,log.raster*.001,hudMs,presentMs,
+  std::fprintf(log.trace,"%u,%.0f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%u,%u,%.6f,%.6f,%.6f,%.5f,%.5f,%.5f,%llu,%.5f,%.5f\n",
+      log.number,tick,dt,simulationMs,sceneMs,log.raster*.001,hudMs,
+      presentMs-(p && !log.baseline ? p->idleMs : 0.),
       active ? active->submitted : 0,active ? active->draws : 0,
-      log.eye[0],log.eye[1],log.eye[2]);
+      log.eye[0],log.eye[1],log.eye[2],inputMs,p ? p->idleMs : 0.,p ? p->lateMs : 0.,
+      p ? p->skipped : 0ULL,p ? Milliseconds(p->submitted.time_since_epoch()).count() : 0.,
+      Milliseconds(now.time_since_epoch()).count());
   if (log.snapshot() && !active) {
     std::vector<Byte> bgra(640*480*4);
     for (unsigned i=0;i<640*480;++i) {
