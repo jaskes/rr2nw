@@ -697,7 +697,7 @@ int TFlicPlayer::Play(CConfigFile &cfg, const char *flicSectName,
    GRStartScene();
 
    fclose(fh);
-   delete frame;
+   delete[] frame;
    m_isPlay = FALSE;
 
    return(IsBriefingSkipKey(m_key) ? m_key : 0);
