@@ -864,6 +864,11 @@ bool RecoveredGameServices_CaptureLevelContinuation(
 bool RecoveredGameServices_RestoreLevelContinuation(
     const std::vector<std::uint8_t>& bytes,
     SLevelContinuationSummary* summary);
+#if defined(_WIN64) && defined(RR2NW_GAME_MOVEMENT)
+bool RecoveredGameServices_ImportWin32Slot(
+    const std::wstring& sourceExe, const std::wstring& sourceDir,
+    std::uint32_t slot, const std::wstring& newDirectory, std::string& error);
+#endif
 bool RecoveredGameServices_ProbeMissionTaxiForwardTravel(
     const char* taxiObjectName,
     const std::vector<STaxiOccurrence>& issuedTaxis,

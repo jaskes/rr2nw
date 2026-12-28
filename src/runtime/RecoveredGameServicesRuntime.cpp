@@ -1233,19 +1233,34 @@ void Report(unsigned int issue) { g_issues |= issue; }
 #ifdef RR2NW_GAME_MOVEMENT
 // PHW1 contains the native solver's state. A renamed or relocated executable
 // can read its own snapshots. Different solver builds must validate afresh.
+std::uint64_t MovementImageIdentity(const wchar_t* path, bool requireWin32) {
+  std::unique_ptr<FILE,decltype(&std::fclose)> file(_wfopen(path,L"rb"),&std::fclose);
+  if (!file) throw std::runtime_error("cannot read the movement build");
+  if (requireWin32) {
+    // Inspect the source as data. Never load or execute it.
+    IMAGE_DOS_HEADER dos{};
+    IMAGE_NT_HEADERS32 nt{};
+    if (std::fread(&dos,sizeof(dos),1,file.get())!=1 || dos.e_magic!=IMAGE_DOS_SIGNATURE ||
+        dos.e_lfanew<static_cast<LONG>(sizeof(dos)) || std::fseek(file.get(),dos.e_lfanew,SEEK_SET) ||
+        std::fread(&nt,sizeof(nt),1,file.get())!=1 || nt.Signature!=IMAGE_NT_SIGNATURE ||
+        nt.FileHeader.Machine!=IMAGE_FILE_MACHINE_I386 || nt.OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR32_MAGIC ||
+        nt.OptionalHeader.Subsystem!=IMAGE_SUBSYSTEM_WINDOWS_GUI || std::fseek(file.get(),0,SEEK_SET))
+      throw std::runtime_error("expected the Win32 client that created this save");
+  }
+  std::array<unsigned char,32768> buffer;
+  std::uint64_t hash=14695981039346656037ull;
+  while (const auto count=std::fread(buffer.data(),1,buffer.size(),file.get()))
+    for (std::size_t i=0;i<count;++i) hash=(hash^buffer[i])*1099511628211ull;
+  if (std::ferror(file.get()) || !hash) throw std::runtime_error("movement build fingerprint failed");
+  return hash;
+}
+
 std::uint64_t MovementBuildIdentity() {
   static const auto identity=[] {
     std::vector<wchar_t> path(32768);
     const DWORD n=GetModuleFileNameW(nullptr,path.data(),static_cast<DWORD>(path.size()));
     if (!n || n>=path.size()) throw std::runtime_error("cannot locate the running movement build");
-    std::unique_ptr<FILE,decltype(&std::fclose)> file(_wfopen(path.data(),L"rb"),&std::fclose);
-    if (!file) throw std::runtime_error("cannot read the running movement build");
-    std::array<unsigned char,32768> buffer;
-    std::uint64_t hash=14695981039346656037ull;
-    while (const auto count=std::fread(buffer.data(),1,buffer.size(),file.get()))
-      for (std::size_t i=0;i<count;++i) hash=(hash^buffer[i])*1099511628211ull;
-    if (std::ferror(file.get()) || !hash) throw std::runtime_error("movement build fingerprint failed");
-    return hash;
+    return MovementImageIdentity(path.data(),false);
   }();
   return identity;
 }
@@ -6536,9 +6551,9 @@ bool RecoveredGameServices_CaptureLevelContinuation(
       &g_levelContinuationFailure,captureMovement);
 }
 
-bool RecoveredGameServices_RestoreLevelContinuation(
-    const std::vector<std::uint8_t>& bytes,
-    SLevelContinuationSummary* summary) {
+static bool RestoreContinuation(
+    const std::vector<std::uint8_t>& bytes, SLevelContinuationSummary* summary,
+    const LevelMovementRestore& importMovement) {
   LevelMovementRestore restoreMovement;
 #ifdef RR2NW_GAME_MOVEMENT
   if (g_levelMovement) restoreMovement=[](const SActiveWorldSnapshot& arena,const std::vector<std::uint8_t>& state) {
@@ -6596,7 +6611,9 @@ bool RecoveredGameServices_RestoreLevelContinuation(
   g_failNextRestoredGameplayAuthorityForTesting = false;
   const bool worldRestored = LevelContinuation_RestoreWorld(
       g_super.m_context, bytes, contentFingerprint, level,
-      &restoredJournal, &restoredSummary, &failure,restoreMovement);
+      &restoredJournal, &restoredSummary, &failure,
+      importMovement ? importMovement : restoreMovement);
+  // Rollback below always uses the running build's own preflight snapshot.
   const bool controlsAdopted = worldRestored &&
       g_vehicleControlInput.AdoptControlJournal(restoredJournal);
   bool authorityReady = controlsAdopted &&
@@ -6669,6 +6686,81 @@ bool RecoveredGameServices_RestoreLevelContinuation(
   }
   return false;
 }
+
+bool RecoveredGameServices_RestoreLevelContinuation(
+    const std::vector<std::uint8_t>& bytes,
+    SLevelContinuationSummary* summary) {
+  return RestoreContinuation(bytes,summary,{});
+}
+
+#if defined(_WIN64) && defined(RR2NW_GAME_MOVEMENT)
+bool RecoveredGameServices_ImportWin32Slot(
+    const std::wstring& sourceExe, const std::wstring& sourceDir,
+    std::uint32_t slot, const std::wstring& newDirectory, std::string& error) {
+  // One-shot startup mode. Restore the source with its exact PHW1 owner,
+  // capture the live world with the native solver, then exercise normal load
+  // before publishing anything. No persistent exception to the build check.
+  if (!g_levelMovement) {
+    error="Win32 import requires active movement";
+    return false;
+  }
+  SLevelSaveSlot source;
+  SLevelSaveSlotStatus status;
+  if (!LevelSaveSlot_Read(sourceDir,slot,&source,&status)) {
+    error=status.detail;
+    return false;
+  }
+  try {
+    const auto sourceBuild=MovementImageIdentity(sourceExe.c_str(),true);
+    SLevelContinuationSummary original, captured, verified;
+    const LevelMovementRestore restoreSource=[sourceBuild](
+        const SActiveWorldSnapshot& arena,const std::vector<std::uint8_t>& state) {
+      return g_levelMovement->RestoreArchive(arena,state,sourceBuild);
+    };
+    std::vector<std::uint8_t> native;
+    if (!RestoreContinuation(source.continuation,&original,restoreSource)) {
+      error=std::string("Win32 restore failed: ")+RecoveredGameServices_LastLevelContinuationError();
+      return false;
+    }
+    if (!RecoveredGameServices_CaptureLevelContinuation(&native,&captured)) {
+      error=std::string("native capture failed: ")+RecoveredGameServices_LastLevelContinuationError();
+      return false;
+    }
+    if (!RecoveredGameServices_RestoreLevelContinuation(native,&verified)) {
+      error=std::string("native restore failed: ")+RecoveredGameServices_LastLevelContinuationError();
+      return false;
+    }
+    if (source.simulationTick!=verified.simulationTick ||
+        source.simulationTime!=verified.simulationTime ||
+        source.worldFingerprint!=verified.restoredWorldFingerprint ||
+        original.journalFingerprint!=verified.journalFingerprint ||
+        !verified.worldMatches || !verified.boundaryMatches || !verified.movementBytes) {
+      error="Win32 import changed the world, tick or input journal";
+      return false;
+    }
+    SLevelSaveSlot target, check;
+    if (!LevelSaveSlot_Create(slot,source.savedAtUnixSeconds,source.title,
+          source.description,source.previewPng,native,&target,&status)) {
+      error=status.detail;
+      return false;
+    }
+    if (!CreateDirectoryW(newDirectory.c_str(),nullptr)) {
+      error="Win32 import requires a fresh output directory";
+      return false;
+    }
+    if (!LevelSaveSlot_WriteAtomic(newDirectory,target,&status) ||
+        !LevelSaveSlot_Read(newDirectory,slot,&check,&status) ||
+        check.archiveFingerprint!=target.archiveFingerprint) {
+      error=status.detail.empty() ? "Win32 import read-back failed" : status.detail;
+      return false;
+    }
+    return true;
+  } catch (const std::exception& e) {
+    error=e.what();
+    return false;
+  }
+}
+#endif
 
 namespace {
 bool WalkToMissionTaxi(SimulationContext& context,Vehicle& player,const KR_ObjectID& taxi,std::string& failure) {

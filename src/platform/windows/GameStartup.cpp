@@ -83,6 +83,7 @@ struct StartupOptions {
   std::wstring dataDirectory;
   std::wstring diagnosticsDirectory;
   std::wstring saveDirectory;
+  std::wstring importWin32Exe;
   std::wstring settingsFile;
   std::wstring legacyConfigImport;
   std::wstring modProfilesFile;
@@ -606,6 +607,15 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
       }
     } else if (argument.compare(0, 18, L"--diagnostics-dir=") == 0) {
       options->diagnosticsDirectory = argument.substr(18);
+#if defined(_WIN64) && defined(RR2NW_GAME_MOVEMENT)
+    } else if (argument == L"--import-win32-slot") {
+      if (!options->importWin32Exe.empty()) {
+        *failure=L"specify --import-win32-slot once";
+        return false;
+      }
+      if (!ParseOptionValue(argc,argv,&index,L"--import-win32-slot",
+                            &options->importWin32Exe,failure)) return false;
+#endif
     } else if (argument == L"--save-dir") {
       if (!ParseOptionValue(argc, argv, &index, L"--save-dir",
                             &options->saveDirectory, failure)) {
@@ -701,6 +711,19 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
       *failure = std::wstring(L"unknown argument: ") + argument;
       return false;
     }
+  }
+  if (!options->importWin32Exe.empty()) {
+    if (options->startupLoadSlot < 0 || options->startupSaveSlot >= 0 ||
+        options->saveDirectory.empty() || options->diagnosticsDirectory.empty() ||
+        options->settingsFile.empty() || options->startLevel.empty() ||
+        options->launchSmoke || options->runtimeSmoke || !options->newMovement ||
+        options->showHelp || options->showVersion) {
+      *failure=L"Win32 import requires --new-movement, --start-level, --load-slot, "
+               L"--save-dir, --settings-file and --diagnostics-dir without other modes";
+      return false;
+    }
+    options->runtimeSmoke=true;
+    options->skipLevelBriefing=true;
   }
   const bool chainedNoRewardResultSave =
       options->startupSaveSlot >= 0 && options->startupLoadSlot >= 0 &&
@@ -2298,6 +2321,9 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                 L"          [--developer-mode] [--native-diagnostic-menu]\n"
                 L"          [--debug-menu] [--safe-mode] [--prefer-qhd]\n"
                 L"          [--launch-smoke] [--runtime-smoke] [--new-movement]\n"
+#if defined(_WIN64) && defined(RR2NW_GAME_MOVEMENT)
+                L"          [--import-win32-slot <original-rr2nw.exe> --load-slot <1..8>]\n"
+#endif
                 L"          [--production-cadence-smoke]\n"
                 L"          [--mission-smoke | --mission-briefing-smoke | --mission-boost-taxi <taxi> |\n"
                 L"           --mission-checkpoint-smoke |\n"
@@ -4451,7 +4477,18 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
           static_cast<std::uint32_t>(options.startupSaveSlot), false)) {
     loopFailed = true;
   }
-  if (!loopFailed && options.startupLoadSlot >= 0 &&
+#if defined(_WIN64) && defined(RR2NW_GAME_MOVEMENT)
+  if (!loopFailed && !options.importWin32Exe.empty()) {
+    const auto directory=JoinPath(options.diagnosticsDirectory,L"imported-slots");
+    std::string error;
+    loopFailed=!RecoveredGameServices_ImportWin32Slot(
+        options.importWin32Exe,options.saveDirectory,
+        static_cast<std::uint32_t>(options.startupLoadSlot),directory,error);
+    if (loopFailed) log.Line("win32_import_failure="+error);
+    else log.WideLine("win32_import_directory",directory);
+  }
+#endif
+  if (!loopFailed && options.importWin32Exe.empty() && options.startupLoadSlot >= 0 &&
       !RecoveredGameServices_RequestLoadSlot(
           static_cast<std::uint32_t>(options.startupLoadSlot))) {
     loopFailed = true;
