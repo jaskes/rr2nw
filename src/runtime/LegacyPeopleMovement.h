@@ -18,6 +18,9 @@ namespace rr2nw::physics {
 enum class UnitRoutine { MoveTo, FollowRoute, Patrol, GuardPost, LeadAlongRoute, FollowUnit };
 enum class GuideStatus : std::uint8_t { Leading, Waiting, CompanionLost };
 navigation::GuidewayFileSource LevelNavigationFiles(const std::filesystem::path& level);
+constexpr unsigned maxDepartureTicks=60*PhysicsWorld::TicksPerSecond;
+std::uint64_t ScheduledPatrolKey(const LegacyPeopleRoute& route,const BodyDefinition& body,
+    const LegacyBodyBinding& binding,double cruise);
 struct LegacyRouteObservation {
   KR_ObjectID owner;
   UnitId unit,blocker;
@@ -29,6 +32,7 @@ struct LegacyRouteObservation {
   UnitRoutine routine;
   GuideStatus guideStatus;
   Quaternion rotation;
+  double cruise;
 };
 class LegacyPeopleMovement {
 public:
@@ -50,6 +54,8 @@ public:
   std::vector<LegacyRouteObservation> ObserveRoutes() const;
   std::vector<navigation::PatrolTurnSource> PatrolBends() const;
 private:
+  using DispatchKey=std::pair<std::uint64_t,std::uint64_t>;
+  void UpdateDepartures(std::uint64_t tick);
   struct Route {
     People* actor=nullptr;
     Tank* tank=nullptr;
@@ -130,7 +136,8 @@ private:
     std::size_t target=1;
     unsigned detourAttempts=0,detours=0;
     bool prepared=false,finished=false,blocked=false,trace=false;
-    std::uint64_t retryTick=0,progressTick=0;
+    std::optional<DispatchKey> dispatch;
+    std::uint64_t retryTick=0,progressTick=0,departure=0;
     double bestDistance=0;
   };
   using Routes=std::map<UnitId,Route>;
@@ -185,6 +192,7 @@ private:
   std::shared_ptr<const WorldDefinition> level_;
   navigation::GroundTileArchive archive_;
   LegacyPhysicsSession& session_;
+  std::map<DispatchKey,unsigned> departures_;
   // The Arena reallocates object IDs on load. UnitId also defines the
   // evaluation order for interacting drivers before and after a checkpoint.
   Routes routes_;

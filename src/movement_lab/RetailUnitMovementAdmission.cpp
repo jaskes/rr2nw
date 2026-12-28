@@ -52,7 +52,10 @@
 #include "obase/vehicle/VehicleRuntimeState.h"
 #include "i/dynobj.i"
 
-namespace rr2nw::lab { void CookPatrolTurns(const LegacyLevelMovement&,const std::filesystem::path&); }
+namespace rr2nw::lab {
+void CookPatrolTurns(const LegacyLevelMovement&,const std::filesystem::path&);
+void RecordSoloPatrol(SimulationContext&,const std::string&,const std::filesystem::path&,unsigned);
+}
 namespace {
 using namespace rr2nw::physics;
 constexpr double kTick=PhysicsWorld::TickSeconds;
@@ -1517,6 +1520,8 @@ int main(int argc,char** argv) {
   const bool portalApproach=portalWalk || mode=="--runtime-portal-approach";
   const bool levelStart=mode=="--runtime-level-start";
   const std::string auditPrefix="--runtime-route-audit";
+  const std::string soloPrefix="--solo-patrol=";
+  const bool solo=mode.rfind(soloPrefix,0)==0 && mode.size()>soloPrefix.size();
   const std::string turnPrefix="--cook-patrol-turns=";
   const bool cookTurns=mode.rfind(turnPrefix,0)==0 && mode.size()>turnPrefix.size();
   const bool routeAudit=mode==auditPrefix || mode.rfind(auditPrefix+"=",0)==0;
@@ -1571,7 +1576,7 @@ int main(int argc,char** argv) {
   const std::string groundFitPrefix="--ground-route-fit=";
   const bool groundRouteFit=mode.rfind(groundFitPrefix,0)==0 && mode.size()>groundFitPrefix.size();
   const bool requestedMission=argc>=6 && std::string_view(argv[argc-3])=="--mission" &&
-      (runToTaxi || routeAudit || occupiedFit || groundRouteFit || namedPatrol || pointOrder || trainTrace ||
+      (runToTaxi || routeAudit || occupiedFit || groundRouteFit || namedPatrol || solo || pointOrder || trainTrace ||
        (saveMovement && !readMovement && !heldInput));
   std::vector<std::pair<std::string,std::string>> missions;
   if (requestedMission) {
@@ -1581,10 +1586,10 @@ int main(int argc,char** argv) {
     } while (argc>=6 && std::string_view(argv[argc-3])=="--mission");
     std::reverse(missions.begin(),missions.end());
   }
-  const bool boundedPatrol=namedPatrol && argc>=5 && std::string_view(argv[argc-2])=="--max-ticks";
+  const bool boundedPatrol=(namedPatrol || solo) && argc>=5 && std::string_view(argv[argc-2])=="--max-ticks";
   const std::string_view patrolLimit=boundedPatrol ? argv[argc-1] : "160000";
   if (boundedPatrol) argc-=2;
-  const bool runtime=runToTaxi || trainTrace || physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || cookTurns || occupiedFit || walkToCentre || pointOrder || arenaApproach || arenaBattle || gunSight || spaceportLayers || portalApproach;
+  const bool runtime=runToTaxi || trainTrace || physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || solo || cookTurns || occupiedFit || walkToCentre || pointOrder || arenaApproach || arenaBattle || gunSight || spaceportLayers || portalApproach;
   const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--tank-templates" || mode=="--ground-templates" || mode=="--train-profiles";
   const bool missionFooting=mode=="--mission-footing";
   const std::string fitPrefix="--walker-route-fit=";
@@ -1602,11 +1607,11 @@ int main(int argc,char** argv) {
       columns || population || runtime || parkedFooting || infantryFooting || groundCourse || guideway || shipCourse || shore) &&
       std::string(argv[3])=="--mod-dir";
   const int previewArg=withPack ? 5 : 3;
-  const bool recordPoint=pointOrder && argc==previewArg+2 && std::string(argv[previewArg])=="--record";
+  const bool recordPoint=(pointOrder || solo) && argc==previewArg+2 && std::string(argv[previewArg])=="--record";
   const bool patrolOwner=namedPatrol && argc==previewArg+2 && std::string(argv[previewArg])=="--patrol-owner";
   const bool atTick=saveMovement && !readMovement && argc==previewArg+2 && std::string(argv[previewArg])=="--at-tick";
   const bool preview=argc==previewArg+2 && runtime && !walk && !death && !levelStart && !routeAudit && !physicsArchive && !saveOwners && std::string(argv[previewArg])=="--preview";
-  if ((movementOnly && !nativePatrol && !actek && !portalWalk) || (argc!=3 && !(argc==5 && withPack) && !preview && !atTick && !recordPoint && !patrolOwner)) {
+  if ((solo && !recordPoint) || (movementOnly && !nativePatrol && !actek && !portalWalk) || (argc!=3 && !(argc==5 && withPack) && !preview && !atTick && !recordPoint && !patrolOwner)) {
     std::cerr << "expected a Level directory followed by a CSV path or a mode:\n"
               << "  --fleet-mobility=<seed> [--mod-dir path] drives the level's mobile ground and water profiles on shared surveyed courses\n"
               << "  --fleet-routes=<seed> [--mod-dir path] plans and follows each surveyed dry course with ground vehicles and pedestrians\n"
@@ -1620,6 +1625,7 @@ int main(int argc,char** argv) {
               << "  --mission-catalog [--mod-dir path] lists projects and eligibility at each loaded recruitment centre\n"
               << "  --runtime-train=<actor> [--mod-dir path] [--mission center project] samples train poses and player mission counts at ticks from stdin\n"
               << "  --train-profiles [--mod-dir path] lists train attributes loaded by the level script\n"
+              << "  --solo-patrol=name[@occurrence] [--mod-dir path] --record file [--max-ticks ticks] records the isolated driver\n"
               << "  --cook-patrol-turns=directory [--mod-dir path] prepares static wheeled patrol approaches\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path] [--mission center project]\n"
               << "  Repeat --mission for runtime route audits, patrols, point orders or occupied fits to hand in preceding kill-only contracts without a centre reward.\n"
@@ -1668,8 +1674,8 @@ int main(int argc,char** argv) {
           "expected a positive duration in fixed ticks");
       return ticks;
     };
-    const unsigned patrolTicks=namedPatrol ? duration(patrolLimit) : 0;
-    Require(missions.size()<2 || (routeAudit || occupiedFit || nativePatrol || pointOrder),
+    const unsigned patrolTicks=(namedPatrol || solo) ? duration(patrolLimit) : 0;
+    Require(missions.size()<2 || (routeAudit || occupiedFit || nativePatrol || solo || pointOrder),
         "mission chains require a runtime route audit, patrol, point order or occupied fit");
     unsigned auditTicks=2400;
     if (routeAudit && mode.size()>auditPrefix.size()) {
@@ -1938,6 +1944,10 @@ int main(int argc,char** argv) {
       InspectGroundRoute(world,context,source,profile);
       if (preview)
         CaptureGuideView(ExtractLegacyUnitProfile(context,source.key),previewFile,false,&world.Definition()->terrain);
+      return 0;
+    }
+    if (solo) {
+      rr2nw::lab::RecordSoloPatrol(*g_super.m_context,mode.substr(soloPrefix.size()),pointRecord,patrolTicks);
       return 0;
     }
     if (pointOrder) {

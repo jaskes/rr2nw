@@ -2878,7 +2878,8 @@ bool PhysicsWorld::ReadSurface(SurfaceId surface,BodyState& state) const {
 bool PhysicsWorld::MoveSurface(SurfaceId surface,const Pose& target) {
   return TryAnimateSurfaces({{surface,target}},{});
 }
-void PhysicsWorld::Tick() {
+void PhysicsWorld::Tick(SoloDriverSample* capture) {
+  if (capture) Check(UnitCount()==1 && impl_->Resolve(capture->actor),"invalid isolated driver");
   Check(!impl_->failed,"physics world stopped after solver failure");
   for (auto& entry : impl_->characters)
     entry.second.tickStart=P(entry.second.character->GetPosition());
@@ -2944,6 +2945,14 @@ void PhysicsWorld::Tick() {
     for (auto& entry:impl_->units)
       if (entry.second.definition.motion==MotionKind::Drum) impl_->MeasureDrumRotation(entry.second);
     impl_->RefreshSwimming();
+    if (capture && substep==0) {
+      Check(Read(capture->actor,capture->state),"lost isolated driver");
+      const auto motor=impl_->chassis.find(capture->actor.unit);
+      if (motor!=impl_->chassis.end()) {
+        capture->speed=motor->second->speed;
+        capture->steering=motor->second->steering;
+      }
+    }
   }
   // CharacterVirtual keeps its requested velocity after a wall stops motion.
   // Publish observed movement only after the whole tick succeeds. Never feed

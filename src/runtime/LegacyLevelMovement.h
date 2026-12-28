@@ -9,7 +9,7 @@ class CViewScene;
 class SimulationContext;
 struct SActiveWorldSnapshot;
 namespace rr2nw::physics { struct BodyHandle; struct BodyState; struct BoatTrim; struct BodyContacts; }
-namespace rr2nw::physics { struct LegacyRouteObservation; class LegacyPhysicsSession; }
+namespace rr2nw::physics { struct LegacyRouteObservation; struct SoloDriverSample; class LegacyPhysicsSession; }
 
 // Created after seance/Vehicle initialization, before the first simulation
 // tick. Destroy before clearing the Arena or releasing the drawable scene.
@@ -21,6 +21,8 @@ public:
     LegacyLevelMovement(CViewScene& scene,SimulationContext& context,const char* level,double initialTime);
     ~LegacyLevelMovement() override;
     void Tick(double time);
+    // Offline route capture. Requires a single NPC and no player binding.
+    void TickSoloPatrol(rr2nw::physics::SoloDriverSample& sample);
     TickTimes LastTickTimes() const;
     double NextTickTime() const;
     const rr2nw::physics::LegacyPhysicsSession& PhysicsSession() const;
@@ -59,6 +61,7 @@ public:
     void StopRoute(People &actor) override;
     void AimWithoutRoute(People &actor,const CFVector3 *target) override;
 private:
+    void Step(double time,rr2nw::physics::SoloDriverSample* solo);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

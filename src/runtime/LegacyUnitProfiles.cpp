@@ -186,7 +186,7 @@ LegacyUnitProfile ExtractOwner(SimulationContext& context, const Owner& owner, c
   legacy_profiles::Validate(result);
   return result;
 }
-Owner FindOwner(SimulationContext& context,const LegacyUnitKey& key) {
+std::optional<Owner> TryOwner(SimulationContext& context,const LegacyUnitKey& key) {
   (void)LegacyUnitFamilyName(key.family);
   Require(g_arena.getContext() == &context, "context does not own the open Arena");
   Require(!key.name.empty(), "empty owner name");
@@ -195,12 +195,20 @@ Owner FindOwner(SimulationContext& context,const LegacyUnitKey& key) {
     if (owner.name != key.name) continue;
     if (occurrence++ == key.occurrence) return owner;
   }
+  return {};
+}
+Owner FindOwner(SimulationContext& context,const LegacyUnitKey& key) {
+  if (auto owner=TryOwner(context,key)) return *owner;
   throw std::runtime_error("legacy unit profile: missing current roster occurrence " +
       std::string(LegacyUnitFamilyName(key.family)) + "/" + key.name + "/" +
       std::to_string(key.occurrence));
 }
 }  // namespace
 
+bool legacy_profiles::MatchesOwner(SimulationContext& context,const LegacyUnitKey& key,const KR_ObjectID& id) {
+  const auto found=TryOwner(context,key);
+  return found && found->id.id==id.id && found->id.getCachePos()==id.getCachePos();
+}
 LegacyUnitProfile ExtractLegacyUnitProfile(SimulationContext& context, const LegacyUnitKey& key) {
   return ExtractOwner(context,FindOwner(context,key),key);
 }

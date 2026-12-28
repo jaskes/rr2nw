@@ -7,7 +7,8 @@ here until a source-backed implementation and its regression gate are complete.
 
 - The supported binary is Windows x86 running on 64-bit Windows 10 or 11.
   [Native x64 validation](design/physics-navigation/Delivery.md#переход-на-windows-x64)
-  follows the 02N pilot. Linux and macOS builds remain post-1.0 work.
+  follows the 02N pilot. The separate x64 build proceeds in parallel.
+  Linux and macOS builds remain post-1.0 work.
 - The 0.1.0 candidate is a portable ZIP. There is no installer, registry
   dependency, bundled DirectX/RSX setup or automatic CD copier.
 - The player must supply a complete legal retail data tree. First-run selection

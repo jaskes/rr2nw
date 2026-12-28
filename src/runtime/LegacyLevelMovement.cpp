@@ -415,7 +415,13 @@ std::vector<CFVector3> LegacyLevelMovement::GroundApproach(const KR_ObjectID& ac
   return result;
 }
 LegacyLevelMovement::TickTimes LegacyLevelMovement::LastTickTimes() const { return impl_->timings; }
-void LegacyLevelMovement::Tick(double time) {
+void LegacyLevelMovement::Tick(double time) { Step(time,nullptr); }
+void LegacyLevelMovement::TickSoloPatrol(SoloDriverSample& sample) {
+  if (impl_->session.Binding(impl_->player.id) || impl_->session.World().UnitCount()!=1)
+    throw std::logic_error("solo patrol requires an isolated physical world");
+  Step(NextTickTime(),&sample);
+}
+void LegacyLevelMovement::Step(double time,SoloDriverSample* solo) {
   if (!std::isfinite(time) || std::abs(time-impl_->lastTime-PhysicsWorld::TickSeconds)>1e-7)
     throw std::logic_error("level movement requires a fixed simulation tick");
   try {
@@ -425,33 +431,36 @@ void LegacyLevelMovement::Tick(double time) {
     impl_->mechanisms.PrepareTick();
     const auto endMechanisms=Clock::now();
     auto& world=impl_->session.World();
-    const auto* binding=impl_->session.Binding(impl_->player.id);
-    auto* object=static_cast<KR_Object*>(impl_->context.queryInterface(impl_->player,IUnknownIID));
-    auto* vehicle=dynamic_cast<Vehicle*>(object);
-    if (!vehicle || (!vehicle->m_dead && (!binding || binding->slot!=impl_->player.getCachePos())))
-      throw std::runtime_error("lost physical player before control");
+    Vehicle* vehicle=nullptr;
     CFVector3 start;
-    if (!vehicle->m_dead) start=vehicle->getPos();
-    if (vehicle->m_dead) {
-      if (binding) throw std::logic_error("deceased player retained a physical body");
-    } else if (binding->parkedAttribute) impl_->session.ApplyDriverInput(*vehicle,time);
-    else {
-      const auto handle=world.Find(binding->unit);
-      CFVector3 velocity,jumpImpulse;
-      if (!vehicle->ReadWalkingIntent(time,velocity,jumpImpulse) ||
-          (Abs(jumpImpulse)>0 && !world.ApplyImpulse(handle,{jumpImpulse.x,jumpImpulse.y,jumpImpulse.z})) ||
-          !world.MoveCharacter(handle,{velocity.x,velocity.y,velocity.z}))
-        throw std::runtime_error("walking player command refused");
+    if (!solo) {
+      const auto* binding=impl_->session.Binding(impl_->player.id);
+      auto* object=static_cast<KR_Object*>(impl_->context.queryInterface(impl_->player,IUnknownIID));
+      vehicle=dynamic_cast<Vehicle*>(object);
+      if (!vehicle || (!vehicle->m_dead && (!binding || binding->slot!=impl_->player.getCachePos())))
+        throw std::runtime_error("lost physical player before control");
+      if (!vehicle->m_dead) start=vehicle->getPos();
+      if (vehicle->m_dead) {
+        if (binding) throw std::logic_error("deceased player retained a physical body");
+      } else if (binding->parkedAttribute) impl_->session.ApplyDriverInput(*vehicle,time);
+      else {
+        const auto handle=world.Find(binding->unit);
+        CFVector3 velocity,jumpImpulse;
+        if (!vehicle->ReadWalkingIntent(time,velocity,jumpImpulse) ||
+            (Abs(jumpImpulse)>0 && !world.ApplyImpulse(handle,{jumpImpulse.x,jumpImpulse.y,jumpImpulse.z})) ||
+            !world.MoveCharacter(handle,{velocity.x,velocity.y,velocity.z}))
+          throw std::runtime_error("walking player command refused");
+      }
     }
     impl_->session.ApplyTankOrders([&](UnitId unit){return impl_->people.HasOrder(unit);});
     const auto startPeople=Clock::now();
     impl_->people.Update();
     const auto startPhysics=Clock::now();
-    impl_->session.World().Tick();
+    impl_->session.World().Tick(solo);
     const auto endPhysics=Clock::now();
     impl_->session.Publish(time);
     impl_->mechanisms.CommitTick();
-    if (!vehicle->m_dead) impl_->NotifyPlayerContact(start,*vehicle,time);
+    if (vehicle && !vehicle->m_dead) impl_->NotifyPlayerContact(start,*vehicle,time);
     impl_->lastTime=time;
     impl_->timings={Milliseconds(startPhysics-startTick).count(),Milliseconds(endPhysics-startPhysics).count(),
         Milliseconds(Clock::now()-startTick).count(),Milliseconds(endMechanisms-startTick).count(),
