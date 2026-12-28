@@ -121,6 +121,47 @@ void SelectLegCorridor(const WorldDefinition& level,Point3 from,Point3 to,Ground
     }
   }
 }
+// A return path can go around a wall through streets on the other side
+// of the patrol loop. Keep the full widened sector and spend only its
+// unused tile budget on those streets. The route is a coverage hint:
+// no marker or direction of travel is taken from the hint.
+void IncludePatrolStreets(const WorldDefinition& level,const LegacyPeopleRoute& route,
+    GroundTileRect& area,GroundBakeSettings& grid) {
+  if (!route.repeatFrom || *route.repeatFrom>=route.nodes.size()) return;
+  const auto first=*route.repeatFrom,count=route.nodes.size()-first;
+  if (count<3 || count>grid.maximumTiles || route.previous<int(first) || route.next<int(first)) return;
+  const auto& b=level.bounds;
+  const GroundTileRect bounds{0,0,unsigned(std::ceil((b.maximum.x-b.minimum.x)/grid.tileSize)),
+      unsigned(std::ceil((b.maximum.z-b.minimum.z)/grid.tileSize))};
+  std::set<GroundTileIndex> tiles;
+  for (unsigned z=area.z;z<area.z+area.height;++z)
+    for (unsigned x=area.x;x<area.x+area.width;++x) tiles.insert({x,z});
+  const auto original=tiles.size();
+  std::optional<GroundTileIndex> previous;
+  for (std::size_t i=0;i<=count;++i) {
+    const auto p=route.nodes[first+i%count];
+    if (!(p.x>=b.minimum.x && p.x<b.maximum.x && p.z>=b.minimum.z && p.z<b.maximum.z)) return;
+    const auto next=TileAt(level,p,grid.tileSize);
+    if (previous) {
+      if (previous->x==next.x && previous->z==next.z) continue;
+      try {
+        const auto band=GroundTileCorridor(bounds,*previous,next,0,grid.maximumTiles);
+        tiles.insert(band.begin(),band.end());
+      } catch (const GroundNavigationError& error) {
+        if (error.Reason()!=GroundReason::TileCapacity) throw;
+        return;
+      }
+      if (tiles.size()>grid.maximumTiles) return;
+    }
+    previous=next;
+  }
+  if (tiles.size()==original) return;
+  unsigned left=area.x,right=area.x+area.width-1;
+  for (const auto tile:tiles) { left=std::min(left,tile.x); right=std::max(right,tile.x); }
+  const auto top=tiles.begin()->z;
+  area={left,top,right-left+1,tiles.rbegin()->z-top+1};
+  grid.selectedTiles.assign(tiles.begin(),tiles.end());
+}
 GroundQueryLimits ResidentQueryLimits(const GroundNavMesh& mesh) {
   GroundQueryLimits limits;
   limits.nodes=std::clamp(mesh.Report().polygons,limits.nodes,(std::min)(limits.maximumExpansions,65535u));
@@ -1863,6 +1904,8 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
           const auto wider=RouteTiles(*level_,goals,2,bake.tileSize,margin+extra*bake.tileSize);
           if (std::uint64_t(wider.width)*wider.height>bake.maximumTiles || mesh.Covers(body,wider,bake,&world)) continue;
           area=wider;
+          if (patrolLeg && body.motion==MotionKind::Character && r.Routine()==UnitRoutine::Patrol)
+            IncludePatrolStreets(*level_,r.source,area,bake);
           queueBake();
           return;
         }
