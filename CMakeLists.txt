@@ -1369,9 +1369,11 @@ target_compile_definitions(rr2nw_graph_d3d_full PRIVATE
 
 add_library(rr2nw_graph_runtime_state STATIC
   nw/GRAPH/GraphRuntimeState.cpp
+  nw/GRAPH/WorldRenderer.cpp
   nw/GRAPH/GraphRayRuntime.cpp
 )
 target_link_libraries(rr2nw_graph_runtime_state PUBLIC
+  d3d11 dxgi d3dcompiler
   rr2nw_graph_palette_full
   rr2nw_graph_assert_full
   rr2nw_legacy_design

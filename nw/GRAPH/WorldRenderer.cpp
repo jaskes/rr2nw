@@ -1,0 +1,513 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+
+#include "WorldRenderer.h"
+#include "WorldShaders.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <cstdlib>
+#include <memory>
+#include <unordered_map>
+#include <vector>
+
+namespace rr2nw_world {
+namespace {
+using Microsoft::WRL::ComPtr;
+using Clock = std::chrono::steady_clock;
+using Byte = unsigned char;
+
+struct Diagnostics {
+  FILE* trace = nullptr;
+  wchar_t capture[MAX_PATH]{};
+  bool gameplay = false;
+  unsigned number = 0, capturedAt = 0;
+  std::uint64_t requestedTick=0, tick=0;
+  double raster = 0, eye[3]{};
+  Clock::time_point previous{};
+  Diagnostics() {
+    wchar_t path[MAX_PATH]{};
+    const DWORD size=GetEnvironmentVariableW(L"RR2NW_FRAME_TRACE",path,MAX_PATH);
+    if (size && size<MAX_PATH &&
+        path[0] && _wfopen_s(&trace,path,L"wb")==0) {
+      std::fprintf(trace,"# frame,tick,interval_ms,simulation_ms,scene_ms,raster_ms,hud_ms,present_ms,polygons,draws,eye_x,eye_y,eye_z\n");
+      if (GetEnvironmentVariableW(L"RR2NW_CAPTURE_BMP",capture,MAX_PATH) >= MAX_PATH)
+        capture[0]=0;
+      const DWORD n=GetEnvironmentVariableW(L"RR2NW_CAPTURE_TICK",path,MAX_PATH);
+      if (n && n<MAX_PATH) requestedTick=std::wcstoull(path,nullptr,10);
+    }
+  }
+  ~Diagnostics() { if (trace) std::fclose(trace); }
+  bool snapshot() const { return gameplay && tick>=requestedTick && capture[0] && !capturedAt; }
+  void write(int w,int h,const void* data,unsigned stride) {
+    FILE* file=nullptr;
+    capturedAt=number;
+    if (_wfopen_s(&file,capture,L"wb")!=0) return;
+    BITMAPFILEHEADER head{};
+    BITMAPINFOHEADER info{};
+    head.bfType=0x4d42;
+    head.bfOffBits=sizeof(head)+sizeof(info);
+    head.bfSize=head.bfOffBits+w*h*4;
+    info.biSize=sizeof(info); info.biWidth=w; info.biHeight=-h;
+    info.biPlanes=1; info.biBitCount=32; info.biCompression=BI_RGB;
+    std::fwrite(&head,sizeof(head),1,file);
+    std::fwrite(&info,sizeof(info),1,file);
+    for (int y=0; y<h; ++y)
+      std::fwrite(static_cast<const Byte*>(data)+stride*y,4,w,file);
+    std::fclose(file);
+  }
+};
+Diagnostics& Log() { static Diagnostics stats; return stats; }
+
+void Check(HRESULT result) {
+  if (FAILED(result)) throw result;
+}
+
+struct Vertex {
+  float x,y,u,v,z,r,g,b;
+  unsigned flags,offset,w,h,fill,blend,firstLight,count;
+};
+struct Light { float n[6],d[6],base; unsigned table; };
+struct Frame {
+  float w,h,hazeStart,hazeLength,depth;
+  int pitch;
+  unsigned gouraud,haze;
+  float originX,originY,pad[2];
+};
+static_assert(sizeof(Vertex)==64 && sizeof(Light)==56 && sizeof(Frame)==48,"HLSL layout");
+struct Buffer {
+  ComPtr<ID3D11Buffer> data;
+  ComPtr<ID3D11ShaderResourceView> view;
+  unsigned bytes=0;
+  void create(ID3D11Device* device,unsigned count,unsigned stride,DXGI_FORMAT format) {
+    D3D11_BUFFER_DESC desc{};
+    desc.ByteWidth=count*stride;
+    desc.Usage=D3D11_USAGE_DEFAULT;
+    desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+    if (format==DXGI_FORMAT_UNKNOWN) {
+      desc.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+      desc.StructureByteStride=stride;
+    }
+    Check(device->CreateBuffer(&desc,nullptr,data.ReleaseAndGetAddressOf()));
+    D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+    srv.Format=format;
+    srv.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
+    srv.Buffer.NumElements=count;
+    Check(device->CreateShaderResourceView(data.Get(),&srv,view.ReleaseAndGetAddressOf()));
+    bytes=desc.ByteWidth;
+  }
+  void update(ID3D11DeviceContext* context,const void* source,unsigned size,unsigned offset=0) {
+    if (!size) return;
+    const D3D11_BOX box{offset,0,0,offset+size,1,1};
+    context->UpdateSubresource(data.Get(),0,&box,source,0,0);
+  }
+};
+struct Image {
+  ComPtr<ID3D11Texture2D> data;
+  ComPtr<ID3D11ShaderResourceView> view;
+  void create(ID3D11Device* device,int w,int h,bool render=false) {
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width=w; d.Height=h;
+    d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+    d.Format=DXGI_FORMAT_R8_UINT;
+    d.BindFlags=D3D11_BIND_SHADER_RESOURCE | (render ? D3D11_BIND_RENDER_TARGET : 0);
+    Check(device->CreateTexture2D(&d,nullptr,&data));
+    Check(device->CreateShaderResourceView(data.Get(),nullptr,&view));
+  }
+};
+
+struct Timer {
+  ComPtr<ID3D11Query> clock,start,stop;
+  unsigned number=0;
+  void create(ID3D11Device* device) {
+    D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
+    Check(device->CreateQuery(&q,&clock));
+    q.Query=D3D11_QUERY_TIMESTAMP;
+    Check(device->CreateQuery(&q,&start));
+    Check(device->CreateQuery(&q,&stop));
+  }
+  bool read(ID3D11DeviceContext* ctx) {
+    if (!number) return true;
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT d{};
+    UINT64 a=0,b=0;
+    if (ctx->GetData(clock.Get(),&d,sizeof d,D3D11_ASYNC_GETDATA_DONOTFLUSH)!=S_OK ||
+        ctx->GetData(start.Get(),&a,sizeof a,D3D11_ASYNC_GETDATA_DONOTFLUSH)!=S_OK ||
+        ctx->GetData(stop.Get(),&b,sizeof b,D3D11_ASYNC_GETDATA_DONOTFLUSH)!=S_OK)
+      return false;
+    if (!d.Disjoint && d.Frequency && b>=a)
+      std::fprintf(Log().trace,"# gpu,%u,%.5f\n",number,1000.*double(b-a)/double(d.Frequency));
+    number=0;
+    return true;
+  }
+};
+
+struct Layer { unsigned first,end; D3D11_BOX rect; };
+struct Stamp { unsigned offset,size,frame; };
+class Renderer {
+ public:
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11DeviceContext> context;
+  ComPtr<IDXGISwapChain> swap;
+  ComPtr<ID3D11Texture2D> target;
+  ComPtr<ID3D11RenderTargetView> output,indexTarget;
+  ComPtr<ID3D11VertexShader> project,cover;
+  ComPtr<ID3D11PixelShader> shade,compose;
+  ComPtr<ID3D11RasterizerState> raster;
+  ComPtr<ID3D11Buffer> constants,batch;
+  Image indices,background,hud;
+  Buffer pixelData,vertexData,lightData,dither;
+  std::vector<Vertex> vertices;
+  std::vector<Light> lights;
+  std::vector<Layer> layers;
+  // The legacy owner can recycle storage across levels. Compare bytes once
+  // per visible allocation per frame before reusing its GPU copy.
+  std::unordered_map<const Byte*,Stamp> stamps;
+  std::vector<Byte> shadow;
+  unsigned frame=0,draws=0,submitted=0;
+  bool recording=false,pending=false,worldPresented=false;
+  float originX=0,originY=0;
+  DXGI_ADAPTER_DESC adapterDesc{};
+  const Byte* lightTable=nullptr;
+  Timer samples[8];
+  Timer* measuring=nullptr;
+  static constexpr unsigned gouraud=768, haze=gouraud+4096, mix=haze+4096;
+  static constexpr unsigned reserved=mix+8*32*256;
+  static constexpr unsigned capacity=32*1024*1024;
+
+  ComPtr<ID3DBlob> shader(const char* entry,const char* profile) {
+    ComPtr<ID3DBlob> code,errors;
+    HRESULT hr=D3DCompile(kWorldShaders,sizeof(kWorldShaders)-1,"WorldShaders.h",nullptr,nullptr,
+        entry,profile,D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+    if (errors && Log().trace) std::fprintf(Log().trace,"# %s\n",static_cast<char*>(errors->GetBufferPointer()));
+    Check(hr);
+    return code;
+  }
+  explicit Renderer(HWND window) {
+    DXGI_SWAP_CHAIN_DESC sc{};
+    sc.BufferDesc.Width=width; sc.BufferDesc.Height=height;
+    sc.BufferDesc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+    sc.SampleDesc.Count=1;
+    sc.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    sc.BufferCount=2;
+    sc.OutputWindow=window; sc.Windowed=TRUE;
+    sc.SwapEffect=DXGI_SWAP_EFFECT_DISCARD;
+    D3D_FEATURE_LEVEL required=D3D_FEATURE_LEVEL_11_0;
+    Check(D3D11CreateDeviceAndSwapChain(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&required,1,
+          D3D11_SDK_VERSION,&sc,&swap,&device,nullptr,&context));
+    ComPtr<IDXGIDevice> dx;
+    ComPtr<IDXGIAdapter> adapter;
+    ComPtr<IDXGIFactory> factory;
+    Check(device.As(&dx));
+    Check(dx->GetAdapter(&adapter));
+    Check(adapter->GetParent(IID_PPV_ARGS(&factory)));
+    Check(factory->MakeWindowAssociation(window,DXGI_MWA_NO_ALT_ENTER));
+    Check(swap->GetBuffer(0,IID_PPV_ARGS(&target)));
+    Check(device->CreateRenderTargetView(target.Get(),nullptr,&output));
+    indices.create(device.Get(),width,height,true);
+    background.create(device.Get(),width,height);
+    hud.create(device.Get(),640,480);
+    Check(device->CreateRenderTargetView(indices.data.Get(),nullptr,&indexTarget));
+    Check(adapter->GetDesc(&adapterDesc));
+    if (Log().trace) {
+      D3D11_TEXTURE2D_DESC world{},back{};
+      indices.data->GetDesc(&world); target->GetDesc(&back);
+      std::fprintf(Log().trace,"# d3d11 hardware %ls world=%ux%u swap=%ux%u\n",
+                   adapterDesc.Description,world.Width,world.Height,back.Width,back.Height);
+      for (auto& timer:samples) timer.create(device.Get());
+    }
+    const auto vs=shader("project","vs_5_0"),quad=shader("cover","vs_5_0");
+    const auto ps=shader("shade","ps_5_0"),post=shader("compose","ps_5_0");
+    Check(device->CreateVertexShader(vs->GetBufferPointer(),vs->GetBufferSize(),nullptr,&project));
+    Check(device->CreateVertexShader(quad->GetBufferPointer(),quad->GetBufferSize(),nullptr,&cover));
+    Check(device->CreatePixelShader(ps->GetBufferPointer(),ps->GetBufferSize(),nullptr,&shade));
+    Check(device->CreatePixelShader(post->GetBufferPointer(),post->GetBufferSize(),nullptr,&compose));
+    D3D11_RASTERIZER_DESC state{};
+    state.FillMode=D3D11_FILL_SOLID; state.CullMode=D3D11_CULL_NONE; state.DepthClipEnable=TRUE;
+    Check(device->CreateRasterizerState(&state,&raster));
+    context->RSSetState(raster.Get());
+    D3D11_VIEWPORT vp{0,0,float(width),float(height),0,1};
+    context->RSSetViewports(1,&vp);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    D3D11_BUFFER_DESC cb{};
+    cb.ByteWidth=sizeof(Frame); cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+    Check(device->CreateBuffer(&cb,nullptr,&constants));
+    cb.ByteWidth=16;
+    Check(device->CreateBuffer(&cb,nullptr,&batch));
+    context->VSSetConstantBuffers(1,1,batch.GetAddressOf());
+    context->VSSetConstantBuffers(0,1,constants.GetAddressOf());
+    context->PSSetConstantBuffers(0,1,constants.GetAddressOf());
+    pixelData.create(device.Get(),capacity,1,DXGI_FORMAT_R8_UINT);
+    dither.create(device.Get(),4096,4,DXGI_FORMAT_R32_SINT);
+    vertexData.create(device.Get(),32768,sizeof(Vertex),DXGI_FORMAT_UNKNOWN);
+    lightData.create(device.Get(),1024,sizeof(Light),DXGI_FORMAT_UNKNOWN);
+    shadow.resize(reserved);
+  }
+
+  unsigned cache(const Byte* bytes,unsigned count) {
+    auto& stamp=stamps[bytes];
+    if (stamp.size!=count) {
+      if (count>capacity-shadow.size()) throw E_OUTOFMEMORY;
+      stamp={static_cast<unsigned>(shadow.size()),count,0};
+      shadow.resize(shadow.size()+count);
+    } else if (stamp.frame==frame) return stamp.offset;
+    auto* copy=shadow.data()+stamp.offset;
+    if (!stamp.frame || std::memcmp(copy,bytes,count)) {
+      std::memcpy(copy,bytes,count);
+      pixelData.update(context.Get(),bytes,count,stamp.offset);
+    }
+    stamp.frame=frame;
+    return stamp.offset;
+  }
+  void begin(const Tables& t) {
+    ++frame;
+    submitted=draws=0;
+    pending=false;
+    recording=true;
+    vertices.clear(); lights.clear(); layers.clear();
+    if (shadow.size()>capacity/2) { stamps.clear(); shadow.resize(reserved); }
+    lightTable=t.light;
+    auto* ctx=context.Get();
+    if (Log().trace && (originX!=t.originX || originY!=t.originY))
+      std::fprintf(Log().trace,"# optical centre %d,%d at tick %llu\n",
+                   t.originX,t.originY,Log().tick);
+    originX=float(t.originX); originY=float(t.originY);
+    const Frame values{float(width),float(height),t.hazeStart,t.hazeLength,t.depthScale,t.ditherStride,
+        t.gouraud ? gouraud : 0,t.haze && t.hazeStart>0 && t.hazeLength>0 ? haze : 0,originX,originY,{}};
+    ctx->UpdateSubresource(constants.Get(),0,nullptr,&values,0,0);
+    if (t.gouraud) pixelData.update(ctx,t.gouraud,4096,gouraud);
+    if (t.haze) pixelData.update(ctx,t.haze,4096,haze);
+    if (t.light) pixelData.update(ctx,t.light,8*32*256,mix);
+    if (t.ditherStride) dither.update(ctx,t.dither,4096*4);
+  }
+  void submit(const Polygon& p) {
+    ++submitted;
+    Vertex v{};
+    v.flags=p.type|(p.dither?16:0)|(p.haze?32:0);
+    v.fill=p.color|(p.opacity<<8);
+    v.w=p.width; v.h=p.height;
+    if (p.texture) v.offset=cache(p.texture,p.width*p.height);
+    if (p.blend) v.blend=cache(p.blend,p.type==1 ? 256 : 4096);
+    v.firstLight=static_cast<unsigned>(lights.size());
+    for (int i=0;i<p.lightCount;++i) {
+      const auto& l=p.lights[i];
+      lights.push_back({{float(l.numeratorA),float(l.numeratorB0),float(l.numeratorB1),float(l.numeratorC2),float(l.numeratorC1),float(l.numeratorC0)},
+        {float(l.denominatorA),float(l.denominatorB0),float(l.denominatorB1),float(l.denominatorC2),float(l.denominatorC1),float(l.denominatorC0)},
+        float(l.fixedBase),mix+static_cast<unsigned>(l.mixTable-lightTable)});
+    }
+    v.count=p.lightCount;
+    const unsigned first=static_cast<unsigned>(vertices.size());
+    const bool perspective=p.type!=4 && p.type!=7;
+    float x0=width,y0=height,x1=0,y1=0;
+    auto add=[&](int i) {
+      const auto& a=p.vertices[i];
+      v.x=float(a.x); v.y=float(a.y); v.z=float(a.inverseZ);
+      v.u=float(perspective?a.uInverseZ:a.u);
+      v.v=float(perspective?a.vInverseZ:a.v);
+      v.r=float(p.type==8?a.red:a.shade);
+      v.g=float(a.green); v.b=float(a.blue);
+      vertices.push_back(v);
+      if (p.blend) {
+        x0=std::min(x0,v.x+originX); y0=std::min(y0,v.y+originY);
+        x1=std::max(x1,v.x+originX); y1=std::max(y1,v.y+originY);
+      }
+    };
+    for (int i=2;i<p.count;++i) { add(0); add(i-1); add(i); }
+    if (p.blend)
+      layers.push_back({first,static_cast<unsigned>(vertices.size()),
+        {unsigned(std::max(0.f,x0)),unsigned(std::max(0.f,y0)),0,
+         unsigned(std::min(float(width),x1+1)),unsigned(std::min(float(height),y1+1)),1}});
+  }
+
+  template<class T> void upload(Buffer& b,const std::vector<T>& content) {
+    const unsigned bytes=static_cast<unsigned>(content.size()*sizeof(T));
+    if (bytes>b.bytes)
+      b.create(device.Get(),static_cast<unsigned>(content.size()*2),sizeof(T),DXGI_FORMAT_UNKNOWN);
+    b.update(context.Get(),content.data(),bytes);
+  }
+  void end() {
+    recording=false;
+    auto* ctx=context.Get();
+    upload(vertexData,vertices); upload(lightData,lights);
+    if (Log().trace && Log().gameplay) {
+      Timer& timer=samples[frame%8];
+      if (timer.read(ctx)) {
+        measuring=&timer;
+        timer.number=Log().number;
+        ctx->Begin(timer.clock.Get()); ctx->End(timer.start.Get());
+      }
+    }
+    ctx->VSSetShader(project.Get(),nullptr,0);
+    ctx->PSSetShader(shade.Get(),nullptr,0);
+    ctx->VSSetShaderResources(0,1,vertexData.view.GetAddressOf());
+    ctx->PSSetShaderResources(1,1,pixelData.view.GetAddressOf());
+    ctx->PSSetShaderResources(2,1,lightData.view.GetAddressOf());
+    ctx->PSSetShaderResources(6,1,dither.view.GetAddressOf());
+    ctx->OMSetRenderTargets(1,indexTarget.GetAddressOf(),nullptr);
+    unsigned cursor=0;
+    auto until=[&](unsigned end) {
+      if (end<=cursor) return;
+      // No input assembler vertex buffer: SV_VertexID is local to each draw.
+      const unsigned range[4]={cursor,0,0,0};
+      ctx->UpdateSubresource(batch.Get(),0,nullptr,range,0,0);
+      ctx->Draw(end-cursor,0);
+      ++draws;
+      cursor=end;
+    };
+    // The retail tables map destination *indices*, not RGB alpha.
+    // Break the ordered batch only when a polygon actually reads its background.
+    ID3D11ShaderResourceView* empty=nullptr;
+    for (const auto& layer:layers) {
+      until(layer.first);
+      const auto& box=layer.rect;
+      ctx->OMSetRenderTargets(0,nullptr,nullptr);
+      ctx->CopySubresourceRegion(background.data.Get(),0,box.left,box.top,0,indices.data.Get(),0,&box);
+      ctx->PSSetShaderResources(3,1,background.view.GetAddressOf());
+      ctx->OMSetRenderTargets(1,indexTarget.GetAddressOf(),nullptr);
+      until(layer.end);
+      ctx->PSSetShaderResources(3,1,&empty);
+    }
+    until(static_cast<unsigned>(vertices.size()));
+    ctx->OMSetRenderTargets(0,nullptr,nullptr);
+    ctx->VSSetShaderResources(0,1,&empty);
+    if (measuring) {
+      ctx->End(measuring->stop.Get()); ctx->End(measuring->clock.Get());
+      measuring=nullptr;
+    }
+    pending=true;
+  }
+  void readback(Byte* preview) {
+    auto* source=preview ? indices.data.Get() : target.Get();
+    D3D11_TEXTURE2D_DESC desc{};
+    source->GetDesc(&desc);
+    desc.Usage=D3D11_USAGE_STAGING;
+    desc.BindFlags=0; desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ; desc.MiscFlags=0;
+    ComPtr<ID3D11Texture2D> staging;
+    Check(device->CreateTexture2D(&desc,nullptr,&staging));
+    context->CopyResource(staging.Get(),source);
+    D3D11_MAPPED_SUBRESOURCE data{};
+    Check(context->Map(staging.Get(),0,D3D11_MAP_READ,0,&data));
+    if (preview) {
+      for (unsigned y=0; y<480; ++y) {
+        const auto* row=static_cast<const Byte*>(data.pData)+(3*y+1)*data.RowPitch;
+        for (unsigned x=0; x<640; ++x,++preview)
+          if (!*preview) *preview=row[(width-3*640)/2+3*x+1];
+      }
+    } else {
+      Log().write(width,height,data.pData,data.RowPitch);
+    }
+    context->Unmap(staging.Get(),0);
+  }
+  void present(const Byte* overlay,const Byte* palette) {
+    pending=false;
+    auto* ctx=context.Get();
+    pixelData.update(ctx,palette,768);
+    ctx->UpdateSubresource(hud.data.Get(),0,nullptr,overlay,640,0);
+    ctx->OMSetRenderTargets(1,output.GetAddressOf(),nullptr);
+    ctx->VSSetShader(cover.Get(),nullptr,0);
+    ctx->PSSetShader(compose.Get(),nullptr,0);
+    ctx->PSSetShaderResources(4,1,indices.view.GetAddressOf());
+    ctx->PSSetShaderResources(5,1,hud.view.GetAddressOf());
+    ctx->Draw(3,0);
+    ctx->OMSetRenderTargets(0,nullptr,nullptr);
+    ID3D11ShaderResourceView* empty[6]{};
+    ctx->PSSetShaderResources(1,6,empty);
+    if (Log().snapshot()) readback(nullptr);
+    Check(swap->Present(0,0));
+    worldPresented=true;
+  }
+};
+
+std::unique_ptr<Renderer> active;
+bool failed=false;
+void Fail(HRESULT hr) {
+  if (Log().trace) std::fprintf(Log().trace,"# d3d11 failure 0x%08lx\n",hr);
+  active.reset();
+  failed=true;
+}
+}  // namespace
+
+bool Enable(void* window) {
+  if (!window || failed) return false;
+  if (!active) {
+    try { active.reset(new Renderer(static_cast<HWND>(window))); }
+    catch (HRESULT hr) { Fail(hr); }
+    catch (const std::bad_alloc&) { Fail(E_OUTOFMEMORY); }
+  }
+  return active!=nullptr;
+}
+void Shutdown() { active.reset(); failed=false; }
+bool Available() { return !!active; }
+bool Recording() { return active && active->recording; }
+bool Pending() { return active && active->pending; }
+void Begin(const Tables& t) { active->begin(t); }
+void Clear(unsigned char color) {
+  const float c[]={float(color),0,0,0};
+  active->context->ClearRenderTargetView(active->indexTarget.Get(),c);
+}
+void Submit(const Polygon& p) {
+  try { active->submit(p); }
+  catch (HRESULT hr) { Fail(hr); }
+  catch (const std::bad_alloc&) { Fail(E_OUTOFMEMORY); }
+}
+void End() {
+  if (!active) return;
+  try { active->end(); }
+  catch (HRESULT hr) { Fail(hr); }
+}
+bool Present(const Byte* overlay,const Byte* palette) {
+  try { active->present(overlay,palette); return true; }
+  catch (HRESULT hr) { Fail(hr); return false; }
+}
+const wchar_t* Adapter() { return active ? active->adapterDesc.Description : L""; }
+bool HasWorldFrame() { return active && active->worldPresented; }
+void SoftwareFrame() { if (active) active->worldPresented=false; }
+bool CompositePreview(Byte* overlay) {
+  if (!overlay || !HasWorldFrame()) return false;
+  try { active->readback(overlay); return true; }
+  catch (HRESULT) { return false; }
+}
+bool Tracing() { return Log().trace!=nullptr; }
+void StartSample(bool gameplay, std::uint64_t tick) {
+  auto& log=Log();
+  if (!log.trace) return;
+  log.gameplay=gameplay;
+  log.tick=tick;
+  if (gameplay) ++log.number;
+  else log.previous={};
+  log.raster=0;
+}
+void TraceRaster(double us) { Log().raster+=us; }
+void TraceEye(double x,double y,double z) {
+  auto& log=Log();
+  log.eye[0]=x; log.eye[1]=y; log.eye[2]=z;
+}
+void EndSample(double simulationMs,double sceneMs,double hudMs,double presentMs,double tick,
+               const Byte* screen,const Byte* palette) {
+  auto& log=Log();
+  if (!log.trace || !log.gameplay) return;
+  const auto now=Clock::now();
+  const double dt=log.previous==Clock::time_point{} ? 0 :
+      std::chrono::duration<double,std::milli>(now-log.previous).count();
+  log.previous=now;
+  std::fprintf(log.trace,"%u,%.0f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%u,%u,%.6f,%.6f,%.6f\n",
+      log.number,tick,dt,simulationMs,sceneMs,log.raster*.001,hudMs,presentMs,
+      active ? active->submitted : 0,active ? active->draws : 0,
+      log.eye[0],log.eye[1],log.eye[2]);
+  if (log.snapshot() && !active) {
+    std::vector<Byte> bgra(640*480*4);
+    for (unsigned i=0;i<640*480;++i) {
+      const auto* color=palette+3*screen[i];
+      for (int k=0;k<3;++k) bgra[4*i+k]=color[2-k];
+      bgra[4*i+3]=255;
+    }
+    log.write(640,480,bgra.data(),640*4);
+  }
+}
+}  // namespace rr2nw_world

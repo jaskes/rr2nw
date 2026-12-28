@@ -44,6 +44,30 @@ modern port.
 See the detailed [Windows-first roadmap](docs/Roadmap.md) and
 [documentation index](docs/README.md).
 
+## QHD playtest on Windows
+
+Run `tools/physics/New-CampaignPlaytest.ps1` with `-DataRoot` pointing to the
+retail installation and `-Destination` pointing to a new folder. The campaign
+shortcuts use `--prefer-qhd` on first launch. Saved settings take precedence.
+The 640×480 shortcut uses independent display settings and the same slots.
+In Video, select borderless and the 2560×1440 world option. Startup falls
+back to windowed software rendering if the D3D11 hardware device cannot start.
+
+ZAV retains visibility and draw order. The hardware path submits projected
+triangles, sprites and particles to an indexed 2560×1440 target. Background
+blends use the original palette tables. The 640×480 cockpit keeps its optical
+centre and scale, with extra scenery on either side. Map and movie screens
+use the software path. Saving reads the centre crop once for the preview.
+Camera translation interpolates between fixed 40 Hz positions. Aim, simulation
+and saved poses stay on the authoritative tick. Movement saves require the
+same executable that wrote them.
+
+For local profiling, set `RR2NW_FRAME_TRACE` to a writable CSV path. Intervals
+measure completed presentations in gameplay, including any inter-frame wait.
+GPU timestamps cover world draws only. Optional `RR2NW_CAPTURE_BMP` captures
+one frame at or after `RR2NW_CAPTURE_TICK` and stalls that frame for readback.
+Exclude capture and loading from pacing results.
+
 ## Current status
 
 The opt-in movement build runs the new physics in all nine retail level starts.

@@ -66,6 +66,7 @@
 #include "RecoveredSaveSlotDialog.h"
 #include "RecoveredSoftwareFrame.h"
 #include "RecoveredSoftwareGraph.h"
+#include "WorldRenderer.h"
 #include "RecoveredWindowsInputAdapter.h"
 #include "SimulationCadence.h"
 #include "SupervisorShutdownState.h"
@@ -1380,6 +1381,11 @@ SRecoveredWindowPresentation ShellPresentation(
       ? RECOVERED_WINDOW_MODE_EXCLUSIVE
       : mode == 1 ? RECOVERED_WINDOW_MODE_BORDERLESS
                   : RECOVERED_WINDOW_MODE_WINDOWED;
+  if (mode == 1 && scale == 4) {
+    presentation.clientWidth = rr2nw_world::width;
+    presentation.clientHeight = rr2nw_world::height;
+    return presentation;
+  }
   scale = (std::max)(1, (std::min)(3, scale));
   presentation.clientWidth = 640 * scale;
   presentation.clientHeight = 480 * scale;
@@ -1599,7 +1605,7 @@ bool LoadInGameShellSettings(const std::wstring& path,
   if (!haveVersion || version < 1u || version > kInGameSettingsVersion ||
       !haveMode ||
        !haveScale || mode > (version >= 3u ? 2u : 1u) ||
-       scale < 1u || scale > 3u ||
+       scale < 1u || scale > (mode == 1u ? 4u : 3u) ||
        (mode < 2u &&
         !RecoveredSoftwareGraph_ValidatePresentation(
             ShellPresentation(static_cast<int>(mode),
@@ -4059,6 +4065,8 @@ bool HandleInGameShellKey(std::uint32_t key) {
       const int modeCount = g_inGameShellState.displayModeCount == 0u ? 2 : 3;
       g_inGameShellState.windowMode =
           (g_inGameShellState.windowMode + delta + modeCount) % modeCount;
+      if (g_inGameShellState.windowMode != 1 && g_inGameShellState.windowScale == 4)
+        g_inGameShellState.windowScale = 1;
     }
     if (g_inGameShellState.selected == 1u) {
       if (g_inGameShellState.windowMode == 2 &&
@@ -4069,8 +4077,9 @@ bool HandleInGameShellKey(std::uint32_t key) {
             (g_inGameShellState.exclusiveModeIndex + displayCount +
              (delta > 0 ? 1u : displayCount - 1u)) % displayCount;
       } else {
+        const int count = g_inGameShellState.windowMode == 1 ? 4 : 3;
         g_inGameShellState.windowScale =
-            1 + (g_inGameShellState.windowScale - 1 + delta + 3) % 3;
+            1 + (g_inGameShellState.windowScale - 1 + delta + count) % count;
       }
     }
     return true;
@@ -4409,7 +4418,9 @@ void DrawInGameShell() {
           lines.push_back("Display mode : unavailable");
         }
       } else {
-        lines.push_back("Window size : " +
+        if (g_inGameShellState.windowScale == 4)
+          lines.push_back("World 2560x1440 (16:9, Direct3D 11)");
+        else lines.push_back("Window size : " +
                         std::to_string(640 * g_inGameShellState.windowScale) +
                         "x" +
                         std::to_string(480 * g_inGameShellState.windowScale) +
@@ -5457,10 +5468,20 @@ void InitializeSession() {
         g_inGameShellState.staleDisplayRecoveries =
             presentationState.staleModeRecovered ? 1u : 0u;
       }
-      if (!g_windowsInputAdapter.SetBindings(g_inGameShellBindings) ||
-          (_gr_hWnd != nullptr &&
-           !RecoveredSoftwareGraph_ApplyPresentation(
-               g_inGameShellAppliedPresentation, nullptr))) {
+      bool presented = !_gr_hWnd || RecoveredSoftwareGraph_ApplyPresentation(
+          g_inGameShellAppliedPresentation, nullptr);
+      if (!presented && g_inGameShellState.windowMode == 1 &&
+          g_inGameShellState.windowScale == 4) {
+        // Keep the selected placement and user controls if hardware is absent.
+        g_inGameShellState.windowMode = g_inGameShellPersistedWindowMode = 0;
+        g_inGameShellState.windowScale = g_inGameShellPersistedWindowScale = 1;
+        g_inGameShellAppliedPresentation = ShellPresentation(0, 1, 0u);
+        g_inGameShellRollbackPresentation = g_inGameShellAppliedPresentation;
+        g_inGameShellState.status = "QHD unavailable. Using windowed software rendering.";
+        presented = RecoveredSoftwareGraph_ApplyPresentation(
+            g_inGameShellAppliedPresentation, nullptr);
+      }
+      if (!presented || !g_windowsInputAdapter.SetBindings(g_inGameShellBindings)) {
         EndBoundedSession();
         Report(RECOVERED_GAME_SERVICES_IN_GAME_SHELL_FAILURE);
         return;
@@ -7210,7 +7231,8 @@ bool RecoveredGameServices_ConfigureDebugMenu(
 }
 
 bool RecoveredGameServices_ConfigureInGameShell(
-    const std::wstring& settingsPath, bool developerMode, bool safeMode) {
+    const std::wstring& settingsPath, bool developerMode, bool safeMode,
+    bool preferQhd) {
   if (settingsPath.empty() || settingsPath.find(L'\0') != std::wstring::npos)
     return false;
   if (g_inGameShellState.open ||
@@ -7293,6 +7315,9 @@ bool RecoveredGameServices_ConfigureInGameShell(
     }
   } else if (safeMode) {
     g_inGameShellState.status = "Safe mode: settings bypassed";
+  } else if (preferQhd) {
+    g_inGameShellState.windowMode = 1;
+    g_inGameShellState.windowScale = 4;
   }
   if (g_inGameShellState.displayModeCount != 0u) {
     std::size_t selected = 0u;
@@ -9395,8 +9420,46 @@ static SSimulationCadenceConfig ProductionCadenceConfig() {
   return config;
 }
 
+// Render only. The fixed tick still owns aiming, collision and saved poses.
+// A frame with no new tick can continue along the last measured translation.
+struct CameraMotion {
+  bool valid = false;
+  bool walking = false;
+  CFVector3 previous;
+
+  bool Live() const {
+    return g_vehicleControlReady && g_vehicle && g_vehicleFrameCount &&
+           !Vehicle::m_dead && !Vehicle::m_isTakingTaxiNow;
+  }
+
+  void BeforeLastStep() {
+    valid = Live();
+    if (!valid) return;
+    previous = g_vehicle->Pos();
+    walking = g_vehicle->OnFoot();
+  }
+
+  void Apply(CFMatrix3x4& view) {
+    if (!valid || !Live() || walking != g_vehicle->OnFoot()) {
+      valid = false;
+      return;
+    }
+    const CFVector3 delta = g_vehicle->Pos() - previous;
+    // Treat a discontinuous relocation (> 120 m/s) as a camera cut.
+    if (!(delta * delta <= 9.0)) {
+      valid = false;
+      return;
+    }
+    const double phase = g_productionCadence.Telemetry().accumulatorSeconds /
+                         g_productionCadence.Config().fixedStepSeconds;
+    if (phase >= 0.0 && phase < 1.0)
+      view.TranslateR(delta * (1.0 - phase));
+  }
+};
+
 static int RunFrameInternal(const double* explicitSimulationTime,
                             const double* presentationElapsedSeconds) {
+  static CameraMotion camera;
   g_lastFrameFailure.clear();
 #ifdef RR2NW_GAME_MOVEMENT
   if (!g_movementFailure.empty()) {
@@ -9449,6 +9512,7 @@ static int RunFrameInternal(const double* explicitSimulationTime,
       return FALSE;
     }
     if (!g_productionCadenceReady) {
+      camera.valid = false;
       g_productionCadenceReady = g_productionCadence.Configure(
           ProductionCadenceConfig(), Session::m_viewTime);
       if (!g_productionCadenceReady) {
@@ -9493,8 +9557,13 @@ static int RunFrameInternal(const double* explicitSimulationTime,
       : naturalFrame || explicitSimulationTime != nullptr
             ? 1u
             : scheduledTimes.size();
+  const bool trackCamera = presentationElapsedSeconds && rr2nw_world::Available() &&
+      !frontEndPreview && !shellPaused && !g_debugMap.IsActive() &&
+      g_windowsInputAdapter.ApplicationActive();
+  if (!trackCamera) camera.valid = false;
   bool inputFlushed = false;
   for (std::size_t step = 0; step < simulationSteps; ++step) {
+    if (trackCamera && step + 1 == simulationSteps) camera.BeforeLastStep();
     const double* targetTime = explicitSimulationTime;
     if (presentationElapsedSeconds != nullptr)
       targetTime = &scheduledTimes[step];
@@ -9636,8 +9705,34 @@ static int RunFrameInternal(const double* explicitSimulationTime,
     Report(RECOVERED_GAME_SERVICES_FRAME_FAILURE);
     return FALSE;
   }
+  rr2nw_world::StartSample(!g_inGameShellState.open && !g_debugMap.IsActive(),
+                           Session::m_simulationTick);
+  auto sceneEnd = simulationEnd;
   if (!g_debugMap.IsActive()) {
-    ZAV_RenderFrame(&direction, dynamics);
+    const auto* level = RecoveredLevelRuntime_Settings();
+    const bool wide = level && GRGetViewport() && rr2nw_world::Available();
+    if (wide) {
+      rr2nw_world::BeginViewport();
+      const double focus = level->focus * rr2nw_world::height / RecoveredSoftwareGraph_Height();
+      ZAV_Scene()->SetScale(focus, focus);
+    }
+    CFMatrix3x4 display = direction;
+    if (wide && trackCamera) camera.Apply(display);
+    if (rr2nw_world::Tracing()) {
+      CFMatrix3x4 inverse;
+      inverse.LoadTransposed(display);
+      const auto eye = inverse.Offset();
+      rr2nw_world::TraceEye(eye.x, eye.y, eye.z);
+    }
+    ZAV_RenderFrame(&display, dynamics);
+    if (wide) {
+      rr2nw_world::EndViewport();
+      ZAV_Scene()->SetScale(level->focus, level->focus);
+      CViewObject::SetClipRect(GRGetViewport()->clipRect);
+      // Subsequent simulation and visibility queries see the committed pose.
+      ZAV_Scene()->SetWorldCamera(direction);
+    }
+    sceneEnd = FrameClock::now();
     if (!frontEndPreview && g_vehicleControlReady && g_vehicle != nullptr)
       g_vehicle->drawPanel();
   } else {
@@ -9679,6 +9774,13 @@ static int RunFrameInternal(const double* explicitSimulationTime,
     return FALSE;
   }
   const FrameClock::time_point presentEnd = FrameClock::now();
+  if (rr2nw_world::Tracing()) {
+    using Milliseconds = std::chrono::duration<double, std::milli>;
+    rr2nw_world::EndSample(Milliseconds(simulationEnd-inputEnd).count(),
+        Milliseconds(sceneEnd-simulationEnd).count(), Milliseconds(renderEnd-sceneEnd).count(),
+        Milliseconds(presentEnd-renderEnd).count(), static_cast<double>(Session::m_simulationTick),
+        _gr_pScreen, _currPalette);
+  }
   RecordPrimaryFireRenderFrame();
   bool missionCommandBoundaryUsed = false;
   if (RecruitCenterSubjectState_CheckpointPending()) {

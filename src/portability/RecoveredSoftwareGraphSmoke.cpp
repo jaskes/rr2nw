@@ -30,6 +30,12 @@ int main() {
   SRecoveredWindowPresentation invalidPresentation = validPresentation;
   invalidPresentation.clientWidth = 1280;
   invalidPresentation.clientHeight = 720;
+  SRecoveredWindowPresentation qhd = validPresentation;
+  qhd.mode = RECOVERED_WINDOW_MODE_BORDERLESS;
+  qhd.clientWidth = 2560;
+  qhd.clientHeight = 1440;
+  SRecoveredWindowPresentation invalidWide = qhd;
+  invalidWide.mode = RECOVERED_WINDOW_MODE_WINDOWED;
   SRecoveredWindowPresentation validExclusive = validPresentation;
   validExclusive.mode = RECOVERED_WINDOW_MODE_EXCLUSIVE;
   validExclusive.bitsPerPixel = 32;
@@ -39,6 +45,8 @@ int main() {
   invalidExclusive.displayDevice.clear();
   if (!RecoveredSoftwareGraph_ValidatePresentation(validPresentation) ||
       !RecoveredSoftwareGraph_ValidatePresentation(validExclusive) ||
+      !RecoveredSoftwareGraph_ValidatePresentation(qhd) ||
+      RecoveredSoftwareGraph_ValidatePresentation(invalidWide) ||
       RecoveredSoftwareGraph_ValidatePresentation(invalidPresentation) ||
       RecoveredSoftwareGraph_ValidatePresentation(invalidExclusive) ||
       RecoveredSoftwareGraph_ApplyPresentation(validPresentation, nullptr)) {

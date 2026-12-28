@@ -1,0 +1,74 @@
+#pragma once
+
+#include <cstdint>
+
+namespace rr2nw_world {
+
+// Projected positions are relative to the camera centre, with Y down.
+// The original scene owns ordering, visibility and clipping.
+struct RasterVertex {
+  double x, y, inverseZ, u, v, uInverseZ, vInverseZ, shade, red, green, blue;
+};
+
+struct PreparedLight {
+  const unsigned char* mixTable;
+  double fixedBase;
+  double numeratorA, numeratorB0, numeratorB1, numeratorC2, numeratorC1, numeratorC0;
+  double denominatorA, denominatorB0, denominatorB1, denominatorC2, denominatorC1, denominatorC0;
+};
+
+struct Polygon {
+  const RasterVertex* vertices;
+  int count;
+  int type;
+  const unsigned char* texture;
+  unsigned width, height;
+  unsigned color, opacity;
+  const unsigned char* blend;
+  bool dither, haze;
+  const PreparedLight* lights;
+  int lightCount;
+};
+
+struct Tables {
+  int originX, originY;
+  const unsigned char* gouraud;
+  const unsigned char* haze;
+  const unsigned char* light;
+  const long* dither;
+  int ditherStride;
+  float hazeStart, hazeLength, depthScale;
+};
+
+constexpr int width = 2560, height = 1440;
+bool Enable(void* window);
+void Shutdown();
+bool Available();
+bool Recording();
+void Begin(const Tables& tables);
+void Clear(unsigned char color);
+void Submit(const Polygon& polygon);
+void End();
+bool Present(const unsigned char* overlay, const unsigned char* palette);
+bool Pending();
+
+// Saves take a centre crop in the legacy 640x480 indexed format. The
+// caller supplies a copy of the current overlay. CPU frames already contain
+// the world and don't need this extra read.
+bool HasWorldFrame();
+bool CompositePreview(unsigned char* overlay);
+void SoftwareFrame();
+const wchar_t* Adapter();
+
+// Only requested QA runs record timings or capture the output.
+void StartSample(bool gameplay, std::uint64_t tick);
+void EndSample(double simulationMs, double sceneMs, double hudMs,
+               double presentMs, double tick, const unsigned char* screen,
+               const unsigned char* palette);
+void TraceRaster(double microseconds);
+void TraceEye(double x, double y, double z);
+bool Tracing();
+void BeginViewport();
+void EndViewport();
+
+}  // namespace rr2nw_world

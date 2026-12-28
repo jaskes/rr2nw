@@ -1,4 +1,5 @@
 #include "RecoveredSoftwareGraph.h"
+#include "WorldRenderer.h"
 
 #include <cstddef>
 #include <cstdio>
@@ -430,6 +431,7 @@ bool CreateSoftwareWindow(HINSTANCE instance) {
 }
 
 void FinishSoftwareGraph() {
+  rr2nw_world::Shutdown();
   if (!g_exclusiveDevice.empty()) {
     (void)RestoreDesktopMode(g_exclusiveDevice, true);
     g_exclusiveDevice.clear();
@@ -590,8 +592,9 @@ bool RecoveredSoftwareGraph_ValidatePresentation(
       presentation.clientHeight < kScreenHeight ||
       presentation.clientWidth > 7680 || presentation.clientHeight > 4320)
     return false;
-  // This slice deliberately scales the retail 4:3 software framebuffer. It
-  // does not lie to the scene/panel ABI about an arbitrary internal mode.
+  if (presentation.mode == RECOVERED_WINDOW_MODE_BORDERLESS &&
+      presentation.clientWidth == rr2nw_world::width &&
+      presentation.clientHeight == rr2nw_world::height) return true;
   if (!IsFourByThree(presentation.clientWidth, presentation.clientHeight))
     return false;
   if (presentation.mode != RECOVERED_WINDOW_MODE_EXCLUSIVE)
@@ -662,6 +665,16 @@ bool RecoveredSoftwareGraph_ApplyPresentation(
     (void)restoreOldPresentation();
     g_presentationError = failure;
     return false;
+  }
+  if (presentation.clientWidth == rr2nw_world::width &&
+      presentation.clientHeight == rr2nw_world::height) {
+    if (!rr2nw_world::Enable(_gr_hWnd)) {
+      (void)restoreOldPresentation();
+      g_presentationError = ERROR_NOT_SUPPORTED;
+      return false;
+    }
+  } else {
+    rr2nw_world::Shutdown();
   }
   g_presentation = presentation;
   if (presentation.mode != RECOVERED_WINDOW_MODE_EXCLUSIVE &&

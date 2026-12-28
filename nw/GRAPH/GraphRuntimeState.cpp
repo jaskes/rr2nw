@@ -1,5 +1,8 @@
 #include "graph.h"
 #include "GraphSoftwareTextureInternal.h"
+#include "WorldRenderer.h"
+#include <chrono>
+#include <memory>
 #include "sd1_epal.h"
 
 #include <algorithm>
@@ -95,19 +98,7 @@ struct ClipBounds {
   int bottom;
 };
 
-struct RasterVertex {
-  double x;
-  double y;
-  double inverseZ;
-  double u;
-  double v;
-  double uInverseZ;
-  double vInverseZ;
-  double shade;
-  double red;
-  double green;
-  double blue;
-};
+using rr2nw_world::RasterVertex;
 
 struct EdgeSample {
   double x;
@@ -355,22 +346,7 @@ RR2NW_HOT_INLINE unsigned char ApplyHaze(
   return _gr_pHaze[layer * 256 + color];
 }
 
-struct PreparedLight {
-  const unsigned char* mixTable;
-  double fixedBase;
-  double numeratorA;
-  double numeratorB0;
-  double numeratorB1;
-  double numeratorC2;
-  double numeratorC1;
-  double numeratorC0;
-  double denominatorA;
-  double denominatorB0;
-  double denominatorB1;
-  double denominatorC2;
-  double denominatorC1;
-  double denominatorC0;
-};
+using rr2nw_world::PreparedLight;
 
 int PrepareDynamicLights(bool lightThrough, PreparedLight* prepared) {
   if (!g_lightMixTableReady || _gr_polygon.nLights == 0) return 0;
@@ -477,7 +453,18 @@ void SetSoftwareZPrecision(int precision) {
   g_zPrecision = ClampInt(precision, -16, 14);
 }
 
+struct RasterTimer {
+  using Clock = std::chrono::steady_clock;
+  bool trace = rr2nw_world::Tracing();
+  Clock::time_point start = trace ? Clock::now() : Clock::time_point{};
+  ~RasterTimer() {
+    if (trace)
+      rr2nw_world::TraceRaster(std::chrono::duration<double, std::micro>(Clock::now()-start).count());
+  }
+};
+
 int DrawSoftwarePolygon() {
+  RasterTimer timer;
   AddStat(&SGRSoftwareRasterStats::submitted);
   const int type = PolygonTypeIndex(_gr_polygon.dwFullType);
   AddSubmittedType(type);
@@ -594,6 +581,18 @@ int DrawSoftwarePolygon() {
     AddStat(&SGRSoftwareRasterStats::litPolygons);
   } else if (_gr_polygon.nLights != 0 && !g_lightMixTableReady) {
     AddStat(&SGRSoftwareRasterStats::approximatedLightPolygons);
+  }
+
+  if (rr2nw_world::Recording()) {
+    rr2nw_world::Submit({vertices, _gr_polygon.nVertices, type,
+        texture ? texture->dataPtr : nullptr,
+        texture ? static_cast<unsigned>(texture->w) : 0u,
+        texture ? static_cast<unsigned>(texture->h) : 0u,
+        static_cast<unsigned>(_gr_polygon.dwColor.color & 255),
+        static_cast<unsigned>(ClampInt(_gr_polygon.dwOpacity >> 4, 0, 15)),
+        blendTable, ditheredBump, (_gr_polygon.dwAddType & GR_POLY_ADD_HAZE) != 0,
+        preparedLights, preparedLightCount});
+    return TRUE;
   }
 
   int firstY = static_cast<int>(std::ceil(minimumY - 0.5));
@@ -780,6 +779,46 @@ int DrawSoftwarePolygon() {
 }  // namespace
 
 int (*_pGRDrawPolygonPCCW)(void) = DrawSoftwarePolygon;
+
+namespace rr2nw_world {
+namespace {
+SGRViewport* savedViewport = nullptr;
+unsigned char* savedPixels = nullptr;
+int savedWidth = 0, savedHeight = 0;
+}
+void BeginViewport() {
+  // Keep addresses for legacy screen-space primitives valid. Only the scene
+  // sees this plane. Menus, movies and instrument panels retain their own DIB.
+  static unsigned char plane[width * height];
+  savedViewport = GRGetViewport();
+  savedPixels = _gr_pScreen;
+  savedWidth = _gr_nScreenWidth;
+  savedHeight = _gr_nScreenHeight;
+  _gr_pScreen = plane;
+  _gr_nScreenWidth = width;
+  _gr_nScreenHeight = height;
+  CRect2 rect(0,0,width,height);
+  // A vehicle panel can put the reticle well above the screen centre.
+  // Extend its view sideways, preserving the HUD's logical optical axis.
+  const int x=width/2 + 3*(savedViewport->x - savedWidth/2);
+  const int y=height/2 + 3*(savedViewport->y - savedHeight/2);
+  static std::unique_ptr<SGRViewport, decltype(&GRReleaseViewport)> world(
+      nullptr, GRReleaseViewport);
+  if (!world || world->x!=x || world->y!=y)
+    world.reset(GRCreateViewport(x,y,rect));
+  GRSetViewport(world.get());
+  Begin({x, y, _gr_pGouraud, _gr_pHaze, g_lightMixTableReady ? g_lightMixTable : nullptr,
+         _gr_pDiserTable, g_ditherTextureStride, float(g_hazeStart), float(g_hazeLength),
+         float(std::ldexp(kFixed16Scale,g_zPrecision))});
+}
+void EndViewport() {
+  End();
+  _gr_pScreen = savedPixels;
+  _gr_nScreenWidth = savedWidth;
+  _gr_nScreenHeight = savedHeight;
+  GRSetViewport(savedViewport);
+}
+}  // namespace rr2nw_world
 void (*_pGRSetZPrecision)(int) = SetSoftwareZPrecision;
 
 void GRSetViewport(SGRViewport *pViewport)
@@ -1016,6 +1055,10 @@ int GRClearScreen(BOOL fClr,long fColor)
     bottom = (std::min)(bottom,_gr_nScreenHeight);
     if( right <= left || bottom <= top ) return FALSE;
 
+    if (rr2nw_world::Recording()) {
+        rr2nw_world::Clear(static_cast<unsigned char>(fColor));
+        return TRUE;
+    }
     unsigned char *row = _gr_pScreen+
         static_cast<std::size_t>(top)*_gr_nScreenWidth+left;
     for( int y = top; y < bottom; ++y,row += _gr_nScreenWidth )
@@ -1166,6 +1209,14 @@ int GRDumpScreen()
     if( _dL.currDevice == NULL ||
         _dL.currDevice->swHw != GR_SOFTWARE || _gr_pScreen == NULL )
         return FALSE;
+    if (rr2nw_world::Pending()) {
+        ++g_presentStats.requests;
+        if (rr2nw_world::Present(_gr_pScreen, _currPalette)) {
+            ++g_presentStats.completed;
+            return TRUE;
+        }
+    }
+    rr2nw_world::SoftwareFrame();
     if( _gr_hDC == NULL ) return TRUE;
 
     RECT client = {};

@@ -61,10 +61,11 @@ foreach ($slot in 'Slot0.rr2save', 'Slot1.rr2save') {
 }
 
 $shell = New-Object -ComObject WScript.Shell
-$common = '--new-movement --data-dir "' + $data + '" --mod-dir "placement" --settings-file "settings.ini"'
+$common = '--new-movement --prefer-qhd --data-dir "' + $data + '" --mod-dir "placement" --settings-file "settings.ini"'
 $campaign = $common + ' --save-dir "saves"'
 $profiles = [ordered]@{
     'кампания' = $campaign
+    'кампания 640x480' = $campaign.Replace('--prefer-qhd ', '').Replace('"settings.ini"', '"settings-software.ini"')
     'S02 после A19' = $common + ' --start-level Level.02N --load-slot 2 --save-dir "saves-s02"'
 }
 foreach ($level in '01D','01N','02D','02N','03N','04D','05D','06N','07N') {

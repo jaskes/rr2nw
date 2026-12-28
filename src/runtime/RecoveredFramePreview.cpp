@@ -3,6 +3,7 @@
 #include "IndexedPng.h"
 #include "RecoveredSoftwareGraph.h"
 #include "graph.h"
+#include "WorldRenderer.h"
 
 extern unsigned char _currPalette[256u * 3u];
 
@@ -48,12 +49,21 @@ bool RecoveredFramePreview_CapturePng(
       static_cast<std::uint32_t>(_gr_nScreenHeight);
   const std::size_t pixelBytes =
       static_cast<std::size_t>(width) * height;
+  const auto* pixels = _gr_pScreen;
+  std::vector<unsigned char> composite;
+  if (rr2nw_world::HasWorldFrame()) {
+    composite.assign(pixels, pixels + pixelBytes);
+    if (width != 640 || height != 480 ||
+        !rr2nw_world::CompositePreview(composite.data()))
+      return Fail(failure, "cannot capture the world for the save preview");
+    pixels = composite.data();
+  }
   const std::uint64_t framebufferFingerprint =
-      FramebufferFingerprint(_gr_pScreen, pixelBytes);
+      FramebufferFingerprint(pixels, pixelBytes);
 
   SIndexedPngSummary pngSummary;
   std::vector<std::uint8_t> encoded;
-  if (!IndexedPng_Encode(width, height, _gr_pScreen, width, _currPalette,
+  if (!IndexedPng_Encode(width, height, pixels, width, _currPalette,
                         kPaletteBytes, &encoded, &pngSummary, failure)) {
     return false;
   }

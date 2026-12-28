@@ -17,6 +17,7 @@
 #include "RecoveredGameplayTuningRuntime.h"
 #include "RecoveredScriptEventRuntime.h"
 #include "RecoveredSoftwareGraph.h"
+#include "WorldRenderer.h"
 #include "RecoveredLevelAssets.h"
 #include "RecoveredLevelRuntime.h"
 #include "RecoveredModProfile.h"
@@ -135,6 +136,7 @@ struct StartupOptions {
   bool developerMode = false;
   bool nativeDiagnosticMenu = false;
   bool safeMode = false;
+  bool preferQhd = false;
   bool modsDirectoryExplicit = false;
   bool modProfilesFileExplicit = false;
   bool showHelp = false;
@@ -510,6 +512,8 @@ bool ParseOptions(int argc, wchar_t** argv, StartupOptions* options,
     } else if (argument == L"--native-diagnostic-menu") {
       options->developerMode = true;
       options->nativeDiagnosticMenu = true;
+    } else if (argument == L"--prefer-qhd") {
+      options->preferQhd = true;
     } else if (argument == L"--safe-mode") {
       options->safeMode = true;
     } else if (argument == L"--help" || argument == L"-h") {
@@ -2292,7 +2296,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
                 L"          [--settings-file <path>]\n"
                 L"          [--import-legacy-config <CONFIG.CFG>]\n"
                 L"          [--developer-mode] [--native-diagnostic-menu]\n"
-                L"          [--debug-menu] [--safe-mode]\n"
+                L"          [--debug-menu] [--safe-mode] [--prefer-qhd]\n"
                 L"          [--launch-smoke] [--runtime-smoke] [--new-movement]\n"
                 L"          [--production-cadence-smoke]\n"
                 L"          [--mission-smoke | --mission-briefing-smoke | --mission-boost-taxi <taxi> |\n"
@@ -2726,7 +2730,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
           : settingsPath.substr(0, settingsSeparator);
   if (!EnsureDirectory(settingsDirectory) ||
       !RecoveredGameServices_ConfigureInGameShell(
-          settingsPath, options.developerMode, options.safeMode)) {
+          settingsPath, options.developerMode, options.safeMode, options.preferQhd)) {
     log.WideLine("failure_settings_path", settingsPath);
     log.Line("marker=in-game-shell-not-ready");
     ShowMessage(options.runtimeSmoke, MB_ICONERROR,
@@ -7594,6 +7598,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
   if (!loopFailed && !options.runtimeSmoke)
     enableInteractiveAudio("before-interactive-loop");
   typedef std::chrono::steady_clock PresentationClock;
+  HANDLE frameTimer = nullptr;
   PresentationClock::time_point previousPresentationSample =
       PresentationClock::now();
   while (!loopFailed && !options.runtimeSmoke &&
@@ -7611,8 +7616,31 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
       loopFailed = !RecoveredGameServices_QuitRequested();
       break;
     }
-    Sleep(1);
+    if (!rr2nw_world::Available()) {
+      Sleep(1);
+      continue;
+    }
+    // Sleep(1) can consume a whole desktop timer quantum. Limit free-running
+    // presentation to two frames per 40 Hz tick without changing that clock.
+    if (!frameTimer) {
+      constexpr DWORD highResolution = 0x00000002;
+      frameTimer = CreateWaitableTimerExW(nullptr, nullptr, highResolution,
+                                         TIMER_MODIFY_STATE | SYNCHRONIZE);
+      if (!frameTimer)
+        frameTimer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    }
+    const auto remaining = std::chrono::microseconds(12500) -
+        (PresentationClock::now() - currentPresentationSample);
+    if (remaining > PresentationClock::duration::zero()) {
+      LARGE_INTEGER due{};
+      due.QuadPart = -(std::max)(1LL, std::chrono::duration_cast<
+          std::chrono::nanoseconds>(remaining).count() / 100);
+      if (frameTimer && SetWaitableTimer(frameTimer, &due, 0, nullptr, nullptr, FALSE))
+        WaitForSingleObject(frameTimer, 16);
+      else Sleep(1);
+    }
   }
+  if (frameTimer) CloseHandle(frameTimer);
   if (loopFailed) {
     log.Line("game_services_issues=" +
              std::to_string(RecoveredGameServices_Issues()));
@@ -7883,6 +7911,8 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
           &finalPrimaryFire)) {
     log.Line("windows_input_primary_fire_accepted_shots=" +
              std::to_string(finalPrimaryFire.acceptedShots));
+    log.Line("windows_input_primary_fire_dynamic_impacts=" +
+             std::to_string(finalPrimaryFire.dynamicImpacts));
     log.Line("windows_input_primary_fire_move_events=" +
              std::to_string(finalPrimaryFire.moveEvents));
     log.Line("windows_input_primary_fire_collision_checks=" +
@@ -8210,6 +8240,14 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
   }
   SGRSoftwareRasterStats rasterStats = {};
   GRSoftwareGetTotalStats(&rasterStats);
+  if (rr2nw_world::Available()) {
+    log.Line("renderer_backend=d3d11-hardware");
+    log.Line("renderer_adapter=" + WideToUtf8(rr2nw_world::Adapter()));
+    log.Line("renderer_world_target=" + std::to_string(rr2nw_world::width) +
+             "x" + std::to_string(rr2nw_world::height));
+  } else {
+    log.Line("renderer_backend=software");
+  }
   log.Line("renderer_frames=" + std::to_string(rasterStats.frames));
   log.Line("renderer_polygons_submitted=" +
            std::to_string(rasterStats.submitted));

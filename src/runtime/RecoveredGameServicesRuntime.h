@@ -891,7 +891,8 @@ bool RecoveredGameServices_NativeDiagnosticMenuEnabled();
 bool RecoveredGameServices_ConfigureDebugMenu(
     bool enabled, const std::vector<std::string>& levelCatalog);
 bool RecoveredGameServices_ConfigureInGameShell(
-    const std::wstring& settingsPath, bool developerMode, bool safeMode);
+    const std::wstring& settingsPath, bool developerMode, bool safeMode,
+    bool preferQhd = false);
 // Opens the player-facing startup shell over a disposable live Level preview.
 // The caller must invoke this only after the initial Level presentation has
 // returned and the regular loop owns a valid closed-frame boundary.

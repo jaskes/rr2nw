@@ -1,5 +1,6 @@
 #include "graph.h"
 #include "GraphSoftwareTextureInternal.h"
+#include "WorldRenderer.h"
 #include "sd1_epal.h"
 
 #include <algorithm>
@@ -179,6 +180,27 @@ void *LoadSoftwareTexture(void *handle,unsigned char *palette,int paletteCount,
     return texture;
 }
 
+// Sprites use the top-left texel at integer x,y. Subtract half a step
+// because the GPU evaluates its interpolants at the pixel centre.
+void SubmitSprite(int left, int top, int right, int bottom,
+                  double u, double v, double du, double dv,
+                  int type, const SoftwareTexture* texture, unsigned color,
+                  unsigned opacity, const unsigned char* blend) {
+    rr2nw_world::RasterVertex vertices[4]{};
+    for (int i=0; i<4; ++i) {
+        auto& a=vertices[i];
+        a.x=(i==0 || i==3) ? left : right;
+        a.y=i<2 ? top : bottom;
+        a.inverseZ=1;
+        a.u=a.uInverseZ=u+(a.x-.5)*du;
+        a.v=a.vInverseZ=v+(a.y-.5)*dv;
+    }
+    rr2nw_world::Submit({vertices,4,type,texture ? texture->dataPtr : nullptr,
+        texture ? static_cast<unsigned>(texture->w) : 0u,
+        texture ? static_cast<unsigned>(texture->h) : 0u,
+        color,opacity,blend,false,false,nullptr,0});
+}
+
 void DrawSoftwareAlphaSprite(SGRAlphaSprite *sprite)
 {
     if( sprite == NULL || _dL.currDevice == NULL ||
@@ -225,6 +247,12 @@ void DrawSoftwareAlphaSprite(SGRAlphaSprite *sprite)
     const std::int64_t spanV =
         static_cast<std::int64_t>(sprite->v1)-sprite->v0;
     const int opacity = (std::max)(0,(std::min)(15,sprite->opacity>>4));
+    if (rr2nw_world::Recording()) {
+        const double du=double(spanU)/double(spanX)/65536., dv=double(spanV)/double(spanY)/65536.;
+        SubmitSprite(left,top,right,bottom,sprite->u0/65536.-sprite->x0*du,
+            sprite->v0/65536.-sprite->y0*dv,du,dv,6,texture,0,opacity,blendTable);
+        return;
+    }
 
     for( int y = top; y < bottom; ++y ) {
         const std::int64_t v = sprite->v0+
@@ -287,6 +315,12 @@ void DrawSoftwareSprite(int x0,int y0,int x1,int y1,
     const std::int64_t spanU = static_cast<std::int64_t>(u1)-u0;
     const std::int64_t spanV = static_cast<std::int64_t>(v1)-v0;
     const bool transparent = (texture->flags & TEXTURE_SPRITE) != 0;
+    if (rr2nw_world::Recording()) {
+        const double du=double(spanU)/double(spanX)/65536., dv=double(spanV)/double(spanY)/65536.;
+        SubmitSprite(left,top,right,bottom,u0/65536.-x0*du,v0/65536.-y0*dv,du,dv,
+            transparent ? 7 : 4,texture,0,0,nullptr);
+        return;
+    }
 
     for( int y = top; y < bottom; ++y ) {
         const std::int64_t v = v0+
@@ -344,6 +378,11 @@ void DrawSoftwareParticle(int x,int y,int size,int inverseZ,
     const int bottom = (std::min)(y+radius+1,clipBottom);
     if( right <= left || bottom <= top ) return;
 
+    if (rr2nw_world::Recording()) {
+        SubmitSprite(left,top,right,bottom,-double(x),-double(y),1,1,
+            12,nullptr,color&255u,radius,nullptr);
+        return;
+    }
     const int radiusSquared = radius*radius;
     const unsigned char paletteIndex =
         static_cast<unsigned char>(color&0xffUL);
