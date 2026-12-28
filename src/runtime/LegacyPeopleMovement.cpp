@@ -2479,12 +2479,15 @@ void LegacyPeopleMovement::Update() {
           course.next=recording_->To();
           r.recordedCourse=ScheduledPatrolKey(course,body,*binding,r.speed)==recording_->Key();
         }
-        if (*r.recordedCourse) leg={&*recording_,r.Previous(),r.Next(),{}};
+        if (*r.recordedCourse) leg={&*recording_,r.Previous(),r.Next()};
       }
       const auto status=r.vehicle->Update(walkerAim,limit,leg.lap ? &leg : nullptr);
-      if (r.trace && leg.used)
-        echo("Movement replay %s tick %llu node %d phase %u",r.source.name.c_str(),
-            static_cast<unsigned long long>(world.TickNumber()),leg.next,*leg.used);
+      if (r.trace && leg.decision!=RecordedLeg::Decision::NoMatch) {
+        const char* event=leg.decision==RecordedLeg::Decision::Applied ? "replay" :
+            leg.decision==RecordedLeg::Decision::Limited ? "replay-limited" : "replay-fallback";
+        echo("Movement %s %s tick %llu node %d phase %u",event,r.source.name.c_str(),
+            static_cast<unsigned long long>(world.TickNumber()),leg.next,leg.phase);
+      }
       if (r.trace && world.TickNumber()%20==0 && r.vehicle->Next()<r.path.size()) {
         BodyState actual;
         if (world.Read(handle,actual)) {

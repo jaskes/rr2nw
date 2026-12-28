@@ -34,6 +34,8 @@ class PatrolRecording {
 struct RecordedLeg {
   const PatrolRecording* lap=nullptr;
   int previous=-1,next=-1;
-  std::optional<unsigned> used;
+  enum class Decision { NoMatch, Fallback, Limited, Applied };
+  Decision decision=Decision::NoMatch;
+  unsigned phase=0;
 };
 }

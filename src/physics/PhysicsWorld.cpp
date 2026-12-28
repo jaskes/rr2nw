@@ -2554,10 +2554,14 @@ bool PhysicsWorld::ClearRecordedRoad(BodyHandle vehicle,double speed,double brak
     const auto* surface=bodies.TryGetBody(impl_->SurfaceBody(entry.first));
     if (!surface) return false;
     auto swept=surface->GetWorldSpaceBounds();
-    // The proposed mechanism motion has not reached StepSurfaces yet.
-    // CanMoveSurface bounds translation plus rotation at the outer edge.
-    if (entry.second)
-      swept.ExpandBy(JPH::Vec3::sReplicate(float(impl_->surfaceSpeedLimits.at(entry.first)*TickSeconds)));
+    // A resting mechanism can start on the next tick. Resizing doors have
+    // no pending rigid target, and a folded door has an empty Jolt shape.
+    // Keep its remaining dimensions and bound every corner until we stop.
+    if (const auto box=impl_->boxSurfaces.find(entry.first);box!=impl_->boxSurfaces.end()) {
+      const auto h=V(box->second.halfExtents);
+      swept=JPH::AABox(-h,h).Transformed(surface->GetWorldTransform());
+    }
+    swept.ExpandBy(JPH::Vec3::sReplicate(float(impl_->surfaceSpeedLimits.at(entry.first)*seconds+kSkin)));
     if (area.Overlaps(swept)) return false;
   }
   return true;

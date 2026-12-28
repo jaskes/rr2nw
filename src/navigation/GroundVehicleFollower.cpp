@@ -1705,7 +1705,8 @@ VehicleFollowStatus GroundVehicleFollower::ParkOutside(const GroundObstacle& tra
 }
 VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weaponAim,std::optional<double> turnLimit,
     RecordedLeg* recorded) {
-  if (recorded) recorded->used.reset();
+  using Decision=RecordedLeg::Decision;
+  if (recorded) { recorded->decision=Decision::NoMatch; recorded->phase=0; }
   if (turnLimit && (motion_!=MotionKind::Wheeled || !std::isfinite(*turnLimit) || *turnLimit<0))
     return Stop(VehicleFollowStatus::Invalid);
   if (weaponAim && (!chassis_.articulatedPads || !std::isfinite(weaponAim->steering) || std::abs(weaponAim->steering)>1))
@@ -2117,6 +2118,8 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
       motion_==MotionKind::Wheeled && !overLock && ahead>wheelbase && point.marker &&
       point.use==VehiclePathUse::Destination && !point.step && distance>point.radius+wheelbase) {
     if (const auto demand=recorded->lap->Find(world_,vehicle_,state,recorded->previous,recorded->next,wheels_)) {
+      recorded->phase=demand->phase;
+      recorded->decision=Decision::Fallback;
       const auto available=availableBraking(false);
       const auto k=std::abs(std::tan(demand->steering*chassis_.SteeringLimit())/wheelbase);
       if (available>=roadBrakingDeceleration && demand->speed<=speedLimit(k,available) &&
@@ -2124,10 +2127,11 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
         const double target=RoadSpeed(world_,chassis_,state,demand->speed,point.terrainOnly);
         if (target==demand->speed) {
           VehicleDriveDemand submitted;
+          recorded->decision=Decision::Limited;
           const auto result=Drive(state,target,demand->steering,speed,0.,&submitted);
           if (result==VehicleFollowStatus::Driving && submitted.speed==target &&
               submitted.steering==demand->steering && !submitted.lateralSpeed)
-            recorded->used=demand->phase;
+            recorded->decision=Decision::Applied;
           return result;
         }
       }

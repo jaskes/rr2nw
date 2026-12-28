@@ -5197,10 +5197,29 @@ void TrafficTerrain(const std::filesystem::path& levels) {
   std::cout<<"traffic-terrain PASS compared="<<compared<<" with_reuse="<<reused<<" changed="<<changed<<'\n';
 }
 
-void PatrolInputOnFreeRoad() {
+void PatrolFoldedGate() {
+  auto scene=Scene("folded gate");
+  scene->bounds={{0,-10,-64},{64,20,0}};
+  Floor(*scene,0,64,-64,0);
+  // The centre is out of reach even at 4 m/s. The near edge is not.
+  scene->boxSurfaces.push_back({{{55,1,-46},{}},{9.,1.,0.},9.});
+  PhysicsWorld world(scene);
+  const auto vehicle=world.Spawn(Request(Chassis(MotionKind::Wheeled),{32,0,-48})).body;
+  const auto gate=world.SurfaceForBox(0);
+  Require(vehicle.unit && gate && world.ClearRecordedRoad(vehicle,1.,3.) &&
+      !world.ClearRecordedRoad(vehicle,4.,3.),"folded gate lost its width");
+  Require(world.MoveSurface(gate,{{54.8,1,-46},{}}) && !world.ClearRecordedRoad(vehicle,4.,3.),
+      "pending rigid motion lost its braking horizon");
+}
+enum class PatrolRoad { Free, Crossing, Wall };
+void PatrolInputOnRoad(PatrolRoad road) {
+  using Decision=RecordedLeg::Decision;
+  const bool crossing=road==PatrolRoad::Crossing;
   auto scene=Scene("recorded patrol");
   scene->bounds={{0,-10,-64},{64,20,0}};
   Floor(*scene,0,64,-64,0);
+  scene->boxSurfaces.push_back({{{crossing ? 39. : 60.,1.,-36.},{}},{.5,1.,.25},9.});
+  if (road==PatrolRoad::Wall) Box(*scene,{30,0,-38.5},{34,2,-38.25});
   PhysicsWorld world(scene);
   const auto car=Chassis(MotionKind::Wheeled);
   const auto vehicle=world.Spawn(Request(car,{32,0,-48})).body;
@@ -5208,6 +5227,16 @@ void PatrolInputOnFreeRoad() {
   for (unsigned i=0;i<120;++i) {
     if (i>=40) world.Drive(vehicle,3.,0.);
     world.Tick();
+  }
+  if (road==PatrolRoad::Wall) {
+    double gap=0;
+    for (unsigned i=0;i<80;++i) {
+      Require(world.ChassisHullClearance(vehicle,8.,car.chassis.slopeRadians,gap),"missing wall clearance");
+      if (gap<1.4) break;
+      world.Drive(vehicle,3.,0.);
+      world.Tick();
+    }
+    Require(gap>1. && gap<1.4,"wall outside braking range");
   }
   BodyState state;
   std::vector<WheelState> tyres;
@@ -5244,10 +5273,50 @@ void PatrolInputOnFreeRoad() {
   Require(!PatrolRecording::Load(file,17),"truncated patrol recording");
   const auto demand=lap->Find(world,vehicle,state,0,1,tyres);
   Require(demand && demand->phase==0 && demand->speed==3. && !lap->Find(world,vehicle,state,1,0,tyres) &&
-      world.ClearRecordedRoad(vehicle,4.,3.) && world.SamePhysicalState(before),"free road input or side effect");
+      world.ClearRecordedRoad(vehicle,4.,3.)==!crossing && world.SamePhysicalState(before),"patrol mechanism horizon");
+  VehiclePathPoint target{{p.x,p.y,-10},.5,.8,tyres.front().surface};
+  target.marker=VehicleRouteMarker{target.center,{}};
+  GroundVehicleFollower driver(world,vehicle,{target},3.);
+  const auto approach=driver.Capture();
+  RecordedLeg leg{&*lap,0,1};
+  Require(driver.Update({}, {}, &leg)==VehicleFollowStatus::Driving && leg.phase==0,
+      "expected a driving decision at patrol phase zero");
+  if (road==PatrolRoad::Wall) {
+    Require(leg.decision==Decision::Limited,"live braking did not limit recorded input at a wall");
+    driver.Update({},0.,&leg);
+    Require(leg.decision==Decision::NoMatch,"stale recorded command during hold");
+    return;
+  }
+  Require(leg.decision==(crossing ? Decision::Fallback : Decision::Applied),
+      "patrol did not hand off before the gate moved");
+  if (crossing) {
+    // The gate starts seven metres to the side. It enters the lane well
+    // after one input interval, but before the end of the braking horizon.
+    const auto gate=world.SurfaceForBox(0);
+    for (unsigned i=1;i<=130;++i) {
+      if (i<=35) Require(world.TryResizeSurfaces({{gate,{{39.-.2*i,1.,-36.},{}},{.5,1.,.25}}}),
+          "crossing gate could not close");
+      if (i>1) driver.Update({}, {}, &leg);
+      Require(leg.decision!=Decision::Applied && leg.decision!=Decision::Limited,
+          "recorded drive at a closing gate");
+      world.Tick();
+    }
+    double gap=0;
+    SurfaceId obstacle=0;
+    Require(world.Read(vehicle,state) && std::abs(state.linearVelocity.z)<.15 &&
+        world.ChassisHullClearance(vehicle,8.,car.chassis.slopeRadians,gap,nullptr,&obstacle) &&
+        obstacle==gate && gap>0,"live patrol did not stop clear of the gate");
+    return;
+  }
   const auto visitor=world.Spawn(Request(Soldier(),{p.x+3.,0,p.z})).body;
-  Require(visitor.unit && !world.ClearRecordedRoad(vehicle,4.,3.) && world.Remove(visitor) &&
-      world.ClearRecordedRoad(vehicle,4.,3.),"recorded input did not yield to crossing traffic");
+  // The driver issues only one command per tick. Replay this tick from
+  // the same cursor with and without the visitor, keeping the pose fixed.
+  Require(visitor.unit && !world.ClearRecordedRoad(vehicle,4.,3.) && driver.Restore(approach) &&
+      driver.Update({}, {}, &leg)==VehicleFollowStatus::Driving && leg.decision==Decision::Fallback,
+      "recorded input did not yield to the visitor");
+  Require(world.Remove(visitor) && world.ClearRecordedRoad(vehicle,4.,3.) && driver.Restore(approach) &&
+      driver.Update({}, {}, &leg)==VehicleFollowStatus::Driving && leg.decision==Decision::Applied,
+      "recorded input did not resume at the same pose");
   Require(world.ApplyImpulse(vehicle,{car.mass,0,0}) && world.Read(vehicle,state) &&
       !lap->Find(world,vehicle,state,0,1,tyres),"recorded input overrode a sideways impulse");
 }
@@ -6691,7 +6760,9 @@ int main(int argc,char** argv) {
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();
     ChassisGate(MotionKind::Wheeled,2.055); ChassisGate(MotionKind::Tracked,1.55); EmptyMemory();
     WheelGuardClearance(-1); WheelGuardClearance(1); EmptyMemory();
-    PreparedPatrolTurn(); PatrolInputOnFreeRoad(); EmptyMemory();
+    PreparedPatrolTurn(); PatrolFoldedGate();
+    for (auto road:{PatrolRoad::Free,PatrolRoad::Crossing,PatrolRoad::Wall}) PatrolInputOnRoad(road);
+    EmptyMemory();
     CookedTileCases(); EmptyMemory();
     DenseGroundContours(); EmptyMemory();
     OutdoorRouteAroundRidge(); SparseGroundSector(); EmptyMemory();
