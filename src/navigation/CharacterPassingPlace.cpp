@@ -108,7 +108,10 @@ double PassingSightDistance(const GroundObstacle& vehicle) {
   return 4*std::hypot(bounds.maximum.x-bounds.minimum.x,bounds.maximum.z-bounds.minimum.z);
 }
 bool ClearPassingCourse(const GroundObstacle& own,Point3 start,Point3 target,const GroundObstacle& vehicle,
-    const std::vector<Point3>& priorityCourse,double yawChange) {
+    const std::vector<Point3>& priorityCourse,double yawChange,double parkingRadius) {
+  // At the planned heading the arrival disc expands every projection
+  // by its radius. A parked vehicle is measured at its actual pose.
+  const double clearance=.15+parkingRadius;
   const auto length=[](Point3 a,Point3 b){return std::hypot(a.x-b.x,a.z-b.z);};
   const double halfWidth=.5*length(vehicle.base[1],vehicle.base[2]);
   const double halfLength=.5*length(vehicle.base[0],vehicle.base[1]);
@@ -121,7 +124,7 @@ bool ClearPassingCourse(const GroundObstacle& own,Point3 start,Point3 target,con
       const double d=(target.x-a.x)*axis.x+(target.z-a.z)*axis.z;
       const double c=std::cos(yawChange),s=std::sin(yawChange);
       const auto ends=ProjectFootprint(own,start,{c*axis.x-s*axis.z,0,s*axis.x+c*axis.z});
-      return d+ends.second>low-.15 && d+ends.first<high+.15;
+      return d+ends.second>low-clearance && d+ends.first<high+clearance;
     };
     // A shoulder on the incoming straight may be in the middle of the
     // outgoing lane. Keep the stationary body clear through the bend.

@@ -563,7 +563,7 @@ std::optional<ArcPrefix> ArcToPassingPlace(WheelArc& arc,const Pose& start,const
     const auto step=arc.Advance(pose,curvature,forward ? .5 : -.5);
     if (!step) break;
     pose=step->body;
-    if (ClearPassingCourse(own,origin.position,pose.position,traffic,course,Heading(pose.rotation)-yaw))
+    if (ClearPassingCourse(own,origin.position,pose.position,traffic,course,Heading(pose.rotation)-yaw,axleTolerance))
       return ArcPrefix{*step,distance};
   }
   return {};

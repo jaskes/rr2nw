@@ -2656,6 +2656,20 @@ void OncomingWheeledTraffic() {
   const std::vector<Point3> lane{{32,0,-26},{32,0,-50}};
   const auto shoulder=FindWheeledPassingPlace(world,yield.body,obstacle,lane,false,false);
   Require(shoulder.has_value(),"no parking arc beside an open lane");
+  // A driver may stop anywhere in the axle's arrival disc. Check the
+  // edge nearest the traffic lane, including offset oncoming courses.
+  GroundObstacle own;
+  BodyState origin;
+  Require(world.ReadObstacle(yield.body,own) && world.Read(yield.body,origin),"lost yielding vehicle");
+  for (double x:{31.6,31.8,32.,32.2,32.4}) {
+    const std::vector<Point3> course{{x,0,-26},{x,0,-50}};
+    const auto place=FindWheeledPassingPlace(world,yield.body,obstacle,course,false,false);
+    Require(place && place->arc,"no parking turn for offset traffic");
+    auto inside=place->center;
+    inside.x+=std::copysign(place->radius,x-inside.x);
+    Require(ClearPassingCourse(own,origin.pose.position,inside,obstacle,course,place->arc->heading),
+        "parking tolerance left a corner in the approaching driver's lane");
+  }
   auto finish=[&](GroundVehicleFollower& follower) {
     for (unsigned i=0;i<1200;++i) {
       const auto status=follower.Update();
@@ -2690,6 +2704,9 @@ void OncomingWheeledTraffic() {
   Require(!reversing.RetreatLane(2.,driver.body),"parked car held the approach lane");
   BodyState initial,parked,passed;
   Require(world.Read(driver.body,initial) && world.Read(yield.body,parked),"lost either vehicle at the shoulder");
+  Require(world.ReadObstacle(yield.body,own) &&
+      ClearPassingCourse(own,parked.pose.position,parked.pose.position,obstacle,lane),
+      "parked hull obstructed the priority driver");
   GroundVehicleFollower passing(world,driver.body,{{{32,initial.pose.position.y,-50},.4,.6}},2.);
   Require(finish(passing),"priority driver could not pass the parked vehicle");
   Require(world.Read(yield.body,passed) &&

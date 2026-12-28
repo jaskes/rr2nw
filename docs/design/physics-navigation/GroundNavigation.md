@@ -2683,6 +2683,13 @@ distance used to inspect its upcoming route. Starting at the farthest
 supported station, the driver tests a reversing turn on each side. The
 wheel fits and hull sweeps must succeed throughout both legs.
 
+For a parking arc, the axle can stop anywhere in its 0.25 m arrival
+disc. At the planned heading, the planner adds this radius to the
+0.15 m separation on each axis of every lane segment. Before letting
+traffic through, the driver checks the actual parked hull and heading
+with the original 0.15 m separation. `OncomingWheeledTraffic` checks
+the near edge of the disc on offset courses and the final parked pose.
+
 A wheeled driver reserves a lane for a reverse that takes the body
 centre beyond its initial turning envelope. The radius is the distance
 from the centre to the farthest corner of the bounds. For shorter
