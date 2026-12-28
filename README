@@ -32,8 +32,7 @@ Version 1.0 is Windows-first:
 - compatible saves, deterministic replay foundations and crash diagnostics;
 - external data-driven mod packages.
 
-The playable baseline remains Windows x86. Native Windows x64 development runs
-alongside the patrol pilot. Switching the distributed build requires
+Windows x64 is the primary game and tools build. Windows x86 remains available for
 [same-revision acceptance](docs/design/physics-navigation/Delivery.md#переход-на-windows-x64).
 Linux, macOS and multiplayer remain later work.
 
@@ -103,7 +102,7 @@ AI and player acceptance remain open. The [physics and navigation checkpoint](do
 records the scenarios, results and outstanding work. The [design](docs/design/physics-navigation/README.md)
 describes the architecture and acceptance criteria.
 
-The current `develop` frontier produces a modern MSVC Win32 `rr2nw.exe` that
+The current `develop` frontier produces a modern MSVC x64 `rr2nw.exe` that
 loads all nine May retail Levels from an installation or mounted CD, constructs
 the recovered gameplay/service graph and renders the real textured scene. The
 software path owns and clears the 640x480 frame, supports all twelve submitted
@@ -153,7 +152,7 @@ also build independently of the renderer, while the complete recovered
 `Fountain.cpp` is held as a warning-free compile gate. Vehicle static state now
 round-trips through the real save backend, and all four recovered Vehicle
 translation units form a strict warning-free compile gate. The first bounded
-Win32 `rr2nw.exe` now starts without the legacy installer, validates an explicit
+Windows `rr2nw.exe` now starts without the legacy installer, validates an explicit
 read-only retail data directory and records a deterministic pre-content marker;
 the recovered gameplay runtime and level-ready gate are still open.
 The first link-dependency tranche now builds the real config parser and Player,
@@ -178,24 +177,21 @@ retail/install manifests remain local and ignored.
 
 ## Modern build foundation
 
-The Win32 baseline uses Visual Studio 2022/MSVC.
-
-```powershell
-cmake --preset windows-msvc-x86
-cmake --build --preset windows-msvc-x86-debug --parallel
-ctest --preset windows-msvc-x86-debug
-```
-
-Use a separate build tree for the native x64 candidate. Both targets have
-Debug, Release and RelWithDebInfo (playtest) presets.
+Use Visual Studio 2022/MSVC. Both architectures support Debug, Release and
+RelWithDebInfo (playtest) in separate build trees.
 
 ```powershell
 cmake --preset windows-msvc-x64
-cmake --build --preset windows-msvc-x64-playtest --parallel
+cmake --build --preset windows-msvc-x64-playtest --parallel 4
 ctest --preset windows-msvc-x64-playtest
 ```
 
-Pass `-BuildDirectory build/windows-msvc-x64` to `tools/release/New-WindowsPackage.ps1`.
+For a control build, substitute `x86` for `x64` in all three preset names.
+The Windows package and campaign playtest tools default to x64. For Win32,
+pass `-BuildDirectory build/windows-msvc-x86` to `tools/release/New-WindowsPackage.ps1`
+or `-Game build/windows-msvc-x86/RelWithDebInfo/rr2nw.exe` to
+`tools/physics/New-CampaignPlaytest.ps1`. Set `RR2NW_ACCEPTANCE_ARCH=x86`
+for the optional Win32 acceptance scripts. Explicit build roots take priority.
 The package name and manifest use the architecture of both PE images. For
 cross-architecture checks, use separate settings, diagnostic and save paths
 and separate `RR2NW_NAV_CACHE` directories. Test existing saves on copies.
@@ -232,7 +228,7 @@ a synthetic nine-level fixture and verifies that startup does not alter data.
 An original retail Level can be selected without changing its `game.cfg`:
 
 ```powershell
-& ".\build\windows-msvc-x86\Release\rr2nw.exe" --data-dir "X:\path\to\retail\nw" --start-level "Level.03N"
+& ".\build\windows-msvc-x64\Release\rr2nw.exe" --data-dir "X:\path\to\retail\nw" --start-level "Level.03N"
 ```
 
 The executable reads retail content in place and writes diagnostics to the user

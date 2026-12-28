@@ -38,7 +38,7 @@ Remotes должны иметь однозначные роли:
 Рекомендуемые checkpoints:
 
 - `v0.0.1` — automated evidence/manifests;
-- `v0.1.0` — first public modern Windows x86 release with documented limits;
+- `v0.1.0` — first public modern Windows x64 release with documented limits;
 - `v0.2.0` — SDL platform/stability;
 - `v0.5.0` — retail parity;
 - `v0.7.0` — save/replay/VFS;

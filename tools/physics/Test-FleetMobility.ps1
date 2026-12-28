@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory)] [string] $DataRoot,
     [Parameter(Mandatory)] [string] $PlacementPack,
     [uint32[]] $Seed = @(2711, 7439),
-    [string] $Lab = "$PSScriptRoot/../../build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe",
+    [string] $Lab = "$PSScriptRoot/../../build/windows-msvc-x64/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe",
     [ValidateRange(1, 1000)] [uint32[]] $ReferenceRadius = @(32, 64),
     [switch] $RoutesOnly,
     [string] $OutputDirectory = "$PSScriptRoot/../../build/physics-admission/fleet-$([guid]::NewGuid())"

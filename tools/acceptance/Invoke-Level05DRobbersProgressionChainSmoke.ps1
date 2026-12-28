@@ -14,7 +14,7 @@ $ErrorActionPreference = "Stop"
 $repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
 $DataRoot = [IO.Path]::GetFullPath($DataRoot)
 if ([string]::IsNullOrWhiteSpace($BuildRoot)) {
-    $BuildRoot = Join-Path $repositoryRoot "build\windows-msvc-x86"
+    $BuildRoot = (& "$PSScriptRoot/Get-AcceptanceBuildRoot.ps1")
 }
 $BuildRoot = [IO.Path]::GetFullPath($BuildRoot)
 if ([string]::IsNullOrWhiteSpace($OutputRoot)) {

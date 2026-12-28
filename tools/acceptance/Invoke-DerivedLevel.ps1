@@ -127,7 +127,7 @@ foreach ($configurationName in $Configuration) {
     $missingLogs = Join-Path $caseRoot "missing-catalog-logs"
     $invalidLogs = Join-Path $caseRoot "invalid-base-logs"
     $saves = Join-Path $caseRoot "saves"
-    $executable = Join-Path $repositoryRoot "build\windows-msvc-x86\$configurationName\rr2nw.exe"
+    $executable = Join-Path (& "$PSScriptRoot/Get-AcceptanceBuildRoot.ps1") "$configurationName\rr2nw.exe"
     $result = "PASS"
     $detail = ""
     $contentFingerprint = [UInt64]0

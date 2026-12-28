@@ -143,8 +143,8 @@ function Get-LevelCatalog([string]$Root) {
 function Read-NativeVehicleCatalog(
     [string]$ConfigurationName, [string]$LevelName,
     [string]$CatalogRoot) {
-    $executable = Join-Path $repositoryRoot (
-        "build\windows-msvc-x86\{0}\rr2nw.exe" -f $ConfigurationName)
+    $executable = Join-Path (& "$PSScriptRoot/Get-AcceptanceBuildRoot.ps1") (
+        "{0}\rr2nw.exe" -f $ConfigurationName)
     $caseRoot = Join-Path $CatalogRoot "$ConfigurationName-$LevelName"
     $saveDirectory = Join-Path $caseRoot "saves"
     $diagnostics = Join-Path $caseRoot "diagnostics"
@@ -298,8 +298,8 @@ if ($AcrossProcess -or $AcrossLevel) {
         }
     }
     foreach ($configurationName in $Configuration) {
-        $executable = Join-Path $repositoryRoot (
-            "build\windows-msvc-x86\{0}\rr2nw.exe" -f $configurationName)
+        $executable = Join-Path (& "$PSScriptRoot/Get-AcceptanceBuildRoot.ps1") (
+            "{0}\rr2nw.exe" -f $configurationName)
         if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
             throw "Executable not found; build $configurationName first: $executable"
         }
@@ -684,8 +684,8 @@ if ($AcrossProcess -or $AcrossLevel) {
 
 $records = [Collections.Generic.List[object]]::new()
 foreach ($configurationName in $Configuration) {
-    $executable = Join-Path $repositoryRoot (
-        "build\windows-msvc-x86\{0}\rr2nw.exe" -f $configurationName)
+    $executable = Join-Path (& "$PSScriptRoot/Get-AcceptanceBuildRoot.ps1") (
+        "{0}\rr2nw.exe" -f $configurationName)
     if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
         throw "Executable not found; build $configurationName first: $executable"
     }

@@ -58,8 +58,8 @@ $records = [Collections.Generic.List[object]]::new()
 $normalizedRoots = @($DataRoot | ForEach-Object { [IO.Path]::GetFullPath($_) })
 
 foreach ($configurationName in $Configuration) {
-    $executable = Join-Path $repositoryRoot (
-        "build\windows-msvc-x86\{0}\rr2nw_recovered_game_services_runtime_smoke.exe" -f
+    $executable = Join-Path (& "$PSScriptRoot/Get-AcceptanceBuildRoot.ps1") (
+        "{0}\rr2nw_recovered_game_services_runtime_smoke.exe" -f
         $configurationName)
     if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
         throw "Service smoke not found; build $configurationName first: $executable"

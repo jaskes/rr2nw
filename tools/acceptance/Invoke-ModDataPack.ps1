@@ -383,7 +383,7 @@ foreach ($configurationName in $Configuration) {
         Join-Path $caseRoot "missing-tank-projectile-logs"
     $baseSaves = Join-Path $caseRoot "base-saves"
     $identitySaves = Join-Path $caseRoot "identity-saves"
-    $executable = Join-Path $repositoryRoot "build\windows-msvc-x86\$configurationName\rr2nw.exe"
+    $executable = Join-Path (& "$PSScriptRoot/Get-AcceptanceBuildRoot.ps1") "$configurationName\rr2nw.exe"
     $result = "PASS"
     $detail = ""
     $baseFingerprint = [UInt64]0

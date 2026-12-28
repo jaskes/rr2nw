@@ -2,23 +2,24 @@
 
 These tools do **not** enable the new physics in `rr2nw.exe`. The current gate
 is recorded in [Progress](../../docs/design/physics-navigation/Progress.md).
-Run from the repository root with MSVC 2022 Win32 and CMake 3.24+.
+Use the x86 presets and explicit -Game or -Lab paths for control runs.
+Run from the repository root with MSVC 2022 x64 and CMake 3.24+.
 
 ```powershell
-cmake --preset windows-msvc-x86
-cmake --build --preset windows-msvc-x86-playtest --parallel 4
-ctest --preset windows-msvc-x86-playtest --output-on-failure
+cmake --preset windows-msvc-x64
+cmake --build --preset windows-msvc-x64-playtest --parallel 4
+ctest --preset windows-msvc-x64-playtest --output-on-failure
 python tools/physics/test_inventory.py -v
 python tools/physics/inventory_retail.py --retail-root 'E:\Games\The Next Worlds' --output build/physics-admission/retail-inventory.json
 
 # Pure synthetic backend + resource-decoder cases; no retail files needed:
-& build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_movement_admission.exe
+& build/windows-msvc-x64/src/movement_lab/RelWithDebInfo/rr2nw_movement_admission.exe
 
 # Read-only retail geometry: all static objects and all 512x512 terrain cells:
-& build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_scene_geometry_admission.exe 'E:\Games\The Next Worlds\Level.03N'
+& build/windows-msvc-x64/src/movement_lab/RelWithDebInfo/rr2nw_scene_geometry_admission.exe 'E:\Games\The Next Worlds\Level.03N'
 
 # Existing runtime at 40 fixed 25 ms frames; stdout includes legacy diagnostics:
-& build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_live_profile_admission.exe 'E:\Games\The Next Worlds\Level.03N'
+& build/windows-msvc-x64/src/movement_lab/RelWithDebInfo/rr2nw_live_profile_admission.exe 'E:\Games\The Next Worlds\Level.03N'
 ```
 
 Repeat both retail tools for the nine directories listed in the installation's
@@ -32,8 +33,8 @@ LOD 0 pose. `uncreated=1` means that a script object is not an active physical u
 not only fields present in `vessels.cfg`. A configured dynamic is not necessarily
 referenced by VehicleAttr; join by `m_dynamic` before counting supported families.
 
-Repeat the synthetic target under `windows-msvc-x86-debug` and
-`windows-msvc-x86-release` for the other configurations. The CTest case is named
+Repeat the synthetic target under `windows-msvc-x64-debug` and
+`windows-msvc-x64-release` for the other configurations. The CTest case is named
 `movement-backend-admission`. Geometry and profile runs require separately
 installed, legally owned data and are intentionally not made unconditional CTest
 fixtures. No retail meshes/textures/scripts are copied into this repository.
@@ -110,7 +111,7 @@ Coordinates are in world metres, with Y up. The vertical interval distinguishes
 roads that pass over one another.
 
 ```powershell
-$lab = 'build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
+$lab = 'build/windows-msvc-x64/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
 $data = 'E:/Games/The Next Worlds'
 $order = '1436.45719 321 -4924.78092 -2.75825 317 319.5 1427.48107 320.4 -4947.03916 4 1200'
 ./tools/physics/Invoke-GameCheck.ps1 -Game $lab -GameArguments @("$data/Level.03N", '--chassis-order=peop.attr.Jeep.P1') -StandardInput $order
@@ -184,7 +185,7 @@ script, and the requested number of fixed simulation ticks. The runner
 uses the shared offscreen guard on Windows.
 
 ```powershell
-$lab = 'build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
+$lab = 'build/windows-msvc-x64/src/movement_lab/RelWithDebInfo/rr2nw_retail_unit_movement_admission.exe'
 python tools/physics/check_campaign_routes.py 'E:/Games/The Next Worlds' <placement-pack-directory> $lab build/physics-admission/campaign-routes --ticks 120
 ```
 

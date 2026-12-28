@@ -5,9 +5,9 @@ here until a source-backed implementation and its regression gate are complete.
 
 ## Platform and distribution
 
-- The supported binary is Windows x86 running on 64-bit Windows 10 or 11.
-  [Native x64 validation](design/physics-navigation/Delivery.md#переход-на-windows-x64)
-  follows the 02N pilot. The separate x64 build proceeds in parallel.
+- Windows x64 is the default on Windows 10 and 11. Keep Win32 for comparison.
+  Use [verified slot import](design/physics-navigation/Delivery.md#проверка-переноса-одного-слота-win32)
+  on copies of movement saves with their original Win32 executable.
   Linux and macOS builds remain post-1.0 work.
 - The 0.1.0 candidate is a portable ZIP. There is no installer, registry
   dependency, bundled DirectX/RSX setup or automatic CD copier.

@@ -21,7 +21,7 @@ $repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
 $DataRoot = [IO.Path]::GetFullPath($DataRoot)
 if ($ModDirectory) { $ModDirectory = (Resolve-Path -LiteralPath $ModDirectory).Path }
 if ([string]::IsNullOrWhiteSpace($BuildRoot)) {
-    $BuildRoot = Join-Path $repositoryRoot "build\windows-msvc-x86"
+    $BuildRoot = (& "$PSScriptRoot/Get-AcceptanceBuildRoot.ps1")
 } elseif (-not [IO.Path]::IsPathRooted($BuildRoot)) {
     $BuildRoot = Join-Path $repositoryRoot $BuildRoot
 }

@@ -1,7 +1,7 @@
 # Windows package and mod validator
 
 The Windows package is a redistributable engine/tooling artifact, not a copy
-of Russian Roulette II. It contains the modern x86 executable, the standalone
+of Russian Roulette II. It contains the native x64 executable, the standalone
 mod validator, their matching PDB/MAP diagnostics, copyright-free example mods
 and selected documentation. It does not contain retail data, the retail
 executable, installers, saves or dumps.
@@ -30,7 +30,7 @@ The validator requires a legal retail data root because derived Level bases
 must be checked against the same nine-entry catalog used by the game:
 
 ```powershell
-& ".\build\windows-msvc-x86\Release\rr2nw-mod-validator.exe" `
+& ".\build\windows-msvc-x64\Release\rr2nw-mod-validator.exe" `
   --data-dir "E:\Games\The Next Worlds" `
   --mods-dir "$PWD\examples\mods"
 ```
@@ -109,7 +109,7 @@ its archive SHA-256 must be preserved with the manual evidence.
 Freeze and verify an already-created archive without rebuilding it:
 
 ```powershell
-$archive = ".\rr2nw-0.1.0-windows-x86-0123456789ab.zip"
+$archive = ".\rr2nw-0.1.0-windows-x64-0123456789ab.zip"
 $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
 & ".\tools\release\Test-WindowsFrozenPackage.ps1" `
   -ArchivePath $archive `
@@ -120,7 +120,7 @@ $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
   -ExpectedVersion "0.1.0"
 ```
 
-The verifier admits only schema-2 Release/x86 packages with clean tracked
+The verifier admits schema-2 Release packages for x64 and x86 with clean tracked
 source/revision proof. It validates the sidecar and ZIP closure before
 extraction, re-hashes every manifest row, re-reads PE/CodeView identity,
 reproduces the packaged compatibility report, runs base/example runtime smoke
@@ -130,8 +130,8 @@ rebuilds the archive and never marks a human row as passed.
 Record one result on the matching host:
 
 ```powershell
-& ".\candidate-evidence\u\rr2nw-0.1.0-windows-x86-0123456789ab\tools\Invoke-WindowsManualCampaign.ps1" `
-  -PackageRoot ".\candidate-evidence\u\rr2nw-0.1.0-windows-x86-0123456789ab" `
+& ".\candidate-evidence\u\rr2nw-0.1.0-windows-x64-0123456789ab\tools\Invoke-WindowsManualCampaign.ps1" `
+  -PackageRoot ".\candidate-evidence\u\rr2nw-0.1.0-windows-x64-0123456789ab" `
   -EvidenceRoot ".\candidate-evidence\manual" `
   -PackageArchiveSha256 $hash `
   -CaseId "windows10-input" `

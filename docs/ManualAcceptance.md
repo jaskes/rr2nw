@@ -79,7 +79,7 @@ It never rewrites `game.cfg`.
 From the repository root, start the mounted-disc `Level.03N` in Release:
 
 ```powershell
-& ".\build\windows-msvc-x86\Release\rr2nw.exe" --data-dir "G:\nw" --start-level "Level.03N" --diagnostics-dir "$PWD\manual-logs\manual-Level.03N" --save-dir "$PWD\manual-logs\saves-Level.03N"
+& ".\build\windows-msvc-x64\Release\rr2nw.exe" --data-dir "G:\nw" --start-level "Level.03N" --diagnostics-dir "$PWD\manual-logs\manual-Level.03N" --save-dir "$PWD\manual-logs\saves-Level.03N"
 ```
 
 The nine May retail names are:
@@ -102,8 +102,8 @@ Use the optimized-symbol build for walking, driving, mission and save/load
 checks. Both commands below are deliberately single PowerShell lines:
 
 ```powershell
-cmake --build --preset windows-msvc-x86-playtest
-& ".\build\windows-msvc-x86\RelWithDebInfo\rr2nw.exe" --data-dir "E:\Games\The Next Worlds" --start-level "Level.01N" --developer-mode --diagnostics-dir "$PWD\manual-logs\playtest-Level.01N"
+cmake --build --preset windows-msvc-x64-playtest
+& ".\build\windows-msvc-x64\RelWithDebInfo\rr2nw.exe" --data-dir "E:\Games\The Next Worlds" --start-level "Level.01N" --developer-mode --diagnostics-dir "$PWD\manual-logs\playtest-Level.01N"
 ```
 
 `RelWithDebInfo` keeps the PDB and all runtime diagnostics but optimizes the
@@ -123,8 +123,8 @@ not merely uneven presentation. Retain the log and the exact Level/route.
 An ordinary launch deliberately omits `--start-level`:
 
 ```powershell
-cmake --build --preset windows-msvc-x86-playtest
-& ".\build\windows-msvc-x86\RelWithDebInfo\rr2nw.exe" --data-dir "E:\Games\The Next Worlds"
+cmake --build --preset windows-msvc-x64-playtest
+& ".\build\windows-msvc-x64\RelWithDebInfo\rr2nw.exe" --data-dir "E:\Games\The Next Worlds"
 ```
 
 After the authored initial presentation, the `RR2NW 0.1.0` title card must
@@ -181,8 +181,8 @@ Build the optimized playtest configuration and start an ordinary game without
 a developer capability:
 
 ```powershell
-cmake --build --preset windows-msvc-x86-playtest
-& ".\build\windows-msvc-x86\RelWithDebInfo\rr2nw.exe" --data-dir "E:\Games\The Next Worlds" --start-level "Level.03N" --diagnostics-dir "$PWD\manual-logs\in-game-shell"
+cmake --build --preset windows-msvc-x64-playtest
+& ".\build\windows-msvc-x64\RelWithDebInfo\rr2nw.exe" --data-dir "E:\Games\The Next Worlds" --start-level "Level.03N" --diagnostics-dir "$PWD\manual-logs\in-game-shell"
 ```
 
 Press `Esc`. The world must stop immediately and the menu must be drawn inside
@@ -299,7 +299,7 @@ owner graph and a manual mission run for timed engagement behavior.
 Use the Playtest build so software-render cost does not dominate the result:
 
 ```powershell
-& ".\build\windows-msvc-x86\RelWithDebInfo\rr2nw.exe" --data-dir "E:\Games\The Next Worlds" --start-level "Level.03N" --developer-mode --diagnostics-dir "$PWD\manual-logs\actor-interpolation-Level.03N"
+& ".\build\windows-msvc-x64\RelWithDebInfo\rr2nw.exe" --data-dir "E:\Games\The Next Worlds" --start-level "Level.03N" --developer-mode --diagnostics-dir "$PWD\manual-logs\actor-interpolation-Level.03N"
 ```
 
 Approach the dragonflies or another moving mission group until it acquires and
@@ -450,7 +450,7 @@ run this as one PowerShell line; the smoke suppresses briefing UI and exits by
 itself:
 
 ```powershell
-& ".\build\windows-msvc-x86\Debug\rr2nw.exe" --data-dir "E:\Games\The Next Worlds" --start-level "Level.03N" --mission-smoke --mission-center "Inhabitants.Recruit.0" --diagnostics-dir "$PWD\manual-logs\mission-inhabitants"
+& ".\build\windows-msvc-x64\Debug\rr2nw.exe" --data-dir "E:\Games\The Next Worlds" --start-level "Level.03N" --mission-smoke --mission-center "Inhabitants.Recruit.0" --diagnostics-dir "$PWD\manual-logs\mission-inhabitants"
 ```
 
 The log must name `ProjectS22` and report `staged=1`, `scripts=1`,
@@ -468,7 +468,7 @@ FLC must appear first, the authored ProjectS25 briefing must follow, and the
 process must then exit by itself:
 
 ```powershell
-& ".\build\windows-msvc-x86\RelWithDebInfo\rr2nw.exe" --data-dir "E:\Games\The Next Worlds" --start-level "Level.03N" --mission-briefing-smoke --mission-center "Marauders.Recruit.0" --diagnostics-dir "$PWD\manual-logs\mission-briefing"
+& ".\build\windows-msvc-x64\RelWithDebInfo\rr2nw.exe" --data-dir "E:\Games\The Next Worlds" --start-level "Level.03N" --mission-briefing-smoke --mission-center "Marauders.Recruit.0" --diagnostics-dir "$PWD\manual-logs\mission-briefing"
 ```
 
 The log must name `ProjectS25`, report
@@ -807,7 +807,7 @@ fixed files live in `%LOCALAPPDATA%\RR2NW\saves`. For an isolated manual pass:
 
 ```powershell
 $saveRoot = "$PWD\manual-logs\save-load-Level.04D"
-& ".\build\windows-msvc-x86\RelWithDebInfo\rr2nw.exe" --data-dir "E:\Games\The Next Worlds" --start-level "Level.04D" --diagnostics-dir "$saveRoot\logs" --save-dir "$saveRoot\saves"
+& ".\build\windows-msvc-x64\RelWithDebInfo\rr2nw.exe" --data-dir "E:\Games\The Next Worlds" --start-level "Level.04D" --diagnostics-dir "$saveRoot\logs" --save-dir "$saveRoot\saves"
 ```
 
 In the visible window:
@@ -1004,7 +1004,7 @@ unchanged archive before any human row; `source_package_inputs_tracked` must
 also be true:
 
 ```powershell
-$archive = ".\rr2nw-0.1.0-windows-x86-0123456789ab.zip"
+$archive = ".\rr2nw-0.1.0-windows-x64-0123456789ab.zip"
 $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
 & ".\tools\release\Test-WindowsFrozenPackage.ps1" `
   -ArchivePath $archive `
@@ -1055,7 +1055,7 @@ the selected retail attribute's real damage/impulse rules; `spark` is the safe
 visual-only choice:
 
 ```powershell
-& ".\build\windows-msvc-x86\Release\rr2nw.exe" `
+& ".\build\windows-msvc-x64\Release\rr2nw.exe" `
   --data-dir "E:\Games\The Next Worlds" `
   --mod-dir "$PWD\examples\mods\rr2nw.example.script-events" `
   --start-level "Level.05D" `
@@ -1063,7 +1063,7 @@ visual-only choice:
 ```
 
 ```powershell
-& ".\build\windows-msvc-x86\Release\rr2nw.exe" `
+& ".\build\windows-msvc-x64\Release\rr2nw.exe" `
   --data-dir "E:\Games\The Next Worlds" `
   --mod-dir "$PWD\examples\mods\rr2nw.example.gameplay-tuning" `
   --start-level "Level.05D" `
@@ -1611,7 +1611,7 @@ The UI-suppressed Level.03N Marauders smoke now includes an exact dynamic
 collision probe:
 
 ```powershell
-& ".\build\windows-msvc-x86\RelWithDebInfo\rr2nw.exe" --mission-smoke --mission-center "Marauders.Recruit.0" --data-dir "E:\Games\The Next Worlds" --start-level "Level.03N" --diagnostics-dir "$PWD\manual-logs\guide-obstacle"
+& ".\build\windows-msvc-x64\RelWithDebInfo\rr2nw.exe" --mission-smoke --mission-center "Marauders.Recruit.0" --data-dir "E:\Games\The Next Worlds" --start-level "Level.03N" --diagnostics-dir "$PWD\manual-logs\guide-obstacle"
 ```
 
 `mission_smoke_guide_obstacle` contains ten slash-separated fields:
@@ -1760,7 +1760,7 @@ Level.03N is the mixed-media stress row: 9 actions, 5 flights, 4 FLCs,
 Then launch Level.03N normally to exercise the real synchronous presenter:
 
 ```powershell
-& ".\build\windows-msvc-x86\RelWithDebInfo\rr2nw.exe" --data-dir "E:\Games\The Next Worlds" --start-level "Level.03N" --diagnostics-dir "$PWD\manual-logs\level-intro-visible"
+& ".\build\windows-msvc-x64\RelWithDebInfo\rr2nw.exe" --data-dir "E:\Games\The Next Worlds" --start-level "Level.03N" --diagnostics-dir "$PWD\manual-logs\level-intro-visible"
 ```
 
 The intro must enter its authored camera/FLC sequence instead of failing at
@@ -1790,7 +1790,7 @@ Use Release for this visual/physics pass and keep the default per-user slots so
 the known Level.05D save remains available:
 
 ```powershell
-& ".\build\windows-msvc-x86\Release\rr2nw.exe" --data-dir "E:\Games\The Next Worlds" --start-level "Level.05D" --diagnostics-dir "$PWD\manual-logs\taxi-stability-Level.05D"
+& ".\build\windows-msvc-x64\Release\rr2nw.exe" --data-dir "E:\Games\The Next Worlds" --start-level "Level.05D" --diagnostics-dir "$PWD\manual-logs\taxi-stability-Level.05D"
 ```
 
 1. load the matching Level.05D slot if desired;
@@ -1874,8 +1874,8 @@ it neither reads nor copies retail media. It will be audible for about half a
 second:
 
 ```powershell
-cmake --build ".\build\windows-msvc-x86" --config RelWithDebInfo --target rr2nw_audio_device_smoke -- /m:1 /nodeReuse:false
-& ".\build\windows-msvc-x86\RelWithDebInfo\rr2nw_audio_device_smoke.exe" --listen-loop
+cmake --build ".\build\windows-msvc-x64" --config RelWithDebInfo --target rr2nw_audio_device_smoke -- /m:1 /nodeReuse:false
+& ".\build\windows-msvc-x64\RelWithDebInfo\rr2nw_audio_device_smoke.exe" --listen-loop
 ```
 
 The result must contain `deferred=1 active=1 stopped=1`,
@@ -1899,8 +1899,8 @@ left, moves to the right and then beyond the outer distance, so it should be
 heard left, then right, then silence. It neither reads nor copies retail media:
 
 ```powershell
-cmake --build ".\build\windows-msvc-x86" --config RelWithDebInfo --target rr2nw_audio_device_smoke -- /m:1 /nodeReuse:false
-& ".\build\windows-msvc-x86\RelWithDebInfo\rr2nw_audio_device_smoke.exe" --listen-moving-loop
+cmake --build ".\build\windows-msvc-x64" --config RelWithDebInfo --target rr2nw_audio_device_smoke -- /m:1 /nodeReuse:false
+& ".\build\windows-msvc-x64\RelWithDebInfo\rr2nw_audio_device_smoke.exe" --listen-moving-loop
 ```
 
 The result must report `spatial=1/2/1/4/2` together with
@@ -1926,8 +1926,8 @@ movement but keeps the physical device closed.
 The following opt-in gate is audible and uses only a generated 440 Hz tone:
 
 ```powershell
-cmake --build ".\build\windows-msvc-x86" --config RelWithDebInfo --target rr2nw_audio_device_smoke -- /m:1 /nodeReuse:false
-& ".\build\windows-msvc-x86\RelWithDebInfo\rr2nw_audio_device_smoke.exe" --listen-vehicle-pitch
+cmake --build ".\build\windows-msvc-x64" --config RelWithDebInfo --target rr2nw_audio_device_smoke -- /m:1 /nodeReuse:false
+& ".\build\windows-msvc-x64\RelWithDebInfo\rr2nw_audio_device_smoke.exe" --listen-vehicle-pitch
 ```
 
 It should sound low, then high, and report `vehicle=1/2/0/1` together with
@@ -1948,8 +1948,8 @@ report authored stream starts with zero failures and
 This separate opt-in gate is audible but reads only its generated fixture:
 
 ```powershell
-cmake --build ".\build\windows-msvc-x86" --config RelWithDebInfo --target rr2nw_audio_device_smoke -- /m:1 /nodeReuse:false
-& ".\build\windows-msvc-x86\RelWithDebInfo\rr2nw_audio_device_smoke.exe" --listen-stream
+cmake --build ".\build\windows-msvc-x64" --config RelWithDebInfo --target rr2nw_audio_device_smoke -- /m:1 /nodeReuse:false
+& ".\build\windows-msvc-x64\RelWithDebInfo\rr2nw_audio_device_smoke.exe" --listen-stream
 ```
 
 It must report `exact=1`, six submitted buffers and 264600 submitted sample
@@ -2001,7 +2001,7 @@ is a failure.
 The hermetic codec row is part of CTest:
 
 ```powershell
-ctest --test-dir ".\build\windows-msvc-x86" -C RelWithDebInfo --output-on-failure -R "(vehicle-control-journal|replay-hash-journal)"
+ctest --test-dir ".\build\windows-msvc-x64" -C RelWithDebInfo --output-on-failure -R "(vehicle-control-journal|replay-hash-journal)"
 ```
 
 Run the installed runtime matrix in all maintained configurations. Every
@@ -2073,7 +2073,7 @@ For a manual one-shot settings migration, first choose a fresh modern settings
 destination and keep the retail source read-only:
 
 ```powershell
-& ".\build\windows-msvc-x86\RelWithDebInfo\rr2nw.exe" --data-dir "E:\Games\The Next Worlds" --settings-file "$env:LOCALAPPDATA\RR2NW\legacy-import-check.cfg" --import-legacy-config "E:\Games\The Next Worlds\saves\config.cfg"
+& ".\build\windows-msvc-x64\RelWithDebInfo\rr2nw.exe" --data-dir "E:\Games\The Next Worlds" --settings-file "$env:LOCALAPPDATA\RR2NW\legacy-import-check.cfg" --import-legacy-config "E:\Games\The Next Worlds\saves\config.cfg"
 ```
 
 The startup log must contain `legacy_config_import=1`, profile 1, 44 source

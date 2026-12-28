@@ -132,9 +132,9 @@ def render(root, folder, archetypes=None, book=False):
                   'Получите локальные экспорты по [инструкции физического атласа]'
                   '(../design/physics-navigation/LegacyIntegration.md#просмотр-настоящих-моделей). '
                   'Для моделей, которые впервые появляются по сценарию, дополнительно выгрузите таблицы типов. '
-                  'Команды выполняются из корня репозитория после сборки Win32 RelWithDebInfo. Для отрисовки нужен Python с Pillow.', '',
+                  'Команды выполняются из корня репозитория после сборки x64 RelWithDebInfo. Для отрисовки нужен Python с Pillow.', '',
                   '```powershell', "$data = 'E:/Games/The Next Worlds'", "$out = 'build/physics-admission'",
-                  "$export = './build/windows-msvc-x86/src/movement_lab/RelWithDebInfo/rr2nw_unit_model_export.exe'",
+                  "$export = './build/windows-msvc-x64/src/movement_lab/RelWithDebInfo/rr2nw_unit_model_export.exe'",
                   "foreach ($level in '01D','01N','02D','02N','03N','04D','05D','06N','07N') {",
                   '  & $export "$data/Level.$level" "$out/unit-archetypes/$level" --archetypes',
                   '  if ($LASTEXITCODE) { throw "Level.$level" }', '}',

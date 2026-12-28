@@ -146,7 +146,7 @@ $expectedHowitzers = @{
 }
 
 foreach ($configurationName in $Configuration) {
-    $executable = Join-Path $repositoryRoot "build\windows-msvc-x86\$configurationName\rr2nw.exe"
+    $executable = Join-Path (& "$PSScriptRoot/Get-AcceptanceBuildRoot.ps1") "$configurationName\rr2nw.exe"
     if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
         throw "Executable not found; build $configurationName first: $executable"
     }

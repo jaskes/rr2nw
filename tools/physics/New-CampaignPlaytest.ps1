@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)] [string] $DataRoot,
     [Parameter(Mandatory)] [string] $Destination,
-    [string] $Game = "$PSScriptRoot/../../build/windows-msvc-x86/RelWithDebInfo/rr2nw.exe",
+    [string] $Game = "$PSScriptRoot/../../build/windows-msvc-x64/RelWithDebInfo/rr2nw.exe",
     [string] $Navigation
 )
 

@@ -66,8 +66,8 @@ foreach ($level in @($ForeignLevel, $OccupiedLevel)) {
 
 $records = [Collections.Generic.List[object]]::new()
 foreach ($configurationName in $Configuration) {
-    $executable = Join-Path $repositoryRoot (
-        "build\windows-msvc-x86\{0}\" +
+    $executable = Join-Path (& "$PSScriptRoot/Get-AcceptanceBuildRoot.ps1") (
+        "{0}\" +
         "rr2nw_recovered_game_services_runtime_smoke.exe")
     $executable = $executable -f $configurationName
     if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {

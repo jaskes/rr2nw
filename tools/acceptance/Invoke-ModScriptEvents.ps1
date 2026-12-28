@@ -163,8 +163,8 @@ foreach ($configurationName in $Configuration) {
     $rawLabelLogs = Join-Path $caseRoot "raw-label-logs"
     $missingAttributeLogs = Join-Path $caseRoot "missing-attribute-logs"
     $saves = Join-Path $caseRoot "saves"
-    $executable = Join-Path $repositoryRoot `
-        "build\windows-msvc-x86\$configurationName\rr2nw.exe"
+    $executable = Join-Path (& "$PSScriptRoot/Get-AcceptanceBuildRoot.ps1") `
+        "$configurationName\rr2nw.exe"
     $result = "PASS"
     $detail = ""
     $eventFingerprint = [UInt64]0

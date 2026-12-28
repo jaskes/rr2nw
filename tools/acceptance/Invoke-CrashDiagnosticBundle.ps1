@@ -18,7 +18,7 @@ $ErrorActionPreference = "Stop"
 $repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
 $dataPath = [IO.Path]::GetFullPath($DataRoot)
 if ([string]::IsNullOrWhiteSpace($BuildRoot)) {
-    $BuildRoot = Join-Path $repositoryRoot "build\windows-msvc-x86"
+    $BuildRoot = (& "$PSScriptRoot/Get-AcceptanceBuildRoot.ps1")
 } elseif (-not [IO.Path]::IsPathRooted($BuildRoot)) {
     $BuildRoot = Join-Path $repositoryRoot $BuildRoot
 }
@@ -123,6 +123,20 @@ foreach ($configurationName in $Configuration) {
     if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
         throw "Executable not found; build $configurationName first: $executable"
     }
+    # An explicit BuildRoot may point at either architecture.
+    $pe = [IO.BinaryReader]::new([IO.File]::OpenRead($executable))
+    try {
+        $pe.BaseStream.Position = 0x3c
+        $pe.BaseStream.Position = $pe.ReadInt32()
+        if ($pe.ReadUInt32() -ne 0x4550) { throw "Missing PE signature in $executable" }
+        $processArchitecture = switch ($pe.ReadUInt16()) {
+            0x014c { 'x86' }
+            0x8664 { 'x64' }
+            default { throw "Unsupported executable architecture in $executable" }
+        }
+    } finally {
+        $pe.Dispose()
+    }
     $caseRoot = Join-Path $OutputRoot $configurationName
     $diagnostics = Join-Path $caseRoot "diagnostics"
     $settings = Join-Path $caseRoot "settings.cfg"
@@ -193,7 +207,7 @@ foreach ($configurationName in $Configuration) {
     foreach ($entry in @{
             format = "RR2CRASH1"
             configuration = $configurationName
-            process_architecture = "x86"
+            process_architecture = $processArchitecture
             exception_code = "0x$exceptionHex"
             minidump = "crash.dmp"
             minidump_type = "MiniDumpNormal"

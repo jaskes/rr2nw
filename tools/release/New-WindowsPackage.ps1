@@ -25,7 +25,7 @@ $outputPath = [IO.Path]::GetFullPath($OutputRoot)
 [IO.Directory]::CreateDirectory($outputPath) | Out-Null
 
 if ([string]::IsNullOrWhiteSpace($BuildDirectory)) {
-    $BuildDirectory = Join-Path $repositoryRoot 'build\windows-msvc-x86'
+    $BuildDirectory = Join-Path $repositoryRoot 'build\windows-msvc-x64'
 }
 $BuildDirectory = [IO.Path]::GetFullPath($BuildDirectory)
 if (-not $SkipBuild) {
