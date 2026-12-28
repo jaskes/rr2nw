@@ -35,16 +35,18 @@
 #include <array>
 #include <mutex>
 #include <tuple>
-#include <thread>
+#include <exception>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <set>
 #include <limits>
 #include <stdexcept>
 
 namespace rr2nw::physics {
+unsigned SimulationLanes();
 namespace {
 constexpr JPH::ObjectLayer kStatic=0,kUnit=1,kCharacterProxy=2;
 constexpr float kSubstep=float(PhysicsWorld::TickSeconds/2);
@@ -710,8 +712,16 @@ struct PhysicsWorld::Impl {
   JPH::EPhysicsUpdateError StepNative(float drumReach) {
     // Geometry-only worlds never step. Create workers only for a running simulation.
     if (!jobs) {
-      const unsigned lanes=std::clamp(std::thread::hardware_concurrency(),1u,4u);
-      jobs.emplace(JPH::cMaxPhysicsJobs,JPH::cMaxPhysicsBarriers,int(lanes)-1);
+      jobs.emplace(JPH::cMaxPhysicsJobs,JPH::cMaxPhysicsBarriers,0);
+      try {
+        const auto lanes=SimulationLanes();
+        if (lanes>1) jobs->SetNumThreads(int(lanes)-1);
+      } catch (const std::exception&) {
+        // Join any threads created before a resource failure.
+        jobs->SetNumThreads(0);
+      }
+      if (std::getenv("RR2NW_PROFILE_ROUTES"))
+        std::printf("Physics simulation lanes %d\n",jobs->GetMaxConcurrency());
     }
     // For a CCD pair Jolt casts only the lower body ID. Its own sweep need
     // not reach the incoming body. Include the pair's relative motion in
@@ -1380,6 +1390,42 @@ PhysicsWorld::PhysicsWorld(std::shared_ptr<const WorldDefinition> definition,Wor
   impl_=std::make_unique<Impl>(std::move(definition),limits);
 }
 PhysicsWorld::~PhysicsWorld()=default;
+
+unsigned PhysicsWorld::QueryLanes() const {
+  return impl_->jobs ? unsigned(impl_->jobs->GetMaxConcurrency()) : 1u;
+}
+
+void PhysicsWorld::ReadBatch(unsigned count,const std::function<void(unsigned)>& query) const {
+  // A submitted job may start immediately. All writes belong to its own
+  // output slot. Join even on allocation failure before references expire.
+  if (count>8) throw std::invalid_argument("oversized physics query batch");
+  auto& pool=impl_->jobs;
+  if (count<2 || !pool || pool->GetMaxConcurrency()<=1) {
+    for (unsigned i=0;i<count;++i) query(i);
+    return;
+  }
+  std::array<std::exception_ptr,8> failures{};
+  auto* barrier=pool->CreateBarrier();
+  if (!barrier) {
+    for (unsigned i=0;i<count;++i) query(i);
+    return;
+  }
+  const auto run=[&](unsigned i) {
+    try { query(i); } catch (...) { failures[i]=std::current_exception(); }
+  };
+  unsigned next=0;
+  try {
+    for (;next+1<count;++next)
+      barrier->AddJob(pool->CreateJob("Navigation probe",JPH::Color::sGreen,[&,i=next] { run(i); }));
+  } catch (const std::bad_alloc&) {
+    // Complete the remaining work inline.
+  }
+  for (;next<count;++next) run(next);
+  pool->WaitForJobs(barrier);
+  pool->DestroyBarrier(barrier);
+  for (unsigned i=0;i<count;++i) if (failures[i]) std::rethrow_exception(failures[i]);
+}
+
 std::optional<Bounds> GroundVehicleBounds(const BodyDefinition& body) {
   if (!Valid(body)) return {};
   JPH::AABox box;
@@ -1387,6 +1433,15 @@ std::optional<Bounds> GroundVehicleBounds(const BodyDefinition& body) {
   else if (body.motion==MotionKind::Drum) box=body.vehicleHull->shape->GetLocalBounds();
   else return {};
   return Bounds{P(JPH::RVec3(box.mMin)),P(JPH::RVec3(box.mMax))};
+}
+
+std::optional<Pose> PhysicsWorld::EstimateWheeledPose(const SpawnRequest& request) const {
+  if (request.body.motion!=MotionKind::Wheeled || request.mode!=SpawnMode::Grounded ||
+      !request.centerSupportY || !ValidRequest(request)) return {};
+  const auto& world=*impl_;
+  const OnlySurface filter(world.SurfaceBody(request.requiredSurface),world.statics,
+      request.terrainOnly ? world.firstTerrainSurface : 0);
+  return EstimateWheelPlane(world.physics,request,*Shape(request.body),filter);
 }
 
 PlacementResult PhysicsWorld::CheckPlacement(const SpawnRequest& request) const {
@@ -1432,7 +1487,20 @@ PlacementResult PhysicsWorld::PlacementIgnoring(const SpawnRequest& request,Unit
     if (result.status!=SpawnStatus::Created) return result;
   }
   if (IsChassis(request.body.motion)) {
-    const auto collision=BuildChassisCollisionShape(request.body,shape);
+    // A live chassis already owns the immutable hull and wheel guards.
+    // A placement probe may reuse the unit id with a different body.
+    // Only share geometry, never an occupancy or suspension result.
+    JPH::RefConst<JPH::Shape> collision;
+    const auto live=world.units.find(request.body.unit);
+    if (live!=world.units.end()) {
+      const auto& a=live->second.definition;
+      const auto& b=request.body;
+      if (a.motion==b.motion && a.shape==b.shape && a.vehicleHull==b.vehicleHull &&
+          a.dimensions.x==b.dimensions.x && a.dimensions.y==b.dimensions.y && a.dimensions.z==b.dimensions.z &&
+          SameChassis(a.chassis,b.chassis))
+        collision=world.physics.GetBodyInterface().GetShape(live->second.body);
+    }
+    if (!collision) collision=BuildChassisCollisionShape(request.body,shape);
     if (!world.Fits(*collision,pose)) { result.status=SpawnStatus::OutOfBounds; return result; }
     if (!levelOnly && world.Occupied(*collision,pose,ignore,UnitsOnly{},0,nullptr,&result.blockingUnit)) {
       result.status=SpawnStatus::Occupied; return result;

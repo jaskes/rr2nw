@@ -28,7 +28,7 @@ using Byte = unsigned char;
 struct Diagnostics {
   FILE* trace = nullptr;
   wchar_t capture[MAX_PATH]{};
-  bool gameplay = false, baseline = false;
+  bool gameplay = false, baseline = false, lateWait = false;
   unsigned number = 0, capturedAt = 0;
   std::uint64_t requestedTick=0, tick=0;
   double raster = 0, eye[3]{};
@@ -38,10 +38,11 @@ struct Diagnostics {
     const DWORD size=GetEnvironmentVariableW(L"RR2NW_FRAME_TRACE",path,MAX_PATH);
     if (size && size<MAX_PATH &&
         path[0] && _wfopen_s(&trace,path,L"wb")==0) {
-      std::fprintf(trace,"# frame,tick,interval_ms,simulation_ms,scene_ms,raster_ms,hud_ms,present_ms,polygons,draws,eye_x,eye_y,eye_z,input_ms,wait_ms,late_ms,skipped,present_start_ms,present_end_ms\n");
+      std::fprintf(trace,"# frame,tick,interval_ms,simulation_ms,scene_ms,raster_ms,hud_ms,present_ms,polygons,draws,eye_x,eye_y,eye_z,input_ms,wait_ms,late_ms,skipped,present_start_ms,present_end_ms,early_wait_ms,poll_ms\n");
       wchar_t mode[2]{};
       baseline=GetEnvironmentVariableW(L"RR2NW_TIMING_BASELINE",mode,2)==1 && mode[0]=='1';
-      std::fprintf(trace,"# pacing %s\n",baseline?"legacy":"deadline");
+      lateWait=mode[0]=='2';
+      std::fprintf(trace,"# pacing %s\n",baseline?"legacy":lateWait?"deadline":"split");
       std::fprintf(trace,"# step,tick,arena_ms,controls_ms,people_ms,physics_ms,mechanisms_ms,movement_ms\n");
       if (GetEnvironmentVariableW(L"RR2NW_CAPTURE_BMP",capture,MAX_PATH) >= MAX_PATH)
         capture[0]=0;
@@ -81,7 +82,8 @@ struct Pacer {
   HANDLE timer=nullptr;
   PresentationSchedule schedule;
   Clock::time_point deadline{},submitted{},finished{};
-  double idleMs=0, lateMs=0;
+  Clock::time_point poll{};
+  double idleMs=0, earlyMs=0, lateMs=0, reserveMs=13.5;
   std::uint64_t skipped=0;
   bool armed=false;
 
@@ -94,16 +96,25 @@ struct Pacer {
     lateMs=0;
     const auto now=Clock::now();
     deadline=Log().baseline ? now+std::chrono::microseconds(12500) : schedule.Begin(now);
+    // Leave time for a full simulation step even after a zero-step frame.
+    // Heavy frames pull input earlier. Both waits share the same deadline.
+    earlyMs=0;
+    idleMs=0;
+    if (!Log().baseline && !Log().lateWait && reserveMs<16.667) {
+      const auto wake=deadline-std::chrono::duration_cast<Clock::duration>(Milliseconds(reserveMs));
+      if (wake>now) earlyMs=waitUntil(wake);
+    }
+    poll=Clock::now();
   }
 
-  void wait() {
+  double waitUntil(Clock::time_point target) {
     const auto start=Clock::now();
     if (!timer) {
       constexpr DWORD highResolution=0x00000002;
       timer=CreateWaitableTimerExW(nullptr,nullptr,highResolution,TIMER_MODIFY_STATE|SYNCHRONIZE);
       if (!timer) timer=CreateWaitableTimerW(nullptr,FALSE,nullptr);
     }
-    const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(deadline-Clock::now()).count();
+    const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(target-Clock::now()).count();
     if (ns>0) {
       LARGE_INTEGER due{};
       due.QuadPart=-std::max(1LL,ns/100);
@@ -111,7 +122,7 @@ struct Pacer {
         WaitForSingleObject(timer,20);
       else Sleep(static_cast<DWORD>(ns/1000000));
     }
-    idleMs=Milliseconds(Clock::now()-start).count();
+    return Milliseconds(Clock::now()-start).count();
   }
 
   void ready(ID3D11DeviceContext* context) {
@@ -120,7 +131,7 @@ struct Pacer {
       // Allow the GPU to finish the scene during the wait. The discard
       // swap chain shares the window with GDI movies and the map.
       if (context && Clock::now()<deadline) context->Flush();
-      wait();
+      idleMs=waitUntil(deadline);
     }
     submitted=Clock::now();
   }
@@ -129,7 +140,11 @@ struct Pacer {
     if (!armed) return;
     finished=Clock::now();
     lateMs=Milliseconds(finished-deadline).count();
-    if (!Log().baseline) skipped=schedule.Presented(finished);
+    if (!Log().baseline) {
+      skipped=schedule.Presented(finished);
+      const double workMs=Milliseconds(finished-poll).count()-idleMs;
+      reserveMs=std::min(17.,std::max({13.5,reserveMs-.25,workMs+1.}));
+    }
     armed=false;
   }
 };
@@ -527,7 +542,7 @@ void EndInteractiveFrame() {
     pacing.ready(nullptr);
     pacing.complete();
   }
-  if (Log().baseline) pacing.wait();
+  if (Log().baseline) pacing.waitUntil(pacing.deadline);
 }
 void Begin(int x,int y,const Byte* light) { active->begin(x,y,light); }
 void Clear(unsigned char color) {
@@ -571,6 +586,14 @@ void TraceEye(double x,double y,double z) {
   auto& log=Log();
   log.eye[0]=x; log.eye[1]=y; log.eye[2]=z;
 }
+void TraceDrive(bool forward, std::uint64_t tick) {
+  if (auto* file=Log().trace)
+    std::fprintf(file,"# drive,%llu,%d,%.5f\n",tick,forward,Milliseconds(Clock::now().time_since_epoch()).count());
+}
+void TraceBody(std::uint64_t tick, double x, double y, double z) {
+  if (auto* file=Log().trace)
+    std::fprintf(file,"# body,%llu,%.6f,%.6f,%.6f,%.5f\n",tick,x,y,z,Milliseconds(Clock::now().time_since_epoch()).count());
+}
 void TraceStep(std::uint64_t tick,double arena,double controls,double people,
                double physics,double mechanisms,double total) {
   auto& log=Log();
@@ -587,13 +610,14 @@ void EndSample(double inputMs,double simulationMs,double sceneMs,double hudMs,do
   const double dt=log.previous==Clock::time_point{} ? 0 :
       std::chrono::duration<double,std::milli>(now-log.previous).count();
   log.previous=now;
-  std::fprintf(log.trace,"%u,%.0f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%u,%u,%.6f,%.6f,%.6f,%.5f,%.5f,%.5f,%llu,%.5f,%.5f\n",
+  std::fprintf(log.trace,"%u,%.0f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%u,%u,%.6f,%.6f,%.6f,%.5f,%.5f,%.5f,%llu,%.5f,%.5f,%.5f,%.5f\n",
       log.number,tick,dt,simulationMs,sceneMs,log.raster*.001,hudMs,
       presentMs-(p && !log.baseline ? p->idleMs : 0.),
       active ? active->submitted : 0,active ? active->draws : 0,
       log.eye[0],log.eye[1],log.eye[2],inputMs,p ? p->idleMs : 0.,p ? p->lateMs : 0.,
       p ? p->skipped : 0ULL,p ? Milliseconds(p->submitted.time_since_epoch()).count() : 0.,
-      Milliseconds(now.time_since_epoch()).count());
+      Milliseconds(now.time_since_epoch()).count(),p ? p->earlyMs : 0.,
+      p ? Milliseconds(p->poll.time_since_epoch()).count() : 0.);
   if (log.snapshot() && !active) {
     std::vector<Byte> bgra(640*480*4);
     for (unsigned i=0;i<640*480;++i) {

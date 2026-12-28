@@ -304,6 +304,10 @@ class PhysicsWorld {
   PhysicsWorld(const PhysicsWorld&)=delete;
   PhysicsWorld& operator=(const PhysicsWorld&)=delete;
 
+  // Synchronous, independent read-only queries at one frozen tick boundary.
+  // The owner consumes results in index order after every job has joined.
+  unsigned QueryLanes() const;
+  void ReadBatch(unsigned count,const std::function<void(unsigned)>& query) const;
   SpawnResult Spawn(const SpawnRequest& request);
   // Intentional script exit. Keep the same live body and heading, fit the
   // destination with its full profile, and clear motion only after admission.
@@ -313,6 +317,9 @@ class PhysicsWorld {
   // A new grounded character also waits if one chassis encloses its
   // stance. Existing characters and level-only fits skip this spawn rule.
   PlacementResult CheckPlacement(const SpawnRequest& request) const;
+  // Rank a possible wheeled turn on an already selected layer. A missing
+  // estimate is inconclusive. Always use full placement before moving.
+  std::optional<Pose> EstimateWheeledPose(const SpawnRequest& request) const;
   // Fit against the level and its mechanisms, independently of traffic.
   PlacementResult CheckLevelPlacement(const SpawnRequest& request) const;
   bool PlacementClearOfLevel(const SpawnRequest& request) const { return CheckLevelPlacement(request).status==SpawnStatus::Created; }

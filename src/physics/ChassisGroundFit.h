@@ -16,6 +16,8 @@ struct ChassisGroundResult {
   Pose pose;
   JPH::BodyID support;
 };
+std::optional<Pose> EstimateWheelPlane(const JPH::PhysicsSystem& physics,const SpawnRequest& request,
+    const JPH::Shape& hull,const JPH::BodyFilter& supportFilter);
 ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
     const SpawnRequest& request,const JPH::Shape& hull,const Bounds& bounds,
     const JPH::BodyFilter& supportFilter,const JPH::ObjectLayerFilter& occupancy,unsigned& wheelCasts,

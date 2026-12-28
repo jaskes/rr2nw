@@ -3,6 +3,7 @@
 #include "NavigationArchive.h"
 #include "PhysicsArchiveIO.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 
@@ -34,6 +35,7 @@ class WheelArc {
     request_.maximumSlopeRadians=body.chassis.slopeRadians;
   }
   double Radius() const { return radius_; }
+  void EstimateGrade() { previewGrade_=true; }
   unsigned WheelCasts() const { return wheelCasts_; }
   std::optional<WheelPose> AtMarker(const VehiclePathPoint& goal,double yaw,double side=0,bool levelOnly=false) {
     const Quaternion q{0,std::sin(yaw*.5),0,std::cos(yaw*.5)};
@@ -192,6 +194,11 @@ class WheelArc {
       if (checkLevelTurn_) return {};
     }
     if (!world_.SelectGroundLayer(request_,terrainOnly_)) return {};
+    if (previewGrade_) {
+      const auto estimate=world_.EstimateWheeledPose(request_);
+      if (!estimate) return {};
+      return {SpawnStatus::Created,*estimate,0};
+    }
     // A through marker needs an approach lane as well as a resting pose.
     // Discard overhanging wheel paths before solving spring equilibrium.
     if (levelOnly && fitLane_ && !TyreCentresSupported(request_.pose,request_.supportMinimumY,
@@ -239,6 +246,7 @@ class WheelArc {
   bool terrainOnly_,fitLane_,checkLevelTurn_=false;
   double axleZ_,radius_;
   SpawnRequest request_;
+  bool previewGrade_=false;
   unsigned wheelCasts_=0;
   std::optional<double> flatFloor_;
   double rideHeight_=0;
@@ -577,13 +585,23 @@ std::optional<VehiclePathPoint> FindWheeledPassingPlace(const PhysicsWorld& worl
   if (course.size()<2 || !world.Read(handle,state) || !world.ReadObstacle(handle,footprint) ||
       !world.ReadDefinition(handle,body) || body.motion!=MotionKind::Wheeled || (!forward && !body.chassis.reverseSpeed)) return {};
   WheelArc arc(world,handle,body,terrainOnly);
-  double shortest=std::min(30.,2.7*arc.Radius());
+  const double limit=std::min(30.,2.7*arc.Radius());
+  const double bends[]{0.,.75/arc.Radius(),-.75/arc.Radius()};
+  std::array<std::optional<ArcPrefix>,3> places;
+  const bool parallel=world.QueryLanes()>1;
+  if (parallel) world.ReadBatch(3,[&](unsigned i) {
+    auto candidate=arc;
+    places[i]=ArcToPassingPlace(candidate,state.pose,state.pose,footprint,traffic,course,forward,bends[i],limit);
+  });
   std::optional<VehiclePathPoint> result;
-  for (double k:{0.,.75/arc.Radius(),-.75/arc.Radius()}) {
-    if (const auto berth=ArcToPassingPlace(arc,state.pose,state.pose,footprint,traffic,course,forward,k,shortest)) {
-      result=arc.AxlePoint(berth->end,forward,k);
-      shortest=berth->distance-.5;
-    }
+  double shortest=limit;
+  for (unsigned i=0;i<places.size();++i) {
+    if (!parallel)
+      places[i]=ArcToPassingPlace(arc,state.pose,state.pose,footprint,traffic,course,forward,bends[i],shortest);
+    const auto& berth=places[i];
+    if (!berth || berth->distance>shortest) continue;
+    result=arc.AxlePoint(berth->end,forward,bends[i]);
+    shortest=berth->distance-.5;
   }
   return result;
 }
@@ -806,6 +824,17 @@ WheeledApproachSearch::WheeledApproachSearch(const PhysicsWorld& world,BodyHandl
     :target_(target) {
   nodes_.push_back({state.pose,0,0,0,0,0,0,true,false});
   flatFloor_=LevelRoadFloor(world,vehicle,state.pose);
+  // A missing level estimate can also mean an unloaded tyre after braking.
+  // Only use grade previews on a measured change of wheel support height.
+  std::vector<WheelState> wheels;
+  if (!flatFloor_ && world.ReadWheels(vehicle,wheels)) {
+    double low=std::numeric_limits<double>::infinity(),high=-low;
+    for (const auto& wheel:wheels) if (wheel.bearing) {
+      low=std::min(low,wheel.contactPoint.y);
+      high=std::max(high,wheel.contactPoint.y);
+    }
+    grade_=high-low>.02;
+  }
 }
 
 std::optional<std::vector<VehiclePathPoint>> WheeledApproachSearch::Advance(const PhysicsWorld& world,BodyHandle handle,
@@ -818,8 +847,7 @@ std::optional<std::vector<VehiclePathPoint>> WheeledApproachSearch::Advance(cons
   // Copy the start before appending to the node vector.
   const auto origin=nodes_.front().pose;
   const auto target=goal.CenterAt(origin.rotation);
-  // A bank requires a full spring fit at every candidate. Keep the large
-  // search for a settled, level start and the local approach for grades.
+  // Only a settled level start can use the longer corridor bypass.
   if (corridor && !flatFloor_) return exhausted;
   if (corridor && (corridor->last!=target_ || corridor->first>=target_ || target_>=corridor->path.size() ||
       &corridor->path[target_]!=&goal)) return exhausted;
@@ -833,11 +861,45 @@ std::optional<std::vector<VehiclePathPoint>> WheeledApproachSearch::Advance(cons
     return {int(std::lround((p.x-origin.position.x)/(.25*stride))),int(std::lround((p.z-origin.position.z)/(.25*stride))),
         int(std::lround((p.y-origin.position.y)/.5)),(yaw+headings)%headings,n.surface,n.forward};
   };
+  const auto candidate=[&](unsigned parent,const ArcPrefix& prefix,double k,bool forward) {
+    const auto& node=nodes_[parent];
+    const auto& pose=prefix.end.body;
+    const double cost=node.cost+prefix.distance+(parent && node.forward!=forward ? stride : 0.);
+    const auto to=goal.CenterAt(pose.rotation),p=pose.position;
+    const double dx=to.x-p.x,dz=to.z-p.z;
+    double estimate=std::hypot(dx,dz);
+    if (corridor) estimate=corridor->Estimate(origin.position,pose,exact.Radius());
+    else if (!flatFloor_) {
+      const double yaw=Heading(pose.rotation),s=std::sin(yaw),c=std::cos(yaw);
+      estimate+=exact.Radius()*std::atan2(std::abs(dx*c-dz*s),std::abs(dx*s+dz*c));
+    }
+    return Node{pose,prefix.end.surface,cost,cost+estimate,k,prefix.distance,parent,forward,false};
+  };
+  const auto improves=[&](const Node& n) {
+    auto [record,added]=cheapest_.try_emplace(key(n),n.cost);
+    if (!added && record->second<=n.cost) return false;
+    record->second=n.cost;
+    return true;
+  };
   if (cheapest_.empty()) for (const auto& n:nodes_) {
+    if (n.tentative) continue;
     auto [best,added]=cheapest_.emplace(key(n),n.cost);
     if (!added) best->second=std::min(best->second,n.cost);
   }
-  while (operations--) {
+  // A grade preview ranks six directions with rays. Charge it once,
+  // independently of the exact edge/connector budget. Never start another
+  // full fit after a costly suspension solve in the same slice.
+  unsigned previewGroups=operations/3+(operations%3!=0);
+  const auto castLimit=1200ull*previewGroups;
+  const auto readyToPreview=[&] { return grade_ && action_ && action_<actionsPerPose; };
+  while (operations || (readyToPreview() && previewGroups)) {
+    if (readyToPreview()) {
+      if (!previewGroups) break;
+      --previewGroups;
+    } else {
+      if (grade_ && proposal.WheelCasts()>=castLimit) break;
+      --operations;
+    }
     if (action_==actionsPerPose) {
       // Funnel corners guide a bypass. Reserve the longer multi-point turns
       // for a mission marker whose actual arrival disc the vehicle must enter.
@@ -847,11 +909,26 @@ std::optional<std::vector<VehiclePathPoint>> WheeledApproachSearch::Advance(cons
       for (unsigned i=0;i<nodes_.size();++i) {
         auto& n=nodes_[i];
         if (!n.closed && n.rank<best) {
-          if (n.cost>cheapest_.at(key(n))) n.closed=true;
+          if (!n.tentative && n.cost>cheapest_.at(key(n))) n.closed=true;
           else { best=n.rank; first=i; }
         }
       }
       if (!std::isfinite(best)) return exhausted;
+      // A preview may order an edge, but cannot displace any fitted pose.
+      // Resolve only the best edge. Keep its actual reachable prefix, then
+      // compare again using the corrected cost before expanding it.
+      auto& selected=nodes_[first];
+      if (selected.tentative) {
+        ArcPrefix prefix{};
+        proposal.Advance(nodes_[selected.parent].pose,selected.curvature,
+            selected.forward ? stride : -stride,&prefix);
+        if (prefix.distance<.5) selected.closed=true;
+        else {
+          selected=candidate(selected.parent,prefix,selected.curvature,selected.forward);
+          if (!improves(selected)) selected.closed=true;
+        }
+        continue;
+      }
       current_=first;
       nodes_[first].closed=true;
       action_=0;
@@ -884,58 +961,65 @@ std::optional<std::vector<VehiclePathPoint>> WheeledApproachSearch::Advance(cons
       }
       continue;
     }
-    const bool forward=action<=3;
-    if (!forward && !body.chassis.reverseSpeed) continue;
-    // The level-road estimate keeps steering in reserve for tracking.
-    // With a full suspension fit, also search the tightest supported turn.
+    // Siblings use one frozen pose and collision scene. Commit in action
+    // order so ties, the expansion budget and checkpoints stay identical.
+    const auto count=grade_ ? actionsPerPose-action : std::min(1+operations,actionsPerPose-action);
+    if (!grade_) operations-=count-1;
+    action_+=count-1;
     const double lock=corridor ? .7 : flatFloor_ ? .55 : 1.;
     const double bends[3]{0,lock,-lock};
-    const double k=bends[(action-1)%3]/exact.Radius();
-    ArcPrefix prefix{};
-    auto end=proposal.Advance(node.pose,k,forward ? stride : -stride,&prefix);
-    if (!end && prefix.distance>=.5) end=prefix.end;
-    if (!end) continue;
-    const double cost=node.cost+prefix.distance+(current_ && node.forward!=forward ? stride : 0.);
-    const auto to=goal.CenterAt(end->body.rotation),p=end->body.position;
-    const double dx=to.x-p.x,dz=to.z-p.z;
-    double estimate=std::hypot(dx,dz);
-    if (corridor) estimate=corridor->Estimate(origin.position,end->body,exact.Radius());
-    else if (!flatFloor_) {
-      // Backing away from a bank initially increases the distance. Prefer
-      // poses that also bring the target in line with either gear.
-      const double yaw=Heading(end->body.rotation),s=std::sin(yaw),c=std::cos(yaw);
-      estimate+=exact.Radius()*std::atan2(std::abs(dx*c-dz*s),std::abs(dx*s+dz*c));
+    const auto curvature=[&](unsigned a) { return bends[(a-1)%3]/exact.Radius(); };
+    std::array<ArcPrefix,actionsPerPose-1> results{};
+    world.ReadBatch(count,[&](unsigned i) {
+      const unsigned a=action+i;
+      if (a>3 && !body.chassis.reverseSpeed) return;
+      auto arc=proposal;
+      if (grade_) arc.EstimateGrade();
+      arc.Advance(node.pose,curvature(a),a<=3 ? stride : -stride,&results[i]);
+    });
+    for (unsigned i=0;i<count;++i) {
+      const auto& prefix=results[i];
+      const bool forward=action+i<=3;
+      if (!forward && !body.chassis.reverseSpeed) continue;
+      const double k=curvature(action+i);
+      if (prefix.distance<.5) {
+        // A failed plane fit or sweep can hide a good first step at a
+        // change of grade. Keep it for exact refinement after easier turns.
+        if (grade_) nodes_.push_back({node.pose,node.surface,node.cost+stride,
+            node.rank+stride+2*exact.Radius(),k,stride,current_,forward,false,true});
+        continue;
+      }
+      auto next=candidate(current_,prefix,k,forward);
+      next.tentative=grade_;
+      if (next.tentative || improves(next)) nodes_.push_back(next);
     }
-    Node next{end->body,end->surface,cost,cost+estimate,k,prefix.distance,current_,forward,false};
-    auto [record,added]=cheapest_.try_emplace(key(next),cost);
-    if (!added && record->second<=cost) continue;
-    record->second=cost;
-    nodes_.push_back(next);
   }
   return {};
 }
 
 void WheeledApproachSearch::WriteState(archive::Writer& out) const {
-  out.Count(target_); out(expanded_,current_,action_,bool(flatFloor_));
+  out.Count(target_); out(expanded_,current_,action_,grade_,bool(flatFloor_));
   if (flatFloor_) out(*flatFloor_);
   out.Count(nodes_.size());
   for (const auto& n:nodes_)
-    out(n.pose.position,n.pose.rotation,n.surface,n.cost,n.rank,n.curvature,n.distance,n.parent,n.forward,n.closed);
+    out(n.pose.position,n.pose.rotation,n.surface,n.cost,n.rank,n.curvature,n.distance,n.parent,n.forward,n.closed,n.tentative);
 }
 WheeledApproachSearch WheeledApproachSearch::ReadState(archive::Reader& in,std::size_t pathSize) {
   WheeledApproachSearch search;
   search.target_=in.Count(pathSize);
   archive::Expect(search.target_>0 && search.target_<pathSize);
-  in(search.expanded_,search.current_,search.action_);
+  in(search.expanded_,search.current_,search.action_,search.grade_);
   archive::Expect(search.expanded_<=arrivalExpansions && search.action_<=actionsPerPose);
   if (in.Scalar<bool>()) search.flatFloor_=in.Scalar<double>();
+  archive::Expect(!search.grade_ || !search.flatFloor_);
   const auto count=in.Count(1+6*search.expanded_);
   archive::Expect(count && search.current_<count);
   for (unsigned i=0;i<count;++i) {
     auto& n=search.nodes_.emplace_back();
-    in(n.pose.position,n.pose.rotation,n.surface,n.cost,n.rank,n.curvature,n.distance,n.parent,n.forward,n.closed);
+    in(n.pose.position,n.pose.rotation,n.surface,n.cost,n.rank,n.curvature,n.distance,n.parent,n.forward,n.closed,n.tentative);
     archive::Expect(n.rank>=n.cost && n.cost>=0 && n.distance>=0 && n.distance<=4 &&
-        (i ? n.parent<i && n.distance>0 : !n.parent && !n.distance && !n.cost));
+        (!n.tentative || (search.grade_ && i && i!=search.current_)) &&
+        (i ? n.parent<i && !search.nodes_[n.parent].tentative && n.distance>0 : !n.parent && !n.distance && !n.cost));
   }
   return search;
 }

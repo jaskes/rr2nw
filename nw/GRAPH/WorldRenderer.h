@@ -70,6 +70,8 @@ void EndSample(double inputMs, double simulationMs, double sceneMs, double hudMs
 void TraceRaster(double microseconds);
 void TraceStep(std::uint64_t tick, double arena, double controls,
                double people, double physics, double mechanisms, double total);
+void TraceDrive(bool forward, std::uint64_t tick);
+void TraceBody(std::uint64_t tick, double x, double y, double z);
 void TraceEye(double x, double y, double z);
 bool Tracing();
 void BeginViewport();

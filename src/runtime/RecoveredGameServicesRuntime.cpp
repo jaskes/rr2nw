@@ -5714,6 +5714,9 @@ bool PumpMessages() {
       g_pendingWindowsInput.clear();
       return false;
     }
+    if (message.message == WM_KEYDOWN && (message.wParam == 'W' || message.wParam == 'S') &&
+        rr2nw_world::Tracing())
+      rr2nw_world::TraceDrive(message.wParam == 'W', Session::m_simulationTick);
     TranslateMessage(&message);
     DispatchMessageA(&message);
   }
@@ -9663,6 +9666,10 @@ static int RunFrameInternal(const double* explicitSimulationTime,
           vehicleFrame = false;
         } else {
           UpdateVehicleDriveTelemetry(telemetryState);
+          if (rr2nw_world::Tracing()) {
+            const auto& p = telemetryState.position;
+            rr2nw_world::TraceBody(Session::m_simulationTick, p.x, p.y, p.z);
+          }
           g_vehicleControlInput.ObserveVehicleHandoff();
           UpdatePrimaryFireTelemetry(g_super.m_context);
         }

@@ -828,6 +828,20 @@ ChassisGroundResult ValidatePose(const Fit& fit,const Evaluation& state,const Bo
 }
 }
 
+std::optional<Pose> EstimateWheelPlane(const JPH::PhysicsSystem& physics,const SpawnRequest& request,
+    const JPH::Shape& hull,const JPH::BodyFilter& supportFilter) {
+  // Share the solver's ray plane, including its handling of deck edges.
+  // No spring equilibrium, tyre casts or right to occupy this pose.
+  unsigned casts=0;
+  Fit fit(physics,request,hull,supportFilter,casts,{});
+  double seed[3];
+  if (!fit.Seed(seed) || !std::isfinite(seed[0]) || !std::isfinite(seed[1]) || !std::isfinite(seed[2])) return {};
+  const auto rotation=(fit.heading*JPH::Quat::sRotation(JPH::Vec3::sAxisX(),float(seed[2]))*
+      JPH::Quat::sRotation(JPH::Vec3::sAxisZ(),float(seed[1]))).Normalized();
+  if ((rotation*JPH::Vec3::sAxisY()).GetY()<std::cos(request.maximumSlopeRadians)) return {};
+  return Pose{{request.pose.position.x,seed[0],request.pose.position.z},Q(rotation)};
+}
+
 ChassisGroundResult FitChassisGround(const JPH::PhysicsSystem& physics,
     const SpawnRequest& request,const JPH::Shape& hull,const Bounds& bounds,
     const JPH::BodyFilter& supportFilter,const JPH::ObjectLayerFilter& occupancy,unsigned& wheelCasts,

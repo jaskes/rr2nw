@@ -4261,6 +4261,76 @@ void WheeledTurn(double scale,double yaw,double side,TurnSpace space) {
   Require(loaded->Update()==status && replay.SamePhysicalState(world.Capture()),"loaded turn changed physical arrival");
 }
 
+void GradeSearchCheckpoint() {
+  PhysicsWorld world(ConstantGrade(.18));
+  const auto car=Chassis(MotionKind::Wheeled);
+  const auto unit=world.Spawn(Request(car,{0,0,0},4.));
+  Require(unit.status==SpawnStatus::Created,"grade checkpoint spawn failed");
+  for (int i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(unit.body,state),"lost car before checkpoint");
+  const auto p=state.pose.position;
+  VehiclePathPoint goal{{p.x+4,p.y+.36,p.z+2},.6,.6,unit.surface,false,VehiclePathUse::PlannedDestination};
+  goal.marker=VehicleRouteMarker{goal.center,{}};
+  const auto before=world.Capture();
+  WheeledApproachSearch search(world,unit.body,state,1);
+  const auto advance=[&](WheeledApproachSearch& plan) {
+    return plan.Advance(world,unit.body,car,goal,false,3);
+  };
+  Require(!search.Advance(world,unit.body,car,goal,false,1),"grade test did not start a multi-turn search");
+  archive::Writer saved;
+  search.WriteState(saved);
+  const auto bytes=saved.Seal();
+  auto reader=archive::Reader::Open(bytes);
+  auto restored=WheeledApproachSearch::ReadState(reader,2);
+  Require(reader.pos==reader.end,"unread grade checkpoint data");
+  for (int tick=0;tick<1200;++tick) {
+    const auto live=advance(search),replay=advance(restored);
+    Require(bool(live)==bool(replay),"grade checkpoint changed the completion tick");
+    if (!live) {
+      archive::Writer a,b;
+      search.WriteState(a); restored.WriteState(b);
+      Require(a.bytes==b.bytes,"grade checkpoint changed the frontier");
+      const auto checkpoint=b.Seal();
+      auto input=archive::Reader::Open(checkpoint);
+      restored=WheeledApproachSearch::ReadState(input,2);
+      Require(input.pos==input.end,"unread grade search state");
+      continue;
+    }
+    archive::Writer a,b;
+    WritePath(a,*live); WritePath(b,*replay);
+    Require(!live->empty() && a.bytes==b.bytes && world.SamePhysicalState(before),
+        "grade checkpoint changed the path or moved the chassis");
+    return;
+  }
+  Require(false,"grade search never completed");
+}
+
+void ReadOnlyBatch() {
+  auto scene=Scene("query-batch");
+  scene->bounds={{0,-10,-64},{64,50,0}};
+  Floor(*scene,0,64,-64,0);
+  PhysicsWorld world(scene);
+  world.Tick();
+  const auto before=world.Capture();
+  bool failed=false;
+  try {
+    world.ReadBatch(6,[](unsigned i) { if (i==0 || i==3) throw i; });
+  } catch (unsigned index) { failed=index==0; }
+  Require(failed,"query errors did not follow action order");
+  unsigned hits[6]{};
+  world.ReadBatch(6,[&](unsigned i) {
+    double y=1;
+    if (world.SampleDriveSurface(4.+i,-4,-1.,1.,y) && std::abs(y)<.01) ++hits[i];
+  });
+  for (auto n:hits) Require(n==1,"query did not run once after a failed batch");
+  Require(world.SamePhysicalState(before),"query changed the simulation");
+  failed=false;
+  try { world.ReadBatch(9,[](unsigned){}); }
+  catch (const std::invalid_argument&) { failed=true; }
+  Require(failed,"oversized batch accepted");
+}
+
 void WheeledBypass(double side,double offset) {
   auto scene=Scene("funnel-around-wall");
   scene->bounds={{0,-10,-64},{64,50,0}};
@@ -4569,6 +4639,15 @@ void WheelGuardClearance(double side) {
         (clear ? !other && gap==1. : other==parked.unit && gap<.4) &&
         world.CanStartChassisTravel(unit.body,{0,0,1})==clear &&
         world.CanStartChassisTravel(unit.body,{0,0,-1}),"driver and motor disagree on wheel guard clearance");
+    const Point3 probe{16,0,-10};
+    Require((world.CheckPlacement(Request(car,probe)).status==SpawnStatus::Created)==clear,
+        "placement probe disagrees with the live steering guard");
+    if (clear) {
+      auto wide=car;
+      for (auto& axle:wide.chassis.axles) axle.attachment.x+=.35;
+      Require(world.CheckPlacement(Request(wide,probe)).status==SpawnStatus::Occupied,
+          "same unit id reused the wrong wheel envelope");
+    }
   }
 }
 
@@ -6390,6 +6469,8 @@ int main(int argc,char** argv) {
     ClearOncomingLane(false);
     ClearOncomingLane(false,true);
     ClearOncomingLane(true);
+    ReadOnlyBatch();
+    GradeSearchCheckpoint();
     for (double side:{-1.,1.}) for (double offset:{-.25,0.,.25}) WheeledBypass(side,offset);
     WheeledApproachPastWall();
     for (double scale:{1.,2.,3.5}) {

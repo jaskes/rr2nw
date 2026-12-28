@@ -70,10 +70,27 @@ Exclude capture and loading from pacing results. The interactive QHD loop
 prepares a frame ahead of its 60 Hz presentation deadline and skips expired
 presentation slots. This does not change desktop display settings or the
 simulation clock. When tracing, set `RR2NW_TIMING_BASELINE=1` to compare the
-previous 12.5 ms loop limiter on the same executable. The wait column in
-baseline mode describes the sleep after the preceding frame. Step rows split
-the fixed simulation into Arena and movement work. People and mechanisms are
-subsets of controls, which in turn is part of total movement time.
+previous 12.5 ms loop limiter on the same executable. Set it to 2 to do
+all deadline waiting just before presentation. The default reserves time
+for simulation and rendering, then polls input and waits only for the
+remaining time before presentation. Early and late waits are recorded
+separately. In baseline mode the inter-frame sleep is outside both columns.
+Step rows split the fixed simulation into Arena and movement work. People and
+mechanisms are subsets of controls, which in turn is part of total movement time.
+
+The live physics world shares its Jolt workers with small batches of independent
+navigation queries between steps. Results are applied in action order. Windows
+selects up to four lanes including the caller, subject to process affinity,
+CPU sets and physical core count. RR2NW_WORK_LANES=1 runs serially. Values
+2 through 6 cap the lane count for comparison. RR2NW_PROFILE_ROUTES=1 reports
+the actual concurrency and slow route operations. A range such as 2200:2500
+also records individual operations during those ticks, including nested work.
+
+On grades, wheel-plane estimates rank possible turns. Only a full placement
+and swept clearance test can promote a pose to a parent in the search.
+The chosen path is checked again from the actual vehicle before handoff.
+A save stores both pending and fitted edges. Steering archives use ARC2
+and remain specific to the executable that wrote the save.
 
 ## Current status
 

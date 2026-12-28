@@ -7602,6 +7602,7 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
       PresentationClock::now();
   while (!loopFailed && !options.runtimeSmoke &&
          !RecoveredGameServices_QuitRequested()) {
+    rr2nw_world::BeginInteractiveFrame();
     const PresentationClock::time_point currentPresentationSample =
         PresentationClock::now();
     const double elapsedSeconds = std::chrono::duration<double>(
@@ -7611,7 +7612,6 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
       Sleep(1);
       continue;
     }
-    rr2nw_world::BeginInteractiveFrame();
     if (!runScheduledPresentation(elapsedSeconds)) {
       loopFailed = !RecoveredGameServices_QuitRequested();
       break;

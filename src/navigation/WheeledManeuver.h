@@ -109,7 +109,9 @@ class WheeledApproachSearch {
   WheeledApproachSearch(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
       const physics::BodyState& state,std::size_t target);
   std::size_t Target() const { return target_; }
-  // One operation tries a connector or a forward/reverse steering primitive.
+  // Each operation tries one connector or one steering primitive. Grade
+  // previews get a separate batch per three operations and cannot admit
+  // a path point. Only fitted edges can become parents.
   // No result means pending. An empty path means the local search exhausted its budget.
   std::optional<std::vector<VehiclePathPoint>> Advance(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
       const physics::BodyDefinition& body,const VehiclePathPoint& goal,bool terrainOnly,unsigned operations,
@@ -124,6 +126,7 @@ class WheeledApproachSearch {
     double cost,rank,curvature,distance;
     unsigned parent;
     bool forward,closed;
+    bool tentative=false;
   };
   using Key=std::tuple<int,int,int,int,physics::SurfaceId,bool>;
   std::vector<Node> nodes_;
@@ -131,5 +134,6 @@ class WheeledApproachSearch {
   std::optional<double> flatFloor_;
   std::size_t target_=0;
   unsigned expanded_=0,current_=0,action_=7;
+  bool grade_=false;
 };
 }

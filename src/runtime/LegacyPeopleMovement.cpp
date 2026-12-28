@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstdio>
 #include <limits>
 #include <set>
 #include <sstream>
@@ -32,6 +33,12 @@ bool StoppedForTraffic(const PhysicsWorld& world,BodyHandle handle) {
 }
 // Diagnostic only. An ordinal and a route name tie a slow search to a fixed
 // tick without using elapsed time to schedule any work.
+struct RouteProfile {
+  const char* value=std::getenv("RR2NW_PROFILE_ROUTES");
+  unsigned long long first=0,last=0;
+  bool detailed=value && std::sscanf(value,"%llu:%llu",&first,&last)==2;
+};
+const RouteProfile routeProfile;
 class RouteWorkTimer {
   using Clock=std::chrono::steady_clock;
   const char* operation_;
@@ -41,12 +48,13 @@ class RouteWorkTimer {
 public:
   RouteWorkTimer(const char* operation,const std::string& name,std::uint64_t tick)
       :operation_(operation),name_(name),tick_(tick) {
-    static const bool enabled=std::getenv("RR2NW_PROFILE_ROUTES")!=nullptr;
-    if (enabled) start_=Clock::now();
+    if (routeProfile.value) start_=Clock::now();
   }
   ~RouteWorkTimer() {
     if (!start_) return;
     const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-*start_).count();
+    if (routeProfile.detailed && tick_>=routeProfile.first && tick_<=routeProfile.last)
+      std::printf("ROUTE %llu %s %s %.5f\n",static_cast<unsigned long long>(tick_),name_.c_str(),operation_,ms);
     if (ms>=5.) echo("Movement slow route %s tick %llu work %s ms %.2f",name_.c_str(),
         static_cast<unsigned long long>(tick_),operation_,ms);
   }
@@ -2178,6 +2186,7 @@ void LegacyPeopleMovement::Update() {
         }
         if ((r.groundBake || r.detourSearch) && entry.first!=groundTurn) continue;
         if (r.groundBake && !r.groundBake->Finished()) {
+          const RouteWorkTimer tileTimer("ground-tile",r.source.name,world.TickNumber());
           if (!r.groundBake->Advance(1)) continue;
           const bool traffic=r.groundBake->HasTraffic();
           const auto& report=r.groundBake->Report();

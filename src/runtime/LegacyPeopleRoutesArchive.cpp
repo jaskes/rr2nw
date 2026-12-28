@@ -16,7 +16,9 @@ using namespace navigation;
 namespace {
 constexpr std::uint32_t patrolMagic=0x31544552,orderMagic=0x32544552; // RET1, RET2
 constexpr std::uint32_t pointOrderMagic=0x33544552; // RET3
-constexpr std::uint32_t steeringExtension=0x31435241; // ARC1
+// ARC2 records unconfirmed grade estimates. ARC1 has no such bit and
+// cannot be interpreted as ARC2, even inside a mismatched diagnostic save.
+constexpr std::uint32_t steeringExtension=0x32435241; // ARC2
 constexpr std::uint32_t fullLockTurnExtension=0x314e5254; // TRN1
 constexpr std::uint32_t turnExtension=0x324e5254; // TRN2
 constexpr std::uint32_t markerExtension=0x314b524d; // MRK1
