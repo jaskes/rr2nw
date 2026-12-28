@@ -10,8 +10,14 @@ Community continuation and preservation project for *Русская рулетк
 Explore worlds connected by portals, take on missions for competing factions
 and switch from walking to driving and flying. This Windows x64 prototype
 can start all nine retail maps. Some patrols still get stuck and the full
-campaign remains unverified. To try it, build from source with your own
-copy of the original game data. See the [QHD playtest](#qhd-playtest-on-windows).
+campaign remains unverified.
+
+[**Download the Windows x64 preview**](https://github.com/jaskes/rr2nw/releases/download/v0.1.0-preview.1/RR2NW-Windows-x64.zip).
+Extract the entire ZIP and open **RR2NW.exe** in the top folder. Select your
+installed Russian retail data directory if prompted. The launcher prepares
+the campaign locally. No Python installation or compiler is required.
+Hold Shift at startup to pick another directory or Ctrl for software rendering.
+See the [QHD playtest](#qhd-playtest-on-windows) for a source build.
 
 The repository contains an approximately 18 January 1999 source snapshot. It
 is not the retail source tree: the historical release date is 26 March 1999,
