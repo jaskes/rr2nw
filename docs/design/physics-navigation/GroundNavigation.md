@@ -5,6 +5,31 @@ and vehicles. The 03N guides and two original 06N ground patrols have completed
 their scripted routes. Campaign slots retain active routes. A 04D to 01D Portal
 transition has run in the game. See [level continuation](../../LevelContinuation.md).
 
+## Preparing navigation for the first visit
+
+Run `python tools/physics/cook_campaign_navigation.py RETAIL LAB OUTPUT 02N --ticks 2500`
+with `rr2nw_retail_unit_movement_admission.exe` as LAB, then pass the new
+OUTPUT directory to `New-CampaignPlaytest.ps1 -Navigation`. Build the placement
+overlay before creating any slots. Its file list is part of the slot identity.
+The generated files stay with the local installation.
+
+* The local tile archive and packaged `.nav` files use the same geometry,
+  profile, coordinate, version and integrity checks. The simulation still
+  consumes one tile per scheduled step. Moving geometry and carved traffic
+  remain outside the persistent cache. On a miss Recast builds the tile.
+* For short climbing bends the offline driver runs an isolated vehicle from
+  the first of five gates through the fifth. A successful reversing approach
+  can produce a `.turn` keyed by geometry, chassis, cruise speed and the
+  directed gates including offsets, layer and tolerances. Patrols with
+  different starting indices can share it.
+* On approach the driver keeps control. Near the reversing point it checks
+  one signed leg per tick from the actual axle pose, then reconnects inside
+  the original gate. The driver verifies support, clearance, traffic and
+  speed before shifting. A rejected proposal leaves the ordinary approach
+  intact. Only the original gate advances the patrol. Passing and new orders
+  invalidate the approach. The BND1 slot extension preserves a partial fit
+  or the current one-visit path through the gate.
+
 ## Braking distance on descents
 
 [ChassisMotion](../../../src/physics/ChassisMotion.cpp) reuses the

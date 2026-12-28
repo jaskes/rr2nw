@@ -105,10 +105,11 @@ std::filesystem::path GroundTileArchive::UserDirectory() {
 #endif
   return {};
 }
-GroundTileArchive::GroundTileArchive(std::shared_ptr<const WorldDefinition> definition,std::filesystem::path directory)
-    :definition_(std::move(definition)) {
-  if (!definition_ || directory.empty()) return;
+GroundTileArchive::GroundTileArchive(std::shared_ptr<const WorldDefinition> definition,std::filesystem::path directory,
+    FileSource packaged):definition_(std::move(definition)),packaged_(std::move(packaged)) {
+  if (!definition_ || (directory.empty() && !packaged_)) return;
   signature_=GroundGeometryFingerprint(*definition_);
+  if (directory.empty()) return;
   std::error_code ec;
   directory_=std::filesystem::absolute(directory,ec);
   if (ec) { directory_.clear(); return; }
@@ -117,14 +118,25 @@ GroundTileArchive::GroundTileArchive(std::shared_ptr<const WorldDefinition> defi
   if (ec) directory_.clear();
 }
 bool GroundTileArchive::For(const std::shared_ptr<const WorldDefinition>& definition) const {
-  return !directory_.empty() && definition_==definition;
+  return definition_ && definition_==definition && (packaged_ || !directory_.empty());
 }
 std::filesystem::path GroundTileArchive::Path(Tile tile) const {
   return directory_/(std::to_string(tile.profile)+"-"+std::to_string(tile.x)+"-"+std::to_string(tile.z)+".nav");
 }
-bool GroundTileArchive::Read(Tile tile,unsigned char*& data,int& bytes,unsigned& polygons) const {
+bool GroundTileArchive::Read(Tile tile,unsigned char*& data,int& bytes,unsigned& polygons,bool* bundled) const {
   data=nullptr; bytes=0; polygons=0;
-  std::ifstream in(Path(tile),std::ios::binary|std::ios::ate);
+  if (bundled) *bundled=false;
+  const auto path=Path(tile);
+  if (!directory_.empty() && ReadFile(path,tile,data,bytes,polygons)) return true;
+  if (!packaged_) return false;
+  const auto source=packaged_(path.filename());
+  if (source.empty() || !ReadFile(source,tile,data,bytes,polygons)) return false;
+  if (bundled) *bundled=true;
+  return true;
+}
+bool GroundTileArchive::ReadFile(const std::filesystem::path& path,Tile tile,
+    unsigned char*& data,int& bytes,unsigned& polygons) const {
+  std::ifstream in(path,std::ios::binary|std::ios::ate);
   if (!in) return false;
   const auto length=in.tellg();
   in.seekg(0);
@@ -173,7 +185,7 @@ void GroundTileArchive::WriteTraffic(Tile tile,std::vector<unsigned char> areas,
   nextTraffic_=(nextTraffic_+1)%traffic_.size();
 }
 void GroundTileArchive::Write(Tile tile,const unsigned char* data,int bytes) const {
-  if (bytes<0 || unsigned(bytes)>maxTileBytes) return;
+  if (directory_.empty() || bytes<0 || unsigned(bytes)>maxTileBytes) return;
   const auto target=Path(tile);
   // Claim a unique temporary directory atomically, including when two game
   // processes cook the same tile. Readers only ever open the renamed file.

@@ -19,6 +19,7 @@ constexpr std::uint32_t pointOrderMagic=0x33544552; // RET3
 // ARC2 records unconfirmed grade estimates. ARC1 has no such bit and
 // cannot be interpreted as ARC2, even inside a mismatched diagnostic save.
 constexpr std::uint32_t steeringExtension=0x32435241; // ARC2
+constexpr std::uint32_t patrolTurnExtension=0x31444e42; // BND1
 constexpr std::uint32_t fullLockTurnExtension=0x314e5254; // TRN1
 constexpr std::uint32_t turnExtension=0x324e5254; // TRN2
 constexpr std::uint32_t markerExtension=0x314b524d; // MRK1
@@ -106,6 +107,16 @@ std::vector<std::uint8_t> LegacyPeopleMovement::CaptureRoutes(std::uint64_t aren
   if (pending) {
     out(steeringExtension); out.Count(pending);
     for (const auto& [unit,r]:routes_) if (r.steeringSearch) { out(unit); r.steeringSearch->WriteState(out); }
+  }
+  const auto bends=std::count_if(routes_.begin(),routes_.end(),[](const auto& p) {
+    return p.second.patrolTurn || p.second.usingPatrolTurn;
+  });
+  if (bends) {
+    out(patrolTurnExtension); out.Count(bends);
+    for (const auto& [unit,r]:routes_) if (r.patrolTurn || r.usingPatrolTurn) {
+      out(unit,r.usingPatrolTurn);
+      if (!r.usingPatrolTurn) r.patrolTurn->Write(out);
+    }
   }
   const auto turns=std::count_if(routes_.begin(),routes_.end(),[](const auto& entry){return bool(entry.second.turnaround);});
   if (turns) {
@@ -214,7 +225,7 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
       Expect(std::size_t(r.source.previous)<original && std::size_t(r.source.next)<original);
       Expect(r.Patrol() || (r.source.previous==0 && r.source.next==1));
       const int previous=in.Scalar<int>(),next=in.Scalar<int>();
-      if (const auto* trace=std::getenv("RR2NW_ROUTE_TRACE")) r.trace=r.source.name==trace;
+      r.SetTrace();
       r.motion=MotionKind(in.Scalar<std::uint8_t>());
       r.flight=body.flight;
       in(r.walkingChassis);
@@ -277,7 +288,7 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
       if (r.motion==MotionKind::Hover) {
         const bool guide=person->second.guideway;
         r.hover=HoverFollower::ReadState(in,body.flight,guide ? archive_.Directory() : std::filesystem::path{},
-            guide ? LevelGuidewayFiles(level_->identity) : GuidewayFileSource{});
+            guide ? LevelNavigationFiles(level_->identity) : GuidewayFileSource{});
       }
       if (r.motion==MotionKind::Boat) {
         BoatTrim trim;
@@ -286,10 +297,11 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
       }
       Expect(result.routes.emplace(unit,std::move(r)).second);
     }
-    bool sawDetour=false,sawSteering=false,sawMarker=false,sawBake=false,sawDuty=false,sawFollow=false,sawWall=false,sawTurn=false;
+    bool sawBend=false,sawDetour=false,sawSteering=false,sawMarker=false,sawBake=false,sawDuty=false,sawFollow=false,sawWall=false,sawTurn=false;
     while (in.pos<in.end) {
       const auto extension=in.Scalar<std::uint32_t>();
       if (extension==steeringExtension) { Expect(!sawSteering); sawSteering=true; }
+      else if (extension==patrolTurnExtension) { Expect(!sawBend); sawBend=true; }
       else if (extension==turnExtension || extension==fullLockTurnExtension) { Expect(!sawTurn); sawTurn=true; }
       else if (extension==markerExtension) { Expect(!sawMarker); sawMarker=true; }
       else if (extension==detourExtension) { Expect(!sawDetour); sawDetour=true; }
@@ -332,6 +344,20 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
               r.path.empty() && r.nodes.empty() && !r.repeat && r.target==1 &&
               r.Previous()==r.source.previous && r.Next()==r.source.next);
           r.turnaround=WheeledTurnaround::ReadState(in,extension==fullLockTurnExtension);
+          continue;
+        }
+        if (extension==patrolTurnExtension) {
+          Expect(!r.patrolTurn && !r.usingPatrolTurn && r.Patrol() && r.source.repeatFrom &&
+              r.motion==MotionKind::Wheeled && r.prepared && r.vehicle && !r.finished && r.target<r.nodes.size());
+          in(r.usingPatrolTurn);
+          if (!r.usingPatrolTurn) {
+            const auto last=r.target+(r.nodes[r.target] ? 0u : 1u);
+            BodyDefinition body;
+            Expect(!r.passing && !r.steeringSearch && !r.blocked && last<r.nodes.size() && r.nodes[last] &&
+                r.path[last].terrainOnly && r.path[last].marker && r.path[last].use==VehiclePathUse::Destination &&
+                candidate.ReadDefinition(candidate.Find(found->first),body));
+            r.patrolTurn=PatrolTurnCheck::Read(in,body.chassis,r.path[last].radius);
+          }
           continue;
         }
         if (extension==markerExtension) {
@@ -393,6 +419,35 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
     for (const auto& [unit,r]:result.routes) {
       if (r.detourSearch) Expect(!r.turnaround && !r.wallSearch && !r.markerSearch && !r.steeringSearch);
       if (r.groundBake) Expect(r.groundBake->Finished()==bool(r.detourSearch));
+      // Extensions may arrive in any order. A passing driver has a separate
+      // follower and cannot be executing the prepared approach at the same time.
+      if (!r.usingPatrolTurn && !r.patrolTurn) continue;
+      Expect(r.Routine()==UnitRoutine::Patrol && !r.passing && !r.blocked && !r.detourAttempts &&
+          !r.steeringSearch && !r.groundBake && !r.wallSearch && !r.detourSearch && !r.turnaround &&
+          r.vehicle->Next()==r.target);
+      if (r.patrolTurn) {
+        Expect(!r.markerSearch || r.patrolTurn->fitted.empty());
+        continue;
+      }
+      auto gate=r.target;
+      while (gate<r.nodes.size() && !r.nodes[gate]) ++gate;
+      Expect(gate<r.nodes.size() && r.path[gate].terrainOnly && r.path[gate].marker &&
+          !r.path[gate].requiredSurface && r.path[gate].use==VehiclePathUse::Destination);
+      // A through-marker fit can insert one steering disc just before the
+      // authored gate once the last arc has been driven.
+      auto end=gate;
+      if (end && !r.nodes[end-1] && r.path[end-1].use==VehiclePathUse::Destination) {
+        --end;
+        Expect(r.target>=end && r.path[end].marker && !r.path[end].arc);
+      }
+      auto first=end;
+      while (first && !r.nodes[first-1]) {
+        const auto& point=r.path[--first];
+        Expect(point.arc && point.marker && point.terrainOnly && !point.requiredSurface &&
+            (point.use==VehiclePathUse::ReverseArc || point.use==VehiclePathUse::ForwardArc));
+      }
+      Expect(first && end-first>=2 && end-first<=PatrolTurn::maxLegs+1 &&
+          r.path[first].use==VehiclePathUse::ReverseArc);
     }
     Expect(in.pos==in.end);
     return result;

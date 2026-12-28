@@ -3,6 +3,7 @@
 #include "GroundCharacterFollower.h"
 #include "GroundVehicleFollower.h"
 #include "WheeledManeuver.h"
+#include "PatrolTurn.h"
 #include "NavigationArchive.h"
 #include "GroundTileArchive.h"
 #include "TerrainRoute.h"
@@ -5130,6 +5131,64 @@ void TrafficTerrain(const std::filesystem::path& levels) {
   std::cout<<"traffic-terrain PASS compared="<<compared<<" with_reuse="<<reused<<" changed="<<changed<<'\n';
 }
 
+void PreparedPatrolTurn() {
+  auto scene=Scene("prepared turn");
+  scene->terrain={32,16,1.,.25,{}};
+  scene->terrain.samples.resize(32*16);
+  PhysicsWorld world(scene);
+  const auto car=Chassis(MotionKind::Wheeled);
+  const auto spawn=world.Spawn(Request(car,{16,0,-8}));
+  Require(spawn.status==SpawnStatus::Created,"prepared turn spawn");
+  for (int i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(spawn.body,state),"prepared turn missing car");
+  PatrolWindow lane{};
+  for (unsigned i=0;i<lane.size();++i) {
+    auto& gate=lane[i];
+    gate={{16,state.pose.position.y,-12.+2*i},1.,.8,0,true};
+    gate.marker=VehicleRouteMarker{gate.center,{}};
+  }
+  const auto key=PatrolTurnKey(17,car,5,lane);
+  auto peer=car;
+  ++peer.unit;
+  Require(key==PatrolTurnKey(17,peer,5,lane) && key!=PatrolTurnKey(18,car,5,lane) &&
+      key!=PatrolTurnKey(17,peer,6,lane),"turn key ignored the road or included the vehicle id");
+  peer.chassis.axles.back().attachment.z+=.1;
+  Require(key!=PatrolTurnKey(17,peer,5,lane),"turn reused after a wheelbase change");
+  lane.back().marker->position.x+=1.;
+  Require(key!=PatrolTurnKey(17,car,5,lane),"turn reused after a different exit");
+  const auto& gate=lane[3];
+  PatrolTurn plan{state.pose,{{0,-1.25}},0,0};
+  TileTestDirectory directory;
+  const auto file=directory.path/PatrolTurnFile(key);
+  const auto bytes=plan.Encode(key);
+  std::ofstream(file,std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+  const auto loaded=PatrolTurn::Load(file,key,car.chassis,gate.radius);
+  Require(loaded && !PatrolTurn::Load(file,key+1,car.chassis,gate.radius),"turn file key");
+  std::filesystem::resize_file(file,bytes.size()-1);
+  Require(!PatrolTurn::Load(file,key,car.chassis,gate.radius),"truncated turn escaped");
+  PatrolTurnCheck check;
+  check.plan=*loaded;
+  const auto saved=world.Capture();
+  Require(!check.Advance(world,spawn.body,gate) && check.fitted.size()==1,"turn exceeded one leg or failed the entry");
+  archive::Writer out;
+  check.Write(out);
+  const auto packet=out.Seal();
+  auto reader=archive::Reader::Open(packet);
+  auto replay=PatrolTurnCheck::Read(reader,car.chassis,gate.radius);
+  auto occupied=replay;
+  const auto first=check.Advance(world,spawn.body,gate),second=replay.Advance(world,spawn.body,gate);
+  Require(reader.pos==reader.end && first && first->size()==2 && second && world.SamePhysicalState(saved),
+      "turn readback changed the completion step or moved the car");
+  archive::Writer a,b;
+  WritePath(a,*first); WritePath(b,*second);
+  Require(a.bytes==b.bytes,"replayed turn changed the approach");
+  const auto visitor=world.Spawn(Request(Soldier(),{16,0,-11}));
+  Require(visitor.status==SpawnStatus::Created,"turn traffic spawn");
+  const auto blocked=occupied.Advance(world,spawn.body,gate);
+  Require(blocked && blocked->empty(),"vehicle accepted a newly occupied reverse lane");
+}
+
 void CookedTileCases() {
   const TileTestDirectory directory;
   const auto& root=directory.path;
@@ -5146,6 +5205,14 @@ void CookedTileCases() {
   };
   const GroundTileRect all{0,0,4,2};
   const auto cold=run(scene,all),warm=run(scene,all),subset=run(scene,{0,0,3,2});
+  // A mounted level is read-only. It remains usable when the user cache is disabled.
+  const auto files=[dir=GroundTileArchive(scene,root).Directory()](const std::filesystem::path& name) {
+    return dir/name;
+  };
+  GroundTileArchive bundled(scene,{},files);
+  const auto fromPack=BakeGroundNavigation(scene,body,all,settings,{},&bundled).Report();
+  Require(fromPack.packagedTiles==8 && fromPack.loadedTiles==8 && fromPack.contentHash==cold.report.contentHash &&
+      fromPack.triangleVisits==0 && bundled.Directory().empty(),"read-only packaged sector failed");
   {
     GroundBake partial(scene,body,all,settings);
     Require(!partial.Advance(1) && partial.Report().tiles==1,"ground bake exceeded one tile");
@@ -5185,6 +5252,9 @@ void CookedTileCases() {
     std::filesystem::resize_file(entry.path(),63);
     break;
   }
+  const auto partialPack=BakeGroundNavigation(scene,body,all,settings,{},&bundled).Report();
+  Require(partialPack.packagedTiles==7 && partialPack.contentHash==cold.report.contentHash,
+      "damaged packaged tile did not fall back to source geometry");
   const auto repaired=run(scene,all);
   Require(repaired.report.loadedTiles==7 && repaired.report.contentHash==cold.report.contentHash &&
       run(scene,all).report.loadedTiles==8,"truncated tile was used or failed to repair");
@@ -6500,6 +6570,7 @@ int main(int argc,char** argv) {
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();
     ChassisGate(MotionKind::Wheeled,2.055); ChassisGate(MotionKind::Tracked,1.55); EmptyMemory();
     WheelGuardClearance(-1); WheelGuardClearance(1); EmptyMemory();
+    PreparedPatrolTurn(); EmptyMemory();
     CookedTileCases(); EmptyMemory();
     DenseGroundContours(); EmptyMemory();
     OutdoorRouteAroundRidge(); SparseGroundSector(); EmptyMemory();

@@ -224,6 +224,9 @@ unsigned LegacyLevelMovement::RouteDetours(const KR_ObjectID& actor) const {
 std::vector<LegacyRouteObservation> LegacyLevelMovement::ObserveRoutes() const {
   return impl_->people.ObserveRoutes();
 }
+std::vector<rr2nw::navigation::PatrolTurnSource> LegacyLevelMovement::PatrolBends() const {
+  return impl_->people.PatrolBends();
+}
 bool LegacyLevelMovement::WeaponSight(const KR_ObjectID& shooter,const KR_ObjectID& target,const CFVector3& cannonOffset,
     const CFVector3& aim,CFVector3& muzzle,CFVector3& forward,bool* yawMounted) const {
   BodyHandle source;

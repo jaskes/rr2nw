@@ -16,6 +16,7 @@
 #include <limits>
 #include <set>
 #include <sstream>
+#include <string_view>
 #include <utility>
 
 namespace rr2nw::physics {
@@ -259,7 +260,7 @@ std::optional<VehiclePathPoint> PointGoal(const PhysicsWorld& world,const BodyDe
 }
 }
 
-GuidewayFileSource LevelGuidewayFiles(const std::filesystem::path& level) {
+GuidewayFileSource LevelNavigationFiles(const std::filesystem::path& level) {
   return [directory=level/"Navigation"](const std::filesystem::path& name) {
     char resolved[4096]{};
     const auto requested=(directory/name).string();
@@ -269,7 +270,8 @@ GuidewayFileSource LevelGuidewayFiles(const std::filesystem::path& level) {
 }
 
 LegacyPeopleMovement::LegacyPeopleMovement(std::shared_ptr<const WorldDefinition> level,LegacyPhysicsSession& session)
-    :level_(std::move(level)),archive_(level_,GroundTileArchive::UserDirectory()),session_(session) {}
+    :level_(std::move(level)),archive_(level_,GroundTileArchive::UserDirectory(),
+        LevelNavigationFiles(level_->identity)),session_(session) {}
 
 KR_ObjectID LegacyPeopleMovement::Route::Owner() const { return actor ? actor->getObjectID() : tank->getObjectID(); }
 int LegacyPeopleMovement::Route::Previous() const { return Patrol() ? actor->m_previousRouteNode : (finished ? 1 : 0); }
@@ -282,6 +284,17 @@ void LegacyPeopleMovement::Route::SetNextPatrolNode(std::size_t node) {
   actor->m_curNode=int(node);
   const auto p=source.nodes[node];
   actor->m_stateNextNode[0]=actor->m_nextNode=CFVector3(p.x,p.y,p.z);
+}
+void LegacyPeopleMovement::Route::SetTrace() {
+  const auto* names=std::getenv("RR2NW_ROUTE_TRACE");
+  if (!names) return;
+  std::string_view rest(names);
+  while (!rest.empty()) {
+    const auto comma=rest.find(',');
+    if (rest.substr(0,comma)==source.name) { trace=true; return; }
+    if (comma==rest.npos) break;
+    rest.remove_prefix(comma+1);
+  }
 }
 void LegacyPeopleMovement::Route::RestartLeg() {
   // The actor owns progress through the mission. Only the disposable
@@ -437,7 +450,7 @@ PointMotion LegacyPeopleMovement::InstallPointOrder(const KR_ObjectID& id,const 
   order.follow=follow;
   order.motion=body.motion;
   order.walkingChassis=body.chassis.articulatedPads;
-  if (const auto* trace=std::getenv("RR2NW_ROUTE_TRACE")) order.trace=order.source.name==trace;
+  order.SetTrace();
   Stop(id.id);
   routes_.emplace(binding.unit,std::move(order));
   return PointMotion::Moving;
@@ -483,7 +496,7 @@ bool LegacyPeopleMovement::DriveTo(Tank& tank,Point3 destination,double radius,d
     r.arrivalRadius=radius;
     r.speed=cruise;
     if (fixed) r.motion=MotionKind::Fixed;
-    if (const auto* name=std::getenv("RR2NW_ROUTE_TRACE")) r.trace=r.source.name==name;
+    r.SetTrace();
     order=routes_.emplace(binding.unit,std::move(r)).first;
   }
   if (!fixed) return false;
@@ -507,7 +520,7 @@ void LegacyPeopleMovement::Start(People& actor) {
   Route order;
   order.actor=&actor;
   order.source=legacy_profiles::PeopleRoute(*g_arena.getContext(),actor);
-  if (const auto* name=std::getenv("RR2NW_ROUTE_TRACE")) order.trace=order.source.name==name;
+  order.SetTrace();
   routes_.emplace(binding->unit,std::move(order));
 }
 
@@ -543,6 +556,26 @@ unsigned LegacyPeopleMovement::Detours(std::int32_t owner) const {
   const auto found=routes_.find(binding->unit);
   return found==routes_.end() ? 0 : found->second.detours;
 }
+std::vector<PatrolTurnSource> LegacyPeopleMovement::PatrolBends() const {
+  std::vector<PatrolTurnSource> result;
+  const auto& world=session_.World();
+  for (const auto& [unit,r]:routes_) {
+    if (r.motion!=MotionKind::Wheeled || r.Routine()!=UnitRoutine::Patrol || r.detourAttempts || r.passing ||
+        !r.prepared || r.nodes.size()!=r.path.size()) continue;
+    BodyDefinition body;
+    if (!world.ReadDefinition(world.Find(unit),body)) continue;
+    PatrolWindow lane;
+    for (std::size_t start=1;start+lane.size()<=r.path.size();++start) {
+      if (!std::all_of(r.nodes.begin()+start,r.nodes.begin()+start+lane.size(),
+          [](const auto& node){return node.has_value();})) continue;
+      std::copy_n(r.path.begin()+start,lane.size(),lane.begin());
+      if (IsClimbingBend(lane,body.chassis))
+        result.push_back({level_,body,r.speed,lane});
+    }
+  }
+  return result;
+}
+
 std::vector<LegacyRouteObservation> LegacyPeopleMovement::ObserveRoutes() const {
   std::vector<LegacyRouteObservation> observed;
   auto& world=session_.World();
@@ -954,6 +987,10 @@ bool LegacyPeopleMovement::TryResumeAfterPassing(Route& driver,BodyHandle vehicl
         world.ReadObstacle(peer,parked) && world.Read(peer,parkedState) &&
         ClearPassingCourse(parked,parkedState.pose.position,parkedState.pose.position,traffic,
             PassingCourse(driver.source,driver.Next(),traffic));
+    if (driver.trace || yielding.trace)
+      echo("Movement route %s parked peer %llu tick %llu early %d sole %d clear %d",driver.source.name.c_str(),
+          static_cast<unsigned long long>(peer.unit),static_cast<unsigned long long>(world.TickNumber()),
+          int(early),int(sole),int(cleared));
     if (early && !cleared) return false;
     driver.RestartLeg();
     driver.blocked=false;
@@ -1014,7 +1051,18 @@ bool LegacyPeopleMovement::YieldToVehicle(Route& r,BodyHandle handle) {
         const auto before=[&](Point3 a,Point3 b){return project(a)<project(b);};
         const double rear=project(*std::min_element(traffic.base.begin(),traffic.base.end(),before));
         const double nose=project(*std::max_element(own.base.begin(),own.base.end(),before));
-        if (rear>nose+.35) return false;
+        if (rear>nose+.35) {
+          // A held driver cannot have passed us. Near a gate the vector from
+          // its hull centre back to the marker can even point up the oncoming
+          // lane. Keep the agreed crossing plane until a new leg in that case.
+          const bool sameLane=!newLeg && r.motion==MotionKind::Wheeled && driver.motion==MotionKind::Wheeled;
+          const bool waiting=sameLane && r.passingLeg!=2 && driver.AwaitingWheeledDetour(handle);
+          const auto& axis=r.passing->trafficDirection;
+          const double alignment=(dx*axis.x+dz*axis.z)/span;
+          if (r.trace) echo("Movement route %s passing projection tick %llu span %.3f gap %.3f waiting %d alignment %.3f",
+              r.source.name.c_str(),static_cast<unsigned long long>(world.TickNumber()),span,rear-nose,int(waiting),alignment);
+          if (!waiting && (!sameLane || alignment>0)) return false;
+        }
       }
     }
     if (newLeg && driver.blocker.unit==handle.unit) SelectPassingPlace(r,handle,driver,traffic,true);
@@ -1024,11 +1072,20 @@ bool LegacyPeopleMovement::YieldToVehicle(Route& r,BodyHandle handle) {
   const auto passed=[&](Point3 corner) {
     return (corner.x-place.destination.x)*direction.x+(corner.z-place.destination.z)*direction.z>place.rearClearance;
   };
-  if (std::all_of(traffic.base.begin(),traffic.base.end(),passed)) return false;
+  if (std::all_of(traffic.base.begin(),traffic.base.end(),passed)) {
+    if (r.trace) echo("Movement route %s rear cleared passing plane tick %llu",r.source.name.c_str(),
+        static_cast<unsigned long long>(world.TickNumber()));
+    return false;
+  }
   if (IsChassis(r.motion)) {
-    const auto status=!manual && r.vehicle->OnRetreatTurn() ?
+    const bool parking=!manual && r.vehicle->OnRetreatTurn();
+    const auto status=parking ?
         r.vehicle->ParkOutside(traffic,PassingCourse(owner->second.source,owner->second.Next(),traffic)) : r.vehicle->Update();
     if (status==VehicleFollowStatus::Invalid) throw std::runtime_error("yielding chassis lost its drive");
+    if (r.trace && (world.TickNumber()%20==0 || (r.passingLeg!=2 && status!=VehicleFollowStatus::Driving)))
+      echo("Movement route %s yielding tick %llu leg %d parking %d status %d x %.3f z %.3f",r.source.name.c_str(),
+          static_cast<unsigned long long>(world.TickNumber()),int(r.passingLeg),int(parking),int(status),
+          state.pose.position.x,state.pose.position.z);
     if (status==VehicleFollowStatus::Stalled && r.trace) {
       const auto p=state.pose.position;
       const auto hit=r.vehicle->Obstruction();
@@ -1323,7 +1380,7 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
   r.flight=body.flight;
   r.fittedHoverMarker.reset();
   r.walkingChassis=body.chassis.articulatedPads;
-  if (binding.fixedGuideway) r.hover.SetPassageDirectory(archive_.Directory(),false,LevelGuidewayFiles(level_->identity));
+  if (binding.fixedGuideway) r.hover.SetPassageDirectory(archive_.Directory(),false,LevelNavigationFiles(level_->identity));
   if (r.actor) r.speed=r.actor->movementSpeed();
   if (r.motion==MotionKind::Plane) r.wingCourse=PlanPlaneCourse(r.source.nodes,r.source.repeatFrom,r.flight,r.speed);
   if (!r.wallSearch) BuildWaypoints(r,binding,body,state);
@@ -1852,6 +1909,28 @@ void LegacyPeopleMovement::BeginThroughMarker(Route& r,BodyHandle handle,int inc
     if (!r.source.repeatFrom) return;
     after=*r.source.repeatFrom;
   }
+  if (incoming>=0 && !r.detourAttempts && !r.passing && !r.blocker.unit && r.Routine()==UnitRoutine::Patrol &&
+      r.target>=4 && r.target+1<r.nodes.size() && r.nodes[r.target+1]) {
+    PatrolWindow lane{};
+    lane[3]=r.path[r.target];
+    lane[4]=r.path[r.target+1];
+    auto index=r.target;
+    for (int i=2;i>=0;--i) {
+      while (index && !r.nodes[index-1]) --index;
+      if (!index) break;
+      lane[i]=r.path[--index];
+    }
+    BodyDefinition body;
+    if (IsClimbingBend(lane,r.vehicle->Chassis()) && world.ReadDefinition(handle,body)) {
+      const auto key=PatrolTurnKey(archive_.Geometry(),body,r.speed,lane);
+      const auto file=LevelNavigationFiles(level_->identity)(PatrolTurnFile(key));
+      if (const auto plan=PatrolTurn::Load(file,key,body.chassis,lane[3].radius)) {
+        r.patrolTurn.emplace().plan=*plan;
+        if (r.trace) echo("Movement route %s prepared turn %llu to node %d tick %llu",r.source.name.c_str(),
+            static_cast<unsigned long long>(key),int(node),static_cast<unsigned long long>(world.TickNumber()));
+      }
+    }
+  }
   r.markerSearch=WheeledMarkerSearch::Begin(level_->terrain,state.pose,r.path[r.target],r.source.nodes[after],true);
 }
 
@@ -2194,6 +2273,8 @@ void LegacyPeopleMovement::Update() {
             echo("Movement traffic tiles %s tick %llu total %u disk %u reused %u time_ms %.2f max_tile_ms %.2f",
                 r.source.name.c_str(),static_cast<unsigned long long>(world.TickNumber()),
                 report.tiles,report.loadedTiles,report.reusedTrafficTiles,report.milliseconds,report.maximumTileMilliseconds);
+          if (report.packagedTiles && std::getenv("RR2NW_PROFILE_ROUTES"))
+            echo("Movement packaged tiles %s count %u",r.source.name.c_str(),report.packagedTiles);
           echo("Movement ground navigation %s tiles %u loaded %u total_ms %.2f max_tile_ms %.2f",
               r.source.name.c_str(),report.tiles,report.loadedTiles,report.milliseconds,report.maximumTileMilliseconds);
         }
@@ -2240,6 +2321,28 @@ void LegacyPeopleMovement::Update() {
       if (entry.first!=steeringTurn || !AdvanceSteeringSearch(r,*binding,handle)) continue;
     }
     if (r.markerSearch && entry.first==markerTurn) AdvanceThroughMarker(r,handle);
+    if (r.patrolTurn && !r.markerSearch && r.vehicle) {
+      const auto last=r.target+(r.nodes[r.target] ? 0u : 1u);
+      if (r.passing || r.blocker.unit || r.detourAttempts || last>=r.nodes.size() || !r.nodes[last] ||
+          r.Routine()!=UnitRoutine::Patrol || r.path[r.target].use!=VehiclePathUse::Destination) r.patrolTurn.reset();
+      else {
+        const RouteWorkTimer timer("patrol-turn",r.source.name,world.TickNumber());
+        if (const auto points=r.patrolTurn->Advance(world,handle,r.path[last])) {
+          r.patrolTurn.reset();
+          if (r.trace) echo("Movement route %s checked turn %u arcs tick %llu",r.source.name.c_str(),
+              unsigned(points->size()),static_cast<unsigned long long>(world.TickNumber()));
+          if (!points->empty()) {
+            r.path.erase(r.path.begin()+r.target,r.path.begin()+last);
+            r.nodes.erase(r.nodes.begin()+r.target,r.nodes.begin()+last);
+            r.path.insert(r.path.begin()+r.target,points->begin(),points->end());
+            r.nodes.insert(r.nodes.begin()+r.target,points->size(),std::nullopt);
+            if (r.repeat && *r.repeat>=last) *r.repeat=*r.repeat-last+r.target+points->size();
+            r.vehicle=std::make_unique<GroundVehicleFollower>(world,handle,r.path,r.speed,VehiclePathTraversal{r.target,r.repeat});
+            r.usingPatrolTurn=true;
+          }
+        }
+      }
+    }
     const auto before=r.target;
     const auto advance=[&] {
       if (r.target+1<r.path.size()) ++r.target;
@@ -2445,6 +2548,7 @@ void LegacyPeopleMovement::Update() {
     }
     if (before!=r.target || r.finished) {
       r.markerSearch.reset();
+      r.patrolTurn.reset();
       const int incoming=r.Previous();
       if (r.nodes[before]) {
         if (r.Patrol()) r.actor->m_previousRouteNode=int(*r.nodes[before]);
@@ -2473,6 +2577,11 @@ void LegacyPeopleMovement::Update() {
           if (++next==r.nodes.size()) next=r.repeat.value();
         }
         r.SetNextPatrolNode(*r.nodes[next]);
+        // Never repeat a helper fitted from this visit's axle pose.
+        if (r.usingPatrolTurn && r.nodes[before]) {
+          r.RestartLeg();
+          continue;
+        }
         // Fit the destination from the new heading after a turn. Only a
         // completed mission leg can request another turnaround.
         if (r.motion==MotionKind::Wheeled && (r.nodes[before] || (r.path[before].arc && !r.detourAttempts)))

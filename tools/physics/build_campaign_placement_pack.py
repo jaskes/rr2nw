@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import math
 import re
 import struct
@@ -107,7 +108,7 @@ def incline_01n_rail_frame(route: bytes) -> tuple[bytes, bytes]:
 def build(retail: Path, destination: Path, submarine_shoal: bool = False, damaged_garage: bool = False,
           encounter_s22: str | None = None, four_legged_corner: bool = False, follow_observer: bool = False,
           *, walker_drive: bool = False, pedestrian_traffic: bool = False, mount_yard: bool = False,
-          bridge_view: bool = False) -> None:
+          bridge_view: bool = False, navigation: Path | None = None) -> None:
     manifest, files = placement_03n(retail)
     manifest.update(id="rr2nw.campaign-placement", version="1.22.0")
     for city in ("01D", "01N"):
@@ -468,12 +469,29 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
             changes.append((call, call.replace(b"CreateRobotsRobotThird", b"CreateS22Guard")))
         overlay("Level.03N/Brief/ms22.sc", "a82e738dbf8a38bfbb38807b8e7fae4458b481f925bc3a07dcede8bfaaa8f6af",
                 tuple(changes), "scripts/03N/ms22.sc")
+    if navigation is not None:
+        if not navigation.is_dir():
+            raise FileNotFoundError(navigation)
+        for level in sorted(navigation.iterdir()):
+            if not re.fullmatch(r"[0-9]{2}[DN]", level.name) or not level.is_dir():
+                raise ValueError(f"unexpected navigation directory {level}")
+            for path in sorted(level.iterdir()):
+                if not re.fullmatch(r"(?:patrol-[0-9]+\.turn|[0-9]+-[0-9]+-[0-9]+\.nav)", path.name):
+                    raise ValueError(f"unexpected navigation file {path}")
+                source = f"maps/{level.name}/Navigation/{path.name}"
+                files[source] = path.read_bytes()
+                manifest["files"].append({"source": source, "target": f"Level.{level.name}/Navigation/{path.name}"})
+        if len(manifest["files"]) > 1024:
+            raise ValueError("navigation exceeds the mod file limit")
+        if len((json.dumps(manifest, indent=2) + "\n").encode()) > 256 * 1024:
+            raise ValueError("navigation exceeds the mod manifest size limit")
     write_pack(destination, manifest, files)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("retail", type=Path)
+    parser.add_argument("--navigation", type=Path, help="include the output of cook_campaign_navigation.py")
     parser.add_argument("destination", type=Path)
     fixture = parser.add_mutually_exclusive_group()
     fixture.add_argument("--submarine-shoal", action="store_true", help="use 04D route nodes 174 through 180 for the regression")
@@ -490,4 +508,4 @@ if __name__ == "__main__":
     build(arguments.retail, arguments.destination, arguments.submarine_shoal, arguments.damaged_garage,
           arguments.encounter_s22, arguments.four_legged_corner, arguments.follow_observer,
           walker_drive=arguments.walker_drive, pedestrian_traffic=arguments.pedestrian_traffic, mount_yard=arguments.mount_yard,
-          bridge_view=arguments.bridge_view)
+          bridge_view=arguments.bridge_view, navigation=arguments.navigation)

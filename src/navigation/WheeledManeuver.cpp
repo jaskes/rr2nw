@@ -1,5 +1,6 @@
 #include "WheeledManeuver.h"
 #include "GroundCharacterFollower.h"
+#include "PatrolTurn.h"
 #include "NavigationArchive.h"
 #include "PhysicsArchiveIO.h"
 #include <algorithm>
@@ -251,6 +252,78 @@ class WheelArc {
   std::optional<double> flatFloor_;
   double rideHeight_=0;
 };
+}
+
+std::optional<std::vector<VehiclePathPoint>> PatrolTurnCheck::Advance(
+    const PhysicsWorld& world,BodyHandle handle,const VehiclePathPoint& gate) {
+  const std::vector<VehiclePathPoint> reject;
+  BodyState state;
+  if (!world.Read(handle,state)) return reject;
+  const auto p=state.pose.position;
+  const auto distance=[](Point3 a,Point3 b){return std::hypot(a.x-b.x,a.y-b.y,a.z-b.z);};
+  const double speed=std::hypot(state.linearVelocity.x,state.linearVelocity.z);
+  if (fitted.empty() && (speed>.18 || distance(p,plan.entry.position)>.6)) return std::nullopt;
+  BodyDefinition body;
+  if (!world.ReadDefinition(handle,body) || body.motion!=MotionKind::Wheeled || !gate.terrainOnly ||
+      !gate.marker || gate.requiredSurface || std::abs(state.angularVelocity.y)>.12 ||
+      std::abs(state.linearVelocity.y)>.15) return reject;
+  const auto& chassis=body.chassis;
+  WheelArc arc(world,handle,body,true);
+  if (fitted.empty()) {
+    const auto entry=arc.Guide({plan.entry,0},0);
+    const auto axle=arc.Guide({state.pose,0},0);
+    const double error=std::remainder(axle.heading-entry.heading,6.283185307179586);
+    if (distance(axle.axleEnd,entry.axleEnd)>.5 || std::abs(error)>.09 ||
+        std::abs(p.y-plan.entry.position.y)>.2) return reject;
+    start=probe=state.pose;
+  } else if (distance(p,start.position)>.04 ||
+      std::abs(std::remainder(Heading(state.pose.rotation)-Heading(start.rotation),6.283185307179586))>.01) return reject;
+  if (fitted.size()<plan.legs.size()) {
+    const auto& leg=plan.legs[fitted.size()];
+    double length=leg.distance;
+    if (fitted.empty() && leg.curvature) {
+      length-=std::remainder(Heading(start.rotation)-Heading(plan.entry.rotation),6.283185307179586)/leg.curvature;
+      if (length>=-axleTolerance || std::abs(length-leg.distance)>.25*chassis.SteeringWheelbase()) return reject;
+    }
+    const auto end=arc.Advance(probe,leg.curvature,length);
+    if (!end || !world.IsTerrainSurface(end->surface)) return reject;
+    fitted.push_back(arc.AxlePoint(*end,length>0,leg.curvature));
+    probe=end->body;
+    return std::nullopt;
+  }
+  // Rebuild the fitted region from the authored gate. The authored marker
+  // follows this helper in the path and still owns the mission event.
+  auto goal=gate;
+  goal.center.x+=plan.dx; goal.center.z+=plan.dz;
+  const auto height=gate.ArrivalHeight(world.Definition()->terrain,goal.center);
+  if (!height) return reject;
+  goal.center.y=*height;
+  goal.marker->position.x+=plan.dx; goal.marker->position.z+=plan.dz;
+  goal.radius-=std::hypot(plan.dx,plan.dz);
+  const auto end=arc.Connect(probe,goal);
+  if (!end || speed>.1) return reject;
+  std::vector<WheelState> wheels;
+  if (!world.ReadWheels(handle,wheels) || wheels.empty()) return reject;
+  for (const auto& wheel:wheels) if (!wheel.bearing || !world.IsTerrainSurface(wheel.surface)) return reject;
+  double clear=0;
+  if (!world.ChassisHullClearance(handle,-.5,chassis.slopeRadians,clear) || clear<.5) return reject;
+  fitted.push_back(*end);
+  // A moving vehicle or mechanism could have entered an earlier segment
+  // during validation. In a shared lane let the normal traffic logic decide.
+  const auto bounds=GroundVehicleBounds(body);
+  if (!bounds) return reject;
+  const auto radius=[](Point3 v){return std::hypot(v.x,v.y,v.z);};
+  const double margin=std::max(radius(bounds->minimum),radius(bounds->maximum))+.5;
+  auto previous=p;
+  for (const auto& target:fitted) {
+    const auto q=target.center;
+    const double pad=margin+std::hypot(q.x-previous.x,q.z-previous.z)*.5;
+    const Bounds area{{std::min(previous.x,q.x)-pad,std::min(previous.y,q.y)-pad,std::min(previous.z,q.z)-pad},
+        {std::max(previous.x,q.x)+pad,std::max(previous.y,q.y)+pad,std::max(previous.z,q.z)+pad}};
+    if (!world.PassageObstacleBounds(area,handle.unit).empty()) return reject;
+    previous=q;
+  }
+  return std::move(fitted);
 }
 
 bool FitsLevelForwardTurn(const PhysicsWorld& world,BodyHandle vehicle,const Pose& from,double turn,bool terrainOnly) {

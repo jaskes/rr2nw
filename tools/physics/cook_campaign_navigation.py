@@ -1,0 +1,64 @@
+"""Prepare local campaign navigation from the owner's data using the offscreen lab."""
+import argparse
+import os
+from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
+
+from build_campaign_placement_pack import build
+from run_game_check import run_game_check
+
+
+def prepare(retail: Path, lab: Path, destination: Path, levels: list[str], ticks: int) -> None:
+    if destination.exists():
+        raise FileExistsError(destination)
+    if ticks < 0 or not levels or len(set(levels)) != len(levels):
+        raise ValueError("expected distinct levels and a nonnegative warmup duration")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    previous = os.environ.get("RR2NW_NAV_CACHE")
+    try:
+        with TemporaryDirectory(dir=destination.parent) as temporary:
+            root = Path(temporary).resolve()
+            stage, placement = root / "navigation", root / "placement"
+            stage.mkdir()
+            build(retail, placement)
+            for level in levels:
+                if not re.fullmatch(r"[0-9]{2}[DN]", level):
+                    raise ValueError(f"unexpected level {level}")
+                scene = retail / f"Level.{level}"
+                cache = root / f"cache-{level}"
+                proposals = root / f"turns-{level}"
+                proposals.mkdir()
+                output = proposals / level
+                os.environ["RR2NW_NAV_CACHE"] = str(cache)
+                command = [lab, scene, f"--cook-patrol-turns={output}", "--mod-dir", placement]
+                run_game_check(command, output=None).check_returncode()
+                if ticks:
+                    # Warm exactly the routes that will use these proposals.
+                    overlay = root / f"placement-{level}"
+                    build(retail, overlay, navigation=proposals)
+                    command = [lab, scene, f"--runtime-route-audit={ticks}", "--mod-dir", overlay]
+                    run_game_check(command, output=None).check_returncode()
+                    # The archive writes only permanent, uncarved tiles. Never take
+                    # files from a shared player cache or copy scratch directories.
+                    for path in sorted(cache.glob("v1-*/*.nav")):
+                        path.replace(output / path.name)
+                print(level, len(list(output.glob("*.turn"))), "turns,", len(list(output.glob("*.nav"))), "tiles")
+                output.rename(stage / level)
+            stage.rename(destination)
+    finally:
+        if previous is None:
+            os.environ.pop("RR2NW_NAV_CACHE", None)
+        else:
+            os.environ["RR2NW_NAV_CACHE"] = previous
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("retail", type=Path)
+    parser.add_argument("lab", type=Path)
+    parser.add_argument("destination", type=Path)
+    parser.add_argument("levels", nargs="+")
+    parser.add_argument("--ticks", type=int, default=2500, help="warmup per map, zero to prepare turns only")
+    args = parser.parse_args()
+    prepare(args.retail.resolve(), args.lab.resolve(), args.destination.resolve(), args.levels, args.ticks)

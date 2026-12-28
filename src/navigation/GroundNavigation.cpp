@@ -761,7 +761,9 @@ void GroundBake::Impl::BuildTile(unsigned x,unsigned z) {
   };
   if (tileArchive) {
     unsigned char* data=nullptr; int bytes=0; unsigned polys=0;
-    if (tileArchive->Read(key,data,bytes,polys)) {
+    bool bundled=false;
+    if (tileArchive->Read(key,data,bytes,polys,&bundled)) {
+      if (bundled) ++report.packagedTiles;
       install(TileData(data,dtFree),bytes,polys);
       ++report.loadedTiles;
       return;

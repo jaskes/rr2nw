@@ -2,6 +2,7 @@
 #include "PhysicsWorld.h"
 #include <array>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 
 namespace rr2nw::navigation {
@@ -10,12 +11,15 @@ namespace rr2nw::navigation {
 // active allocation scope, identical to freshly cooked navigation data.
 class GroundTileArchive {
  public:
-  GroundTileArchive(std::shared_ptr<const physics::WorldDefinition> definition,std::filesystem::path directory);
+  using FileSource=std::function<std::filesystem::path(const std::filesystem::path&)>;
+  GroundTileArchive(std::shared_ptr<const physics::WorldDefinition> definition,std::filesystem::path directory,
+      FileSource packaged={});
   bool For(const std::shared_ptr<const physics::WorldDefinition>& definition) const;
   const std::filesystem::path& Directory() const { return directory_; }
+  std::uint64_t Geometry() const { return signature_; }
   static std::filesystem::path UserDirectory();
   struct Tile { unsigned x,z,polygonLimit; std::uint64_t profile; };
-  bool Read(Tile tile,unsigned char*& data,int& bytes,unsigned& polygons) const;
+  bool Read(Tile tile,unsigned char*& data,int& bytes,unsigned& polygons,bool* bundled=nullptr) const;
   void Write(Tile tile,const unsigned char* data,int bytes) const;
  private:
   friend class GroundBake;
@@ -35,7 +39,9 @@ class GroundTileArchive {
   mutable std::array<TrafficTile,16> traffic_;
   mutable std::size_t nextTraffic_=0;
   std::shared_ptr<const physics::WorldDefinition> definition_;
+  FileSource packaged_;
   std::filesystem::path directory_;
+  bool ReadFile(const std::filesystem::path& path,Tile tile,unsigned char*& data,int& bytes,unsigned& polygons) const;
   std::uint64_t signature_=0;
   std::filesystem::path Path(Tile tile) const;
 };

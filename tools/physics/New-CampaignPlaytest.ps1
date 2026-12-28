@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)] [string] $DataRoot,
     [Parameter(Mandatory)] [string] $Destination,
-    [string] $Game = "$PSScriptRoot/../../build/windows-msvc-x86/RelWithDebInfo/rr2nw.exe"
+    [string] $Game = "$PSScriptRoot/../../build/windows-msvc-x86/RelWithDebInfo/rr2nw.exe",
+    [string] $Navigation
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,7 +23,9 @@ $root = (New-Item -ItemType Directory -Path $destinationPath).FullName
 $exe = Join-Path $root 'rr2nw.exe'
 Copy-Item -LiteralPath $source -Destination $exe
 $pack = Join-Path $root 'placement'
-& $python -B "$PSScriptRoot/build_campaign_placement_pack.py" $data $pack
+$navArgs = @()
+if ($Navigation) { $navArgs = @('--navigation', (Resolve-Path -LiteralPath $Navigation).ProviderPath) }
+& $python -B "$PSScriptRoot/build_campaign_placement_pack.py" $data $pack @navArgs
 if ($LASTEXITCODE -ne 0) { throw 'Could not build the campaign placement pack.' }
 $manifest = Get-Content -LiteralPath (Join-Path $pack 'mod.json') -Encoding UTF8 -Raw | ConvertFrom-Json
 $slots = Join-Path $root 'saves-s02'
@@ -71,7 +74,7 @@ $profiles = [ordered]@{
 foreach ($level in '01D','01N','02D','02N','03N','04D','05D','06N','07N') {
     $profiles["карта $level"] = $campaign + " --start-level Level.$level"
 }
-& $python -B "$PSScriptRoot/build_campaign_placement_pack.py" $data (Join-Path $root 'bridge') --bridge-view
+& $python -B "$PSScriptRoot/build_campaign_placement_pack.py" $data (Join-Path $root 'bridge') --bridge-view @navArgs
 if ($LASTEXITCODE -ne 0) { throw 'Could not build the 02N bridge view.' }
 $profiles['повозки у моста'] = $common.Replace('"placement"', '"bridge"') +
     ' --start-level Level.02N --skip-level-briefing --save-dir "saves-bridge"'

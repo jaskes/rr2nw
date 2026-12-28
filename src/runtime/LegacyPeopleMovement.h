@@ -3,6 +3,7 @@
 #include "kernel/h/ArenaMovement.h"
 #include "GroundVehicleFollower.h"
 #include "WheeledManeuver.h"
+#include "PatrolTurn.h"
 #include "GroundCharacterFollower.h"
 #include "HoverFollower.h"
 #include "PlaneFollower.h"
@@ -16,7 +17,7 @@ class People;
 namespace rr2nw::physics {
 enum class UnitRoutine { MoveTo, FollowRoute, Patrol, GuardPost, LeadAlongRoute, FollowUnit };
 enum class GuideStatus : std::uint8_t { Leading, Waiting, CompanionLost };
-navigation::GuidewayFileSource LevelGuidewayFiles(const std::filesystem::path& level);
+navigation::GuidewayFileSource LevelNavigationFiles(const std::filesystem::path& level);
 struct LegacyRouteObservation {
   KR_ObjectID owner;
   UnitId unit,blocker;
@@ -47,6 +48,7 @@ public:
   unsigned Detours(std::int32_t owner) const;
   std::vector<Point3> GroundApproach(BodyHandle unit,Point3 destination,double radius,std::optional<Point3> blockedToward);
   std::vector<LegacyRouteObservation> ObserveRoutes() const;
+  std::vector<navigation::PatrolTurnSource> PatrolBends() const;
 private:
   struct Route {
     People* actor=nullptr;
@@ -80,6 +82,7 @@ private:
     int Previous() const;
     int Next() const;
     void SetNextPatrolNode(std::size_t node);
+    void SetTrace();
     void RestartLeg();
     void KeepAuthoredMarker(std::size_t approach,const navigation::VehiclePathPoint& original);
     LegacyPeopleRoute source;
@@ -91,6 +94,8 @@ private:
     std::optional<navigation::WheeledDetourSearch> detourSearch;
     std::optional<navigation::WalkerWallSearch> wallSearch;
     std::optional<navigation::WheeledMarkerSearch> markerSearch;
+    std::optional<navigation::PatrolTurnCheck> patrolTurn;
+    bool usingPatrolTurn=false;
     std::optional<navigation::WheeledTurnaround> turnaround;
     std::optional<navigation::WheeledApproachSearch> steeringSearch;
     void CancelSearches() {
@@ -98,6 +103,8 @@ private:
       detourSearch.reset();
       wallSearch.reset();
       markerSearch.reset();
+      patrolTurn.reset();
+      usingPatrolTurn=false;
       turnaround.reset();
       steeringSearch.reset();
     }

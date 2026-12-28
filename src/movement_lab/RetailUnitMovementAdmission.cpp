@@ -52,6 +52,7 @@
 #include "obase/vehicle/VehicleRuntimeState.h"
 #include "i/dynobj.i"
 
+namespace rr2nw::lab { void CookPatrolTurns(const LegacyLevelMovement&,const std::filesystem::path&); }
 namespace {
 using namespace rr2nw::physics;
 constexpr double kTick=PhysicsWorld::TickSeconds;
@@ -1516,6 +1517,8 @@ int main(int argc,char** argv) {
   const bool portalApproach=portalWalk || mode=="--runtime-portal-approach";
   const bool levelStart=mode=="--runtime-level-start";
   const std::string auditPrefix="--runtime-route-audit";
+  const std::string turnPrefix="--cook-patrol-turns=";
+  const bool cookTurns=mode.rfind(turnPrefix,0)==0 && mode.size()>turnPrefix.size();
   const bool routeAudit=mode==auditPrefix || mode.rfind(auditPrefix+"=",0)==0;
   const bool missionCatalog=mode=="--mission-catalog";
   const bool sharedStart=mode=="--runtime-shared-start";
@@ -1581,7 +1584,7 @@ int main(int argc,char** argv) {
   const bool boundedPatrol=namedPatrol && argc>=5 && std::string_view(argv[argc-2])=="--max-ticks";
   const std::string_view patrolLimit=boundedPatrol ? argv[argc-1] : "160000";
   if (boundedPatrol) argc-=2;
-  const bool runtime=runToTaxi || trainTrace || physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || occupiedFit || walkToCentre || pointOrder || arenaApproach || arenaBattle || gunSight || spaceportLayers || portalApproach;
+  const bool runtime=runToTaxi || trainTrace || physicsArchive || saveOwners || mode=="--runtime-s22" || mode=="--runtime-s25" || longPatrol || detour || walk || board || actek || death || levelStart || sharedStart || nativePatrol || routeAudit || cookTurns || occupiedFit || walkToCentre || pointOrder || arenaApproach || arenaBattle || gunSight || spaceportLayers || portalApproach;
   const bool templates=mode=="--people-templates" || mode=="--taxi-templates" || mode=="--tank-templates" || mode=="--ground-templates" || mode=="--train-profiles";
   const bool missionFooting=mode=="--mission-footing";
   const std::string fitPrefix="--walker-route-fit=";
@@ -1617,6 +1620,7 @@ int main(int argc,char** argv) {
               << "  --mission-catalog [--mod-dir path] lists projects and eligibility at each loaded recruitment centre\n"
               << "  --runtime-train=<actor> [--mod-dir path] [--mission center project] samples train poses and player mission counts at ticks from stdin\n"
               << "  --train-profiles [--mod-dir path] lists train attributes loaded by the level script\n"
+              << "  --cook-patrol-turns=directory [--mod-dir path] prepares static wheeled patrol approaches\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path] [--mission center project]\n"
               << "  Repeat --mission for runtime route audits, patrols, point orders or occupied fits to hand in preceding kill-only contracts without a centre reward.\n"
               << "  --runtime-point-order=<actor> [--mod-dir path] [--record file] [--mission center project] reads world X Y Z radius from stdin\n"
@@ -1674,6 +1678,7 @@ int main(int argc,char** argv) {
     // Legacy level initialization changes the process working directory.
     // Resolve caller paths first so diagnostics never land in retail assets.
     const auto directory=std::filesystem::absolute(argv[1]);
+    const auto turnOutput=cookTurns ? std::filesystem::absolute(mode.substr(turnPrefix.size())) : std::filesystem::path{};
     const auto previewFile=preview ? std::filesystem::absolute(argv[previewArg+1]) : std::filesystem::path{};
     const auto pointRecord=recordPoint ? std::filesystem::absolute(argv[previewArg+1]) : std::filesystem::path{};
     std::filesystem::path archivePath;
@@ -1958,6 +1963,12 @@ int main(int argc,char** argv) {
       if (namedPatrol) CheckNamedPatrol(*g_super.m_context,patrolMode.substr(namedAir ? airPatrolPrefix.size() : groundPatrolPrefix.size()),
           directory,previewFile,movementOnly,namedAir,patrolOwner ? argv[previewArg+1] : "",patrolTicks,profiles);
       else CheckPatrol(context,*course,directory,previewFile,movementOnly,profiles);
+      return 0;
+    }
+    if (cookTurns) {
+      AdvanceRetailTicks(25);
+      rr2nw::lab::CookPatrolTurns(dynamic_cast<const LegacyLevelMovement&>(*g_super.m_context->movement),
+          turnOutput);
       return 0;
     }
     if (routeAudit) {
@@ -2670,7 +2681,7 @@ int main(int argc,char** argv) {
         using rr2nw::navigation::GroundTileArchive;
         GroundTileArchive archive(definition,GroundTileArchive::UserDirectory());
         Require(!bakeGuideway || !archive.Directory().empty(),"guideway bake needs a writable navigation cache");
-        const auto packagedFile=LevelGuidewayFiles(directory);
+        const auto packagedFile=LevelNavigationFiles(directory);
         pilot.SetPassageDirectory(traceCourse ? std::filesystem::path{} : archive.Directory(),bakeGuideway,[&](const std::filesystem::path& name) {
           const auto file=packagedFile(name);
           if (mode=="--guideway-leg" && !file.empty() && std::filesystem::is_regular_file(file))
@@ -2684,7 +2695,7 @@ int main(int argc,char** argv) {
           const auto marker=Add(route.nodes[node],{0,renderY,0});
           const auto offset=LegacyModelToPhysicsLocal(profile.modelCOM);
           Require(!archive.Directory().empty(),"guideway bake needs a writable navigation cache");
-          const auto packaged=LevelGuidewayFiles(directory);
+          const auto packaged=LevelNavigationFiles(directory);
           std::vector<Pose> withdrawal,knownPassage;
           std::size_t previousNode=0;
           if (std::cin>>previousNode) {
