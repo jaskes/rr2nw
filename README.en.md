@@ -1,7 +1,17 @@
 # RR2NW
 
+[Русский](README.md) · [Screenshots](docs/screenshots/README.md) · [Build on Windows](#modern-build-foundation) · [Project thread](https://www.old-games.ru/forum/threads/russkaja-ruletka-2-zakrytye-planety-remejk.120870/)
+
+[![Armoured cab overlooking a train carrying tanks on Level 03N](docs/screenshots/03n-rail-cab.png)](docs/screenshots/03n-rail-cab.png)
+
 Community continuation and preservation project for *Русская рулетка II:
 Закрытые планеты* / *Russian Roulette II: The Next Worlds* by Logos.
+
+Explore worlds connected by portals, take on missions for competing factions
+and switch from walking to driving and flying. This Windows x64 prototype
+can start all nine retail maps. Some patrols still get stuck and the full
+campaign remains unverified. To try it, build from source with your own
+copy of the original game data. See the [QHD playtest](#qhd-playtest-on-windows).
 
 The repository contains an approximately 18 January 1999 source snapshot. It
 is not the retail source tree: the historical release date is 26 March 1999,
@@ -113,7 +123,7 @@ the retail `DITH.DTH` texel-offset mode and palette-driven dynamic lights.
 also includes Taxi/F1 transitions, cockpit panels, primary fire and Bullet
 effects, People, Tank/Cannon and the first Commander/TankGroup mission chain.
 Initialization and teardown are transactional, diagnostics publish renderer and
-gameplay evidence, and the normal suite contains 76 tests in Debug, Release and
+gameplay evidence, and the automated tests run in Debug, Release and
 RelWithDebInfo. Retail integration runs separately against player-supplied data;
 a green CTest run alone does not prove the playable campaign. Ordinary startup
 offers New Game, Continue and Load over a disposable live scene. Mission-result
@@ -228,7 +238,7 @@ a synthetic nine-level fixture and verifies that startup does not alter data.
 An original retail Level can be selected without changing its `game.cfg`:
 
 ```powershell
-& ".\build\windows-msvc-x64\Release\rr2nw.exe" --data-dir "X:\path\to\retail\nw" --start-level "Level.03N"
+& ".\build\windows-msvc-x64\RelWithDebInfo\rr2nw.exe" --data-dir "X:\path\to\retail\nw" --start-level "Level.03N"
 ```
 
 The executable reads retail content in place and writes diagnostics to the user
