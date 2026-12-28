@@ -5,8 +5,8 @@
 Первый этап — новая простая аркадная физическая основа: правильный спавн,
 единый владелец позы, опора и столкновения. На ней строится надёжная навигация
 любого поддерживаемого юнита между произвольными достижимыми для него точками.
-Архитектура, допуск библиотек, условие предварительного x64 и этапы внедрения:
-[design/physics-navigation](design/physics-navigation/README.md).
+[Архитектура и этапы внедрения](design/physics-navigation/README.md) включают
+[переход на Windows x64](design/physics-navigation/Delivery.md#переход-на-windows-x64).
 Это проект замены старого движения, а не очередная локальная правка катка.
 Последние пользовательские прогоны выявляют телепортации солдат, налезание
 роботов друг на друга, застревание катков на малых подъёмах и провал маршрутов
@@ -137,7 +137,7 @@ CTI, покупаемые армии, стратегический режим и
 
 Исходную кампанию выпускаем как RR2NW. После её выпуска рассматриваем отдельную игру под собственным названием, со своим миром и визуальным стилем. Для повторного использования оцениваем физику, навигацию, приказы ИИ и инструменты сборки контента. Загрузку розничных сцен, моделей и сценариев сосредотачиваем в адаптере RR2NW. Границу проверим на небольшой авторской карте до решения о производстве продолжения.
 
-Целевая платформа самостоятельной игры и новых инструментов авторского контента — **Windows x64**. Для исходной кампании сохраняем текущую сборку Win32 и условие переноса, указанное в цели продукта.
+Целевая платформа самостоятельной игры и новых инструментов авторского контента — **Windows x64**. Для исходной кампании действуют этапы перехода, указанные ниже.
 
 На авторской карте проверим два предела независимо. Сначала увеличим площадь при прежней плотности рельефа и постоянном числе участников. Затем на одной карте повторим бой с возрастающим числом активных юнитов. Для каждой ступени сравним время кадра и такта симуляции (медиану и 95-й перцентиль), расход памяти и пики при загрузке. Для боя дополнительно проверим, успевают ли юниты выполнять приказы. По этим замерам выберем рабочие размеры карт и сражений.
 
@@ -155,13 +155,14 @@ CTI, покупаемые армии, стратегический режим и
 
 RR2NW 1.0 — полный Windows-порт официальной retail-кампании, запускающийся на
 актуальных 64-битных Windows 10 и Windows 11 как современное приложение
-(сейчас x86; x64 при доказанной необходимости) без обязательного CD, старого setup, Intel RSX, dgVoodoo и
+без обязательного CD, старого setup, Intel RSX, dgVoodoo и
 отключения защит ОС. Версия 1.0 должна поддерживать внешние mod-пакеты,
 совместимые сохранения и воспроизводимую диагностику.
 
-При успешном допуске Win32 native x64 не блокирует 1.0; при доказанном
-ограничении физики/памяти перенос выполняется предварительно. Linux, macOS
-и multiplayer остаются за пределами обязательного выпуска 1.0.
+Сначала завершаем пилот расписания и воспроизведения патрулей 271 на 02N.
+Затем [собираем и проверяем Windows x64](design/physics-navigation/Delivery.md#переход-на-windows-x64)
+параллельно с рабочим x86. После приёмки x64 распространяем записи на девять
+карт. Linux, macOS и multiplayer остаются за пределами обязательного выпуска 1.0.
 
 ## Принцип выполнения
 
@@ -1122,7 +1123,6 @@ Lua, native plugin ABI и новые C++ object classes откладываютс
 
 ## После 1.0
 
-- native Windows x64 после стабилизации serialization и pointer assumptions;
 - Linux и macOS после готовности platform/data contracts;
 - дополнительные mod APIs и при необходимости Lua;
 - multiplayer только после устойчивого fixed-tick replay с state hashes;
@@ -1695,8 +1695,8 @@ Bullet spawns, proves Tank mass derivation, rejects an unknown field and five
 absent target families, and retains the
 mod-save/base-load mismatch proof. It remains gated by 62/62 CTest per Debug
 and Release configuration, 18/18 ordinary installed-Level runs, and complete
-Debug/Release product sequences. Linux/macOS, native x64 and multiplayer
-remain outside the Windows 1.0 blocker set.
+Debug/Release product sequences. Linux/macOS and multiplayer remain outside
+the Windows 1.0 blocker set. See the [current Windows plan](#цель-продукта).
 
 ## 2026-08-01 Windows-first product frontier after the package manual pass
 
@@ -2484,7 +2484,7 @@ transitions are playable, save compatibility and mod identity are documented,
 crashes yield useful diagnostics, and a clean `develop -> master` release tag
 can be reproduced from the published package manifest.
 
-Linux, macOS, native x64 and multiplayer remain post-1.0 work. Replay/control
+Linux, macOS and multiplayer remain post-1.0 work. Replay/control
 journal determinism remains useful research for a later authoritative server,
 but no networking work may displace the Windows campaign gates above.
 
