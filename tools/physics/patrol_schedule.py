@@ -49,7 +49,7 @@ def occupy(cells: Cells, frames: list, start: int) -> None:
                 visits.append((start, end, low, high))
 
 
-def read_run(path: Path) -> Run:
+def read_run(path: Path, recording: Path | None = None) -> Run:
     if path.stat().st_size > 64 * 1024 * 1024:
         raise ValueError(f"oversized track {path}")
     data = path.read_bytes()
@@ -73,20 +73,45 @@ def read_run(path: Path) -> Run:
     name, occurrence = text(), read("I")[0]
     text()  # route label, never used as identity
     count, repeat = read("II")
+    if not 2 <= count <= 65536 or repeat >= count - 1:
+        raise ValueError(f"invalid course in {path}")
     pos += 24 * count
     cells, frames, laps = defaultdict(list), [], []
     previous, tick = None, 0
+    cycle = bytearray()
     while pos < end:
         if tick:
-            pos += 15 * 8  # first substep pose, velocities and drive demand
-        pos += 13 * 8  # pose and velocities
-        marker, _ = read("ii")
+            mid = read("15d")
+            if recording is not None and len(laps) == 2:
+                # The midpoint contains the input for the preceding boundary.
+                # Encode only the third circuit, without retaining three runs.
+                if len(contacts) != 4:
+                    raise ValueError("recorded driving requires four wheels")
+                cycle.extend(struct.pack("<II13f2d", marker, target, *state, *mid[-2:]))
+                for wheel in contacts:
+                    cycle.extend(struct.pack("<I3f", *wheel))
+                if len(cycle) > 8 * 1024 * 1024 - 48:
+                    raise ValueError("oversized patrol recording")
+        state = read("13d")
+        marker, target = read("ii")
+        if not tick:
+            initial = (marker, target)
+        if not (0 <= marker < count and 0 <= target < count):
+            raise ValueError(f"invalid patrol leg in {path}")
+        if recording is not None:
+            following = marker + 1 if marker + 1 < count else repeat
+            if target != following or (tick and marker not in (previous, prior_target)):
+                raise ValueError(f"incomplete patrol circuit in {path}")
+            prior_target = target
         if previous == count - 1 and marker == repeat:
             laps.append(tick)
         previous = marker
         frames.append(([read("3d") for _ in range(4)], read("d")[0]))
+        contacts = []
         for _ in range(read("I")[0]):
-            contact = read("4d?I?")[4]
+            _, omega, steer, height, contact, layer, loaded = read("4d?I?")
+            if recording is not None:
+                contacts.append((layer if contact and loaded else 0, omega, steer, height))
             if contact:
                 pos += 9 * 8
         if len(frames) == 9 or pos == end:
@@ -95,6 +120,12 @@ def read_run(path: Path) -> Run:
         tick += 1
     if pos != end or len(laps) != 3 or laps[-1] != tick - 1:
         raise ValueError(f"incomplete track {path}")
+    if recording is not None:
+        header = struct.pack("<4sQQ5I", b"DRV1", geometry, key, HZ, count, *initial, laps[-1] - laps[-2])
+        cycle[:0] = header
+        with recording.open("xb") as dest:
+            dest.write(cycle)
+            dest.write(struct.pack("<Q", checksum(cycle)))
     return Run(f"{name}@{occurrence}", geometry, key, activation - 1, laps, cells)
 
 
@@ -201,8 +232,10 @@ def plan(runs: list[Run]) -> dict[int, int]:
     return result
 
 
-def write_schedule(paths: list[Path], output: Path) -> None:
-    runs = [read_run(path) for path in paths]
+def write_schedule(paths: list[Path], output: Path, playback: Path | None = None) -> None:
+    if playback is not None and playback not in paths:
+        raise ValueError("playback track is outside the dispatch group")
+    runs = [read_run(path, output.with_suffix(".motion") if path == playback else None) for path in paths]
     if not 2 <= len(runs) <= 3000 or len({run.geometry for run in runs}) != 1 or any(
             a.key == b.key and abs(a.start - b.start) <= 2 * DISPATCH_TOLERANCE
             for a, b in combinations(runs, 2)):

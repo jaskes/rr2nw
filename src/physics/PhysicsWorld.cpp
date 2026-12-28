@@ -662,10 +662,13 @@ struct PhysicsWorld::Impl {
     });
     physics.SetContactListener(hasDrums ? &drumContacts : nullptr);
   }
-  static float TravelBound(const JPH::Body& body) {
+  static float RotationSpeedBound(const JPH::Body& body) {
     const auto bounds=body.GetShape()->GetLocalBounds();
     const float radius=JPH::Vec3::sMax(bounds.mMin.Abs(),bounds.mMax.Abs()).Length();
-    return (body.GetLinearVelocity().Length()+radius*body.GetAngularVelocity().Length())*kSubstep;
+    return radius*body.GetAngularVelocity().Length();
+  }
+  static float TravelBound(const JPH::Body& body) {
+    return (body.GetLinearVelocity().Length()+RotationSpeedBound(body))*kSubstep;
   }
   float PairContactDistance(float base) const {
     if (units.empty() || (units.size()==1 && surfaceTargets.empty())) return base;
@@ -2519,6 +2522,45 @@ std::vector<BoatEncounter> PhysicsWorld::BoatEncounters(BodyHandle ship,Point3 c
     if (entry<=horizon) encounters.push_back({{v.GetX(),v.GetY(),v.GetZ()},std::max(0.f,entry),id});
   }
   return encounters;
+}
+bool PhysicsWorld::ClearRecordedRoad(BodyHandle vehicle,double speed,double braking) const {
+  const auto* own=impl_->Resolve(vehicle);
+  if (!own || own->definition.motion!=MotionKind::Wheeled || own->swimming || !Finite(speed) ||
+      !Finite(braking) || speed<=0 || braking<=0) return false;
+  const auto& bodies=impl_->physics.GetBodyLockInterfaceNoLock();
+  const auto* body=bodies.TryGetBody(own->body);
+  if (!body) return false;
+  // Switch back before the braking horizon, including closing speed,
+  // yaw and a full input interval. The ordinary driver still tests the
+  // actual tyres and the hull against the road and all other actors.
+  const double seconds=TickSeconds+speed/braking;
+  const double travel=1+speed*(TickSeconds+.5*speed/braking)+Impl::RotationSpeedBound(*body)*seconds;
+  auto area=body->GetWorldSpaceBounds();
+  area.ExpandBy(JPH::Vec3::sReplicate(float(travel)));
+  for (const auto& [id,record]:impl_->units) {
+    if (id==vehicle.unit) continue;
+    const auto* other=bodies.TryGetBody(record.body);
+    if (!other) return false;
+    auto incoming=other->GetWorldSpaceBounds();
+    double rate=Impl::TravelBound(*other)/kSubstep;
+    if (record.definition.motion==MotionKind::Character) {
+      const auto& request=impl_->characters.at(id).desired;
+      rate=std::max(rate,std::hypot(request.x,request.y,request.z));
+    }
+    incoming.ExpandBy(JPH::Vec3::sReplicate(float(rate*seconds)));
+    if (area.Overlaps(incoming)) return false;
+  }
+  for (const auto& entry:impl_->surfaceTargets) {
+    const auto* surface=bodies.TryGetBody(impl_->SurfaceBody(entry.first));
+    if (!surface) return false;
+    auto swept=surface->GetWorldSpaceBounds();
+    // The proposed mechanism motion has not reached StepSurfaces yet.
+    // CanMoveSurface bounds translation plus rotation at the outer edge.
+    if (entry.second)
+      swept.ExpandBy(JPH::Vec3::sReplicate(float(impl_->surfaceSpeedLimits.at(entry.first)*TickSeconds)));
+    if (area.Overlaps(swept)) return false;
+  }
+  return true;
 }
 bool PhysicsWorld::ClearBoatPassingArea(BodyHandle ship,UnitId oncoming,double reach,double seconds) const {
   const auto* own=impl_->Resolve(ship);

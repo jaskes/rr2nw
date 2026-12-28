@@ -476,7 +476,7 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
             if not re.fullmatch(r"[0-9]{2}[DN]", level.name) or not level.is_dir():
                 raise ValueError(f"unexpected navigation directory {level}")
             for path in sorted(level.iterdir()):
-                if not re.fullmatch(r"(?:patrol\.schedule|patrol-[0-9]+\.turn|[0-9]+-[0-9]+-[0-9]+\.nav)", path.name):
+                if not re.fullmatch(r"(?:patrol\.(?:schedule|motion)|patrol-[0-9]+\.turn|[0-9]+-[0-9]+-[0-9]+\.nav)", path.name):
                     raise ValueError(f"unexpected navigation file {path}")
                 source = f"maps/{level.name}/Navigation/{path.name}"
                 files[source] = path.read_bytes()

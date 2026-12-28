@@ -4,6 +4,7 @@
 #include "GroundVehicleFollower.h"
 #include "WheeledManeuver.h"
 #include "PatrolTurn.h"
+#include "PatrolRecording.h"
 #include "GroundCharacterFollower.h"
 #include "HoverFollower.h"
 #include "PlaneFollower.h"
@@ -102,6 +103,9 @@ private:
     std::optional<navigation::WheeledMarkerSearch> markerSearch;
     std::optional<navigation::PatrolTurnCheck> patrolTurn;
     bool usingPatrolTurn=false;
+    // Derived cache only. Phase comes from live state on every tick,
+    // including the first one after restoring a slot.
+    std::optional<bool> recordedCourse;
     std::optional<navigation::WheeledTurnaround> turnaround;
     std::optional<navigation::WheeledApproachSearch> steeringSearch;
     void CancelSearches() {
@@ -193,6 +197,7 @@ private:
   navigation::GroundTileArchive archive_;
   LegacyPhysicsSession& session_;
   std::map<DispatchKey,unsigned> departures_;
+  std::optional<navigation::PatrolRecording> recording_;
   // The Arena reallocates object IDs on load. UnitId also defines the
   // evaluation order for interacting drivers before and after a checkpoint.
   Routes routes_;

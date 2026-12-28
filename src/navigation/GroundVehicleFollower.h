@@ -86,6 +86,7 @@ struct WalkerAim { double steering; bool holdPosition; };
 // Tracks an ordered list of independently accepted world-space body centers.
 // The caller owns path planning and ticks the physics world. A stalled path
 // brakes the vehicle so the planner can supply a different approach.
+struct RecordedLeg;
 class GroundVehicleFollower {
   struct Cursor {
     std::size_t next=0;
@@ -120,7 +121,8 @@ class GroundVehicleFollower {
       std::vector<VehiclePathPoint> points,double cruiseSpeed,VehiclePathTraversal traversal={});
   ~GroundVehicleFollower();
   GroundVehicleFollower(const GroundVehicleFollower&)=delete;
-  VehicleFollowStatus Update(std::optional<WalkerAim> weaponAim={},std::optional<double> turnLimit={});
+  VehicleFollowStatus Update(std::optional<WalkerAim> weaponAim={},std::optional<double> turnLimit={},
+      RecordedLeg* recorded=nullptr);
   VehicleFollowStatus Hold(double steering=0);
   // Patrol markers at a fork can lead down a single lane and back.
   std::optional<std::size_t> WalkerSpurExit(const std::vector<physics::Point3>& course,
@@ -198,7 +200,8 @@ class GroundVehicleFollower {
       const VehiclePathPoint* arrival=nullptr);
   void ReserveTurningRoom(const physics::Pose& pose,physics::Point3 goal,double reach,double headway,
       double& clearance,VehicleObstruction& obstacle) const;
-  VehicleFollowStatus Drive(const physics::BodyState& state,double target,double steering,double speed,double sideTarget=0);
+  VehicleFollowStatus Drive(const physics::BodyState& state,double target,double steering,double speed,double sideTarget,
+      VehicleDriveDemand* submitted=nullptr);
   enum class ArrivalSupport { Missing, Approach, Ready };
   ArrivalSupport CheckArrivalSupport(const VehiclePathPoint& point,const physics::BodyState& state,double targetHeight);
   bool FitsLoadedTyres(const physics::Pose& pose,double ride,double tolerance) const;

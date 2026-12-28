@@ -315,7 +315,8 @@ Departures ReadDepartures(const std::filesystem::path& path,std::uint64_t geomet
 LegacyPeopleMovement::LegacyPeopleMovement(std::shared_ptr<const WorldDefinition> level,LegacyPhysicsSession& session)
     :level_(std::move(level)),archive_(level_,GroundTileArchive::UserDirectory(),
         LevelNavigationFiles(level_->identity)),session_(session),
-        departures_(ReadDepartures(LevelNavigationFiles(level_->identity)("patrol.schedule"),archive_.Geometry())) {}
+        departures_(ReadDepartures(LevelNavigationFiles(level_->identity)("patrol.schedule"),archive_.Geometry())),
+        recording_(PatrolRecording::Load(LevelNavigationFiles(level_->identity)("patrol.motion"),archive_.Geometry())) {}
 
 KR_ObjectID LegacyPeopleMovement::Route::Owner() const { return actor ? actor->getObjectID() : tank->getObjectID(); }
 int LegacyPeopleMovement::Route::Previous() const { return Patrol() ? actor->m_previousRouteNode : (finished ? 1 : 0); }
@@ -1452,6 +1453,7 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
   r.walkingChassis=body.chassis.articulatedPads;
   if (binding.fixedGuideway) r.hover.SetPassageDirectory(archive_.Directory(),false,LevelNavigationFiles(level_->identity));
   if (r.actor) r.speed=r.actor->movementSpeed();
+  r.recordedCourse.reset();
   if (r.motion==MotionKind::Plane) r.wingCourse=PlanPlaneCourse(r.source.nodes,r.source.repeatFrom,r.flight,r.speed);
   if (!r.wallSearch) BuildWaypoints(r,binding,body,state);
   else r.path.front().center=state.pose.position;
@@ -2451,7 +2453,27 @@ void LegacyPeopleMovement::Update() {
       else r.finished=true;
     };
     if (r.vehicle) {
-      const auto status=r.vehicle->Update(walkerAim,limit);
+      RecordedLeg leg;
+      if (recording_ && r.target<r.nodes.size() && !tracking && r.motion==MotionKind::Wheeled && r.Routine()==UnitRoutine::Patrol &&
+          !r.passing && !r.blocker.unit && !r.detourAttempts && !r.markerSearch && !r.patrolTurn &&
+          !r.usingPatrolTurn && !r.turnaround && r.nodes[r.target] && int(*r.nodes[r.target])==r.Next() &&
+          r.source.nodes.size()==recording_->Markers() && r.source.repeatFrom==recording_->RepeatFrom()) {
+        if (!r.recordedCourse) {
+          BodyDefinition body;
+          if (!world.ReadDefinition(handle,body)) throw std::runtime_error("lost recorded driver");
+          // RestartLeg may have moved the planning cursor since activation.
+          // Compare the whole ordered course with the recorded entry cursor.
+          auto course=r.source;
+          course.previous=recording_->From();
+          course.next=recording_->To();
+          r.recordedCourse=ScheduledPatrolKey(course,body,*binding,r.speed)==recording_->Key();
+        }
+        if (*r.recordedCourse) leg={&*recording_,r.Previous(),r.Next(),{}};
+      }
+      const auto status=r.vehicle->Update(walkerAim,limit,leg.lap ? &leg : nullptr);
+      if (r.trace && leg.used)
+        echo("Movement replay %s tick %llu node %d phase %u",r.source.name.c_str(),
+            static_cast<unsigned long long>(world.TickNumber()),leg.next,*leg.used);
       if (r.trace && world.TickNumber()%20==0 && r.vehicle->Next()<r.path.size()) {
         BodyState actual;
         if (world.Read(handle,actual)) {

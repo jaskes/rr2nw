@@ -7,11 +7,13 @@ from tempfile import TemporaryDirectory
 
 from build_campaign_placement_pack import build
 from run_game_check import run_game_check
-from patrol_schedule import write_schedule
+from patrol_schedule import read_run, write_schedule
 
 
 def prepare(retail: Path, lab: Path, destination: Path, levels: list[str], ticks: int,
-            patrols: tuple[str, ...] = ()) -> None:
+            patrols: tuple[str, ...] = (), playback: str = "") -> None:
+    if playback and (len(levels) != 1 or (patrols and playback not in patrols)):
+        raise ValueError("select a single map and a recording from its patrol group")
     if destination.exists():
         raise FileExistsError(destination)
     if ticks < 0 or not levels or len(set(levels)) != len(levels):
@@ -37,16 +39,20 @@ def prepare(retail: Path, lab: Path, destination: Path, levels: list[str], ticks
                 os.environ["RR2NW_NAV_CACHE"] = str(cache)
                 command = [lab, scene, f"--cook-patrol-turns={output}", "--mod-dir", placement]
                 run_game_check(command, output=None).check_returncode()
-                if patrols:
+                if patrols or playback:
                     solo = root / "solo"
                     build(retail, solo, navigation=proposals)
                     tracks = []
-                    for actor in patrols:
+                    for actor in patrols or (playback,):
                         track = root / f"{len(tracks)}.raw"
                         command = [lab, scene, f"--solo-patrol={actor}", "--mod-dir", solo, "--record", track]
                         run_game_check(command, output=None).check_returncode()
                         tracks.append(track)
-                    write_schedule(tracks, output / "patrol.schedule")
+                    if patrols:
+                        selected = tracks[patrols.index(playback)] if playback else None
+                        write_schedule(tracks, output / "patrol.schedule", selected)
+                    else:
+                        read_run(tracks[0], output / "patrol.motion")
                 if ticks:
                     # Warm exactly the routes that will use these proposals.
                     overlay = root / f"placement-{level}"
@@ -76,5 +82,6 @@ if __name__ == "__main__":
     parser.add_argument("--ticks", type=int, default=2500, help="warmup per map, zero to prepare turns only")
     parser.add_argument("--patrol", action="append", default=[], metavar="OWNER[@OCCURRENCE]",
                         help="record and deconflict one wheeled group on one map, repeat for every member")
+    parser.add_argument("--playback", default="", help="record one patrol, independently or as part of the departure group")
     args = parser.parse_args()
-    prepare(args.retail.resolve(), args.lab.resolve(), args.destination.resolve(), args.levels, args.ticks, tuple(args.patrol))
+    prepare(args.retail.resolve(), args.lab.resolve(), args.destination.resolve(), args.levels, args.ticks, tuple(args.patrol), args.playback)

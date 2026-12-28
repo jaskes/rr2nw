@@ -435,6 +435,8 @@ class PhysicsWorld {
   bool ReadBoatTrim(BodyHandle handle,BoatTrim& trim) const;
   // Earliest overlap of the moving hull envelopes at their current waterlines.
   std::vector<BoatEncounter> BoatEncounters(BodyHandle ship,Point3 courseVelocity,double horizon,double sideMargin) const;
+  // A traffic veto for recorded inputs. It never authorizes translation.
+  bool ClearRecordedRoad(BodyHandle vehicle,double speed,double braking) const;
   // Can another vessel at this waterline reach the area swept during a pass?
   bool ClearBoatPassingArea(BodyHandle ship,UnitId oncoming,double reach,double seconds) const;
   // Last completed native contact step. Intended for inspection on a failure.

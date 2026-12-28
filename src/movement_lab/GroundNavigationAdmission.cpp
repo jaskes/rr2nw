@@ -4,6 +4,7 @@
 #include "GroundVehicleFollower.h"
 #include "WheeledManeuver.h"
 #include "PatrolTurn.h"
+#include "PatrolRecording.h"
 #include "NavigationArchive.h"
 #include "GroundTileArchive.h"
 #include "TerrainRoute.h"
@@ -5131,6 +5132,61 @@ void TrafficTerrain(const std::filesystem::path& levels) {
   std::cout<<"traffic-terrain PASS compared="<<compared<<" with_reuse="<<reused<<" changed="<<changed<<'\n';
 }
 
+void PatrolInputOnFreeRoad() {
+  auto scene=Scene("recorded patrol");
+  scene->bounds={{0,-10,-64},{64,20,0}};
+  Floor(*scene,0,64,-64,0);
+  PhysicsWorld world(scene);
+  const auto car=Chassis(MotionKind::Wheeled);
+  const auto vehicle=world.Spawn(Request(car,{32,0,-48})).body;
+  Require(vehicle.unit,"patrol input car");
+  for (unsigned i=0;i<120;++i) {
+    if (i>=40) world.Drive(vehicle,3.,0.);
+    world.Tick();
+  }
+  BodyState state;
+  std::vector<WheelState> tyres;
+  Require(world.Read(vehicle,state) && state.linearVelocity.z>2 &&
+      world.ReadWheels(vehicle,tyres) && tyres.size()==4,"patrol input rolling state");
+  const auto before=world.Capture();
+  const auto p=state.pose.position;
+  const TileTestDirectory tmp;
+  const auto file=tmp.path/"patrol.motion";
+  const auto encode=[&](bool wrongLayer,bool brokenCycle) {
+    archive::Writer out;
+    out(std::uint32_t{0x31565244},std::uint64_t{17},std::uint64_t{23},unsigned(PhysicsWorld::TicksPerSecond),
+        2u,0u,1u,2u);
+    const auto q=state.pose.rotation;
+    const auto vec=[&](Point3 v) { out(float(v.x),float(v.y),float(v.z)); };
+    for (unsigned i=0;i<2;++i) {
+      out(i,brokenCycle ? 1u : 1u-i);
+      vec(p); out(float(q.x),float(q.y),float(q.z),float(q.w));
+      vec(state.linearVelocity); vec(state.angularVelocity);
+      out(i ? 0. : 3.,0.);
+      for (const auto& w:tyres)
+        out(w.surface+unsigned(wrongLayer),float(w.angularVelocity),float(w.steering),float(w.suspensionLength));
+    }
+    const auto bytes=out.Seal();
+    std::ofstream(file,std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+    return PatrolRecording::Load(file,17);
+  };
+  Require(!PatrolRecording::Load(file,17) && !encode(false,true),"missing or broken patrol cycle");
+  const auto wrong=encode(true,false);
+  Require(wrong && !wrong->Find(world,vehicle,state,0,1,tyres),"accepted another support layer");
+  const auto lap=encode(false,false);
+  Require(lap && !PatrolRecording::Load(file,18) && lap->Key()==23,"patrol road identity");
+  std::filesystem::resize_file(file,52);
+  Require(!PatrolRecording::Load(file,17),"truncated patrol recording");
+  const auto demand=lap->Find(world,vehicle,state,0,1,tyres);
+  Require(demand && demand->phase==0 && demand->speed==3. && !lap->Find(world,vehicle,state,1,0,tyres) &&
+      world.ClearRecordedRoad(vehicle,4.,3.) && world.SamePhysicalState(before),"free road input or side effect");
+  const auto visitor=world.Spawn(Request(Soldier(),{p.x+3.,0,p.z})).body;
+  Require(visitor.unit && !world.ClearRecordedRoad(vehicle,4.,3.) && world.Remove(visitor) &&
+      world.ClearRecordedRoad(vehicle,4.,3.),"recorded input did not yield to crossing traffic");
+  Require(world.ApplyImpulse(vehicle,{car.mass,0,0}) && world.Read(vehicle,state) &&
+      !lap->Find(world,vehicle,state,0,1,tyres),"recorded input overrode a sideways impulse");
+}
+
 void PreparedPatrolTurn() {
   auto scene=Scene("prepared turn");
   scene->terrain={32,16,1.,.25,{}};
@@ -6570,7 +6626,7 @@ int main(int argc,char** argv) {
     ChassisPassage(MotionKind::Wheeled); ChassisPassage(MotionKind::Tracked); EmptyMemory();
     ChassisGate(MotionKind::Wheeled,2.055); ChassisGate(MotionKind::Tracked,1.55); EmptyMemory();
     WheelGuardClearance(-1); WheelGuardClearance(1); EmptyMemory();
-    PreparedPatrolTurn(); EmptyMemory();
+    PreparedPatrolTurn(); PatrolInputOnFreeRoad(); EmptyMemory();
     CookedTileCases(); EmptyMemory();
     DenseGroundContours(); EmptyMemory();
     OutdoorRouteAroundRidge(); SparseGroundSector(); EmptyMemory();

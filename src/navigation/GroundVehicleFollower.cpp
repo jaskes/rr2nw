@@ -1,4 +1,5 @@
 #include "GroundVehicleFollower.h"
+#include "PatrolRecording.h"
 #include "DeckJoint.h"
 #include "GroundCharacterFollower.h"
 #include "WheeledManeuver.h"
@@ -979,7 +980,8 @@ void GroundVehicleFollower::ReserveTurningRoom(const Pose& pose,Point3 goal,doub
   clearance=std::max(0.,gap-headway);
   obstacle={other,0,false};
 }
-VehicleFollowStatus GroundVehicleFollower::Drive(const BodyState& state,double target,double steering,double speed,double sideTarget) {
+VehicleFollowStatus GroundVehicleFollower::Drive(const BodyState& state,double target,double steering,double speed,double sideTarget,
+    VehicleDriveDemand* submitted) {
   // Probe at least a reaction interval plus braking distance at the current
   // speed. Keep a small hull-to-wall gap even when starting from rest.
   const double deceleration=std::min(roadBrakingDeceleration,motion_==MotionKind::Wheeled ?
@@ -1131,7 +1133,9 @@ VehicleFollowStatus GroundVehicleFollower::Drive(const BodyState& state,double t
       target*=scale; sideTarget*=scale;
     }
   }
-  return Submit(target,steering,sideTarget) ? cursor_.status : Stop(VehicleFollowStatus::Invalid);
+  if (!Submit(target,steering,sideTarget)) return Stop(VehicleFollowStatus::Invalid);
+  if (submitted) *submitted={target,steering,sideTarget};
+  return cursor_.status;
 }
 GroundVehicleFollower::Checkpoint GroundVehicleFollower::Capture() const {
   Checkpoint saved;
@@ -1699,7 +1703,9 @@ VehicleFollowStatus GroundVehicleFollower::ParkOutside(const GroundObstacle& tra
   }
   return Update();
 }
-VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weaponAim,std::optional<double> turnLimit) {
+VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weaponAim,std::optional<double> turnLimit,
+    RecordedLeg* recorded) {
+  if (recorded) recorded->used.reset();
   if (turnLimit && (motion_!=MotionKind::Wheeled || !std::isfinite(*turnLimit) || *turnLimit<0))
     return Stop(VehicleFollowStatus::Invalid);
   if (weaponAim && (!chassis_.articulatedPads || !std::isfinite(weaponAim->steering) || std::abs(weaponAim->steering)>1))
@@ -2088,6 +2094,45 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     }
     cursor_.chooseGear=false;
   }
+  const bool destination=last && !traversal_.repeatFrom && point.use==VehiclePathUse::Destination;
+  const auto speedLimit=[&](double curvature,double available) {
+    // Limit lateral acceleration in bends, and leave enough room to stop at the
+    // final point. Native tyre/suspension contacts remain the sole source of motion.
+    double limit=(std::min)(cruise_,std::sqrt(lateralAcceleration/(std::max)(.01,std::abs(curvature))));
+    const double cornerSpeed=cursor_.repeating ? repeatSpeedSquared_[cursor_.next-*traversal_.repeatFrom] :
+        cornerSpeedSquared_[cursor_.next];
+    // On a descent the tyres already spend part of their grip holding speed.
+    // Reserve one speed response interval T before the terminal stop:
+    // v*T + v²/(2*a) <= room. Transit points retain their exit speed.
+    const double deceleration=std::min(approachDeceleration,available);
+    const double lag=motion_==MotionKind::Wheeled && destination && !cornerSpeed && available<brakeAcceleration_ ?
+        deceleration*ChassisProfile::WheelVelocityResponseSeconds : 0.;
+    limit=std::min(limit,std::sqrt(cornerSpeed+lag*lag+2*deceleration*std::max(0.,distance-.5*point.radius))-lag);
+    limit=(std::min)(limit,cursor_.reverse ? chassis_.reverseSpeed : chassis_.speed);
+    return limit;
+  };
+  // Replay only a forward cruise on the same directed road. The cursor,
+  // physical acceptance, braking, suspension and sweeps remain live.
+  if (recorded && recorded->lap && !turnLimit && !weaponAim && !cursor_.shunting && !cursor_.reverse &&
+      motion_==MotionKind::Wheeled && !overLock && ahead>wheelbase && point.marker &&
+      point.use==VehiclePathUse::Destination && !point.step && distance>point.radius+wheelbase) {
+    if (const auto demand=recorded->lap->Find(world_,vehicle_,state,recorded->previous,recorded->next,wheels_)) {
+      const auto available=availableBraking(false);
+      const auto k=std::abs(std::tan(demand->steering*chassis_.SteeringLimit())/wheelbase);
+      if (available>=roadBrakingDeceleration && demand->speed<=speedLimit(k,available) &&
+          world_.ClearRecordedRoad(vehicle_,std::max(speed,demand->speed),roadBrakingDeceleration)) {
+        const double target=RoadSpeed(world_,chassis_,state,demand->speed,point.terrainOnly);
+        if (target==demand->speed) {
+          VehicleDriveDemand submitted;
+          const auto result=Drive(state,target,demand->steering,speed,0.,&submitted);
+          if (result==VehicleFollowStatus::Driving && submitted.speed==target &&
+              submitted.steering==demand->steering && !submitted.lateralSpeed)
+            recorded->used=demand->phase;
+          return result;
+        }
+      }
+    }
+  }
   // A car crossing a shallow funnel corner can keep tracking its fixed
   // axle along the incoming lane. Chasing the corner with the body centre
   // demands unbounded curvature as it passes, especially in reverse.
@@ -2115,7 +2160,6 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
     const double denominator=x*x+z*z+2*(armSide*u+armAhead*v);
     if (v>0 && denominator>.01) laneCurvature=2*u/denominator;
   }
-  const bool destination=last && !traversal_.repeatFrom && point.use==VehiclePathUse::Destination;
   if ((corner || (destination && !point.marker)) && cursor_.reverse && !cursor_.shunting && ahead<0 && distance<=wheelbase) {
     // A straight reverse already crosses the disc if the lateral error
     // fits. Near the fixed axle the body centre can swing the other way.
@@ -2161,20 +2205,7 @@ VehicleFollowStatus GroundVehicleFollower::Update(std::optional<WalkerAim> weapo
   const double lateral=(dx*fz-dz*fx)/horizontal;
   const double curvature=laneCurvature.value_or(distance<2*radius ? pursuit : 2*lateral/(std::max)(.25,dx*dx+dz*dz));
   const double steer=SteeringForCurvature(chassis_,curvature);
-  // Limit lateral acceleration in bends, and leave enough room to stop at the
-  // final point. Native tyre/suspension contacts remain the sole source of motion.
-  double limit=(std::min)(cruise_,std::sqrt(lateralAcceleration/(std::max)(.01,std::abs(curvature))));
-  const double cornerSpeed=cursor_.repeating ? repeatSpeedSquared_[cursor_.next-*traversal_.repeatFrom] :
-      cornerSpeedSquared_[cursor_.next];
-  // On a descent the tyres already spend part of their grip holding speed.
-  // Reserve one speed response interval T before the terminal stop:
-  // v*T + v²/(2*a) <= room. Transit points retain their exit speed.
-  const double available=availableBraking(cursor_.reverse);
-  const double deceleration=std::min(approachDeceleration,available);
-  const double lag=motion_==MotionKind::Wheeled && destination && !cornerSpeed && available<brakeAcceleration_ ?
-      deceleration*ChassisProfile::WheelVelocityResponseSeconds : 0.;
-  limit=std::min(limit,std::sqrt(cornerSpeed+lag*lag+2*deceleration*std::max(0.,distance-.5*point.radius))-lag);
-  limit=(std::min)(limit,cursor_.reverse ? chassis_.reverseSpeed : chassis_.speed);
+  const double limit=speedLimit(curvature,availableBraking(cursor_.reverse));
   double target=cursor_.reverse ? -limit : limit;
   target=RoadSpeed(world_,chassis_,state,target,point.terrainOnly);
   return drive(target,steer);
