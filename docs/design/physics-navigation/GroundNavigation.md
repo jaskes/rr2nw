@@ -2551,7 +2551,7 @@ already stores the temporary path, priority driver and pending marker.
 A bypass can take a car around the far side of an ordinary patrol marker.
 If the last transit segment turns at least 120° at that marker, the next
 car can occupy the space the leader needs to back out. The route alone
-does not reveal the bend. `WaitAtTurnback` reads the active bypass up to
+does not reveal the bend. `TurnbackSpeedLimit` reads the active bypass up to
 the first marker and the following patrol leg. Ignore a corner or exit
 inside the arrival disc, a completed bypass and an approach from the exit
 side. Holding a car on that side could close the lane.
@@ -2560,13 +2560,14 @@ Only active wheeled patrols on the same authored route take turns.
 On the same leg, the nearer car leads. Equal distances use the lower
 unit ID. A car already departing the marker takes precedence until its
 centre clears the turning area. The area extends one minimum turn radius
-and two body corner radii from the marker. The approaching driver adds
-braking distance at its actual horizontal speed. Other drivers on that
+and two body corner radii from the marker. The approaching driver slows
+to a stop outside that area. Other drivers on that
 leg brake behind a queued car if the previous forward sweep identified
 it as their obstacle. An existing agreement to pull over takes precedence.
 
-The runtime collects the waiting vehicles before updating controls.
-`Hold` preserves the path and refreshes the progress timer. A stopped
+The runtime collects [approach speed limits](#braking-for-an-occupied-turn)
+before updating controls. `Hold` preserves the path and refreshes
+the progress timer. A stopped
 queue therefore does not consume a detour retry. The path, current
 obstruction, marker indices and world poses already round-trip in the
 archive. There is no persistent reservation to expire or restore.
@@ -2589,8 +2590,9 @@ the other body only once their paths overlap. The first vehicle may
 already need to reverse across the approach to line up for the exit.
 
 [QueueWheeledTurn](../../../src/runtime/LegacyPeopleMovement.cpp)
-visits pairs from active wheeled detours on the same patrol route.
-Only the detouring leader can reserve the approach. The other driver
+visits active wheeled patrols on a shared route. A driver can reserve
+the approach during a detour and while leaving the marker it reached
+by that detour. The other driver
 must be approaching the same marker on the same leg or following the
 leader into the marker it just passed. An agreement to pull over takes
 precedence. Both the reversing bend and merge tests rank cars on one
@@ -2598,20 +2600,28 @@ leg by horizontal distance to the **authored** marker, then by unit ID.
 The individually fitted turns can put that marker at different distances
 for the two vehicles. Ranking by those would let both drivers yield.
 
-[WaitAtMerge](../../../src/navigation/GroundVehicleFollower.cpp)
+Arrival resets the route retry counter. The completed `PlannedDestination`
+identifies the handoff to the exit. The stop can belong to the authored
+marker or to a fitted approach immediately before it. While a driver
+rebuilds its path, the physical body still occupies space. Read the
+leader's position, velocity, bounds and steering radius using its live
+body handle even when the old path follower has been discarded.
+
+[MergeSpeedLimit](../../../src/navigation/GroundVehicleFollower.cpp)
 applies when the incoming and outgoing legs have a positive dot product
 in the horizontal plane. A driver already across the marker plane stays
 free to leave. The turning area extends one minimum steering radius of
-the leader plus the two body corner radii around the marker. The following
-driver includes braking distance at its current horizontal speed.
+the leader plus the two body corner radii around the marker.
 
 A departing leader can reverse out of the circle towards the waiting
 car. If the leader is still behind the exit plane, measure its distance
 to the segment between the following car and the marker. Keep the lane
 clear while this distance is within the turning radius plus body radii.
-A departure on the exit side or a wide bypass clear of that segment
-releases the queue. The calculation uses existing route and chassis state
-and adds no timer, reservation record or save data.
+A wide bypass clear of that segment releases the queue. On the exit side,
+check the leader's velocity towards the marker. If it would cover the
+remaining gap to the circle during its response and braking distance,
+keep the approach reserved. A stationary or departing car outside the
+circle leaves the approach free.
 
 [MergeAfterDetour](../../../src/movement_lab/WheeledPathFollowerAdmission.cpp)
 mirrors the approach, checks reversing and lateral clearance, removes a
@@ -2621,7 +2631,38 @@ also checks that an offset in a fitted turn cannot invert priority.
 
 Use `--merge-replay` with [the shared patrol replay](../../../tools/physics/check_shared_patrol.py)
 to reload the 02N queue during a reversing turn. It compares the wait
-and motion samples from the same 100 ticks in separate processes.
+and motion samples from the same 100 ticks in separate processes. The
+original run must also show continuous waiting. Add `--merge-client`
+to run the 8400-tick 02N audit in the game. The leader must replan
+during the hold and both wagons must proceed past the climb. When
+`RR2NW_ROUTE_TRACE` selects the route, log each tick of the turn hold.
+The usual 20-tick driving samples would miss a one-tick release.
+
+### Braking for an occupied turn
+
+A queue for a shared marker or a reversing bend uses the same speed
+limit. A binary test against current stopping distance can alternate
+between braking and full throttle as the tyres slow. Instead, measure
+the remaining horizontal distance to the turning area on each tick.
+
+* Above `brakingGap` (0.35 m), subtract `stopGap` (0.05 m) to get
+  distance `d`. Cap the requested speed at `sqrt((aT)² + 2ad) − aT`.
+  This allows one wheel response interval `T` before braking at `a`,
+  the lower of the chassis brake rating and 3 m/s². Skip the limit
+  if it already permits the normal cruising speed.
+* Inside `brakingGap` the driver holds the brake. The two margins
+  leave room to stop without requiring the centre to settle exactly
+  on the boundary.
+* Use the lowest limit across all conflicting vehicles. Apply it in
+  either gear, keeping steering, tyre support and hull sweeps active
+  during the approach. Only a stopped queue propagates the hold to a
+  following driver that has detected it in the same lane.
+
+The runtime derives the limits from route and chassis state, including
+after a reload. No timer or persistent queue is needed.
+`ApproachOccupiedTurn` checks the command at every tick on mirrored
+approaches, holds longer than the stall timeout, exercises a returning
+leader on the exit side and requires arrival once the leader is gone.
 
 ### Reversing out of a narrow lane
 

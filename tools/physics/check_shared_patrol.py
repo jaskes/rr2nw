@@ -1,6 +1,7 @@
 """Replay a shared wagon patrol on 02N and check the 04D patrol with and without the G0 escort."""
 
 import argparse
+from itertools import combinations
 import os
 from pathlib import Path
 import re
@@ -190,8 +191,10 @@ def check_turn_queue(before, after):
         raise RuntimeError("turn traffic changed after reloading the queue")
     for unit, target in zip(units, (19, 17, 16)):
         path = [s for s in replay if s.unit == unit]
+        # A reversing car may cross its position at reload. Require a metre
+        # between two actual poses, never a sum of small oscillations.
         if ([s.tick for s in path] != list(range(6900, 7000, 20)) or path[-1].node < target
-                or max(s.distance(path[0]) for s in path) < 1):
+                or not any(a.distance(b) >= 1 for a, b in combinations(path, 2))):
             raise RuntimeError(f"unit {unit} did not continue through the queued turn toward {target}")
     if any(s.unit == units[-1] for s in replay):
         raise RuntimeError("last driver tried to move through the queue")
