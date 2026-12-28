@@ -45,6 +45,9 @@ void MergeAfterDetour(double side) {
       !lead.MergeSpeedLimit(second,from,gate,exit,false),"merge priority followed unit ID ahead of distance");
   Require(!follow.MergeSpeedLimit(first,from,gate,from,true) &&
       !follow.MergeSpeedLimit(first,exit,gate,from,true),"queue occupied a return or exit lane");
+  const Point3 bend{15*side,y,-4};
+  Require(follow.MergeSpeedLimit(first,from,gate,bend,true)==0. &&
+      !follow.MergeSpeedLimit(wide,from,gate,bend,true),"failed to reserve and release a sharp turn");
   // Crossing the radius backwards into the approach must not
   // release the queue. A bypass well clear of that lane must.
   Require(follow.MergeSpeedLimit(backing,from,gate,exit,true)==0. &&

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from build_03n_placement_pack import placement_03n, write_pack
 from dozer_transport import transport_pose
+from inventory_retail import Fields, chunks, model_vertices
 
 
 def verified_bytes(path: Path, expected: str) -> bytes:
@@ -18,6 +19,40 @@ def verified_bytes(path: Path, expected: str) -> bytes:
     if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError(f"unrecognized retail file {path}")
     return data
+
+
+def bridge_clearance(level: Path) -> dict[str, bytes]:
+    # These two retail boxes share an underside 3 m above the lower road.
+    # Raise that face in the local asset, not the road above or the wagon.
+    # Both the renderer and the static collision importer read these vertices.
+    wagon, _ = model_vertices((level / "VHL_WAG.VBC").read_bytes())
+    height = max(p[1] for p in wagon) - min(p[1] for p in wagon)
+    clearance = 3.5
+    if not 0 < height <= clearance - .25:
+        raise ValueError(f"incompatible wagon height {height} m on {level}")
+    models = {}
+    for name, digest, base in (
+        ("BRG_DRGD.VBC", "fc8dd39625743af000a5a243648a7f0d4bf50187583e58e5ab022688c9dc5e8b", 0.),
+        ("BRG_DRGB.VBC", "8a752a9fc4e6e3db451ef7f9bf44b79125940cd947b78e9c6b883743b72541b7", 3.),
+    ):
+        raw = verified_bytes(level / name, digest)
+        points, count = model_vertices(raw)
+        if count != 1 or [y for _, y, _ in points] != [base]*4 + [base + 1]*4:
+            raise ValueError(f"unexpected bridge cross section in {name}")
+        # One axis-aligned prism, one body, no BSP split. All normals and
+        # texture coordinates stay valid. Keep the original conservative bounds.
+        start, end = 0, len(raw)
+        for child in (b"TFBF", b"VBC_", b"VBS_", b"VOB_", b"VOBV"):
+            (entry,) = (c for c in chunks(raw, start, end) if c[0] == child)
+            _, _, flags, start, end = entry
+        fields = Fields(raw, start, end, bool(flags & 2))
+        baked = bytearray(raw)
+        for point in points[:4]:
+            if fields.read("<ddd") != point:
+                raise ValueError(f"incorrect lower face in {name}")
+            struct.pack_into("<d", baked, fields.cursor - 16, base + clearance - 3.)
+        models[name] = bytes(baked)
+    return models
 
 
 def city_briefing(level: Path) -> bytes:
@@ -71,9 +106,10 @@ def incline_01n_rail_frame(route: bytes) -> tuple[bytes, bytes]:
 
 def build(retail: Path, destination: Path, submarine_shoal: bool = False, damaged_garage: bool = False,
           encounter_s22: str | None = None, four_legged_corner: bool = False, follow_observer: bool = False,
-          *, walker_drive: bool = False, pedestrian_traffic: bool = False, mount_yard: bool = False) -> None:
+          *, walker_drive: bool = False, pedestrian_traffic: bool = False, mount_yard: bool = False,
+          bridge_view: bool = False) -> None:
     manifest, files = placement_03n(retail)
-    manifest.update(id="rr2nw.campaign-placement", version="1.21.0")
+    manifest.update(id="rr2nw.campaign-placement", version="1.22.0")
     for city in ("01D", "01N"):
         target = f"Level.{city}/car_buld.vbc"
         source = f"maps/{city}/car_buld.vbc"
@@ -244,6 +280,10 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
                 ((b'"sk.train.wagon",30,2,-3,500', b'"sk.train.wagon",30,2,-2.173913,500'),),
                 f"scripts/{level}/PEOPLE.SCI")
     for level in ("02D", "02N"):
+        for model, data in bridge_clearance(retail / f"Level.{level}").items():
+            source = f"maps/{level}/{model}"
+            files[source] = data
+            manifest["files"].append({"source": source, "target": f"Level.{level}/{model}"})
         # The dragon's wing overlaps a building. The helix's tail lifts
         # its belly beyond the stable landing angle on the edge of a slope.
         overlay(f"Level.{level}/SCINC/SET_TAXI.SCI",
@@ -345,6 +385,13 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
  s_IssueEvent(ev,unit_EV_MOVE_TO,s_GetTime()+1.0,owner,slot);""")),
                 "scripts/03N/ms25-order.sc")
         manifest["id"] = "rr2nw.test-pedestrian-traffic"
+    if bridge_view:
+        # Only move the player's start. Both patrols keep the campaign schedule.
+        overlay("Level.02N/LEVEL.CFG",
+                "03a116209026cf6bff18dfe8c1e5b46151b1c323307083b94a0bdde8083ddc36",
+                ((b"Init=2865.980 130.872 -3157.680", b"Init=1305.5 64.35 -3447"),),
+                "maps/02N/LEVEL.CFG")
+        manifest["id"] = "rr2nw.bridge-view"
     if mount_yard:
         # Exchange the parked mount and the first A20 rider. Preserve the taxi
         # script call so the rest of the populated level keeps its original IDs.
@@ -432,6 +479,7 @@ if __name__ == "__main__":
     fixture.add_argument("--submarine-shoal", action="store_true", help="use 04D route nodes 174 through 180 for the regression")
     fixture.add_argument("--follow-observer", action="store_true", help="watch the two 04D walkers from the quay")
     fixture.add_argument("--walker-drive", action="store_true", help="start on foot beside a rideable 06N biped on a slope")
+    fixture.add_argument("--bridge-view", action="store_true", help="start beside the 02N wagon crossing")
     fixture.add_argument("--mount-yard", action="store_true", help="start the A20 dinosaur in the fenced 02D parking bay")
     fixture.add_argument("--pedestrian-traffic", action="store_true", help="order an S25 infantryman from the upper platform to the street")
     fixture.add_argument("--damaged-garage", action="store_true", help="start the 01N player beside the damaged mission tank")
@@ -441,4 +489,5 @@ if __name__ == "__main__":
     arguments = parser.parse_args()
     build(arguments.retail, arguments.destination, arguments.submarine_shoal, arguments.damaged_garage,
           arguments.encounter_s22, arguments.four_legged_corner, arguments.follow_observer,
-          walker_drive=arguments.walker_drive, pedestrian_traffic=arguments.pedestrian_traffic, mount_yard=arguments.mount_yard)
+          walker_drive=arguments.walker_drive, pedestrian_traffic=arguments.pedestrian_traffic, mount_yard=arguments.mount_yard,
+          bridge_view=arguments.bridge_view)

@@ -88,6 +88,27 @@ def check_merge_client(scene):
     print(f"02N client held wagon {follower} through the replan, ticks {start} to {end}")
 
 
+def check_shared_exits(scene):
+    # Separate route names share a turn at the loop boundary. Count actual
+    # transitions so a wrapped marker number cannot look like a failure.
+    rows = [dict(field.split("=", 1) for field in line.split()[1:])
+            for line in lines(scene / "patrol-audit.log") if line.startswith("route-audit actor=")]
+    problems = []
+    # WP.09 enters marker 42 and exits to 0. WP.10 enters 41 and exits
+    # to 42. Both must have completed the loop, not merely reached the bend.
+    for actor, minimum in (("WP.09", 43), ("WP.10", 43), ("WP.32", 6), ("WP.32a", 6)):
+        found = [r for r in rows if r["actor"] == actor]
+        if len(found) != 1:
+            raise RuntimeError(f"missing or duplicate patrol {actor}")
+        r, = found
+        if (r["state"] != "active" or int(r["last_seen"]) != 8400
+                or int(r["marker_changes"]) < minimum or float(r["sampled_min_up"]) <= 0):
+            problems.append(f"{actor} {r['state']} after {r['marker_changes']} transitions")
+    if problems:
+        raise RuntimeError("02N crossing incomplete: " + ", ".join(problems))
+    print("02N both wagons cleared the bridge and both patrols left the shared turn")
+
+
 def check_merge(before, after):
     # One wagon is reversing after marker 6. The second waits outside
     # the turn and starts forward again within the recorded branch.
@@ -346,6 +367,7 @@ def main():
         scene = folder / "merge-client"
         run_client(args, scene, "Level.02N", mod, "--audit-patrols", "8400")
         check_merge_client(scene)
+        check_shared_exits(scene)
 
 
 if __name__ == "__main__":

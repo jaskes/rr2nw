@@ -65,10 +65,15 @@ $common = '--new-movement --data-dir "' + $data + '" --mod-dir "placement" --set
 $campaign = $common + ' --save-dir "saves"'
 $profiles = [ordered]@{
     'кампания' = $campaign
-    'карта 01D' = $campaign + ' --start-level Level.01D'
-    'карта 02N' = $campaign + ' --start-level Level.02N'
     'S02 после A19' = $common + ' --start-level Level.02N --load-slot 2 --save-dir "saves-s02"'
 }
+foreach ($level in '01D','01N','02D','02N','03N','04D','05D','06N','07N') {
+    $profiles["карта $level"] = $campaign + " --start-level Level.$level"
+}
+& $python -B "$PSScriptRoot/build_campaign_placement_pack.py" $data (Join-Path $root 'bridge') --bridge-view
+if ($LASTEXITCODE -ne 0) { throw 'Could not build the 02N bridge view.' }
+$profiles['повозки у моста'] = $common.Replace('"placement"', '"bridge"') +
+    ' --start-level Level.02N --skip-level-briefing --save-dir "saves-bridge"'
 foreach ($name in $profiles.Keys) {
     $path = Join-Path $root "Играть — $name.lnk"
     $link = $shell.CreateShortcut($path)

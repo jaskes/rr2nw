@@ -749,6 +749,59 @@ std::optional<std::size_t> WheeledApproachTarget(const ChassisProfile& chassis,c
   return via;
 }
 
+bool WheeledCorridor::NeedsSteering(const BodyDefinition& body,const BodyState& start) const {
+  if (body.motion!=MotionKind::Wheeled || first>=last || last>=path.size() || last-first>32) return false;
+  const auto& goal=path[last];
+  if (goal.use!=VehiclePathUse::PlannedDestination || goal.step || goal.arc) return false;
+  const auto& chassis=body.chassis;
+  const auto v=start.linearVelocity;
+  if (std::hypot(v.x,v.z)>.15 || std::abs(start.angularVelocity.y)*chassis.SteeringWheelbase()>.15) return false;
+  const auto origin=start.pose.position;
+  const auto target=goal.CenterAt(start.pose.rotation);
+  const double chord=std::hypot(target.x-origin.x,target.z-origin.z);
+  // A local bypass must rejoin the intended layer. Leave long journeys and
+  // gentle bends to the ordinary follower, which can take a clear straight lane.
+  const double radius=chassis.MinimumTurnRadius();
+  if (chord>6*radius || chord<=goal.radius) return false;
+  auto previous=origin;
+  double length=0;
+  for (auto i=first;i<last;++i) {
+    const auto& point=path[i];
+    if (point.use!=VehiclePathUse::Transit || point.marker || point.arc || point.step ||
+        point.terrainOnly || point.requiredSurface) return false;
+    length+=std::hypot(point.center.x-previous.x,point.center.z-previous.z);
+    previous=point.center;
+  }
+  length+=std::hypot(target.x-previous.x,target.z-previous.z);
+  return length>chord+radius && length<=20*radius;
+}
+
+double WheeledCorridor::Estimate(Point3 origin,const Pose& pose,double radius) const {
+  // A straight-line heuristic favours the dead end against a wall. Instead
+  // measure remaining travel from the closest projection on the funnel.
+  // Either gear can align with its tangent. The estimate ranks candidates
+  // only, a full suspension and hull test still decides acceptance.
+  const auto p=pose.position;
+  const double yaw=Heading(pose.rotation),s=std::sin(yaw),c=std::cos(yaw);
+  double tail=0,closest=std::numeric_limits<double>::infinity(),estimate=0;
+  for (auto end=last+1;end>first;--end) {
+    const auto i=end-1;
+    const auto a=i>first ? path[i-1].center : origin,b=path[i].center;
+    const double x=b.x-a.x,z=b.z-a.z,len=std::hypot(x,z);
+    if (len<1.e-5) continue;
+    const double u=std::clamp(((p.x-a.x)*x+(p.z-a.z)*z)/(len*len),0.,1.);
+    const double lateral=std::hypot(a.x+u*x-p.x,a.z+u*z-p.z);
+    if (lateral<closest) {
+      closest=lateral;
+      const double alignment=std::min(1.,std::abs(x*s+z*c)/len);
+      estimate=tail+(1-u)*len+.2*lateral+radius*(1-alignment);
+    }
+    tail+=len;
+  }
+  // Weighted search favours progress within the existing expansion budget.
+  return 2*estimate;
+}
+
 WheeledApproachSearch::WheeledApproachSearch(const PhysicsWorld& world,BodyHandle vehicle,const BodyState& state,std::size_t target)
     :target_(target) {
   nodes_.push_back({state.pose,0,0,0,0,0,0,true,false});
@@ -756,7 +809,8 @@ WheeledApproachSearch::WheeledApproachSearch(const PhysicsWorld& world,BodyHandl
 }
 
 std::optional<std::vector<VehiclePathPoint>> WheeledApproachSearch::Advance(const PhysicsWorld& world,BodyHandle handle,
-    const BodyDefinition& body,const VehiclePathPoint& goal,bool terrainOnly,unsigned operations) {
+    const BodyDefinition& body,const VehiclePathPoint& goal,bool terrainOnly,unsigned operations,
+    const WheeledCorridor* corridor) {
   const std::vector<VehiclePathPoint> exhausted;
   if (body.motion!=MotionKind::Wheeled) return exhausted;
   WheelArc exact(world,handle,body,terrainOnly);
@@ -764,7 +818,12 @@ std::optional<std::vector<VehiclePathPoint>> WheeledApproachSearch::Advance(cons
   // Copy the start before appending to the node vector.
   const auto origin=nodes_.front().pose;
   const auto target=goal.CenterAt(origin.rotation);
-  if (std::hypot(target.x-origin.position.x,target.z-origin.position.z)>3*exact.Radius()) return exhausted;
+  // A bank requires a full spring fit at every candidate. Keep the large
+  // search for a settled, level start and the local approach for grades.
+  if (corridor && !flatFloor_) return exhausted;
+  if (corridor && (corridor->last!=target_ || corridor->first>=target_ || target_>=corridor->path.size() ||
+      &corridor->path[target_]!=&goal)) return exhausted;
+  if (std::hypot(target.x-origin.position.x,target.z-origin.position.z)>(corridor ? 6 : 3)*exact.Radius()) return exhausted;
   proposal.UseLevelRoadEstimate(flatFloor_,origin.position.y);
   const double stride=std::clamp(.8*body.chassis.SteeringWheelbase(),1.5,4.);
   const auto key=[&](const Node& n)->Key {
@@ -782,7 +841,7 @@ std::optional<std::vector<VehiclePathPoint>> WheeledApproachSearch::Advance(cons
     if (action_==actionsPerPose) {
       // Funnel corners guide a bypass. Reserve the longer multi-point turns
       // for a mission marker whose actual arrival disc the vehicle must enter.
-      if (expanded_>=(goal.marker ? arrivalExpansions : transitExpansions)) return exhausted;
+      if (expanded_>=(goal.marker || corridor ? arrivalExpansions : transitExpansions)) return exhausted;
       double best=std::numeric_limits<double>::infinity();
       unsigned first=0;
       for (unsigned i=0;i<nodes_.size();++i) {
@@ -829,7 +888,7 @@ std::optional<std::vector<VehiclePathPoint>> WheeledApproachSearch::Advance(cons
     if (!forward && !body.chassis.reverseSpeed) continue;
     // The level-road estimate keeps steering in reserve for tracking.
     // With a full suspension fit, also search the tightest supported turn.
-    const double lock=flatFloor_ ? .55 : 1.;
+    const double lock=corridor ? .7 : flatFloor_ ? .55 : 1.;
     const double bends[3]{0,lock,-lock};
     const double k=bends[(action-1)%3]/exact.Radius();
     ArcPrefix prefix{};
@@ -840,7 +899,8 @@ std::optional<std::vector<VehiclePathPoint>> WheeledApproachSearch::Advance(cons
     const auto to=goal.CenterAt(end->body.rotation),p=end->body.position;
     const double dx=to.x-p.x,dz=to.z-p.z;
     double estimate=std::hypot(dx,dz);
-    if (!flatFloor_) {
+    if (corridor) estimate=corridor->Estimate(origin.position,end->body,exact.Radius());
+    else if (!flatFloor_) {
       // Backing away from a bank initially increases the distance. Prefer
       // poses that also bring the target in line with either gear.
       const double yaw=Heading(end->body.rotation),s=std::sin(yaw),c=std::cos(yaw);

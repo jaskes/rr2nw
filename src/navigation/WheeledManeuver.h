@@ -95,6 +95,15 @@ class WheeledTurnaround {
 std::optional<std::size_t> WheeledApproachTarget(const physics::ChassisProfile& chassis,
     const physics::Pose& start,const std::vector<VehiclePathPoint>& path,std::size_t first,std::size_t last);
 
+// A view of the current leg, reconstructed from the saved route each tick.
+// Only soft funnel corners may be replaced. The destination still owns arrival.
+struct WheeledCorridor {
+  const std::vector<VehiclePathPoint>& path;
+  std::size_t first,last;
+  bool NeedsSteering(const physics::BodyDefinition& body,const physics::BodyState& start) const;
+  double Estimate(physics::Point3 origin,const physics::Pose& pose,double radius) const;
+};
+
 class WheeledApproachSearch {
  public:
   WheeledApproachSearch(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
@@ -103,7 +112,8 @@ class WheeledApproachSearch {
   // One operation tries a connector or a forward/reverse steering primitive.
   // No result means pending. An empty path means the local search exhausted its budget.
   std::optional<std::vector<VehiclePathPoint>> Advance(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,
-      const physics::BodyDefinition& body,const VehiclePathPoint& goal,bool terrainOnly,unsigned operations);
+      const physics::BodyDefinition& body,const VehiclePathPoint& goal,bool terrainOnly,unsigned operations,
+      const WheeledCorridor* corridor=nullptr);
   void WriteState(physics::archive::Writer& out) const;
   static WheeledApproachSearch ReadState(physics::archive::Reader& in,std::size_t pathSize);
  private:

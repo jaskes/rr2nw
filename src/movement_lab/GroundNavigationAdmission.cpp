@@ -4183,6 +4183,68 @@ void WheeledTurn(double scale,double yaw,double side,TurnSpace space) {
   Require(loaded->Update()==status && replay.SamePhysicalState(world.Capture()),"loaded turn changed physical arrival");
 }
 
+void WheeledBypass(double side,double offset) {
+  auto scene=Scene("funnel-around-wall");
+  scene->bounds={{0,-10,-64},{64,50,0}};
+  Floor(*scene,0,64,-64,0);
+  scene->boxSurfaces.push_back({{{32,1,-32},{}},{4,1,.5}});
+  PhysicsWorld world(scene);
+  const auto body=Chassis(MotionKind::Wheeled);
+  const auto car=world.Spawn(Request(body,{32+offset,0,-39}));
+  Require(car.status==SpawnStatus::Created,"bypass spawn failed");
+  for (int i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(car.body,state),"lost bypass car");
+  const double y=state.pose.position.y,x=32+side*7;
+  const VehiclePathPoint goal{{32,y,-25},.8,.6,car.surface,false,VehiclePathUse::PlannedDestination};
+  std::vector<VehiclePathPoint> path{{{x,y,-35},.35,.6,0,false,VehiclePathUse::Transit},
+      {{x,y,-29},.35,.6,0,false,VehiclePathUse::Transit},goal};
+  const WheeledCorridor leg{path,0,2};
+  Require(leg.NeedsSteering(body,state),"ignored the obstructed leg");
+  path.front().requiredSurface=car.surface;
+  Require(!leg.NeedsSteering(body,state),"bypass crossed a pinned layer");
+  path.front().requiredSurface=0;
+  path[1].marker=VehicleRouteMarker{path[1].center,{}};
+  Require(!leg.NeedsSteering(body,state),"bypass discarded a mission marker");
+  path[1].marker.reset();
+  WheeledApproachSearch search(world,car.body,state,leg.last);
+  const auto advance=[&](WheeledApproachSearch& current) {
+    return current.Advance(world,car.body,body,path.back(),false,3,&leg);
+  };
+  Require(!advance(search),"bypass ignored tick budget");
+  archive::Writer out;
+  search.WriteState(out);
+  const auto bytes=out.Seal();
+  auto reader=archive::Reader::Open(bytes);
+  auto restored=WheeledApproachSearch::ReadState(reader,path.size());
+  std::vector<VehiclePathPoint> arcs;
+  for (int tick=0;tick<600;++tick) {
+    auto live=advance(search),replay=advance(restored);
+    Require(bool(live)==bool(replay),"bypass replay changed the completion tick");
+    if (!live) continue;
+    archive::Writer a,b;
+    WritePath(a,*live); WritePath(b,*replay);
+    Require(a.bytes==b.bytes,"bypass replay changed the trajectory");
+    arcs=std::move(*live);
+    break;
+  }
+  Require(arcs.size()>1,"could not steer around the wall");
+  arcs.push_back(goal);
+  GroundVehicleFollower driver(world,car.body,std::move(arcs),4);
+  auto status=VehicleFollowStatus::Driving;
+  for (int tick=0;tick<1800 && (status=driver.Update())==VehicleFollowStatus::Driving;++tick) {
+    world.Tick();
+    BodyContacts contacts;
+    Require(world.ReadContacts(car.body,contacts) && world.Read(car.body,state) &&
+        RotateVector(state.pose.rotation,{0,1,0}).y>.99 &&
+        std::find(contacts.surfaces.begin(),contacts.surfaces.end(),world.SurfaceForBox(0))==contacts.surfaces.end(),
+        "bypass hit the wall or tipped over");
+  }
+  Require(status==VehicleFollowStatus::Arrived &&
+      std::hypot(state.pose.position.x-goal.center.x,state.pose.position.z-goal.center.z)<=goal.radius &&
+      std::hypot(state.linearVelocity.x,state.linearVelocity.z)<=.15,"bypass missed the original stop");
+}
+
 void WheeledApproachPastWall() {
   auto scene=Scene("reverse-past-a-wall");
   scene->bounds={{0,-10,-64},{64,50,0}};
@@ -6247,6 +6309,7 @@ int main(int argc,char** argv) {
     ClearOncomingLane(false);
     ClearOncomingLane(false,true);
     ClearOncomingLane(true);
+    for (double side:{-1.,1.}) for (double offset:{-.25,0.,.25}) WheeledBypass(side,offset);
     WheeledApproachPastWall();
     for (double scale:{1.,2.,3.5}) {
       WheeledTurn(scale,0,0,TurnSpace::Narrow);

@@ -1401,7 +1401,9 @@ std::optional<double> GroundVehicleFollower::MergeSpeedLimit(BodyHandle leader,P
   // The two approaches can converge from opposite sides of the road.
   // Reserve reversing room before either bumper can see the other.
   const double dx=marker.x-from.x,dz=marker.z-from.z,ex=exit.x-marker.x,ez=exit.z-marker.z;
-  if (dx*ex+dz*ez<=0) return {};
+  // For a return down the same lane a stopped follower would occupy
+  // the exit. Leave such hairpins to the dedicated turnback manoeuvre.
+  if (dx*ex+dz*ez<=-.5*std::hypot(dx,dz)*std::hypot(ex,ez)) return {};
   BodyState state,ahead;
   if (!world_.Read(vehicle_,state) || !world_.Read(leader,ahead)) return {};
   const auto p=state.pose.position,q=ahead.pose.position;

@@ -1,6 +1,7 @@
 #include "RetailVehicleAdmission.h"
 #include "LegacyPhysicsSession.h"
 #include "GroundVehicleFollower.h"
+#include "WheeledManeuver.h"
 #include "GroundCharacterFollower.h"
 #include "WaterFollower.h"
 #include <algorithm>
@@ -291,6 +292,7 @@ const char* Run(PhysicsWorld& world,const Course& course,const LegacyMovementPro
     }
   }
   WaterFollower ship;
+  bool bypass=false;
   if (follower && !boat && !foot) {
     if (request.mode==SpawnMode::Grounded) {
       // A long chassis can straddle a crest at one end of the course. Its
@@ -320,6 +322,18 @@ const char* Run(PhysicsWorld& world,const Course& course,const LegacyMovementPro
       if (const auto failure=PlanDrive(*mesh,world,spawn.body,profile,course,at,goal,path)) return failure;
     }
     path.push_back(goal);
+    const WheeledCorridor leg{path,0,path.size()-1};
+    if (planned && leg.NeedsSteering(body,initial)) {
+      WheeledApproachSearch search(world,spawn.body,initial,leg.last);
+      std::optional<std::vector<VehiclePathPoint>> arcs;
+      do { arcs=search.Advance(world,spawn.body,body,path.back(),goal.terrainOnly,3,&leg); } while (!arcs);
+      std::cout<<" steering_arcs="<<arcs->size();
+      if (!arcs->empty()) {
+        bypass=true;
+        path=std::move(*arcs);
+        path.push_back(goal);
+      }
+    }
     ground.emplace(world,spawn.body,std::move(path),speed);
   }
   const double dx=std::sin(course.yaw),dz=std::cos(course.yaw);
@@ -337,7 +351,12 @@ const char* Run(PhysicsWorld& world,const Course& course,const LegacyMovementPro
   bool reportedShunt=false,drove=false;
   // A vehicle that arrives on its last driving tick still gets the same
   // two seconds of braking as every other vehicle.
-  for (unsigned tick=0;tick<limit || brake;++tick) {
+  // Keep the original straight-course deadline. Observe a fitted bypass
+  // separately so a late, supported stop is distinguishable from a stall.
+  const unsigned observation=bypass ? std::max(limit,120u*unsigned(PhysicsWorld::TicksPerSecond)) : limit;
+  bool late=false;
+  for (unsigned tick=0;tick<observation || brake;++tick) {
+    if (tick==limit && !brake) late=true;
     VehicleFollowStatus status=VehicleFollowStatus::Driving;
     if (pedestrian && !brake) {
       const auto step=pedestrian->Update();
@@ -367,6 +386,7 @@ const char* Run(PhysicsWorld& world,const Course& course,const LegacyMovementPro
       result="controller-stalled";
       break;
     }
+    if (planned && !brake && status==VehicleFollowStatus::Arrived) std::cout<<" arrival_tick="<<tick;
     if ((!follower && advance>=distance) || status==VehicleFollowStatus::Arrived || brake) ++brake;
     if (!follower || brake) {
       const double command=brake ? 0. : speed;
@@ -430,7 +450,11 @@ const char* Run(PhysicsWorld& world,const Course& course,const LegacyMovementPro
         (world.IsTerrainSurface(walkingLayer) ? !world.IsTerrainSurface(support.surface) : support.surface!=walkingLayer))
       result="no-walking-support";
   }
-  if (planned && std::string_view(result)=="pass" && sideError>2.) result="left-lane";
+  if (planned) {
+    std::cout<<" deadline_ticks="<<limit<<" stop="<<result;
+    if (late) result="timeout";
+    else if (std::string_view(result)=="pass" && sideError>2.) result="left-lane";
+  }
   if (boat && course.water && std::string_view(result)=="pass") {
     // A hull can slide up a bank, brake within the arrival radius and still
     // be aground. Compare the stopped hull with its normal floating trim.

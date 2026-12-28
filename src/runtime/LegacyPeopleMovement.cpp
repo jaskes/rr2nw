@@ -1874,7 +1874,7 @@ void LegacyPeopleMovement::AdvanceThroughMarker(Route& r,BodyHandle handle) {
 }
 
 void LegacyPeopleMovement::BeginSteeringSearch(Route& r,BodyHandle handle) {
-  if (r.motion!=MotionKind::Wheeled || r.detourAttempts<2 || r.target>=r.path.size()) return;
+  if (r.motion!=MotionKind::Wheeled || r.target>=r.path.size()) return;
   // A hull touching the wall has no clearance to start a turning arc.
   // Complete the straight retreat and fit the turn from its actual stopped pose.
   const auto use=r.path[r.target].use;
@@ -1884,7 +1884,13 @@ void LegacyPeopleMovement::BeginSteeringSearch(Route& r,BodyHandle handle) {
   BodyDefinition body;
   if (!world.Read(handle,state) || !world.ReadDefinition(handle,body)) throw std::runtime_error("steering search lost its vehicle");
   const auto marker=std::find_if(r.nodes.begin()+r.target,r.nodes.end(),[](const auto& n){return n.has_value();});
-  const auto via=WheeledApproachTarget(body.chassis,state.pose,r.path,r.target,marker-r.nodes.begin());
+  const auto last=std::size_t(marker-r.nodes.begin());
+  if (r.detourAttempts<2) {
+    const WheeledCorridor leg{r.path,r.target,last};
+    if (!r.markerSearch && leg.NeedsSteering(body,state)) r.steeringSearch.emplace(world,handle,state,last);
+    return;
+  }
+  const auto via=WheeledApproachTarget(body.chassis,state.pose,r.path,r.target,last);
   if (via) r.steeringSearch.emplace(world,handle,state,*via);
 }
 bool LegacyPeopleMovement::AdvanceSteeringSearch(Route& r,const LegacyBodyBinding& binding,BodyHandle handle) {
@@ -1894,7 +1900,10 @@ bool LegacyPeopleMovement::AdvanceSteeringSearch(Route& r,const LegacyBodyBindin
   if (!world.ReadDefinition(handle,body)) throw std::runtime_error("steering search lost its vehicle");
   const auto via=r.steeringSearch->Target();
   const auto began=std::chrono::steady_clock::now();
-  auto arcs=r.steeringSearch->Advance(world,handle,body,r.path.at(via),r.pointOrder ? r.path.at(via).terrainOnly : binding.terrainOnly,3);
+  const WheeledCorridor leg{r.path,r.target,via};
+  const bool bypass=r.detourAttempts<2;
+  auto arcs=r.steeringSearch->Advance(world,handle,body,r.path.at(via),
+      r.pointOrder ? r.path.at(via).terrainOnly : binding.terrainOnly,3,bypass ? &leg : nullptr);
   if (r.trace) echo("Movement route %s steering search tick %llu time_ms %.3f",r.source.name.c_str(),
       static_cast<unsigned long long>(world.TickNumber()),
       std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-began).count());
@@ -1904,7 +1913,7 @@ bool LegacyPeopleMovement::AdvanceSteeringSearch(Route& r,const LegacyBodyBindin
       r.source.name.c_str(),unsigned(arcs->size()),unsigned(via),r.path[via].center.x,r.path[via].center.z);
   // A shortcut over a bend can be impossible even when the first
   // waypoint is reachable. Retry once through the existing tick queue.
-  if (arcs->empty() && via>r.target && !r.nodes[r.target] && r.path[r.target].use==VehiclePathUse::Transit) {
+  if (!bypass && arcs->empty() && via>r.target && !r.nodes[r.target] && r.path[r.target].use==VehiclePathUse::Transit) {
     BodyState state;
     if (!world.Read(handle,state)) throw std::runtime_error("steering retry lost its vehicle");
     r.steeringSearch.emplace(world,handle,state,r.target);
@@ -1930,7 +1939,15 @@ void LegacyPeopleMovement::QueueWheeledTurn(UnitId unit,const Route& r,std::map<
   const bool justMerged=r.target && r.target<=r.nodes.size() && r.nodes[r.target-1] &&
       (r.path[r.target-1].use==VehiclePathUse::PlannedDestination ||
        (r.target>=2 && !r.nodes[r.target-2] && r.path[r.target-2].use==VehiclePathUse::PlannedDestination));
-  if (!r.detourAttempts && !justMerged) return;
+  const auto& road=r.source.nodes;
+  const auto gate=std::size_t(r.Next());
+  const auto exit=gate+1<road.size() ? gate+1 : r.source.repeatFrom.value_or(gate);
+  const auto a=road.at(r.Previous()),b=road.at(gate),c=road.at(exit);
+  // Distinct patrols can traverse the same physical corner with shifted
+  // indices. A square or sharper turn needs reversing room even before
+  // either car has encountered an obstacle.
+  const bool sharp=r.vehicle && exit!=gate && (b.x-a.x)*(c.x-b.x)+(b.z-a.z)*(c.z-b.z)<=0;
+  if (!sharp && !r.detourAttempts && !justMerged) return;
   const auto restrictSpeed=[&](UnitId id,std::optional<double> speed) {
     if (!speed) return;
     auto [it,added]=limits.emplace(id,*speed);
@@ -1938,7 +1955,17 @@ void LegacyPeopleMovement::QueueWheeledTurn(UnitId unit,const Route& r,std::map<
   };
   for (const auto& [peer,other]:routes_) {
     if (peer==unit || other.motion!=MotionKind::Wheeled || !other.Patrol() || other.finished ||
-        other.passing || other.blocked || other.source.name!=r.source.name) continue;
+        other.passing || other.blocked) continue;
+    if (sharp) {
+      const auto same=[](Point3 p,Point3 q) {
+        return std::abs(p.y-q.y)<.1 && std::hypot(p.x-q.x,p.z-q.z)<.1;
+      };
+      const auto from=other.source.nodes.at(other.Previous()),to=other.source.nodes.at(other.Next());
+      const bool leaving=same(from,b) && same(to,c);
+      if (leaving || (same(from,a) && same(to,b)))
+        restrictSpeed(unit,r.vehicle->MergeSpeedLimit(session_.World().Find(peer),a,b,c,leaving));
+    }
+    if (other.source.name!=r.source.name) continue;
     const bool sameLeg=other.Next()==r.Next() && other.Previous()==r.Previous();
     const bool leaving=other.Previous()==r.Next();
     if (r.detourAttempts && r.vehicle && (sameLeg || leaving))
@@ -1949,10 +1976,10 @@ void LegacyPeopleMovement::QueueWheeledTurn(UnitId unit,const Route& r,std::map<
     const bool departing=r.Previous()==other.Next();
     if (!other.vehicle || (!departing && !(r.detourAttempts && sameLeg))) continue;
     const auto& points=other.source.nodes;
-    const auto gate=std::size_t(other.Next());
-    const auto exit=gate+1<points.size() ? gate+1 : other.source.repeatFrom.value_or(gate);
+    const auto approach=std::size_t(other.Next());
+    const auto after=approach+1<points.size() ? approach+1 : other.source.repeatFrom.value_or(approach);
     restrictSpeed(peer,other.vehicle->MergeSpeedLimit(session_.World().Find(unit),points.at(other.Previous()),
-        points.at(gate),points.at(exit),departing));
+        points.at(approach),points.at(after),departing));
   }
 }
 
