@@ -175,7 +175,7 @@ bool ExerciseTimeService() {
 }  // namespace
 
 int main() {
-  static_assert(sizeof(void*) == 4, "vehicle services require Win32 ABI");
+  static_assert(sizeof(void*) == RR2NW_POINTER_BYTES, "unexpected target ABI");
 
   if (!ExerciseRsxIdentities()) {
     return Fail("legacy RSX identities diverged");

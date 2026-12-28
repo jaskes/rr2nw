@@ -155,7 +155,7 @@ TankGroup::~TankGroup()
  //============================================================
 int TankGroup::receiveEvent( KR_Event &event )
  {
-    if(  !EVENTHANDLER( event )  )
+    if(  !eventHandler( event )  )
     switch( event.label )
     {
     case KR_WAKE_UP:
@@ -638,12 +638,12 @@ void TankGroup::loadStateTransitionTable()
     //{{TRANSLATION_TABLE
     static KR_ActiveObject::StateTransitionTableElem row0[1] =
     {
-        {tg_EVCMD_GO_TO, ST_NEW_STATE,  1, (ACTION)gotoF         }
+        {tg_EVCMD_GO_TO, ST_NEW_STATE,  1, InvokeAction<TankGroup, &TankGroup::gotoF> }
     };
     static KR_ActiveObject::StateTransitionTableElem row1[2] =
     {
-        {tg_EVC_MOVING , ST_NEW_STATE,  1, (ACTION)movingFC      },
-        {tg_EV_REACHED , ST_NEW_STATE,  0, (ACTION)move_ReachedF }
+        {tg_EVC_MOVING , ST_NEW_STATE,  1, InvokeAction<TankGroup, &TankGroup::movingFC> },
+        {tg_EV_REACHED , ST_NEW_STATE,  0, InvokeAction<TankGroup, &TankGroup::move_ReachedF> }
     };
     //}}END_OF_TRANSLATION_TABLE{{
     static StateElem STT[2]={

@@ -96,7 +96,7 @@ bool RejectTruncatedFixture(const char* path) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  static_assert(sizeof(void*) == 4, "storage contract requires Win32");
+  static_assert(sizeof(void*) == RR2NW_POINTER_BYTES, "unexpected target ABI");
   static_assert(sizeof(long) == 4, "save fields require 32-bit long");
 
   if (argc != 2) {

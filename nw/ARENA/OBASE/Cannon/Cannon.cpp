@@ -373,7 +373,7 @@ int Cannon::receiveEvent( KR_Event &event )
             }
             break;
 
-    default: return EVENTHANDLER( event );
+    default: return eventHandler( event );
     }
     return 1;
  }
@@ -655,22 +655,22 @@ void Cannon::loadStateTransitionTable()
     //{{TRANSLATION_TABLE
     static KR_ActiveObject::StateTransitionTableElem row0[3] =
     {
-        {tg_EV_REBUILD     , ST_NEW_STATE,  0, (ACTION)rebuldF                      },
-        {cn_EV_SINGLE_SHOOT, ST_NEW_STATE,  3, (ACTION)from_STAY__to__SINGLEIDLE__F },
-        {cn_EV_SHOOT       , ST_NEW_STATE,  1, (ACTION)from_STAY__to__SHOOTING__F   }
+        {tg_EV_REBUILD     , ST_NEW_STATE,  0, InvokeAction<Cannon, &Cannon::rebuldF> },
+        {cn_EV_SINGLE_SHOOT, ST_NEW_STATE,  3, InvokeAction<Cannon, &Cannon::from_STAY__to__SINGLEIDLE__F> },
+        {cn_EV_SHOOT       , ST_NEW_STATE,  1, InvokeAction<Cannon, &Cannon::from_STAY__to__SHOOTING__F> }
     };
     static KR_ActiveObject::StateTransitionTableElem row1[1] =
     {
-        {cn_EV_SHOOT       , ST_NEW_STATE,  2, (ACTION)from_SHOOTING__to__IDLE__F   }
+        {cn_EV_SHOOT       , ST_NEW_STATE,  2, InvokeAction<Cannon, &Cannon::from_SHOOTING__to__IDLE__F> }
     };
     static KR_ActiveObject::StateTransitionTableElem row2[2] =
     {
-        {cn_EV_ENDOFSHOOT  , ST_NEW_STATE,  0, (ACTION)from_AUTOIDLE__to__STAY__F   },
-        {cn_EV_IDLEOK      , ST_NEW_STATE,  1, (ACTION)repeatShootF                 }
+        {cn_EV_ENDOFSHOOT  , ST_NEW_STATE,  0, InvokeAction<Cannon, &Cannon::from_AUTOIDLE__to__STAY__F> },
+        {cn_EV_IDLEOK      , ST_NEW_STATE,  1, InvokeAction<Cannon, &Cannon::repeatShootF> }
     };
     static KR_ActiveObject::StateTransitionTableElem row3[1] =
     {
-        {cn_EV_END_SHOOTING, ST_NEW_STATE,  0, (ACTION)NULL                         }
+        {cn_EV_END_SHOOTING, ST_NEW_STATE,  0, nullptr }
     };
     //}}END_OF_TRANSLATION_TABLE{{
     static StateElem STT[4]={

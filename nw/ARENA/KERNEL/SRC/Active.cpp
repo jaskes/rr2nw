@@ -49,11 +49,7 @@ bool	KR_ActiveObject::load(PIN_SaveFile & sf)
 
 
 // ============================================================================
-#ifdef __WATCOMC__
 int KR_ActiveObject::eventHandler( KR_Event &event )
-#else
-int KR_ActiveObject::eventHandler( KR_Event &event, const void *self )
-#endif
  {
     // look through 'state transition table'
 
@@ -71,11 +67,7 @@ int KR_ActiveObject::eventHandler( KR_Event &event, const void *self )
                           m_currentState = row->state;
                           if( row->action != NULL )
                           {
-#ifdef __WATCOMC__
-                               (this->*(row->action))(event);
-#else
-                               (((KR_ActiveObject*)self)->*(row->action))(event);
-#endif
+                               row->action(*this, event);
                           }
                           // FIXME - ASSERT
                           break;

@@ -376,7 +376,7 @@ int Tank::receiveEvent( KR_Event &event )
 
     default:
             {
-            int ok =  EVENTHANDLER( event );
+            int ok =  eventHandler( event );
 
             //s_ASSERT(ok,"Unknown message");
             if(!ok)
@@ -1024,52 +1024,52 @@ void Tank::loadStateTransitionTable()
     //{{TRANSLATION_TABLE
     static KR_ActiveObject::StateTransitionTableElem row0[3] =
     {
-        {t_EV_ATTACK              , ST_NEW_STATE,  3, (ACTION)from_STAY__to__STAY_SHOOTING__F_attack     },
-        {t_EV_YOU_ATTACKED        , ST_NEW_STATE,  3, (ACTION)from_STAY__to__STAY_SHOOTING__F            },
-        {t_EV_MOVE                , ST_NEW_STATE,  1, (ACTION)from_STAY__to__MOVING__F                   }
+        {t_EV_ATTACK              , ST_NEW_STATE,  3, InvokeAction<Tank, &Tank::from_STAY__to__STAY_SHOOTING__F_attack> },
+        {t_EV_YOU_ATTACKED        , ST_NEW_STATE,  3, InvokeAction<Tank, &Tank::from_STAY__to__STAY_SHOOTING__F> },
+        {t_EV_MOVE                , ST_NEW_STATE,  1, InvokeAction<Tank, &Tank::from_STAY__to__MOVING__F> }
     };
     static KR_ActiveObject::StateTransitionTableElem row1[4] =
     {
-        {t_EVC_MOVING             , ST_NEW_STATE,  1, (ACTION)movingFC                                   },
-        {t_EV_MOVE                , ST_NEW_STATE,  1, (ACTION)correctDirFC                               },
-        {t_EV_ATTACK              , ST_NEW_STATE,  2, (ACTION)from_MOVING__to__MOVING_SHOOTING__F        },
-        {t_EV_STOP                , ST_NEW_STATE,  0, (ACTION)from_MOVING__to__STAY__F                   }
+        {t_EVC_MOVING             , ST_NEW_STATE,  1, InvokeAction<Tank, &Tank::movingFC> },
+        {t_EV_MOVE                , ST_NEW_STATE,  1, InvokeAction<Tank, &Tank::correctDirFC> },
+        {t_EV_ATTACK              , ST_NEW_STATE,  2, InvokeAction<Tank, &Tank::from_MOVING__to__MOVING_SHOOTING__F> },
+        {t_EV_STOP                , ST_NEW_STATE,  0, InvokeAction<Tank, &Tank::from_MOVING__to__STAY__F> }
     };
     static KR_ActiveObject::StateTransitionTableElem row2[7] =
     {
-        {t_EV_ATTACK              , ST_NEW_STATE,  2, (ACTION)iAmBusyF                                   },
-        {cn_EVCMD_ROTATE_AND_SHOOT, ST_NEW_STATE,  4, (ACTION)rotateAndShooting                          },
-        {t_EVC_MOVING             , ST_NEW_STATE,  2, (ACTION)movingFC                                   },
-        {t_EV_MOVE                , ST_NEW_STATE,  2, (ACTION)correctDirFC                               },
-        {t_EVC_MOVING_AND_SHOOTING, ST_NEW_STATE,  2, (ACTION)movingAndShootingFC                        },
-        {t_EV_TARGET_LOST         , ST_NEW_STATE,  1, (ACTION)from_MOVING_SHOOTING__to__MOVING__F        },
-        {t_EV_STOP                , ST_NEW_STATE,  3, (ACTION)from_MOVING_SHOOTING__to__STAY_SHOOTING__F }
+        {t_EV_ATTACK              , ST_NEW_STATE,  2, InvokeAction<Tank, &Tank::iAmBusyF> },
+        {cn_EVCMD_ROTATE_AND_SHOOT, ST_NEW_STATE,  4, InvokeAction<Tank, &Tank::rotateAndShooting> },
+        {t_EVC_MOVING             , ST_NEW_STATE,  2, InvokeAction<Tank, &Tank::movingFC> },
+        {t_EV_MOVE                , ST_NEW_STATE,  2, InvokeAction<Tank, &Tank::correctDirFC> },
+        {t_EVC_MOVING_AND_SHOOTING, ST_NEW_STATE,  2, InvokeAction<Tank, &Tank::movingAndShootingFC> },
+        {t_EV_TARGET_LOST         , ST_NEW_STATE,  1, InvokeAction<Tank, &Tank::from_MOVING_SHOOTING__to__MOVING__F> },
+        {t_EV_STOP                , ST_NEW_STATE,  3, InvokeAction<Tank, &Tank::from_MOVING_SHOOTING__to__STAY_SHOOTING__F> }
     };
     static KR_ActiveObject::StateTransitionTableElem row3[5] =
     {
-        {t_EV_ATTACK              , ST_NEW_STATE,  3, (ACTION)iAmBusyF                                   },
-        {cn_EVCMD_ROTATE_AND_SHOOT, ST_NEW_STATE, TurnToFireStationary, (ACTION)rotateAndShooting             },
-        {t_EVC_STAY_AND_SHOOTING  , ST_NEW_STATE,  3, (ACTION)stayAndShootingFC                          },
-        {t_EV_MOVE                , ST_NEW_STATE,  2, (ACTION)from_STAY_SHOOTING__to__MOVING_SHOOTING__F },
-        {t_EV_TARGET_LOST         , ST_NEW_STATE,  0, (ACTION)from_STAY_SHOOTING__to__STAY__F            }
+        {t_EV_ATTACK              , ST_NEW_STATE,  3, InvokeAction<Tank, &Tank::iAmBusyF> },
+        {cn_EVCMD_ROTATE_AND_SHOOT, ST_NEW_STATE, TurnToFireStationary, InvokeAction<Tank, &Tank::rotateAndShooting> },
+        {t_EVC_STAY_AND_SHOOTING  , ST_NEW_STATE,  3, InvokeAction<Tank, &Tank::stayAndShootingFC> },
+        {t_EV_MOVE                , ST_NEW_STATE,  2, InvokeAction<Tank, &Tank::from_STAY_SHOOTING__to__MOVING_SHOOTING__F> },
+        {t_EV_TARGET_LOST         , ST_NEW_STATE,  0, InvokeAction<Tank, &Tank::from_STAY_SHOOTING__to__STAY__F> }
     };
     static KR_ActiveObject::StateTransitionTableElem row4[6] =
     {
-        {t_EV_ATTACK              , ST_NEW_STATE,  4, (ACTION)iAmBusyF                                   },
-        {t_EV_TARGET_LOST         , ST_NEW_STATE,  4, (ACTION)NULL                                       },
-        {t_EV_REACHED             , ST_NEW_STATE,  2, (ACTION)shooting                                   },
-        {t_EV_STOP                , ST_NEW_STATE, TurnToFireStationary, (ACTION)NULL                       },
-        {t_EV_MOVE                , ST_NEW_STATE,  4, (ACTION)correctDirFC_hidden                        },
-        {t_EVC_CHECK_ROTATE       , ST_NEW_STATE,  4, (ACTION)checkRotate                                }
+        {t_EV_ATTACK              , ST_NEW_STATE,  4, InvokeAction<Tank, &Tank::iAmBusyF> },
+        {t_EV_TARGET_LOST         , ST_NEW_STATE,  4, nullptr },
+        {t_EV_REACHED             , ST_NEW_STATE,  2, InvokeAction<Tank, &Tank::shooting> },
+        {t_EV_STOP                , ST_NEW_STATE, TurnToFireStationary, nullptr },
+        {t_EV_MOVE                , ST_NEW_STATE,  4, InvokeAction<Tank, &Tank::correctDirFC_hidden> },
+        {t_EVC_CHECK_ROTATE       , ST_NEW_STATE,  4, InvokeAction<Tank, &Tank::checkRotate> }
     };
     static KR_ActiveObject::StateTransitionTableElem row5[] =
     {
-        {t_EV_ATTACK, ST_NEW_STATE, TurnToFireStationary, (ACTION)iAmBusyF},
-        {t_EV_TARGET_LOST, ST_NEW_STATE, TurnToFireStationary, (ACTION)NULL},
-        {t_EV_REACHED, ST_NEW_STATE, 3, (ACTION)gotoSTAY_SHOOTING},
-        {t_EV_MOVE, ST_NEW_STATE, TurnToFireMoving, (ACTION)correctDirFC_hidden},
-        {t_EV_STOP, ST_NEW_STATE, TurnToFireStationary, (ACTION)NULL},
-        {t_EVC_CHECK_ROTATE, ST_NEW_STATE, TurnToFireStationary, (ACTION)checkRotate}
+        {t_EV_ATTACK, ST_NEW_STATE, TurnToFireStationary, InvokeAction<Tank, &Tank::iAmBusyF> },
+        {t_EV_TARGET_LOST, ST_NEW_STATE, TurnToFireStationary, nullptr },
+        {t_EV_REACHED, ST_NEW_STATE, 3, InvokeAction<Tank, &Tank::gotoSTAY_SHOOTING> },
+        {t_EV_MOVE, ST_NEW_STATE, TurnToFireMoving, InvokeAction<Tank, &Tank::correctDirFC_hidden> },
+        {t_EV_STOP, ST_NEW_STATE, TurnToFireStationary, nullptr },
+        {t_EVC_CHECK_ROTATE, ST_NEW_STATE, TurnToFireStationary, InvokeAction<Tank, &Tank::checkRotate> }
     };
     //}}END_OF_TRANSLATION_TABLE{{
     static StateElem STT[6]={

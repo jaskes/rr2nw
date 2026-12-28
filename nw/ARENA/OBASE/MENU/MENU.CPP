@@ -982,7 +982,7 @@ void Menu::ChieldNotify(MenuItem_ *item){
 	event.label       = item->m_eventLabel;
 	event.timeStamp	  = Session::m_moment;
     event.data.open(EDO_WRITE)
-                  .putInt((int)item)
+                  .put(&item, sizeof(item)) // synchronous, process-local notification
               .close();
 	getContext()->sendEventNow(event);
 }

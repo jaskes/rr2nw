@@ -103,7 +103,7 @@ bool ExerciseProjectTree() {
 }  // namespace
 
 int main(int argc, char** argv) {
-  static_assert(sizeof(void*) == 4, "MPROJ contract requires Win32");
+  static_assert(sizeof(void*) == RR2NW_POINTER_BYTES, "unexpected target ABI");
   static_assert(sizeof(int) == 4, "MPROJ node format requires 4-byte int");
   static_assert(sizeof(double) == 8,
                 "MPROJ data format requires 8-byte double");

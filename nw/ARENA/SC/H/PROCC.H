@@ -15,6 +15,8 @@ typedef struct {
     int           m_stackSize;
     int           m_quants;
     TByte        *m_codePtr;
+    const struct TLinkExtern *m_bindings;
+    int           m_bindingCount;
     TInt          SP;
     TInt          BP;
     TInt          IP;

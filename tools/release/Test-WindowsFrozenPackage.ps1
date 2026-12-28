@@ -78,12 +78,17 @@ function Read-PePolicy([string]$Path) {
         if ($peOffset -lt 0x40 -or $peOffset -gt ($stream.Length - 96)) { throw 'invalid PE offset' }
         $stream.Position = $peOffset
         if ($reader.ReadUInt32() -ne 0x00004550) { throw 'invalid PE signature' }
+        $machine = $reader.ReadUInt16()
         $stream.Position = $peOffset + 24
-        if ($reader.ReadUInt16() -ne 0x010b) { throw 'package binary is not PE32' }
+        $magic = $reader.ReadUInt16()
+        if ($machine -eq 0x014c -and $magic -eq 0x010b) { $architecture = 'x86' }
+        elseif ($machine -eq 0x8664 -and $magic -eq 0x020b) { $architecture = 'x64' }
+        else { throw 'Unsupported PE machine or mismatched optional header' }
         $stream.Position = $peOffset + 24 + 68
         $subsystem = $reader.ReadUInt16()
         $characteristics = $reader.ReadUInt16()
         return [pscustomobject]@{
+            Architecture = $architecture
             Subsystem = $subsystem
             DynamicBase = (($characteristics -band 0x0040) -ne 0)
             NxCompat = (($characteristics -band 0x0100) -ne 0)
@@ -109,11 +114,19 @@ function Read-PeSymbolIdentity([string]$Path) {
         $optionalSize = $reader.ReadUInt16()
         $optionalOffset = $peOffset + 24
         $stream.Position = $optionalOffset
-        if ($reader.ReadUInt16() -ne 0x010b) { throw 'symbol owner is not PE32' }
+        # PE32+ moves the data directories 16 bytes beyond their PE32 offset.
+        $magic = $reader.ReadUInt16()
+        if ($magic -eq 0x010b) { $directories = 96 }
+        elseif ($magic -eq 0x020b) { $directories = 112 }
+        else { throw 'Unsupported symbol owner' }
+        $stream.Position = $optionalOffset + $directories - 4
+        if ($optionalSize -lt ($directories + 7 * 8) -or $reader.ReadUInt32() -lt 7) {
+            throw 'PE debug directory entry is missing'
+        }
         $stream.Position = $optionalOffset + 56
         $reader.ReadUInt32() | Out-Null
         $headerSize = $reader.ReadUInt32()
-        $stream.Position = $optionalOffset + 96 + (6 * 8)
+        $stream.Position = $optionalOffset + $directories + (6 * 8)
         $debugRva = $reader.ReadUInt32()
         $debugSize = $reader.ReadUInt32()
         if ($debugRva -eq 0 -or $debugSize -lt 28 -or ($debugSize % 28) -ne 0) {
@@ -225,11 +238,11 @@ if (-not [IO.File]::Exists($manifestPath)) { throw 'Frozen package manifest is m
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
 if ($manifest.schema -ne 2 -or $manifest.product -cne 'RR2NW' -or
     [string]$manifest.configuration -notin @('Debug', 'Release', 'RelWithDebInfo') -or
-    $manifest.architecture -cne 'x86' -or
+    $manifest.architecture -cnotin @('x86', 'x64') -or
     $manifest.retail_data_included -ne $false -or
     [string]$manifest.version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or
     [string]$manifest.revision -notmatch '^(?:[0-9a-f]{12}(?:-dirty)?|unknown)$') {
-    throw 'Frozen package manifest identity is not a supported Windows/x86 package'
+    throw 'Frozen package manifest identity is not a supported Windows package'
 }
 $candidateEligible = $manifest.release_eligible -eq $true -and
     $manifest.source_tracked_clean -eq $true -and
@@ -253,7 +266,7 @@ $configurationSuffix = switch ([string]$manifest.configuration) {
     'RelWithDebInfo' { '-playtest' }
     default { '' }
 }
-$expectedPackageName = "rr2nw-$($manifest.version)-windows-x86$configurationSuffix-$($manifest.revision)"
+$expectedPackageName = "rr2nw-$($manifest.version)-windows-$($manifest.architecture)$configurationSuffix-$($manifest.revision)"
 if ($packageName -cne $expectedPackageName) {
     throw "Frozen package name is not bound to manifest identity: $packageName"
 }
@@ -322,7 +335,8 @@ foreach ($binary in $binaryRows) {
     $imagePath = Join-Path $packageRoot $expected.Image
     $policy = Read-PePolicy $imagePath
     $symbols = Read-PeSymbolIdentity $imagePath
-    if ($policy.Subsystem -ne $expected.Subsystem -or -not $policy.DynamicBase -or
+    if ($policy.Architecture -cne $manifest.architecture -or
+        $policy.Subsystem -ne $expected.Subsystem -or -not $policy.DynamicBase -or
         -not $policy.NxCompat -or $symbols.PdbName -cne $expected.Pdb -or
         $symbols.PdbEmbedded -cne $expected.Pdb -or
         $symbols.Signature -cne [string]$binary.codeview_signature -or

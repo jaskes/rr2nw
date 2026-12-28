@@ -134,7 +134,7 @@ int Fly::receiveEvent( KR_Event &event )
       }
             break;
 
-    default: return eventHandler( event, this );
+    default: return eventHandler( event );
     }
     return 1;
  }
@@ -189,12 +189,12 @@ void Fly::loadStateTransitionTable()
     //{{TRANSLATION_TABLE
     static KR_ActiveObject::StateTransitionTableElem row0[1] =
     {
-        {fly_EVCMD_START_PATROL, ST_NEW_STATE,  1, (ACTION)from_STAY__to__PATROL__F   }
+        {fly_EVCMD_START_PATROL, ST_NEW_STATE,  1, InvokeAction<Fly, &Fly::from_STAY__to__PATROL__F> }
     };
     static KR_ActiveObject::StateTransitionTableElem row1[2] =
     {
-        {fly_EV_ENEMY_FOUNDED  , ST_NEW_STATE,  2, (ACTION)from_PATROL__to__ATTACK__F },
-        {fly_EVC_FIND_ENEMY    , ST_NEW_STATE,  1, (ACTION)findEnemyFC                }
+        {fly_EV_ENEMY_FOUNDED  , ST_NEW_STATE,  2, InvokeAction<Fly, &Fly::from_PATROL__to__ATTACK__F> },
+        {fly_EVC_FIND_ENEMY    , ST_NEW_STATE,  1, InvokeAction<Fly, &Fly::findEnemyFC> }
     };
     //}}END_OF_TRANSLATION_TABLE{{
     static StateElem STT[3]={

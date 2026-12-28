@@ -20,7 +20,7 @@ int Fail(const char* message) {
 }  // namespace
 
 int main() {
-  static_assert(sizeof(void*) == 4, "M1 requires a Win32 process");
+  static_assert(sizeof(void*) == RR2NW_POINTER_BYTES, "unexpected target ABI");
   static_assert(sizeof(long) == 4, "legacy disk fields require a 32-bit long");
   static_assert(sizeof(byte) == 1, "legacy byte width changed");
   static_assert(sizeof(word) == 2, "legacy word width changed");

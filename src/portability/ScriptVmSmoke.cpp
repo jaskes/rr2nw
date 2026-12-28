@@ -20,7 +20,7 @@ int Fail(const char* message) {
 #endif
 
 int main() {
-  static_assert(sizeof(void*) == 4, "script VM requires a Win32 process");
+  static_assert(sizeof(void*) == RR2NW_POINTER_BYTES, "unexpected target ABI");
   static_assert(sizeof(TInt) == 4, "script bytecode requires a 32-bit TInt");
   static_assert(sizeof(TFloat) == 8,
                 "script bytecode requires a 64-bit TFloat");
@@ -51,9 +51,14 @@ int main() {
     return EXIT_FAILURE;
   }
 
-  TLinkExtern external_functions[] = {{nullptr, nullptr, nullptr}};
+  TLinkExtern external_functions[] = {
+      {"unused", [](TProcessContext*, void*) {}, nullptr},
+      {"probe", [](TProcessContext*, void* state) {
+         ++*static_cast<int*>(state);
+       }, nullptr},
+      {nullptr, nullptr, nullptr}};
   TLinkConstExtern external_constants[] = {{nullptr, nullptr, 0}};
-  char source[] = "func void main() { }";
+  char source[] = "func void probe() extern; func void main() { probe(); probe(); }";
   sc_InitScannerFromMem(compiler, source);
   sc_Compile(compiler, "minimal", external_functions, external_constants);
 
@@ -81,11 +86,13 @@ int main() {
     return Fail("could not create a VM process");
   }
 
-  const bool completed = sc_RunProcess(&processes, 1, nullptr) != 0;
+  int calls = 0;
+  const bool completed = sc_RunProcess(&processes, 1, &calls) != 0;
   std::free(processes.m_stacks);
   std::free(processes.m_process);
   sc_DeleteTSuaCript(compiler);
   std::free(compiler);
+  if (calls != 2) return Fail("external calls lost their binding or bytecode offset");
   if (!completed) {
     return Fail("minimal program did not return within one VM slice");
   }

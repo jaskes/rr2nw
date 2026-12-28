@@ -154,7 +154,7 @@ bool ExerciseCarrierSave(const char* path) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  static_assert(sizeof(void*) == 4, "carrier contract requires Win32");
+  static_assert(sizeof(void*) == RR2NW_POINTER_BYTES, "unexpected target ABI");
   static_assert(sizeof(KR_ObjectID) == 8,
                 "carrier object-ID save layout changed");
   if (argc != 2) {

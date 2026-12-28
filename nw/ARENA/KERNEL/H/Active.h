@@ -18,11 +18,7 @@ ST_Type;
 
 typedef int StateID;
 
-#ifdef __WATCOMC__
-#   define EVENTHANDLER(x) eventHandler(x)
-#else
-#   define EVENTHANDLER(x) eventHandler(x,this)
-#endif
+
 // ============================================================================
 
 
@@ -38,8 +34,14 @@ class KR_ActiveObject : public ActiveObjectData
 {
     public:
         // ==================================================== Types
-       typedef void (KR_ActiveObject::ActionF)(KR_Event &event);
-       typedef void (KR_ActiveObject::*Action)(KR_Event &event);
+       // The active object can be a secondary base. Bind the real method
+       // at compile time so MSVC adjusts this for the owning class.
+       using Action = void (*)(KR_ActiveObject &, KR_Event &);
+       template<class Owner, void (Owner::*Method)(KR_Event &)>
+       static void InvokeAction(KR_ActiveObject &self, KR_Event &event)
+       {
+           (static_cast<Owner &>(self).*Method)(event);
+       }
        typedef KR_ActiveObject* (*NewFunction)(void);
 
        typedef struct
@@ -79,11 +81,7 @@ class KR_ActiveObject : public ActiveObjectData
        
 
     public:
-#ifdef __WATCOMC__
        int         eventHandler( KR_Event &event );
-#else
-       int         eventHandler( KR_Event &event, const void *self );
-#endif
 
 	bool	dump(PIN_SaveFile & sf);
 	bool	load(PIN_SaveFile & );
@@ -93,9 +91,8 @@ class KR_ActiveObject : public ActiveObjectData
 
 // ===================================================================== MACROS
 
-#define ACTION                    KR_ActiveObject::Action
-#define EVENT_IS_IMPOSSIBLE       ST_IMPOSSIBLE, 0, (ACTION) NULL
-#define EVENT_IS_IGNORED          ST_IGNORE,     0, (ACTION) NULL
+#define EVENT_IS_IMPOSSIBLE       ST_IMPOSSIBLE, 0, nullptr
+#define EVENT_IS_IGNORED          ST_IGNORE,     0, nullptr
 
 #define MAX_OBJECT_NAME_LENGTH 128
 

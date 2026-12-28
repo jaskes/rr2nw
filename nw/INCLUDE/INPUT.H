@@ -199,7 +199,7 @@ extern "C" {
 		void	UnhookPIT();
 		dword	GetPITCount();
 		dword	GetPITGlobalLocal();
-		dword	GetPITStatusAddr();
+		void *	GetPITStatusAddr();
 		dword	SetPITCallBack(void (*pCallBack)(),dword dwDivider);
 		void	(*GetPITCallBack())();
 	#endif
@@ -262,7 +262,7 @@ public:
 	#if defined(MSDOS) || defined(__NT__)
 		static	void	*GetStatusPtr() {
 							RTCHECK(m_bInstalled,"Timer NeedInst");
-							return (void*)GetPITStatusAddr(); }
+							return GetPITStatusAddr(); }
 	#endif
 };
 

@@ -6315,7 +6315,7 @@ void AllocatorProof() {
 
 int main(int argc,char** argv) {
   try {
-    static_assert(sizeof(void*)==4,"first ground navigation admission targets the active Win32 ABI");
+    static_assert(sizeof(void*) == RR2NW_POINTER_BYTES, "unexpected target ABI");
     if (argc==3 && std::string(argv[1])=="--traffic-terrain") {
       Require(*argv[2]!=0,"missing levels directory");
       TrafficTerrain(argv[2]);

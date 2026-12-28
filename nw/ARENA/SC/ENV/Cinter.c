@@ -32,6 +32,8 @@ void ci_InitTProcessContext( TProcessContext *pc,
     TLinkConstExtern *constExtern = constExternLinkTable;
     int               stackUp, sp;
 
+    pc->m_bindings = NULL;
+    pc->m_bindingCount = 0;
     pc->m_stack     = stack;
     pc->m_stackSize = stackSize;
     pc->m_codePtr   = (TByte*)os_GetStr( cs, _TINT(0) );
@@ -95,7 +97,7 @@ TInt ci_GetFuncPtr( os_TOutStream *cs, const char *fname, int *useStack )
  }
 
  /*========================================================================*/
-TFuncExtern ci_GetFuncExternPtr( TLinkExtern externLinkTable[],
+static TInt ci_GetFuncExternIndex( TLinkExtern externLinkTable[],
                                  const char *fname )
  {
     TFuncExtern fex;
@@ -108,10 +110,10 @@ TFuncExtern ci_GetFuncExternPtr( TLinkExtern externLinkTable[],
          fex  = externLinkTable[i].m_func;
 
          if( fex == NULL )
-              return NULL;
+              return -1;
 
          if( str_StrEQU( fname, name ) )
-              return fex;
+              return i;
     }
  }
 
@@ -142,7 +144,7 @@ void ci_LinkProgramm( os_TOutStream   *linkInfo,
  {
     TInt         ptr      = linkList;
     TInt         funcCodePtr;
-    TFuncExtern  funcExternPtr;
+    TInt         funcExternIndex;
     TInt         constExternPtr;
 
     if( ptr < 0 )
@@ -188,9 +190,9 @@ void ci_LinkProgramm( os_TOutStream   *linkInfo,
                         break;
 
                 case FT_EXTERN:
-                        funcExternPtr = ci_GetFuncExternPtr( externLinkTable,
+                        funcExternIndex = ci_GetFuncExternIndex( externLinkTable,
                                                              fname );
-                        if( funcExternPtr == NULL )
+                        if( funcExternIndex < 0 )
                              lng_Error( error,
                                         "Unknown link %s", fname );
                         break;
@@ -210,8 +212,7 @@ void ci_LinkProgramm( os_TOutStream   *linkInfo,
                 switch( (int)func_type )
                 {
                 case FT_SCRIPT: os_SetInt( cs, (int)fadr, funcCodePtr );  break;
-                case FT_EXTERN: os_SetFunc( cs, (int)fadr,
-                                    (os_TFunc)funcExternPtr );
+                case FT_EXTERN: os_SetInt( cs, (int)fadr, funcExternIndex );
                                 break;
                 default: lng_ASSERTNQ("ci_LinkProgramm: Unknown funcDef");
                 }
@@ -865,8 +866,12 @@ for(i=0; i<10; ++i)
                   {
                   TFuncExtern fex;
 
-                  fex=*((TFuncExtern*)IP);
-                  IP+=sizeof(TFuncExtern);
+                  /* Bytecode stores the same four-byte operand on x86 and x64. */
+                  TInt binding;
+                  GETITO(binding);
+                  if( binding < 0 || binding >= pc->m_bindingCount )
+                      return 0;
+                  fex = pc->m_bindings[binding].m_func;
                   GETITO(svali);
 
                   pc->SP = S_PTR2INT(SP);

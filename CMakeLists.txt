@@ -11,9 +11,17 @@ if(NOT WIN32)
   message(FATAL_ERROR "RR2NW milestone M1 currently supports Windows only")
 endif()
 
-if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
-  message(FATAL_ERROR "RR2NW milestone M1 requires a 32-bit (Win32) toolchain")
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+  message(FATAL_ERROR "RR2NW requires a 32-bit or 64-bit Windows toolchain")
 endif()
+
+if(NOT DEFINED RR2NW_POINTER_BYTES)
+  set(RR2NW_POINTER_BYTES ${CMAKE_SIZEOF_VOID_P})
+endif()
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL RR2NW_POINTER_BYTES)
+  message(FATAL_ERROR "RR2NW preset and compiler target different pointer widths")
+endif()
+add_compile_definitions(RR2NW_POINTER_BYTES=${RR2NW_POINTER_BYTES})
 
 include(CTest)
 

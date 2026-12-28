@@ -534,7 +534,7 @@ void NavigationAdmission() {
 
 int wmain(int argc, wchar_t** argv) {
   try {
-    static_assert(sizeof(void*) == 4, "P0 admission must first exercise the active Win32 ABI");
+    static_assert(sizeof(void*) == RR2NW_POINTER_BYTES, "unexpected target ABI");
     Registration registration;
     const auto start = std::chrono::steady_clock::now();
     if (argc == 3 && std::wcscmp(argv[1], L"--retail-level") == 0) {

@@ -291,8 +291,9 @@ int main() {
   SetTextureCoordinates(3);
   _gr_polygon.dwFullType = GR_POLY_TEXTURE_ALPHA;
   _gr_polygon.hTexture = alphaTexture;
-  _gr_polygon.dwColor.color = static_cast<long>(
-      reinterpret_cast<std::uintptr_t>(blendTable));
+  SGRColorDef blend = {blendTable, 0, 0, 0};
+  GRSetPaletteTables(&blend, 1, nullptr);
+  _gr_polygon.dwColor.color = static_cast<long>(GRTransparentColor(0, 0, 0));
   if (!Expect(alphaTexture != nullptr && GRDrawPolygonPCCW() == TRUE &&
                   Pixel(screen, 26, -24) == 20,
               "alpha texture did not use the transparency table")) {
@@ -418,8 +419,7 @@ int main() {
     return EXIT_FAILURE;
   }
   GRDrawRay(-20, 0, 20, 0,
-            static_cast<unsigned long>(
-                reinterpret_cast<std::uintptr_t>(blendTable)),
+            GRTransparentColor(0, 0, 0),
             255, 65536, 4.0f, 0.5f);
   SGRSoftwareRasterStats rayFrame = {};
   GRSoftwareGetFrameStats(&rayFrame);

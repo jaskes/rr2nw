@@ -17,7 +17,7 @@
 typedef void (*TFuncExtern)(TProcessContext *pc, void *arena);
 typedef void (*TCalcConstExtern)( TStackCell *cell );
 
-typedef struct {
+typedef struct TLinkExtern {
     const char       *m_name;
     TFuncExtern       m_func;
     const char       *m_parm;

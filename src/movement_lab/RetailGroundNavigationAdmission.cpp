@@ -274,7 +274,7 @@ int main(int argc,char** argv) {
   struct Lifetime { ~Lifetime() { ZAV_Deinit(); RecoveredModRuntime_Release(); } } lifetime;
   std::ofstream out;
   try {
-    static_assert(sizeof(void*)==4,"retail sector admission must exercise Win32 memory limits");
+    static_assert(sizeof(void*) == RR2NW_POINTER_BYTES, "unexpected target ABI");
     const auto directory=std::filesystem::absolute(argv[1]);
     const auto output=std::filesystem::absolute(argv[2]); // ZAV_InitLevel changes cwd.
     std::ofstream physicalTrace;

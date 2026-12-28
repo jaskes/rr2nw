@@ -10,9 +10,8 @@ namespace rr2nw_software {
 
 constexpr std::uint32_t kSoftwareTextureMagic = 0x52525854UL;
 
-// Keep this prefix in lockstep with the recovered Win32 STextDB layout.  The
-// scalar rasterizer and the texture owner intentionally share the same view
-// instead of passing legacy handles through integers.
+// The texture owner and the scalar rasterizer share this in-memory record.
+// It is never serialized. Handles are native pointers on both architectures.
 struct SoftwareTexture {
   unsigned long flags;
   unsigned long counter;
@@ -28,15 +27,22 @@ struct SoftwareTexture {
   std::uint32_t magic;
 };
 
-static_assert(sizeof(void*) == 4 && sizeof(unsigned long) == 4,
-              "recovered software texture handles require the Win32 ABI");
+static_assert(sizeof(unsigned long) == 4, "palette fields are 32-bit");
 static_assert(offsetof(SoftwareTexture, textureCache) == 8 &&
-                  offsetof(SoftwareTexture, dataPtr) == 12 &&
-                  offsetof(SoftwareTexture, filename) == 16 &&
-                  offsetof(SoftwareTexture, size) == 92 &&
-                  offsetof(SoftwareTexture, w) == 96 &&
-                  offsetof(SoftwareTexture, h) == 100,
-              "software-visible STextDB prefix layout changed");
+                  offsetof(SoftwareTexture, dataPtr) == 8 + sizeof(void*) &&
+                  offsetof(SoftwareTexture, filename) == 8 + 2 * sizeof(void*) &&
+                  offsetof(SoftwareTexture, size) == 72 + 5 * sizeof(void*) &&
+                  offsetof(SoftwareTexture, w) == 76 + 5 * sizeof(void*) &&
+                  offsetof(SoftwareTexture, h) == 80 + 5 * sizeof(void*),
+              "software-visible texture prefix layout changed");
+
+// The public colour slot is 32 bits. Zero means no table. Resolve a one-based
+// index against the current palette, including after a level change.
+inline const unsigned char* BlendTable(unsigned long color) {
+  if (!_gr_pTransparency || _gr_nTranspCount <= 0 || color == 0 ||
+      color > static_cast<unsigned long>(_gr_nTranspCount)) return nullptr;
+  return _gr_pTransparency[color - 1].pTable;
+}
 
 inline SoftwareTexture* TextureFromHandle(void* handle) {
   SoftwareTexture* texture = static_cast<SoftwareTexture*>(handle);

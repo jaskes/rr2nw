@@ -17,7 +17,22 @@
       },
       "binaryDir": "${sourceDir}/build/windows-msvc-x86",
       "cacheVariables": {
-        "BUILD_TESTING": "ON"
+        "BUILD_TESTING": "ON",
+        "RR2NW_POINTER_BYTES": "4"
+      }
+    },
+    {
+      "name": "windows-msvc-x64",
+      "inherits": "windows-msvc-x86",
+      "displayName": "Windows MSVC x64",
+      "description": "Native Windows x64 validation build",
+      "architecture": {
+        "value": "x64",
+        "strategy": "set"
+      },
+      "binaryDir": "${sourceDir}/build/windows-msvc-x64",
+      "cacheVariables": {
+        "RR2NW_POINTER_BYTES": "8"
       }
     }
   ],
@@ -38,6 +53,22 @@
       "description": "Optimized Windows playtest build with debug symbols",
       "configurePreset": "windows-msvc-x86",
       "configuration": "RelWithDebInfo"
+    },
+    {
+      "name": "windows-msvc-x64-debug",
+      "inherits": "windows-msvc-x86-debug",
+      "configurePreset": "windows-msvc-x64"
+    },
+    {
+      "name": "windows-msvc-x64-release",
+      "inherits": "windows-msvc-x86-release",
+      "configurePreset": "windows-msvc-x64"
+    },
+    {
+      "name": "windows-msvc-x64-playtest",
+      "inherits": "windows-msvc-x86-playtest",
+      "configurePreset": "windows-msvc-x64",
+      "displayName": "Windows MSVC x64 Playtest"
     }
   ],
   "testPresets": [
@@ -64,6 +95,21 @@
       "output": {
         "outputOnFailure": true
       }
+    },
+    {
+      "name": "windows-msvc-x64-debug",
+      "inherits": "windows-msvc-x86-debug",
+      "configurePreset": "windows-msvc-x64"
+    },
+    {
+      "name": "windows-msvc-x64-release",
+      "inherits": "windows-msvc-x86-release",
+      "configurePreset": "windows-msvc-x64"
+    },
+    {
+      "name": "windows-msvc-x64-playtest",
+      "inherits": "windows-msvc-x86-playtest",
+      "configurePreset": "windows-msvc-x64"
     }
   ]
 }

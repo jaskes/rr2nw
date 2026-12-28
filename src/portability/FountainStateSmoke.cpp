@@ -98,7 +98,7 @@ bool ExerciseBranchSave(const char* path) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  static_assert(sizeof(void*) == 4, "fountain state requires Win32");
+  static_assert(sizeof(void*) == RR2NW_POINTER_BYTES, "unexpected target ABI");
   static_assert(sizeof(unsigned long) == 4,
                 "fountain color serialization requires 32-bit long");
   static_assert(sizeof(FountBranchData) == 72,

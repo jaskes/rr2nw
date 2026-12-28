@@ -47,10 +47,10 @@ int main() {
   static_assert(sizeof(CFVector3) == 24,
                 "physics vector ABI changed");
 #ifdef _DEBUG
-  static_assert(sizeof(SBumpDef) == 128,
+  static_assert(sizeof(SBumpDef) == (sizeof(void*) == 8 ? 136 : 128),
                 "debug dynamic collision ABI changed");
 #else
-  static_assert(sizeof(SBumpDef) == 120,
+  static_assert(sizeof(SBumpDef) == (sizeof(void*) == 8 ? 128 : 120),
                 "release dynamic collision ABI changed");
 #endif
   if (g_godMode != 0) {

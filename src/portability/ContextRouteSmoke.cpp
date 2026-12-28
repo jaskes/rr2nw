@@ -305,7 +305,7 @@ bool ExerciseRouteReload(const char* path) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  static_assert(sizeof(void*) == 4, "context contract requires Win32");
+  static_assert(sizeof(void*) == RR2NW_POINTER_BYTES, "unexpected target ABI");
   if (argc != 2) {
     return Fail("expected a temporary save path");
   }

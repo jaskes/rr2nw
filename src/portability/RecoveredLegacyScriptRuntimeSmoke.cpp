@@ -323,8 +323,7 @@ bool ExercisePinnedRouteReplacement() {
 }  // namespace
 
 int main(int argc, char** argv) {
-  static_assert(sizeof(void*) == 4,
-                "recovered script host requires a Win32 process");
+  static_assert(sizeof(void*) == RR2NW_POINTER_BYTES, "unexpected target ABI");
   if (argc != 2) return Fail("expected a fixture directory");
 
   BirdAttributeState_Link();

@@ -32,9 +32,10 @@ Version 1.0 is Windows-first:
 - compatible saves, deterministic replay foundations and crash diagnostics;
 - external data-driven mod packages.
 
-The first shipping executable may remain modern x86. A preliminary x64 port is
-allowed if the physics integration gate establishes a concrete need. Linux,
-macOS and multiplayer remain later work.
+The playable baseline remains Windows x86. Native Windows x64 development runs
+alongside the patrol pilot. Switching the distributed build requires
+[same-revision acceptance](docs/design/physics-navigation/Delivery.md#переход-на-windows-x64).
+Linux, macOS and multiplayer remain later work.
 
 The project uses a **modernization-first** plan. Automated manifests, retail
 diffs and clean fixtures are the initial reference gate; PCem/Windows 98 manual
@@ -177,13 +178,27 @@ retail/install manifests remain local and ignored.
 
 ## Modern build foundation
 
-The first M1 slice uses Visual Studio 2022/MSVC and deliberately targets Win32:
+The Win32 baseline uses Visual Studio 2022/MSVC.
 
 ```powershell
 cmake --preset windows-msvc-x86
 cmake --build --preset windows-msvc-x86-debug --parallel
 ctest --preset windows-msvc-x86-debug
 ```
+
+Use a separate build tree for the native x64 candidate. Both targets have
+Debug, Release and RelWithDebInfo (playtest) presets.
+
+```powershell
+cmake --preset windows-msvc-x64
+cmake --build --preset windows-msvc-x64-playtest --parallel
+ctest --preset windows-msvc-x64-playtest
+```
+
+Pass `-BuildDirectory build/windows-msvc-x64` to `tools/release/New-WindowsPackage.ps1`.
+The package name and manifest use the architecture of both PE images. For
+cross-architecture checks, use separate settings, diagnostic and save paths
+and separate `RR2NW_NAV_CACHE` directories. Test existing saves on copies.
 
 This currently builds the recovered math, tagged-filesystem and assertion
 aggregates, all 14 translation units in the legacy script compiler/runtime

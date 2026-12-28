@@ -80,7 +80,7 @@ bool SelectionStateMatches() {
 }  // namespace
 
 int main() {
-  static_assert(sizeof(void*) == 4, "level state contract requires Win32");
+  static_assert(sizeof(void*) == RR2NW_POINTER_BYTES, "unexpected target ABI");
   if (!DefaultsMatch()) {
     return Fail("AttributeLevel defaults diverged");
   }

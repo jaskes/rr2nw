@@ -212,10 +212,8 @@ void DrawSoftwareAlphaSprite(SGRAlphaSprite *sprite)
     if( texture == NULL || texture->dataPtr == NULL || texture->w <= 0 ||
         texture->h <= 0 || sprite->color == 0 ) return;
 
-    const std::uintptr_t tableAddress = static_cast<std::uintptr_t>(
-        sprite->color);
-    const unsigned char *blendTable =
-        reinterpret_cast<const unsigned char *>(tableAddress);
+    const unsigned char *blendTable = rr2nw_software::BlendTable(sprite->color);
+    if( !blendTable ) return;
 
     int clipLeft = static_cast<int>(_gr_clipRect.left);
     int clipTop = static_cast<int>(_gr_clipRect.top);

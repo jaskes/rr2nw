@@ -298,9 +298,9 @@ void bsh_PutRect( int xcoord, int ycoord, int sq_size )
     register byte *sour;
     register byte *dest;
 
-    sour = (byte*)(xcoord-pos);
+    int left = xcoord-pos;
     pos  = ycoord-pos;
-#define R0 ((int)(sour))
+#define R0 left
 #define R1  pos
 
     if(  (R0>=r_CLIP2D.right)
@@ -310,7 +310,7 @@ void bsh_PutRect( int xcoord, int ycoord, int sq_size )
     volatile   int x0 = R0;
     volatile   int y0 = R1;
 
-    sour = (byte*)(R0+sq_size-1);
+    left = R0+sq_size-1;
     pos  = R1+sq_size-1;
     if(   (R0<r_CLIP2D.left)
         ||(R1<r_CLIP2D.top) )

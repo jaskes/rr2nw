@@ -48,7 +48,7 @@ $candidateEligible = $manifest.release_eligible -eq $true -and
     $manifest.source_revision_matches -eq $true -and
     $manifest.source_package_inputs_tracked -eq $true -and
     $manifest.configuration -ceq 'Release' -and
-    $manifest.architecture -ceq 'x86' -and
+    $manifest.architecture -cin @('x86', 'x64') -and
     [string]$manifest.revision -match '^[0-9a-f]{12}$'
 if (-not $candidateEligible -and -not $AllowIneligibleEvidence) {
     throw 'Manual campaign requires an exact release-eligible frozen package'

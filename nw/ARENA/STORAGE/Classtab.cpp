@@ -455,46 +455,33 @@ ct_Attribute *ct_AttributeTable::searchAttribute( const KR_ObjectID &oID ) const
  }
 
 //===========================================================================
+// Object IDs start at 0xFACEBEDA. Callers reserve negative indices for
+// failure. The low 31 bits identify each creation in the current seance,
+// including a replacement in the same table slot.
+static int AttributeToken( const KR_ObjectID &id )
+ {
+    return id.getCachePos() < 0 ? ct_NULLID : static_cast<int>(id.id & 0x7fffffffL);
+ }
+
 int ct_AttributeTable::getAttributeIndex( const KR_ObjectID &oID ) const
  {
-    const ct_Object *ob = m_existList;
-
-    for(; ob!=NULL ; ob = ob->m_next )
-          if(  ob->getObjectID() == oID  )
-          {
-              s_ASSERT(ob->style() == OBJECT_ATTRIBUTE,"ct_AttributeTable::searchAttribute: Table is not ct_AttributeTable");
-              return ob->m_index^((int)this);
-          }
-    return (-1);
+    return searchAttribute(oID) ? AttributeToken(oID) : ct_NULLID;
  }
 
 //===========================================================================
 void ct_AttributeTable::setAttribute( int index, ct_AttributePTR &ptr )
  {
-    if(  index==-1  )
+    ptr = NULL;
+    if( index < 0 ) return;
+    for( ct_Object *ob = m_existList; ob; ob = ob->m_next )
     {
-         ptr = 0;
-         echo("ct_AttributeTable::setAttribute - index null");
+        if( AttributeToken(ob->getObjectID()) == index )
+        {
+            ptr = static_cast<ct_AttributePTR>(ob);
+            return;
+        }
     }
-    else
-    {
-         index ^= (int)this;
-         if(  index>=0 || index < m_maxObjectQnty )
-         {
-              if(  (ct_AttributePTR)getObjectPTR(index)->getObjectID().isNUL()  )
-              {
-                   echo("ct_AttributeTable::setAttribute error index <%s>",m_name);
-                   ptr = 0;
-              }
-              else
-              ptr = (ct_AttributePTR)getObjectPTR(index);
-         }
-         else 
-         {
-              ptr = 0;
-              echo("ct_AttributeTable::setAttribute error index <%s>",m_name);
-         }
-    }
+    echo("ct_AttributeTable::setAttribute error index <%s>",m_name);
  }
 
  /*******************************

@@ -525,13 +525,11 @@ int DrawSoftwarePolygon() {
 
   const unsigned char* blendTable = NULL;
   if (flatTransparent || alpha) {
-    const std::uintptr_t address = static_cast<std::uintptr_t>(
-        static_cast<unsigned long>(_gr_polygon.dwColor.color));
-    if (address == 0) {
+    blendTable = rr2nw_software::BlendTable(_gr_polygon.dwColor.color);
+    if (!blendTable) {
       AddStat(&SGRSoftwareRasterStats::rejectedInvalid);
       return FALSE;
     }
-    blendTable = reinterpret_cast<const unsigned char*>(address);
     if (flatTransparent) {
       const int opacity = ClampInt(_gr_polygon.dwOpacity >> 4, 0, 15);
       blendTable += opacity * 256;
@@ -992,8 +990,8 @@ unsigned long GRTransparentColor(int r,int g,int b)
     if( _gr_pTransparency == NULL || _gr_nTranspCount <= 0 ) return 0;
 
     const int color = epal_Match(_ETransparencyPal,RGB_i(r,g,b));
-    return static_cast<unsigned long>(reinterpret_cast<std::uintptr_t>(
-        _gr_pTransparency[color].pTable));
+    return color >= 0 && color < _gr_nTranspCount && _gr_pTransparency[color].pTable
+               ? static_cast<unsigned long>(color + 1) : 0;
 }
 
 int GRSetPalette(const unsigned char *pal8,int setScr)

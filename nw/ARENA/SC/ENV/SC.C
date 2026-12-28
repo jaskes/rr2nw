@@ -191,6 +191,8 @@ int sc_CreateProcess( TSetOfProcess   *sop,
                 prog->m_entry,
                 constExternLinkTable );
 
+    pc->m_bindings = prog->m_bindings;
+    pc->m_bindingCount = prog->m_bindingCount;
     sop->m_processCnt += 1;
     sop->m_stackAlloc += stackSize;
     return 1;
@@ -441,6 +443,11 @@ void sc_Compile( TSuaCript        *sc,
                     "Dublicate programm name %s", programmName );
     }
 
+    prog->m_bindings = externLinkTable;
+    prog->m_bindingCount = 0;
+    if( externLinkTable != NULL )
+        while( externLinkTable[prog->m_bindingCount].m_func != NULL )
+            ++prog->m_bindingCount;
     prog->m_name = os_CurStr( &(sc->m_programmNames) );
     os_PutStr( &(sc->m_programmNames), programmName );
     prog->m_entry = ci_GetFuncPtr( &(sc->m_codeStream),

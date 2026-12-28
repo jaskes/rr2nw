@@ -38,6 +38,16 @@ struct PanelFileResolution {
     int hwPanelTexturesSize;
 };
 
+// PNL is a Win32 disk format. The last union includes a 4-byte placeholder
+// for an image or a font. Never read that value into a native pointer.
+struct PanelFileControl {
+    char name[40];
+    int32_t type;
+    uint32_t value;
+    unsigned char fields[52];
+};
+static_assert(sizeof(PanelFileControl) == 100, "PNL control record size");
+
 struct PanelViewportMetadata {
     int originX;
     int originY;
@@ -246,8 +256,12 @@ CGRPanel::CGRPanel(const char *filename)
                   "legacy panel header ABI changed");
     static_assert(sizeof(PanelFileResolution) == 44,
                   "legacy panel resolution ABI changed");
-    static_assert(sizeof(SControl) == 100,
-                  "legacy panel control ABI changed");
+    static_assert(sizeof(SControl::controlData) == 4 &&
+                  sizeof(SControl::arrow) == 28 && sizeof(SControl::indicator) == 28 &&
+                  offsetof(SControl, moveSprite.v1) - offsetof(SControl, moveSprite) == 44 &&
+                  offsetof(SControl, fillSprite.y) - offsetof(SControl, fillSprite) == 8 &&
+                  offsetof(SControl, digits.y) - offsetof(SControl, digits) == 16,
+                  "panel scalar fields no longer match the PNL format");
 
     resolCount = 0;
     currentPanel = NULL;
@@ -412,34 +426,43 @@ CGRPanel::CGRPanel(const char *filename)
         loaded->controlCount = 0;
         for( int j = 0; j < controlCount; ++j ) {
             SControl *control = &loaded->control[j];
-            if( !ReadExact(fp,control,sizeof(*control)) ) {
+            PanelFileControl record;
+            if( !ReadExact(fp,&record,sizeof(record)) ) {
                 Cleanup(i+1);
                 fclose(fp);
                 return;
             }
-            loaded->controlCount = j+1;
-            if( memchr(control->name,0,sizeof(control->name)) == NULL ) {
+            if( memchr(record.name,0,sizeof(record.name)) == NULL ) {
                 Cleanup(i+1);
                 fclose(fp);
                 return;
             }
 
+            memcpy(control->name,record.name,sizeof(record.name));
+            control->type = record.type;
+            memcpy(&control->controlData,&record.value,sizeof(record.value));
+            loaded->controlCount = j+1;
             switch( control->type ) {
                 case PANEL_CTRL_INDICATOR:
+                    memcpy(&control->indicator,record.fields,sizeof(control->indicator));
                     ConvertPanelColor(&control->indicator.color0,true);
                     ConvertPanelColor(&control->indicator.color1,true);
                     control->controlData.fValue = control->indicator.alpha0;
                 break;
                 case PANEL_CTRL_ARROW:
+                    memcpy(&control->arrow,record.fields,sizeof(control->arrow));
                     ConvertPanelColor(&control->arrow.color,false);
                     control->controlData.fValue = control->arrow.alpha0;
                 break;
                 case PANEL_CTRL_MOVE_SPRITE:
                 case PANEL_CTRL_FILL_SPRITE: {
-                    if( control->type == PANEL_CTRL_MOVE_SPRITE )
+                    if( control->type == PANEL_CTRL_MOVE_SPRITE ) {
+                        memcpy(&control->moveSprite,record.fields,48);
                         control->moveSprite.sprite = NULL;
-                    else
+                    } else {
+                        memcpy(&control->fillSprite,record.fields,12);
                         control->fillSprite.sprite = NULL;
+                    }
                     int width = 0,height = 0;
                     if( !ReadExact(fp,&width,sizeof(width)) ||
                         !ReadExact(fp,&height,sizeof(height)) || width <= 0 ||
@@ -477,6 +500,7 @@ CGRPanel::CGRPanel(const char *filename)
                 }
                 break;
                 case PANEL_CTRL_DIGITS: {
+                    memcpy(&control->digits,record.fields,28);
                     control->digits.font = NULL;
                     int size = 0;
                     if( control->digits.digitsCount < 0 ||

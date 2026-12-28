@@ -23,6 +23,9 @@ typedef struct {
 	os_TOutStream  m_code;
 	TInt           m_entry;
     int            m_useStackEntry;
+    /* The host owns this immutable table for the life of the program. */
+    const TLinkExtern *m_bindings;
+    int            m_bindingCount;
 	const char    *m_name;
 } TProgramm;
 

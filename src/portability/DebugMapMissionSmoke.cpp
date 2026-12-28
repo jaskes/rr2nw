@@ -103,7 +103,7 @@ bool ExerciseHardwareProtocol() {
 }  // namespace
 
 int main() {
-  static_assert(sizeof(void*) == 4, "DebugMap contract requires Win32");
+  static_assert(sizeof(void*) == RR2NW_POINTER_BYTES, "unexpected target ABI");
   if (!ExerciseMissionPool()) {
     return Fail("bounded mission pool lifecycle diverged");
   }

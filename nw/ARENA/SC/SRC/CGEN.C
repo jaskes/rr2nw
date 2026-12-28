@@ -1182,7 +1182,7 @@ void cg_CodeGen_CALL( TCGContext *cgc, TTree *p )
     case CPU_CALLEXTERN:
             cg_PutCOP   ( cgc, AM_CALLEXTERN );
             cg_OutLink  ( cgc, cg_GetCurCodePtr( cgc ), descr );
-            cg_PutPtr   ( cgc, 0 );
+            cg_PutSysInt( cgc, 0 );
             cg_PutSysInt( cgc, paramSize );
             break;
 
@@ -2125,7 +2125,7 @@ void cg_DisAsm( os_TOutStream *cs )
 
               case AM_CALLEXTERN:printf("CALLEXTERN ");
                                  printf("%08lx", *((TInt*)(&(s[(int)pos]))) );
-                                 pos += sizeof(TBytePtr);
+                                 pos += sizeof(TInt);
                                  printf(", ");
                                  OUT_INT;
                                  break;

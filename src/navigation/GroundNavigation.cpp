@@ -629,7 +629,9 @@ GroundBake::Impl::Impl(std::shared_ptr<const WorldDefinition> definition,const B
     field(mesh->radius); field(mesh->slope); field(height); field(report.climbCells);
     field(settings.cellSize); field(settings.cellHeight); field(settings.tileSize); field(turnCells);
     field(profile.motion); field(settings.maximumSpansPerTile); field(settings.maximumTriangleVisits);
-    field(settings.maximumPolygonsPerTile); field(settings.scratchBytes); field(settings.residentBytes);
+    field(settings.maximumPolygonsPerTile);
+    // Both budgets are capped at 64 MiB. Preserve the original x86 key width.
+    field(std::uint32_t(settings.scratchBytes)); field(std::uint32_t(settings.residentBytes));
     if (settings.triangulateDenseContours) field(std::uint32_t{0x31495254}); // TRI1
     if (IsChassis(profile.motion) && profile.chassis.canDriveSubmerged) field(std::uint32_t{0x31444542}); // BED1
     else if (mesh->definition->scene.waterHeight) field(std::uint32_t{0x31524853}); // SHR1

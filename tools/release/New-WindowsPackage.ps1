@@ -76,7 +76,43 @@ $configurationSuffix = switch ($Configuration) {
     'RelWithDebInfo' { '-playtest' }
     default { '-debug' }
 }
-$packageName = "rr2nw-$version-windows-x86$configurationSuffix-$safeRevision"
+function Read-PePolicy([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    $reader = [IO.BinaryReader]::new($stream)
+    try {
+        $stream.Position = 0x3c
+        $peOffset = $reader.ReadInt32()
+        if ($peOffset -lt 0x40 -or $peOffset -gt ($stream.Length - 96)) { throw 'invalid PE offset' }
+        $stream.Position = $peOffset
+        if ($reader.ReadUInt32() -ne 0x00004550) { throw 'invalid PE signature' }
+        $machine = $reader.ReadUInt16()
+        $stream.Position = $peOffset + 24
+        $magic = $reader.ReadUInt16()
+        if ($machine -eq 0x014c -and $magic -eq 0x010b) { $architecture = 'x86' }
+        elseif ($machine -eq 0x8664 -and $magic -eq 0x020b) { $architecture = 'x64' }
+        else { throw 'Unsupported PE machine or mismatched optional header' }
+        $stream.Position = $peOffset + 24 + 68
+        $subsystem = $reader.ReadUInt16()
+        $characteristics = $reader.ReadUInt16()
+        return [pscustomobject]@{
+            Architecture = $architecture
+            Subsystem = $subsystem
+            DynamicBase = (($characteristics -band 0x0040) -ne 0)
+            NxCompat = (($characteristics -band 0x0100) -ne 0)
+            DllCharacteristics = ('0x{0:X4}' -f $characteristics)
+        }
+    }
+    finally {
+        $reader.Dispose()
+        $stream.Dispose()
+    }
+}
+
+$architecture = (Read-PePolicy $gameSource).Architecture
+if ((Read-PePolicy $validatorSource).Architecture -cne $architecture) {
+    throw 'Game and mod validator target different architectures'
+}
+$packageName = "rr2nw-$version-windows-$architecture$configurationSuffix-$safeRevision"
 $stageRoot = Join-Path $outputPath $packageName
 if ([IO.Directory]::Exists($stageRoot) -or [IO.File]::Exists($stageRoot)) {
     throw "Package stage already exists: $stageRoot"
@@ -183,33 +219,6 @@ if ($validated.ExitCode -ne 0 -or $validated.Text -notmatch '(?m)^status=valid\r
 $stagedValidatorReport = Read-KeyValueReport $validatorEvidence
 Copy-PackageFile $validatorEvidence 'docs\compatibility-report.txt'
 
-function Read-PePolicy([string]$Path) {
-    $stream = [IO.File]::OpenRead($Path)
-    $reader = [IO.BinaryReader]::new($stream)
-    try {
-        $stream.Position = 0x3c
-        $peOffset = $reader.ReadInt32()
-        if ($peOffset -lt 0x40 -or $peOffset -gt ($stream.Length - 96)) { throw 'invalid PE offset' }
-        $stream.Position = $peOffset
-        if ($reader.ReadUInt32() -ne 0x00004550) { throw 'invalid PE signature' }
-        $stream.Position = $peOffset + 24
-        if ($reader.ReadUInt16() -ne 0x010b) { throw 'package binary is not PE32' }
-        $stream.Position = $peOffset + 24 + 68
-        $subsystem = $reader.ReadUInt16()
-        $characteristics = $reader.ReadUInt16()
-        return [pscustomobject]@{
-            Subsystem = $subsystem
-            DynamicBase = (($characteristics -band 0x0040) -ne 0)
-            NxCompat = (($characteristics -band 0x0100) -ne 0)
-            DllCharacteristics = ('0x{0:X4}' -f $characteristics)
-        }
-    }
-    finally {
-        $reader.Dispose()
-        $stream.Dispose()
-    }
-}
-
 function Read-PeSymbolIdentity([string]$Path) {
     $stream = [IO.File]::OpenRead($Path)
     $reader = [IO.BinaryReader]::new($stream)
@@ -227,11 +236,19 @@ function Read-PeSymbolIdentity([string]$Path) {
         $optionalSize = $reader.ReadUInt16()
         $optionalOffset = $peOffset + 24
         $stream.Position = $optionalOffset
-        if ($reader.ReadUInt16() -ne 0x010b) { throw 'symbol owner is not PE32' }
+        # PE32+ moves the data directories 16 bytes beyond their PE32 offset.
+        $magic = $reader.ReadUInt16()
+        if ($magic -eq 0x010b) { $directories = 96 }
+        elseif ($magic -eq 0x020b) { $directories = 112 }
+        else { throw 'Unsupported symbol owner' }
+        $stream.Position = $optionalOffset + $directories - 4
+        if ($optionalSize -lt ($directories + 7 * 8) -or $reader.ReadUInt32() -lt 7) {
+            throw 'PE debug directory entry is missing'
+        }
         $stream.Position = $optionalOffset + 56
         $imageSize = $reader.ReadUInt32()
         $headerSize = $reader.ReadUInt32()
-        $stream.Position = $optionalOffset + 96 + (6 * 8)
+        $stream.Position = $optionalOffset + $directories + (6 * 8)
         $debugRva = $reader.ReadUInt32()
         $debugSize = $reader.ReadUInt32()
         if ($debugRva -eq 0 -or $debugSize -lt 28 -or ($debugSize % 28) -ne 0) {
@@ -306,7 +323,8 @@ $gamePe = Read-PePolicy (Join-Path $stageRoot 'rr2nw.exe')
 $validatorPe = Read-PePolicy (Join-Path $stageRoot 'rr2nw-mod-validator.exe')
 $gameSymbols = Read-PeSymbolIdentity (Join-Path $stageRoot 'rr2nw.exe')
 $validatorSymbols = Read-PeSymbolIdentity (Join-Path $stageRoot 'rr2nw-mod-validator.exe')
-if ($gamePe.Subsystem -ne 2 -or $validatorPe.Subsystem -ne 3 -or
+if ($gamePe.Architecture -cne $architecture -or $validatorPe.Architecture -cne $architecture -or
+    $gamePe.Subsystem -ne 2 -or $validatorPe.Subsystem -ne 3 -or
     -not $gamePe.DynamicBase -or -not $gamePe.NxCompat -or
     -not $validatorPe.DynamicBase -or -not $validatorPe.NxCompat) {
     throw "PE policy failed: game=$($gamePe | ConvertTo-Json -Compress) validator=$($validatorPe | ConvertTo-Json -Compress)"
@@ -381,7 +399,7 @@ $manifest = [pscustomobject][ordered]@{
     version = $version
     revision = $revision
     configuration = $Configuration
-    architecture = 'x86'
+    architecture = $architecture
     release_eligible = $releaseEligible
     source_tracked_clean = $trackedSourceClean
     source_revision_matches = $sourceRevisionMatches

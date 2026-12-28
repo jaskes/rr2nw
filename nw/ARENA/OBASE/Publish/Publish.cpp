@@ -106,7 +106,7 @@ int Publisher::receiveEvent( KR_Event &event )
         wakeUp(event);
         break;
     default:
-        return EVENTHANDLER( event );
+        return eventHandler( event );
     }
     return 1;
  }
@@ -287,12 +287,12 @@ void Publisher::loadStateTransitionTable()
     //{{TRANSLATION_TABLE
     static KR_ActiveObject::StateTransitionTableElem row0[6] =
     {
-        {EVT_REMOVE_AUTHOR             , ST_NEW_STATE,  0, (ACTION)NULL },
-        {EVT_DUMP                      , ST_NEW_STATE,  0, (ACTION)NULL },
-        {EVT_FULL_UNSUBSCRIPT_TO_AUTHOR, ST_NEW_STATE,  0, (ACTION)NULL },
-        {EVT_UNSUBSCRIPT_TO_EVENT      , ST_NEW_STATE,  0, (ACTION)NULL },
-        {EVT_SUBSCRIPT_TO_EVENT        , ST_NEW_STATE,  0, (ACTION)NULL },
-        {KR_WAKE_UP                    , ST_NEW_STATE,  0, (ACTION)NULL }
+        {EVT_REMOVE_AUTHOR             , ST_NEW_STATE,  0, nullptr },
+        {EVT_DUMP                      , ST_NEW_STATE,  0, nullptr },
+        {EVT_FULL_UNSUBSCRIPT_TO_AUTHOR, ST_NEW_STATE,  0, nullptr },
+        {EVT_UNSUBSCRIPT_TO_EVENT      , ST_NEW_STATE,  0, nullptr },
+        {EVT_SUBSCRIPT_TO_EVENT        , ST_NEW_STATE,  0, nullptr },
+        {KR_WAKE_UP                    , ST_NEW_STATE,  0, nullptr }
     };
     //}}END_OF_TRANSLATION_TABLE{{
     static StateElem STT[1]={

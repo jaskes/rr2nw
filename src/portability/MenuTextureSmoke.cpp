@@ -39,8 +39,6 @@ bool WriteFixture(const std::string &path,unsigned short width,
 
 int main(int argc,char **argv)
 {
-    static_assert(sizeof(void *) == sizeof(unsigned long),
-                  "legacy alpha-table handles require the Win32 ABI");
     if( argc < 2 ) {
         std::cerr << "legacy-menu-texture-smoke: expected fixture path\n";
         return EXIT_FAILURE;
@@ -94,7 +92,9 @@ int main(int argc,char **argv)
     sprite.v0 = 0;
     sprite.u1 = 4<<16;
     sprite.v1 = 2<<16;
-    sprite.color = reinterpret_cast<unsigned long>(blendTable);
+    SGRColorDef blend = {blendTable, 0, 0, 0};
+    GRSetPaletteTables(&blend, 1, NULL);
+    sprite.color = GRTransparentColor(0, 0, 0);
     sprite.opacity = 255;
     sprite.iz = 65535;
     sprite.hTexture = texture;
@@ -109,6 +109,17 @@ int main(int argc,char **argv)
         return EXIT_FAILURE;
     }
 
+    const unsigned long activeColor = sprite.color;
+    const auto untouched = screen;
+    sprite.color = 2; // Only one palette slot exists.
+    GRDrawAlphaSprite(&sprite);
+    sprite.color = activeColor;
+    GRSetPaletteTables(NULL, 0, NULL);
+    GRDrawAlphaSprite(&sprite);
+    if( !Expect(activeColor == 1 && screen == untouched,
+                "invalid or unloaded blend table changed the screen") )
+        return EXIT_FAILURE;
+    GRSetPaletteTables(&blend, 1, NULL);
     GRDrawAlphaSprite(&sprite);
     if( !Expect(screen[0] == 7 && screen[1] == 41 &&
                    screen[2] == 48 && screen[3] == 55 && screen[4] == 7,

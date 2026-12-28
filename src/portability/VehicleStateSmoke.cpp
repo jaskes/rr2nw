@@ -234,7 +234,7 @@ bool ExerciseDeathCameraState() {
 }  // namespace
 
 int main(int argc, char** argv) {
-  static_assert(sizeof(void*) == 4, "vehicle state requires Win32");
+  static_assert(sizeof(void*) == RR2NW_POINTER_BYTES, "unexpected target ABI");
   static_assert(sizeof(bool) == 1, "vehicle save format requires 1-byte bool");
   static_assert(sizeof(int) == 4, "vehicle save format requires 4-byte int");
   static_assert(sizeof(double) == 8,
