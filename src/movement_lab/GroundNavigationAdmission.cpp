@@ -1176,6 +1176,67 @@ void FitArrivalBeforeWall() {
       "fitted arrival lost the mission radius or touched the wall");
 }
 
+enum class DeckExit { Inward, Straight, Shallow };
+void TurnOnDeck(double side,DeckExit exit,bool moving,double width) {
+  auto scene=Scene("tyre-path-at-deck-edge");
+  scene->bounds={{0,-10,-48},{48,20,0}};
+  Floor(*scene,side>0 ? 0 : 24,side>0 ? 24 : 48,-48,0);
+  Floor(*scene,side>0 ? 24 : 0,side>0 ? 48 : 24,-29,0);
+  Floor(*scene,0,48,-48,0,-3);
+  PhysicsWorld world(scene);
+  auto car=Chassis(MotionKind::Wheeled);
+  for (auto& axle:car.chassis.axles) axle.width=width;
+  const auto& front=car.chassis.axles.back().attachment;
+  const double yaw=.35*side;
+  // The forward ray through the outside tyre leaves the deck within
+  // the braking gap. Only the inward steering arc stays on the road.
+  const double x=24-side*(front.x*std::cos(yaw)+.04)-front.z*std::sin(yaw);
+  auto request=Request(car,{x,0,-34});
+  request.pose.rotation={0,std::sin(yaw/2),0,std::cos(yaw/2)};
+  const auto unit=world.Spawn(request);
+  Require(unit.status==SpawnStatus::Created,"deck-edge turn spawn");
+  for (int i=0;i<40;++i) world.Tick();
+  BodyState state;
+  Require(world.Read(unit.body,state),"deck-edge turn lost vehicle");
+  const auto origin=state.pose.position;
+  if (moving) {
+    const double impulse=car.mass*.8;
+    Require(world.ApplyImpulse(unit.body,{impulse*std::sin(yaw),0,impulse*std::cos(yaw)}) &&
+        world.Read(unit.body,state) && std::abs(std::hypot(state.linearVelocity.x,state.linearVelocity.z)-.8)<.01,
+        "deck-edge approach speed");
+  }
+  const double dx=exit==DeckExit::Inward ? -6*side : 12*std::tan(exit==DeckExit::Straight ? yaw : .2*side);
+  VehiclePathPoint goal{{origin.x+dx,origin.y,origin.z+12},.65,.35,unit.surface,false,VehiclePathUse::PlannedDestination};
+  goal.marker=VehicleRouteMarker{goal.center,{}};
+  VehicleDriveDemand demand;
+  GroundVehicleFollower driver(world,unit.body,{goal},3.,{},demand);
+  auto status=VehicleFollowStatus::Driving;
+  std::vector<WheelState> tyres;
+  bool steered=false;
+  unsigned held=0;
+  for (unsigned i=0;i<1000 && held<40;++i) {
+    if (status==VehicleFollowStatus::Driving) status=driver.Update();
+    else ++held;
+    if (demand.steering*side<-.01) steered=true;
+    Require(world.Drive(unit.body,demand.speed,demand.steering),"lost deck-edge driver");
+    world.Tick();
+    Require(world.ReadWheels(unit.body,tyres) && tyres.size()==4,"lost wheel measurements");
+    const auto& outer=tyres[side>0 ? 2 : 3];
+    Require(outer.bearing && outer.surface==unit.surface && std::abs(outer.contactPoint.y)<.01 &&
+        world.Read(unit.body,state) && std::abs(state.pose.position.y-origin.y)<.1,
+        "steering let a wheel drop off the road");
+  }
+  const auto p=state.pose.position;
+  std::cout<<"deck side="<<side<<" exit="<<int(exit)<<" moving="<<moving<<" tread="<<width<<" status="<<int(status)<<" steering="<<steered
+      <<" travelled="<<std::hypot(p.x-origin.x,p.z-origin.z)<<std::endl;
+  Require(exit==DeckExit::Straight || steered,"missing inward steering at the edge");
+  Require(held==40 && std::hypot(state.linearVelocity.x,state.linearVelocity.z)<.05,"driver did not stay stopped");
+  if (exit==DeckExit::Inward) Require(status==VehicleFollowStatus::Arrived &&
+      std::hypot(p.x-goal.center.x,p.z-goal.center.z)<=goal.radius,"inward turn stopped at false tyre limit");
+  else Require(status==VehicleFollowStatus::Stalled && std::hypot(p.x-origin.x,p.z-origin.z)<.15,
+      "unsupported straight departure advanced over the edge");
+}
+
 void DriveAroundBankCorner(bool mirrored) {
   auto scene=Scene("wheel-tread-at-convex-bank");
   scene->bounds={{0,-20,-80},{64,20,0}};
@@ -6188,6 +6249,9 @@ int main(int argc,char** argv) {
     WheeledNoseMarker();
     WheeledReverseParking(false); WheeledReverseParking(true);
     WheelLaneKerb();
+    for (double side:{-1.,1.}) for (bool moving:{false,true})
+      for (auto exit:{DeckExit::Straight,DeckExit::Shallow,DeckExit::Inward})
+        for (double width:{.12,.2}) TurnOnDeck(side,exit,moving,width);
     for (auto path:{PavingCrossing::Descent,PavingCrossing::Climb,PavingCrossing::Joint,PavingCrossing::DiagonalJoint}) {
       WalkOverPavingBevel(.16,path,PavingCheck::PhysicsOnly);
       WalkOverPavingBevel(.16,path,PavingCheck::Walk);

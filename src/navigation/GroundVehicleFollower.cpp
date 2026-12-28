@@ -135,6 +135,48 @@ bool AdvanceRoadSurface(const PhysicsWorld& world,std::optional<double> water,bo
   }
   return hit && (amphibious || !water || !PhysicsWorld::FloorIsSubmerged(floor,*water));
 }
+// When a slow turn would stop at the edge of a deck, the front tyres
+// may already be aimed back onto it. Check their separate Ackermann
+// tracks over the next braking interval, keeping the hull sweep intact.
+std::optional<double> TurnSupportDistance(const PhysicsWorld& world,const ChassisProfile& chassis,const BodyState& state,
+    const std::vector<WheelState>& wheels,double steering,double travel) {
+  const double k=std::tan(steering*chassis.SteeringLimit())/chassis.SteeringWheelbase();
+  const double pivot=chassis.axles[chassis.trailingSupportAxles].attachment.z;
+  const double up=std::cos(chassis.slopeRadians),grade=std::tan(chassis.slopeRadians);
+  const auto water=world.Definition()->scene.waterHeight;
+  std::size_t i=0;
+  for (const auto& axle:chassis.axles) for (unsigned side=0;side<axle.WheelCount();++side) {
+    if (i>=wheels.size()) return {};
+    const auto& wheel=wheels[i++];
+    if (!wheel.bearing || !wheel.surface || wheel.contactNormal.y<up) return {};
+    // Derivative of the contact track per metre travelled by the fixed axle.
+    const double x=(axle.attachment.z-pivot)*k,z=1-axle.WheelX(side==0)*k;
+    // A contact witness can lie on either shoulder of the tread. Start
+    // the prediction under the centre of the tyre, even on a flat deck.
+    const auto arm=RotateVector(state.pose.rotation,{axle.WheelX(side==0),
+        axle.attachment.y-wheel.suspensionLength-axle.radius,axle.attachment.z});
+    const double px=state.pose.position.x+arm.x,pz=state.pose.position.z+arm.z;
+    double floor=wheel.contactPoint.y;
+    const double offset=std::hypot(px-wheel.contactPoint.x,pz-wheel.contactPoint.z);
+    if (!AdvanceRoadSurface(world,water,false,px,pz,offset*grade+2*PhysicsWorld::ContactSkin,floor,up)) return 0.;
+    const double ratio=std::hypot(x,z);
+    const double step=.15/std::max(1.,ratio);
+    for (double d=0;d<travel;) {
+      const double next=std::min(d+step,travel);
+      const double angle=.5*k*next,c=std::cos(angle),s=std::sin(angle);
+      const double chord=angle==0 ? next : next*s/angle;
+      const auto delta=RotateVector(state.pose.rotation,{chord*(c*x+s*z),0,chord*(c*z-s*x)});
+      // A lower road within spring travel is not a continuation of this deck.
+      const double band=(next-d)*ratio*grade+2*PhysicsWorld::ContactSkin;
+      if (!AdvanceRoadSurface(world,water,false,px+delta.x,pz+delta.z,band,floor,up)) {
+        travel=d;
+        break;
+      }
+      d=next;
+    }
+  }
+  return travel;
+}
 struct TyreLane {
   const ChassisAxle& axle;
   Point3 axis;
@@ -1006,9 +1048,25 @@ VehicleFollowStatus GroundVehicleFollower::Drive(const BodyState& state,double t
   obstacle.behind=target<0;
   bool tyreLimit=false;
   if (requested && !supportChecked && IsChassis(motion_)) {
-    const double supported=SupportedStepDistance(state,{sideTarget/requested,0,target/requested},clearance);
+    double supported=SupportedStepDistance(state,{sideTarget/requested,0,target/requested},clearance);
+    // Preserve the stopping distance in the current direction while
+    // the wheels turn. Only use the curved preview at crawling speed.
+    const double stopping=speed*(PhysicsWorld::TickSeconds+.5*speed/deceleration);
+    const bool rolling=motion_==MotionKind::Wheeled && target>0 && supported>0 && !obstacle.unit;
+    // A fitted steering arc already carries a checked axle trajectory.
+    if (rolling && !point.arc && !amphibious_ && !sideTarget && speed<1. && supported>stopping &&
+        supported<clearance && clearance<=1.) {
+      const auto turn=TurnSupportDistance(world_,chassis_,state,wheels_,steering,clearance);
+      if (turn && steering && *turn==clearance) {
+        supported=clearance;
+        target=std::min(target,.85);
+      } else if (turn) {
+        // A partial tread contact at the edge is not room to creep forward.
+        supported=std::min(supported,*turn);
+      }
+    }
     if (supported<clearance) {
-      tyreLimit=motion_==MotionKind::Wheeled && target>0 && supported>0 && !obstacle.unit;
+      tyreLimit=rolling;
       clearance=supported;
       obstacle={};
     }

@@ -1643,6 +1643,15 @@ must satisfy the chassis limit. The destination and braking probes use this
 same rule. A loaded tyre on a steep face may also leave along a continuously
 supported lane that regains legal grade within one wheelbase.
 
+If a straight probe runs out of road during a slow forward turn, the driver
+checks the Ackermann arc of each loaded tyre from its centre. This applies
+below 1 m/s over at most one metre, outside precomputed arcs. The current
+direction must still allow braking. Only a fully supported turn permits
+creeping at up to 0.85 m/s. The hull sweep and stopping reserve still apply.
+The [deck test](../../../src/movement_lab/GroundNavigationAdmission.cpp)
+checks both edges, two tread widths, stationary and moving starts, and
+distinguishes an inward turn from a turn too shallow to clear the drop.
+
 If the opposite tyre has unloaded, a wheeled driver moving below 1 m/s
 can probe the road at the projected axle width within suspension reach.
 The braking probe then covers at most 0.5 m and checks both lanes again
