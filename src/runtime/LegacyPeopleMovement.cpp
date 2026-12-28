@@ -157,7 +157,7 @@ void IncludePatrolStreets(const WorldDefinition& level,const LegacyPeopleRoute& 
   }
   if (tiles.size()==original) return;
   unsigned left=area.x,right=area.x+area.width-1;
-  for (const auto tile:tiles) { left=std::min(left,tile.x); right=std::max(right,tile.x); }
+  for (const auto tile:tiles) { left=(std::min)(left,tile.x); right=(std::max)(right,tile.x); }
   const auto top=tiles.begin()->z;
   area={left,top,right-left+1,tiles.rbegin()->z-top+1};
   grid.selectedTiles.assign(tiles.begin(),tiles.end());
