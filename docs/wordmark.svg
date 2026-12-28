@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="152" viewBox="0 0 1120 152" role="img" aria-labelledby="name">
+  <title id="name">RR2NW · Русская рулетка II. Закрытые планеты</title>
+  <defs>
+    <linearGradient id="night" x2="1" y2=".1">
+      <stop stop-color="#0a131f"/><stop offset=".76" stop-color="#1b2130"/><stop offset="1" stop-color="#382432"/>
+    </linearGradient>
+    <linearGradient id="type" x2="0" y2="1">
+      <stop stop-color="#fff0bb"/><stop offset=".52" stop-color="#ffc268"/><stop offset="1" stop-color="#fc873d"/>
+    </linearGradient>
+    <radialGradient id="sun" cx=".17" cy=".08" r=".9">
+      <stop stop-color="#ffeab6"/><stop offset=".18" stop-color="#f9ac59"/><stop offset=".52" stop-color="#b14731"/><stop offset=".68" stop-color="#532436"/><stop offset="1" stop-color="#111526"/>
+    </radialGradient>
+    <pattern id="lines" width="4" height="4" patternUnits="userSpaceOnUse">
+      <path d="M0 0H4" stroke="#111322" stroke-opacity=".27" stroke-width="1.4"/>
+    </pattern>
+    <path id="r" fill-rule="evenodd" d="M0 0H57L71 14V41L60 52 76 78H49L34 54H24V78H0ZM24 19V36H47V19Z"/>
+    <g id="mark" fill-rule="evenodd">
+      <use href="#r"/><use href="#r" x="80"/>
+      <path d="M160 0H219L232 13V39L218 52H185V59H232V78H160V45L172 33H207V19H160Z"/>
+      <path d="M240 78V0H264L293 41V0H316V78H293L263 37V78Z"/>
+      <path d="M322 0H346L353 46L363 12H383L393 46L400 0H424L405 78H382L373 50L364 78H341Z"/>
+    </g>
+    <path id="star" d="M-8 0L-1-1 0-8 1-1 8 0 1 1 0 8-1 1Z"/>
+  </defs>
+  <path fill="url(#night)" d="M0 0H1120V152H0Z"/>
+  <path stroke="#e59955" d="M0 .5H1120M0 151.5H1120"/>
+  <g transform="translate(49 37) skewX(-9)">
+    <use href="#mark" y="4" fill="#783425"/>
+    <use href="#mark" fill="url(#type)"/>
+    <use href="#mark" fill="url(#lines)"/>
+  </g>
+  <path stroke="#876149" stroke-width="2" d="M507 34L493 118"/>
+  <g font-family="Arial, 'DejaVu Sans', sans-serif" font-weight="bold">
+    <text x="535" y="66" font-size="31" fill="#fff1d8" letter-spacing="1">РУССКАЯ РУЛЕТКА II</text>
+    <text x="535" y="105" font-size="26" fill="#ffc16f" letter-spacing="3.15">ЗАКРЫТЫЕ ПЛАНЕТЫ</text>
+  </g>
+  <g fill="#ffebb7">
+    <use href="#star" x="937" y="34"/><use href="#star" x="1091" y="95"/>
+    <circle cx="955" cy="51" r="1.6"/><circle cx="921" cy="125" r="1.3"/><circle cx="901" cy="78" r="1.8"/>
+    <circle cx="1085" cy="23" r="2"/><circle cx="1063" cy="126" r="1.5"/><circle cx="988" cy="130" r="1"/>
+  </g>
+  <g transform="translate(1005 76) rotate(-24)">
+    <ellipse rx="104" ry="19" fill="none" stroke="#c8906b" stroke-width="2"/>
+    <circle r="52" fill="url(#sun)"/><circle r="52" fill="url(#lines)"/>
+    <path d="M-104 0A104 19 0 0 0 104 0" fill="none" stroke="#ffcc7c" stroke-width="3"/>
+    <circle cx="-79" cy="12" r="5" fill="#ffe8b9"/>
+  </g>
+</svg>

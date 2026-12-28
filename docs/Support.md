@@ -1,8 +1,8 @@
 # Windows support and recovery
 
-RR2NW 0.1.0 is being prepared as a portable 32-bit Windows application for
-64-bit Windows 10 and Windows 11. The release package is an engine/tooling ZIP:
-it requires a legally obtained Russian Roulette II: The Next Worlds data tree
+RR2NW 0.1.0 targets Windows 10 and 11 on x64. A separate Win32 build is
+available for comparison. The portable ZIP contains the engine and tools.
+It requires a legally obtained Russian Roulette II: The Next Worlds data tree
 and never contains the retail game, disc image or historical installers.
 
 ## First start

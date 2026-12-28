@@ -1,5 +1,5 @@
-RR2NW 0.1.0 Windows x86 package
-==============================
+RR2NW 0.1.0 Windows package
+===========================
 
 This package contains the modern RR2NW executable, the standalone mod
 validator, copyright-free example mods and project documentation. It does not
