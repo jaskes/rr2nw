@@ -38,6 +38,7 @@ class WheelArc {
   double Radius() const { return radius_; }
   void EstimateGrade() { previewGrade_=true; }
   unsigned WheelCasts() const { return wheelCasts_; }
+  Point3 LastProbe() const { return request_.pose.position; }
   std::optional<WheelPose> AtMarker(const VehiclePathPoint& goal,double yaw,double side=0,bool levelOnly=false) {
     const Quaternion q{0,std::sin(yaw*.5),0,std::cos(yaw*.5)};
     auto center=goal.CenterAt(q);
@@ -430,7 +431,7 @@ std::optional<VehiclePathPoint> FitWheeledMarkerRegion(const PhysicsWorld& world
 bool WheeledDetourSearch::FitRegion(const PhysicsWorld& world,BodyHandle vehicle,const BodyDefinition& body,
     const Pose& start,const VehiclePathPoint& goal,Point3 next,unsigned& remaining,std::optional<VehiclePathPoint>& result) {
   result.reset();
-  if (!marker_ && !approach_) marker_=WheeledMarkerSearch::Begin(world.Definition()->terrain,start,goal,next,false);
+  if (!marker_ && !approach_ && !parking_) marker_=WheeledMarkerSearch::Begin(world.Definition()->terrain,start,goal,next,false);
   if (!marker_) return true;
   unsigned spent=0;
   result=marker_->Advance(world,vehicle,body,goal,remaining,&spent);
@@ -528,16 +529,33 @@ bool WheeledDetourSearch::FitArrival(const PhysicsWorld& world,BodyHandle vehicl
 }
 
 void WheeledDetourSearch::WriteState(archive::Writer& out) const {
-  out(approach_,bool(marker_));
+  out(approach_,parking_);
+  out.Count(revisit_.size());
+  for (const auto& retry:revisit_) out(retry.trial,retry.probe);
+  out(bool(marker_));
   if (marker_) marker_->WriteState(out);
 }
-WheeledDetourSearch WheeledDetourSearch::ReadState(archive::Reader& in) {
+WheeledDetourSearch WheeledDetourSearch::ReadState(archive::Reader& in,bool legacy) {
   WheeledDetourSearch search;
   bool marker=false;
-  in(search.approach_,marker);
+  in(search.approach_);
+  if (!legacy) {
+    in(search.parking_);
+    archive::Expect(search.parking_<=parkingTrials);
+    const auto pending=in.Count(search.parking_);
+    for (unsigned i=0;i<pending;++i) {
+      ParkingRetry retry;
+      in(retry.trial,retry.probe);
+      archive::Expect(retry.trial<search.parking_ && (!i || retry.trial>search.revisit_.back().trial));
+      search.revisit_.push_back(retry);
+    }
+  }
+  in(marker);
   if (marker) search.marker_=WheeledMarkerSearch::ReadState(in,true);
-  archive::Expect(search.approach_<approachCount && (marker || search.approach_) &&
-      (!marker || !search.approach_ || search.marker_->Finished()));
+  // The live corridor is resolved again after a yield. A changed endpoint
+  // can leave both independent trial cursors in progress.
+  archive::Expect(search.approach_<approachCount && (marker || search.approach_ || search.parking_) &&
+      (!marker || (!search.approach_ && !search.parking_) || search.marker_->Finished()));
   return search;
 }
 
@@ -552,9 +570,22 @@ std::optional<WheeledArrival> FindWheeledArrival(const PhysicsWorld& world,BodyH
 std::vector<VehiclePathPoint> FindWheeledParkingLane(const GroundNavMesh& mesh,GroundEndpoint departure,
     const GroundQueryLimits& limits,const PhysicsWorld& world,BodyHandle vehicle,const BodyDefinition& body,
     const VehiclePathPoint& goal,double heading,double rideHeight,bool terrainOnly) {
-  if (body.motion!=MotionKind::Wheeled || !body.chassis.reverseSpeed || !goal.marker) return {};
+  WheeledDetourSearch search;
+  std::vector<VehiclePathPoint> result;
+  unsigned budget=(std::numeric_limits<unsigned>::max)();
+  search.FitParking(mesh,departure,limits,world,vehicle,body,goal,heading,rideHeight,terrainOnly,budget,result);
+  return result;
+}
+
+bool WheeledDetourSearch::FitParking(const GroundNavMesh& mesh,GroundEndpoint departure,
+    const GroundQueryLimits& limits,const PhysicsWorld& world,BodyHandle vehicle,const BodyDefinition& body,
+    const VehiclePathPoint& goal,double heading,double rideHeight,bool terrainOnly,
+    unsigned& remaining,std::vector<VehiclePathPoint>& result) {
+  result.clear();
+  if (ParkingExhausted() || body.motion!=MotionKind::Wheeled || !body.chassis.reverseSpeed || !goal.marker) return true;
+  if (!remaining) return false;
   BodyState state;
-  if (!world.Read(vehicle,state)) return {};
+  if (!world.Read(vehicle,state)) return true;
   // A parked chassis can fit closer to an overhang than a vehicle turning
   // through any heading. Use the mesh up to a lane the real chassis can enter.
   const auto corridor=[&](const VehiclePathPoint& point,GroundEndpoint& end) -> std::vector<Point3> {
@@ -595,44 +626,81 @@ std::vector<VehiclePathPoint> FindWheeledParkingLane(const GroundNavMesh& mesh,G
     }
   }
   constexpr double pi=3.141592653589793;
-  for (unsigned i=0;i<32;++i) {
+  const bool sliced=remaining!=(std::numeric_limits<unsigned>::max)();
+  // The navmesh only tracks carved obstacles. A passing unit can also
+  // close a tyre test, bumper cast or sweep without changing the mesh.
+  // Use the failed pose, including the preceding half-metre sweep, full
+  // rotating envelope and bumper reserve. This can only ask for a retry.
+  const auto bounds=sliced ? GroundVehicleBounds(body) : std::nullopt;
+  const auto nearTraffic=[&](Point3 p) {
+    if (!bounds) return true;
+    const auto extent=[](double a,double b){return std::max(std::abs(a),std::abs(b));};
+    const auto lo=bounds->minimum,hi=bounds->maximum;
+    const double r=std::hypot(extent(lo.x,hi.x),extent(lo.y,hi.y),extent(lo.z,hi.z))+.5+.35+axleTolerance;
+    const double h=r+goal.verticalTolerance+body.chassis.suspensionMaximum+.5*std::tan(body.chassis.slopeRadians);
+    const Bounds area{{p.x-r,p.y-h,p.z-r},{p.x+r,p.y+h,p.z+r}};
+    return !world.PassageObstacleBounds(area,vehicle.unit).empty();
+  };
+  const auto finish=[&](bool complete) {
+    remaining-=std::min(remaining,arc.WheelCasts());
+    return complete;
+  };
+  const double sides[]={0.,.7*goal.radius,-.7*goal.radius};
+  const bool retrying=parking_==parkingTrials;
+  unsigned tested=0;
+  while (!ParkingExhausted()) {
+    if (sliced && (tested>=12 || arc.WheelCasts()>=remaining)) return finish(false);
+    // Retry potentially occupied entries in their original order as soon
+    // as the lane clears, or once at the end. Never requeue a retry.
+    const bool released=!revisit_.empty() && !nearTraffic(revisit_.front().probe);
+    const bool retry=released || parking_==parkingTrials;
+    if (retry && !released && !retrying) return finish(false);
+    const unsigned trial=retry ? revisit_.front().trial : parking_++;
+    if (retry) revisit_.erase(revisit_.begin());
+    const auto failed=[&] {
+      if (sliced && !retry && nearTraffic(arc.LastProbe()))
+        revisit_.push_back({static_cast<std::uint8_t>(trial),arc.LastProbe()});
+    };
+    ++tested;
+    const unsigned i=trial/3;
+    const double side=sides[trial%3];
     const double yaw=heading+(i%2 ? 1. : -1.)*((i+1)/2)*pi/16;
-    for (const double side:{0.,.7*goal.radius,-.7*goal.radius}) {
-      const auto parked=arc.AtMarker(goal,yaw,side);
-      if (!parked) continue;
-      const auto aligned=arc.Advance(parked->body,0,length);
-      if (!aligned) continue;
-      const bool terrain=world.IsTerrainSurface(aligned->surface);
-      VehiclePathPoint join{aligned->body.position,.35,.8,terrain ? 0 : aligned->surface,terrain,VehiclePathUse::Transit};
-      GroundEndpoint unused;
-      const auto path=corridor(join,unused);
-      if (path.empty()) continue;
-      double incoming=Heading(state.pose.rotation);
-      for (auto it=path.rbegin();it!=path.rend();++it) {
-        const double x=join.center.x-it->x,z=join.center.z-it->z;
-        if (std::hypot(x,z)>=wheelbase) { incoming=std::atan2(x,z); break; }
-      }
-      // Two wheelbases of forward travel straighten a shallow error before
-      // the gear change. A perpendicular funnel exit needs a different lane.
-      if (std::abs(std::remainder(incoming-yaw,2*pi))>=.35) continue;
-      const auto turn=arc.Advance(aligned->body,0,length);
-      if (!turn) continue;
-      const auto end=arc.Advance(turn->body,0,-2*length);
-      if (!end || (goal.requiredSurface && end->surface!=goal.requiredSurface) ||
-          (goal.terrainOnly && !world.IsTerrainSurface(end->surface))) continue;
-      const auto target=goal.CenterAt(end->body.rotation),p=end->body.position;
-      const auto y=goal.ArrivalHeight(world.Definition()->terrain,target);
-      if (!y || !goal.FitsArrivalHeight(world.Definition()->terrain,p,*y) ||
-          std::hypot(target.x-p.x,target.z-p.z)>goal.radius) continue;
-      auto backIn=goal;
-      backIn.use=VehiclePathUse::ReverseArc;
-      backIn.arc=arc.Guide(*end,0);
-      addCorners(path,path.size()-1);
-      route.insert(route.end(),{join,arc.AxlePoint(*turn,true,0),backIn});
-      return route;
+    const auto parked=arc.AtMarker(goal,yaw,side);
+    if (!parked) { failed(); continue; }
+    const auto aligned=arc.Advance(parked->body,0,length);
+    if (!aligned) { failed(); continue; }
+    const bool terrain=world.IsTerrainSurface(aligned->surface);
+    VehiclePathPoint join{aligned->body.position,.35,.8,terrain ? 0 : aligned->surface,terrain,VehiclePathUse::Transit};
+    GroundEndpoint unused;
+    const auto path=corridor(join,unused);
+    if (path.empty()) continue;
+    double incoming=Heading(state.pose.rotation);
+    for (auto it=path.rbegin();it!=path.rend();++it) {
+      const double x=join.center.x-it->x,z=join.center.z-it->z;
+      if (std::hypot(x,z)>=wheelbase) { incoming=std::atan2(x,z); break; }
     }
+    // Two wheelbases of forward travel straighten a shallow error before
+    // the gear change. A perpendicular funnel exit needs a different lane.
+    if (std::abs(std::remainder(incoming-yaw,2*pi))>=.35) continue;
+    const auto turn=arc.Advance(aligned->body,0,length);
+    if (!turn) { failed(); continue; }
+    const auto end=arc.Advance(turn->body,0,-2*length);
+    if (!end) { failed(); continue; }
+    if ((goal.requiredSurface && end->surface!=goal.requiredSurface) ||
+        (goal.terrainOnly && !world.IsTerrainSurface(end->surface))) continue;
+    const auto target=goal.CenterAt(end->body.rotation),p=end->body.position;
+    const auto y=goal.ArrivalHeight(world.Definition()->terrain,target);
+    if (!y || !goal.FitsArrivalHeight(world.Definition()->terrain,p,*y) ||
+        std::hypot(target.x-p.x,target.z-p.z)>goal.radius) continue;
+    auto backIn=goal;
+    backIn.use=VehiclePathUse::ReverseArc;
+    backIn.arc=arc.Guide(*end,0);
+    addCorners(path,path.size()-1);
+    route.insert(route.end(),{join,arc.AxlePoint(*turn,true,0),backIn});
+    result=std::move(route);
+    return finish(true);
   }
-  return {};
+  return finish(true);
 }
 
 namespace {

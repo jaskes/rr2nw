@@ -1445,13 +1445,28 @@ void TurnAlongQuay() {
   Require(slices && resumed,"lorry did not finish a staged entry");
   // A saved cursor can point to the last trial, never beyond it.
   archive::Writer invalid;
-  invalid(37u,false);
+  invalid(37u,0u,0u,false);
   const auto bytes=invalid.Seal();
   auto input=archive::Reader::Open(bytes);
   bool rejected=false;
   try { WheeledDetourSearch::ReadState(input); }
   catch (const archive::BadArchive&) { rejected=true; }
   Require(rejected,"detour accepted an exhausted arrival cursor");
+  archive::Writer prior;
+  prior(1u,false); // DTR1, one arrival trial without a marker search.
+  const auto oldBytes=prior.Seal();
+  auto old=archive::Reader::Open(oldBytes);
+  auto migrated=WheeledDetourSearch::ReadState(old,true);
+  Require(old.pos==old.end && !migrated.ParkingExhausted(),"legacy entry inherited parking state");
+  ReloadDetour(migrated);
+  archive::Writer badRetry;
+  badRetry(0u,1u,1u,std::uint8_t(1),Point3{},false);
+  const auto badBytes=badRetry.Seal();
+  auto future=archive::Reader::Open(badBytes);
+  rejected=false;
+  try { WheeledDetourSearch::ReadState(future); }
+  catch (const archive::BadArchive&) { rejected=true; }
+  Require(rejected,"parking accepted a retry for an untested heading");
   const auto pathFor=[](const WheeledArrival& a) {
     return std::vector<VehiclePathPoint>{a.entry,a.turnStart,a.turnEnd,a.arrival};
   };
@@ -1513,9 +1528,59 @@ void WheeledReverseParking(bool mirrored) {
   auto above=goal;
   above.center.y+=5;
   Require(plan(above).empty(),"parking route changed the requested floor");
+  // A positive allowance always finishes the trial it starts.
+  // A partial result must neither publish the approach nor restart the fan.
+  auto bystander=Soldier();
+  ++bystander.unit;
+  const auto spectator=world.Spawn(Request(bystander,{5,0,goalZ}));
+  Require(spectator.status==SpawnStatus::Created,"parking bystander did not spawn");
+  WheeledDetourSearch pending;
+  std::vector<VehiclePathPoint> trial;
+  unsigned slices=0;
+  unsigned remaining=0;
+  const auto advance=[&](WheeledDetourSearch& s,const VehiclePathPoint& target,double angle) {
+    return s.FitParking(mesh,from,{},world,unit.body,car,target,angle,ride,false,remaining,trial);
+  };
+  Require(!advance(pending,blocked,yaw) && trial.empty(),"parking borrowed a second work allowance");
+  remaining=1;
+  while (!advance(pending,blocked,yaw)) {
+    remaining=1;
+    Require(trial.empty() && ++slices<96,"pending parking path or repeated trial");
+    ReloadDetour(pending);
+  }
+  Require(slices && trial.empty() && pending.ParkingExhausted(),"parking search lost the final trial");
+  ReloadDetour(pending);
+  Require(advance(pending,blocked,yaw) && trial.empty(),
+      "finished parking search restarted");
+  WheeledDetourSearch staged;
+  unsigned parts=0;
+  remaining=1;
+  while (!advance(staged,goal,yaw+kPi/2)) {
+    remaining=1;
+    Require(trial.empty() && ++parts<96,"parking approach did not resume");
+    ReloadDetour(staged);
+  }
+  const auto direct=FindWheeledParkingLane(mesh,from,{},world,unit.body,car,goal,yaw+kPi/2,ride,false);
+  Require(parts && !trial.empty() && direct.size()==trial.size(),"lost resumed reverse entry");
+  for (std::size_t i=0;i<trial.size();++i)
+    Require(direct[i].center.x==trial[i].center.x && direct[i].center.y==trial[i].center.y &&
+        direct[i].center.z==trial[i].center.z && direct[i].use==trial[i].use,"changed parking trial order");
   const auto path=plan(goal);
   Require(path.size()>=3 && path[path.size()-2].use==VehiclePathUse::ForwardArc &&
       path.back().use==VehiclePathUse::ReverseArc,"parking route lost its gear change");
+  // This unit is absent from the baked mesh. It leaves between slices.
+  const auto pedestrian=world.Spawn(Request(Soldier(),goal.marker->position));
+  Require(pedestrian.status==SpawnStatus::Created,"parking occupant did not spawn");
+  WheeledDetourSearch occupied;
+  remaining=1;
+  Require(!advance(occupied,goal,yaw) && !remaining && trial.empty(),"occupied entry bypassed checks");
+  ReloadDetour(occupied);
+  Require(world.Remove(pedestrian.body),"parking occupant did not leave");
+  remaining=768;
+  Require(advance(occupied,goal,yaw) && trial.size()==path.size() &&
+      trial.back().arc->heading==path.back().arc->heading && trial.back().center.x==path.back().center.x &&
+      trial.back().center.z==path.back().center.z,"released parking entry lost across a checkpoint");
+  Require(world.Remove(spectator.body),"parking bystander did not leave");
   GroundVehicleFollower driver(world,unit.body,path,4.);
   auto status=VehicleFollowStatus::Driving;
   double pulledForward=0;

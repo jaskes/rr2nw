@@ -53,11 +53,22 @@ class WheeledDetourSearch {
   bool FitArrival(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,const physics::BodyDefinition& body,
       physics::Point3 from,const VehiclePathPoint& goal,std::optional<physics::Point3> next,
       bool terrainOnly,unsigned castBudget,std::optional<WheeledArrival>& result);
+  // One directed marker, one ordered set of reverse entries. Retain only
+  // the next trial. Each candidate uses the live departure and traffic.
+  bool FitParking(const GroundNavMesh& mesh,GroundEndpoint departure,const GroundQueryLimits& limits,
+      const physics::PhysicsWorld& world,physics::BodyHandle vehicle,const physics::BodyDefinition& body,
+      const VehiclePathPoint& goal,double heading,double rideHeight,bool terrainOnly,
+      unsigned& remaining,std::vector<VehiclePathPoint>& result);
+  bool StartedParking() const { return parking_!=0; }
+  bool ParkingExhausted() const { return parking_==parkingTrials && revisit_.empty(); }
   void WriteState(physics::archive::Writer& out) const;
-  static WheeledDetourSearch ReadState(physics::archive::Reader& in);
+  static WheeledDetourSearch ReadState(physics::archive::Reader& in,bool legacy=false);
  private:
   std::optional<WheeledMarkerSearch> marker_;
-  unsigned approach_=0;
+  static constexpr unsigned parkingTrials=32*3;
+  unsigned approach_=0,parking_=0;
+  struct ParkingRetry { std::uint8_t trial; physics::Point3 probe; };
+  std::vector<ParkingRetry> revisit_;
 };
 // A stopped vehicle needs the entry point before building its detour.
 std::optional<VehiclePathPoint> FitWheeledMarkerRegion(const physics::PhysicsWorld& world,physics::BodyHandle vehicle,

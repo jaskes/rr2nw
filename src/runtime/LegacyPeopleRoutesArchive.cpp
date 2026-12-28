@@ -24,7 +24,8 @@ constexpr std::uint32_t patrolTurnExtension=0x31444e42; // BND1
 constexpr std::uint32_t fullLockTurnExtension=0x314e5254; // TRN1
 constexpr std::uint32_t turnExtension=0x324e5254; // TRN2
 constexpr std::uint32_t markerExtension=0x314b524d; // MRK1
-constexpr std::uint32_t detourExtension=0x31525444; // DTR1
+constexpr std::uint32_t arrivalExtension=0x31525444; // DTR1
+constexpr std::uint32_t detourExtension=0x32525444; // DTR2
 constexpr std::uint32_t wallExtension=0x314c4157; // WAL1
 constexpr std::uint32_t groundBakeExtension=0x314b4142; // BAK1
 constexpr std::uint32_t selectedBakeExtension=0x324b4142; // BAK2
@@ -311,7 +312,7 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
       else if (extension==patrolTurnExtension) { Expect(!sawBend); sawBend=true; }
       else if (extension==turnExtension || extension==fullLockTurnExtension) { Expect(!sawTurn); sawTurn=true; }
       else if (extension==markerExtension) { Expect(!sawMarker); sawMarker=true; }
-      else if (extension==detourExtension) { Expect(!sawDetour); sawDetour=true; }
+      else if (extension==detourExtension || extension==arrivalExtension) { Expect(!sawDetour); sawDetour=true; }
       else if (extension==wallExtension) { Expect(!sawWall); sawWall=true; }
       else if (extension==followExtension) { Expect(!sawFollow); sawFollow=true; }
       else if (extension==dutyExtension) { Expect(!sawDuty); sawDuty=true; }
@@ -388,11 +389,11 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
           r.markerSearch=WheeledMarkerSearch::ReadState(in);
           continue;
         }
-        if (extension==detourExtension) {
+        if (extension==detourExtension || extension==arrivalExtension) {
           Expect(!r.detourSearch && !r.vehicle && !r.prepared && !r.finished && !r.blocked &&
               r.motion==MotionKind::Wheeled && (r.detourAttempts || r.pointOrder) &&
               r.path.empty() && r.nodes.empty() && !r.repeat);
-          r.detourSearch=WheeledDetourSearch::ReadState(in);
+          r.detourSearch=WheeledDetourSearch::ReadState(in,extension==arrivalExtension);
           continue;
         }
         if (extension==wallExtension) {
@@ -442,7 +443,11 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
           !r.prepared && !r.blocked && !r.finished && !r.passing && !r.detourAttempts && !r.turnaround &&
           !r.groundBake && !r.detourSearch && !r.wallSearch && r.path.empty() && r.nodes.empty() &&
           r.Previous()==r.source.previous && r.Next()==r.source.next);
-      if (r.detourSearch) Expect(!r.turnaround && !r.wallSearch && !r.markerSearch && !r.steeringSearch);
+      if (r.detourSearch) {
+        Expect(!r.turnaround && !r.wallSearch && !r.markerSearch && !r.steeringSearch);
+        if (r.detourSearch->StartedParking())
+          Expect(r.groundBake && r.Routine()==UnitRoutine::Patrol && r.detourAttempts==1);
+      }
       if (r.groundBake) Expect(r.groundBake->Finished()==bool(r.detourSearch));
       // Extensions may arrive in any order. A passing driver has a separate
       // follower and cannot be executing the prepared approach at the same time.

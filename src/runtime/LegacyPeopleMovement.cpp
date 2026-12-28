@@ -1554,10 +1554,10 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
       std::optional<Point3> after;
       const RouteWorkTimer arrivalTimer("arrival-fit",r.source.name,world.TickNumber());
       if (r.path.size()>2) after=r.path[2].marker->position;
-      if (!fit.search.FitArrival(world,handle,body,state.pose.position,r.path[1],after,
+      if (!fit.remaining || !fit.search.FitArrival(world,handle,body,state.pose.position,r.path[1],after,
           r.pointOrder ? r.path[1].terrainOnly : binding.terrainOnly,fit.remaining,arrival)) return deferFit();
       // The traffic query just tested these same endpoints in this tick.
-      if (failedCorridor && !authoredThroughMarker && !arrival) throw *failedCorridor;
+      if (failedCorridor && !arrival && (!authoredThroughMarker || fit.search.ParkingExhausted())) throw *failedCorridor;
       if (arrival) {
         r.path[1]=arrival->entry;
         if (r.trace) echo("Movement route %s entering fitted arrival to node %d at %.2f %.2f",
@@ -1790,8 +1790,19 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
         const auto goal=goals[1].center;
         const auto next=goals.size()>2 ? goals[2].center : goal;
         const auto prior=goals.size()>2 ? goal : state.pose.position;
-        parking=FindWheeledParkingLane(mesh,endpoints.front(),limits,world,handle,body,goals[1],
-            std::atan2(next.x-prior.x,next.z-prior.z),rideHeight,r.pointOrder ? goals[1].terrainOnly : binding.terrainOnly);
+        const auto heading=std::atan2(next.x-prior.x,next.z-prior.z);
+        const bool terrain=r.pointOrder ? goals[1].terrainOnly : binding.terrainOnly;
+        // The through marker and its exit define a fixed parking fan for
+        // this attempt. FitTurn may yield several times after it fails.
+        // Resolve the live corridor every time, without replaying the fan.
+        if (entry==Entry::MarkerRegion && r.Routine()==UnitRoutine::Patrol &&
+            goals.size()>2 && match==GroundSectorMatch::Current) {
+          if (!fit.search.FitParking(mesh,endpoints.front(),limits,world,handle,body,goals[1],
+              heading,rideHeight,terrain,fit.remaining,parking)) return deferFit();
+        } else {
+          parking=FindWheeledParkingLane(mesh,endpoints.front(),limits,world,handle,body,goals[1],
+              heading,rideHeight,terrain);
+        }
       }
       if (parking.empty()) {
         if (match!=GroundSectorMatch::ObstaclesMoved ||
