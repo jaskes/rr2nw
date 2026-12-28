@@ -8,7 +8,7 @@
 # Modern project files use deterministic UTF-8/LF text.
 /.gitattributes text eol=lf
 /.gitignore text eol=lf
-/README text eol=lf
+/docs/wordmark.svg text eol=lf
 /CMakeLists.txt text eol=lf
 /.github/** text eol=lf
 /cmake/** text eol=lf
