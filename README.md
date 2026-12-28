@@ -1,7 +1,7 @@
 ![RR2NW — Русская рулетка II. Закрытые планеты](docs/wordmark.svg)
 
 <p align="center">
-  <a href="docs/screenshots/README.md"><b>12 кадров в 2К</b></a> ·
+  <a href="docs/screenshots/README.md"><b>15 кадров в 2К</b></a> ·
   <a href="#как-запустить">Как запустить</a> ·
   <a href="docs/geometry-atlas/README.md">Атлас техники</a> ·
   <a href="https://www.old-games.ru/forum/threads/russkaja-ruletka-2-zakrytye-planety-remejk.120870/">Old-Games.RU</a> ·
@@ -18,9 +18,11 @@
 
 ## За порталом
 
-| Станция в горах · 05D | Дракон у башни · 02D |
+| Станция в горах · 05D | Дракон над замком · 02D |
 |:---:|:---:|
-| [![Здание станции под флагом и две красные машины](docs/screenshots/05d-station.png)](docs/screenshots/05d-station.png) | [![Красный дракон на фоне грозового неба](docs/screenshots/02d-dragon.png)](docs/screenshots/02d-dragon.png) |
+| [![Здание станции под флагом и две красные машины](docs/screenshots/05d-station.png)](docs/screenshots/05d-station.png) | [![Дракон над замком у реки](docs/screenshots/02d-dragon.png)](docs/screenshots/02d-dragon.png) |
+| **Матута на Островах · 05D** | **Город танкистов New Babilon · 01D** |
+| [![Самолёт над домами и ангарами Матуты](docs/screenshots/05d-matuta.png)](docs/screenshots/05d-matuta.png) | [![Башни и эстакады города танкистов New Babilon](docs/screenshots/01d-babilon.png)](docs/screenshots/01d-babilon.png) |
 | **Бой на катке · 03N** | **Полёт над луна-парком · 03N** |
 | [![Взрыв в прицеле катка среди высоток](docs/screenshots/03n-roller.png)](docs/screenshots/03n-roller.png) | [![Вид на колесо обозрения из кабины летательной машины](docs/screenshots/03n-flight.png)](docs/screenshots/03n-flight.png) |
 | **Патруль на мосту · 02N** | **В открытом космосе · 07N** |
