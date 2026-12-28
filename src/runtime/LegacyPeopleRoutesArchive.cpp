@@ -19,6 +19,7 @@ constexpr std::uint32_t pointOrderMagic=0x33544552; // RET3
 // ARC2 records unconfirmed grade estimates. ARC1 has no such bit and
 // cannot be interpreted as ARC2, even inside a mismatched diagnostic save.
 constexpr std::uint32_t steeringExtension=0x32435241; // ARC2
+constexpr std::uint32_t dispatchExtension=0x32505344; // DSP2
 constexpr std::uint32_t patrolTurnExtension=0x31444e42; // BND1
 constexpr std::uint32_t fullLockTurnExtension=0x314e5254; // TRN1
 constexpr std::uint32_t turnExtension=0x324e5254; // TRN2
@@ -102,6 +103,11 @@ std::vector<std::uint8_t> LegacyPeopleMovement::CaptureRoutes(std::uint64_t aren
     WriteIndex(out,r.repeat); out.Count(r.target);
     if (r.motion==MotionKind::Hover) r.hover.WriteState(out);
     if (r.motion==MotionKind::Boat) r.ship.WriteState(out);
+  }
+  const auto waiting=std::count_if(routes_.begin(),routes_.end(),[](const auto& entry){return bool(entry.second.dispatch);});
+  if (waiting) {
+    out(dispatchExtension); out.Count(waiting);
+    for (const auto& [unit,r]:routes_) if (r.dispatch) out(unit,r.dispatch->first,r.dispatch->second,r.departure);
   }
   const auto pending=std::count_if(routes_.begin(),routes_.end(),[](const auto& entry){return bool(entry.second.steeringSearch);});
   if (pending) {
@@ -297,10 +303,11 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
       }
       Expect(result.routes.emplace(unit,std::move(r)).second);
     }
-    bool sawBend=false,sawDetour=false,sawSteering=false,sawMarker=false,sawBake=false,sawDuty=false,sawFollow=false,sawWall=false,sawTurn=false;
+    bool sawDispatch=false,sawBend=false,sawDetour=false,sawSteering=false,sawMarker=false,sawBake=false,sawDuty=false,sawFollow=false,sawWall=false,sawTurn=false;
     while (in.pos<in.end) {
       const auto extension=in.Scalar<std::uint32_t>();
       if (extension==steeringExtension) { Expect(!sawSteering); sawSteering=true; }
+      else if (extension==dispatchExtension) { Expect(!sawDispatch); sawDispatch=true; }
       else if (extension==patrolTurnExtension) { Expect(!sawBend); sawBend=true; }
       else if (extension==turnExtension || extension==fullLockTurnExtension) { Expect(!sawTurn); sawTurn=true; }
       else if (extension==markerExtension) { Expect(!sawMarker); sawMarker=true; }
@@ -314,6 +321,20 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
         const auto found=result.routes.find(in.Scalar<UnitId>());
         Expect(found!=result.routes.end());
         auto& r=found->second;
+        if (extension==dispatchExtension) {
+          Expect(!r.dispatch);
+          auto& slot=r.dispatch.emplace();
+          in(slot.first,slot.second,r.departure);
+          const auto plan=departures_.find(slot);
+          Expect(plan!=departures_.end() && r.Patrol() && r.source.repeatFrom && r.motion==MotionKind::Wheeled);
+          if (r.departure) {
+            Expect(plan->second && r.departure>=result.tick && r.departure-result.tick<=plan->second &&
+                r.departure>=plan->second);
+            const auto start=r.departure-plan->second;
+            Expect((std::max)(start,slot.second)-(std::min)(start,slot.second)<=PhysicsWorld::TicksPerSecond/4);
+          }
+          continue;
+        }
         if (extension==followExtension) {
           Expect(!r.follow && !r.guide && r.duty==PointDuty::MoveTo && r.pointOrder);
           auto& f=r.follow.emplace();
@@ -417,6 +438,10 @@ std::optional<LegacyPeopleMovement::RestoredRoutes> LegacyPeopleMovement::Prepar
       }
     }
     for (const auto& [unit,r]:result.routes) {
+      if (r.departure) Expect(r.Routine()==UnitRoutine::Patrol && r.motion==MotionKind::Wheeled &&
+          !r.prepared && !r.blocked && !r.finished && !r.passing && !r.detourAttempts && !r.turnaround &&
+          !r.groundBake && !r.detourSearch && !r.wallSearch && r.path.empty() && r.nodes.empty() &&
+          r.Previous()==r.source.previous && r.Next()==r.source.next);
       if (r.detourSearch) Expect(!r.turnaround && !r.wallSearch && !r.markerSearch && !r.steeringSearch);
       if (r.groundBake) Expect(r.groundBake->Finished()==bool(r.detourSearch));
       // Extensions may arrive in any order. A passing driver has a separate

@@ -1,5 +1,8 @@
 #include "LegacyPeopleMovement.h"
 #include "DeckJoint.h"
+#include "PhysicsArchiveIO.h"
+#include "PhysicsFingerprint.h"
+#include <fstream>
 #include "PlaneFollower.h"
 #include "TerrainRoute.h"
 #include "LegacyUnitProfilesInternal.h"
@@ -269,9 +272,50 @@ GuidewayFileSource LevelNavigationFiles(const std::filesystem::path& level) {
   };
 }
 
+std::uint64_t ScheduledPatrolKey(const LegacyPeopleRoute& route,const BodyDefinition& body,
+    const LegacyBodyBinding& binding,double cruise) {
+  archive::Writer key;
+  // Version the driver contract independently of the slot format. Dispatch
+  // depends on the ordered course and entry, never on a runtime unit ID.
+  key(std::uint32_t{1},BodyProfileFingerprint(body),binding.modelCOM,binding.soleY,binding.terrainOnly,
+      cruise,LegacyGroundPatrolRadius,route.previous,route.next,route.startDelay);
+  key.Count(route.repeatFrom.value());
+  key.Count(route.nodes.size());
+  for (const auto& p:route.nodes) key(p);
+  return archive::Checksum(key.bytes,key.bytes.size());
+}
+
+namespace {
+constexpr unsigned dispatchTolerance=PhysicsWorld::TicksPerSecond/4;
+using Departures=std::map<std::pair<std::uint64_t,std::uint64_t>,unsigned>;
+
+Departures ReadDepartures(const std::filesystem::path& path,std::uint64_t geometry) {
+  std::ifstream file(path,std::ios::binary|std::ios::ate);
+  if (!file || file.tellg()<28 || file.tellg()>65536) return {};
+  std::vector<std::uint8_t> data(static_cast<std::size_t>(file.tellg()));
+  if (!file.seekg(0).read(reinterpret_cast<char*>(data.data()),data.size())) return {};
+  try {
+    auto in=archive::Reader::Open(data);
+    if (in.Scalar<std::uint32_t>()!=0x32484353 || in.Scalar<std::uint64_t>()!=geometry ||
+        in.Scalar<std::uint32_t>()!=PhysicsWorld::TicksPerSecond) return {};
+    Departures result;
+    const auto count=in.Count(3000);
+    for (unsigned i=0;i<count;++i) {
+      std::uint64_t key,start;
+      unsigned ticks;
+      in(key,start,ticks);
+      if (ticks>maxDepartureTicks || !result.emplace(std::make_pair(key,start),ticks).second) return {};
+    }
+    if (in.pos==in.end && result.size()>=2) return result;
+  } catch (const archive::BadArchive&) {}
+  return {};
+}
+}
+
 LegacyPeopleMovement::LegacyPeopleMovement(std::shared_ptr<const WorldDefinition> level,LegacyPhysicsSession& session)
     :level_(std::move(level)),archive_(level_,GroundTileArchive::UserDirectory(),
-        LevelNavigationFiles(level_->identity)),session_(session) {}
+        LevelNavigationFiles(level_->identity)),session_(session),
+        departures_(ReadDepartures(LevelNavigationFiles(level_->identity)("patrol.schedule"),archive_.Geometry())) {}
 
 KR_ObjectID LegacyPeopleMovement::Route::Owner() const { return actor ? actor->getObjectID() : tank->getObjectID(); }
 int LegacyPeopleMovement::Route::Previous() const { return Patrol() ? actor->m_previousRouteNode : (finished ? 1 : 0); }
@@ -386,6 +430,8 @@ bool LegacyPeopleMovement::LeadAlongRoute(const KR_ObjectID& id,const KR_ObjectI
   if (!world.ReadDefinition(world.Find(actor->unit),body) || (body.motion!=MotionKind::Character &&
       !IsChassis(body.motion) && body.motion!=MotionKind::Boat && body.motion!=MotionKind::Hover &&
       body.motion!=MotionKind::Drum)) return false;
+  route.departure=0;
+  route.dispatch.reset();
   route.motion=body.motion;
   route.walkingChassis=body.chassis.articulatedPads;
   if (!route.guide || route.guide->companion!=partner->unit)
@@ -521,6 +567,30 @@ void LegacyPeopleMovement::Start(People& actor) {
   order.actor=&actor;
   order.source=legacy_profiles::PeopleRoute(*g_arena.getContext(),actor);
   order.SetTrace();
+  if ((!departures_.empty() || order.trace) && order.Routine()==UnitRoutine::Patrol) {
+    auto& world=session_.World();
+    BodyDefinition body;
+    if (world.ReadDefinition(world.Find(binding->unit),body) && body.motion==MotionKind::Wheeled) {
+      const auto key=ScheduledPatrolKey(order.source,body,*binding,actor.movementSpeed());
+      const auto tick=world.TickNumber();
+      if (order.trace)
+        echo("Movement dispatch %s tick %llu key %llu geometry %llu count %u",order.source.name.c_str(),
+            static_cast<unsigned long long>(tick),static_cast<unsigned long long>(key),
+            static_cast<unsigned long long>(archive_.Geometry()),unsigned(departures_.size()));
+      // Arena can stagger otherwise identical spawns over nearby ticks.
+      // The cooker reserves this uncertainty on both ends of every visit.
+      const auto first=tick>dispatchTolerance ? tick-dispatchTolerance : 0;
+      const auto plan=departures_.lower_bound({key,first});
+      const auto end=departures_.upper_bound({key,tick+dispatchTolerance});
+      if (plan!=end && std::next(plan)==end) {
+        order.dispatch=plan->first;
+        order.departure=plan->second ? tick+plan->second : 0;
+        order.motion=body.motion;
+        echo("Movement route %s scheduled start %llu departure %llu",order.source.name.c_str(),
+            static_cast<unsigned long long>(tick),static_cast<unsigned long long>(tick+plan->second));
+      }
+    }
+  }
   routes_.emplace(binding->unit,std::move(order));
 }
 
@@ -584,7 +654,7 @@ std::vector<LegacyRouteObservation> LegacyPeopleMovement::ObserveRoutes() const 
     if (!world.Read(world.Find(unit),state)) throw std::runtime_error("route observation lost its physical body");
     observed.push_back({r.Owner(),unit,r.blocker.unit,r.bumper.surface,r.source.name,
         r.Previous(),r.Next(),state.pose.position,r.finished,r.blocked,bool(r.passing),r.Routine(),
-        r.guide ? r.guide->status : GuideStatus::Leading,state.pose.rotation});
+        r.guide ? r.guide->status : GuideStatus::Leading,state.pose.rotation,r.actor ? r.actor->movementSpeed() : r.speed});
   }
   return observed;
 }
@@ -2093,8 +2163,37 @@ bool LegacyPeopleMovement::WaitAtWalkerSpur(const Route& r) const {
   return false;
 }
 
+void LegacyPeopleMovement::UpdateDepartures(std::uint64_t tick) {
+  if (departures_.empty()) return;
+  // A slot covers the complete activation group, including the driver
+  // leaving immediately. Losing any member releases the remaining holds.
+  // After dispatch, traffic always uses the live priority and brake rules.
+  std::set<DispatchKey> present;
+  bool waiting=false,valid=true;
+  for (auto& [unit,r]:routes_) if (r.dispatch) {
+    if (r.departure<=tick) r.departure=0;
+    waiting|=r.departure!=0;
+    if (!present.insert(*r.dispatch).second || r.Routine()!=UnitRoutine::Patrol ||
+        r.finished || r.blocked || r.passing) valid=false;
+  }
+  if (present.empty()) return;
+  bool pending=false;
+  for (const auto& [slot,delay]:departures_) {
+    if (present.count(slot)) continue;
+    if (tick>=slot.second && tick-slot.second>=dispatchTolerance) valid=false;
+    else pending=true;
+  }
+  if (valid && (waiting || pending)) return;
+  if (!valid && waiting) echo("Movement dispatch incomplete at tick %llu, releasing holds",static_cast<unsigned long long>(tick));
+  for (auto& [unit,r]:routes_) {
+    r.dispatch.reset();
+    r.departure=0;
+  }
+}
+
 void LegacyPeopleMovement::Update() {
   auto& world=session_.World();
+  UpdateDepartures(world.TickNumber());
   // Recheck the physical arrival contract while on post. MoveTo can replace
   // this entry if an impulse or platform carried the guard outside its post.
   for (auto it=routes_.begin();it!=routes_.end();) {
@@ -2195,7 +2294,9 @@ void LegacyPeopleMovement::Update() {
         waitForTurn=ahead.source.name==r.source.name && ahead.Next()==r.Next() && ahead.Previous()==r.Previous();
       }
     }
-    if ((waitForCompanion && !r.passing) || (r.follow && r.follow->waiting) ||
+    // Dispatch only delays the first drive command. Live physics, weapons
+    // and the ordinary priority/traffic checks stay in control throughout.
+    if (r.departure || (waitForCompanion && !r.passing) || (r.follow && r.follow->waiting) ||
         waitForTurn || (!r.passing && waitingForSpur.count(entry.first))) {
       if (r.trace && waitForTurn)
         echo("Movement route %s waiting before turn node %d unit %llu tick %llu",r.source.name.c_str(),r.Next(),

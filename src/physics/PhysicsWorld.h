@@ -241,6 +241,13 @@ struct PlacementResult {
 // zero before its first tick; impulses do not rewrite this historical sample.
 // It includes platform carry and stair corrections, not ballistic momentum.
 struct BodyState { Pose pose; Point3 linearVelocity, angularVelocity; };
+// Optional midpoint readback for a single isolated driver. Both substeps
+// still execute in exactly the same order as in the populated client.
+struct SoloDriverSample {
+  BodyHandle actor;
+  BodyState state;
+  double speed=0,steering=0;
+};
 struct CharacterSupport {
   bool grounded=false;
   SurfaceId surface=0;
@@ -486,7 +493,7 @@ class PhysicsWorld {
   // Unit below the surface's highest plane. An authored mechanism must hold its
   // animation on this refusal; horizontal yaw can carry top-plane passengers.
   bool MoveSurface(SurfaceId surface,const Pose& target);
-  void Tick(); // Always two 12.5 ms substeps; throws on solver capacity failure.
+  void Tick(SoloDriverSample* capture=nullptr); // Two 12.5 ms substeps. Throws on solver capacity failure.
   std::uint64_t TickNumber() const;
   std::size_t UnitCount() const;
   // Bind a derived navigation/query dataset to this exact immutable world.

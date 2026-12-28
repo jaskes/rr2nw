@@ -8,6 +8,8 @@ class CViewObjectModel;
 
 namespace rr2nw::physics::legacy_profiles {
 
+// The requested occurrence may not yet exist at this simulation tick.
+bool MatchesOwner(SimulationContext& context,const LegacyUnitKey& key,const KR_ObjectID& id);
 ct_Attribute& Attribute(SimulationContext& context, const std::string& name);
 void Add(LegacyUnitProfile& profile, const char* name, double value);
 void ReadNumbers(LegacyUnitProfile& profile, ct_Attribute& attribute,

@@ -7,13 +7,17 @@ from tempfile import TemporaryDirectory
 
 from build_campaign_placement_pack import build
 from run_game_check import run_game_check
+from patrol_schedule import write_schedule
 
 
-def prepare(retail: Path, lab: Path, destination: Path, levels: list[str], ticks: int) -> None:
+def prepare(retail: Path, lab: Path, destination: Path, levels: list[str], ticks: int,
+            patrols: tuple[str, ...] = ()) -> None:
     if destination.exists():
         raise FileExistsError(destination)
     if ticks < 0 or not levels or len(set(levels)) != len(levels):
         raise ValueError("expected distinct levels and a nonnegative warmup duration")
+    if patrols and (len(levels) != 1 or len(set(patrols)) != len(patrols) or len(patrols) < 2):
+        raise ValueError("specify one map and distinct patrols in the conflict group")
     destination.parent.mkdir(parents=True, exist_ok=True)
     previous = os.environ.get("RR2NW_NAV_CACHE")
     try:
@@ -33,6 +37,16 @@ def prepare(retail: Path, lab: Path, destination: Path, levels: list[str], ticks
                 os.environ["RR2NW_NAV_CACHE"] = str(cache)
                 command = [lab, scene, f"--cook-patrol-turns={output}", "--mod-dir", placement]
                 run_game_check(command, output=None).check_returncode()
+                if patrols:
+                    solo = root / "solo"
+                    build(retail, solo, navigation=proposals)
+                    tracks = []
+                    for actor in patrols:
+                        track = root / f"{len(tracks)}.raw"
+                        command = [lab, scene, f"--solo-patrol={actor}", "--mod-dir", solo, "--record", track]
+                        run_game_check(command, output=None).check_returncode()
+                        tracks.append(track)
+                    write_schedule(tracks, output / "patrol.schedule")
                 if ticks:
                     # Warm exactly the routes that will use these proposals.
                     overlay = root / f"placement-{level}"
@@ -60,5 +74,7 @@ if __name__ == "__main__":
     parser.add_argument("destination", type=Path)
     parser.add_argument("levels", nargs="+")
     parser.add_argument("--ticks", type=int, default=2500, help="warmup per map, zero to prepare turns only")
+    parser.add_argument("--patrol", action="append", default=[], metavar="OWNER[@OCCURRENCE]",
+                        help="record and deconflict one wheeled group on one map, repeat for every member")
     args = parser.parse_args()
-    prepare(args.retail.resolve(), args.lab.resolve(), args.destination.resolve(), args.levels, args.ticks)
+    prepare(args.retail.resolve(), args.lab.resolve(), args.destination.resolve(), args.levels, args.ticks, tuple(args.patrol))
