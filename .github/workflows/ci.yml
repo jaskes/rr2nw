@@ -39,3 +39,62 @@ jobs:
         run: |
           cmake --build --preset windows-msvc-${{ matrix.arch }}-release --parallel
           ctest --preset windows-msvc-${{ matrix.arch }}-release
+
+      - name: Package and verify the portable x64 preview
+        if: matrix.arch == 'x64' && hashFiles('packaging/windows/preview-tag.txt') != ''
+        run: python -B tools/release/build_preview.py
+
+      - name: Save the tested Windows preview
+        if: matrix.arch == 'x64' && hashFiles('packaging/windows/preview-tag.txt') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-preview
+          path: |
+            build/preview/RR2NW-Windows-x64.zip
+            build/preview/RR2NW-Windows-x64.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  publish-preview:
+    name: Publish the master Windows build
+    needs: windows-msvc
+    if: github.repository == 'jaskes/rr2nw' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency: rr2nw-windows-preview
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: hashFiles('packaging/windows/preview-tag.txt') != ''
+        with:
+          name: windows-x64-preview
+          path: dist
+      - name: Publish only this revision, never replace an existing tag
+        if: hashFiles('packaging/windows/preview-tag.txt') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$(cat packaging/windows/preview-tag.txt)"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$ ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)" == "$GITHUB_SHA" ]]
+          (cd dist && sha256sum --check RR2NW-Windows-x64.zip.sha256)
+          [[ "$(unzip -p dist/RR2NW-Windows-x64.zip revision.txt | tr -d '\r\n')" == "$GITHUB_SHA" ]]
+          if gh release view "$tag" >/dev/null 2>&1; then
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" == "$GITHUB_SHA" ]]
+            echo "Already published $tag from $GITHUB_SHA"
+            exit 0
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "Refusing to reuse an existing tag: $tag" >&2
+            exit 1
+          fi
+          gh release create "$tag" dist/RR2NW-Windows-x64.zip dist/RR2NW-Windows-x64.zip.sha256 \
+            --target "$GITHUB_SHA" --prerelease --title "RR2NW · Windows x64 · $tag" \
+            --notes-file packaging/windows/preview-notes.md

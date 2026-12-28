@@ -9,6 +9,9 @@
 /.gitattributes text eol=lf
 /.gitignore text eol=lf
 /docs/wordmark.svg text eol=lf
+/packaging/windows/Launcher.cs text eol=lf
+/packaging/windows/preview-tag.txt text eol=lf
+/packaging/windows/PLAY.txt text eol=lf
 /CMakeLists.txt text eol=lf
 /.github/** text eol=lf
 /cmake/** text eol=lf
