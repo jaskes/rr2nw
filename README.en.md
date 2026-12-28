@@ -112,7 +112,9 @@ AI and player acceptance remain open. The [physics and navigation checkpoint](do
 records the scenarios, results and outstanding work. The [design](docs/design/physics-navigation/README.md)
 describes the architecture and acceptance criteria.
 
-The current `develop` frontier produces a modern MSVC x64 `rr2nw.exe` that
+The default branch, `master`, contains the published prototype and will be updated only for releases. Active development continues on [`develop`](https://github.com/jaskes/rr2nw/tree/develop).
+
+The MSVC x64 build produces `rr2nw.exe`, which
 loads all nine May retail Levels from an installation or mounted CD, constructs
 the recovered gameplay/service graph and renders the real textured scene. The
 software path owns and clears the 640x480 frame, supports all twelve submitted

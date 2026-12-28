@@ -40,10 +40,12 @@
 
 Для сборки рекомендуем Windows 10 или 11 x64, Git, Visual Studio 2022 с инструментами C++, CMake 3.25+ и Python 3.11+. Подготовьте папку оригинальной игры с `game.cfg`, `LEVEL0.SC` и девятью каталогами `Level.*`. Данные игры в репозиторий и пакет движка не входят.
 
+По умолчанию вы получите `master` с опубликованным прототипом. Дальше эта ветка обновляется только при выпуске версий. Текущая разработка идёт в [`develop`](https://github.com/jaskes/rr2nw/tree/develop).
+
 В PowerShell клонируйте проект и соберите клиент. При первой сборке CMake загружает зависимости.
 
 ```powershell
-git clone --branch develop https://github.com/jaskes/rr2nw.git
+git clone https://github.com/jaskes/rr2nw.git
 cd rr2nw
 cmake --preset windows-msvc-x64
 cmake --build --preset windows-msvc-x64-playtest --parallel 4
