@@ -210,6 +210,16 @@ int main(int argc, char** argv) {
   if (argc != 1 && argc != 2) {
     return Fail("expected an optional retail level directory");
   }
+  // The terrain loader publishes the last three words before the pixels
+  // to GRLoadTextureToDB. A native pointer must not displace that suffix.
+  const dword flags = TEXTURE_UNLOAD | TEXTURE_PAL_FORMAT;
+  byte* image = PTNCreate2AlignedImage(512, 256, 1, flags);
+  if (!image) return Fail("could not allocate the terrain mask");
+  const bool layout = *TEXT_FLAG_PTR(image) == flags &&
+                      *TEXT_HEIGHT_PTR(image) == 256 &&
+                      *TEXT_WIDTH_PTR(image) == 512;
+  PTNUnload2AlignedImage(image);
+  if (!layout) return Fail("terrain mask header does not match the texture reader");
   if (!RunSyntheticPreflight()) {
     return Fail("synthetic terrain preflight contract failed");
   }

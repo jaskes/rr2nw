@@ -76,12 +76,16 @@ public:
 extern	CPaletteTranslator	paletteTranslator;
 
 // -------------------------------------------------------------------------
+// TEXT_*_PTR reads three DWORDs immediately before the image. Keep the
+// cache pointer first and prevent trailing padding after width on x64.
+#pragma pack(push,4)
 struct	PTNS2AlignedImageHeader {
 	int		*pCache;	// Only for internal use. May be subject to change in future
 	dword	flags;
 	int		height;
 	int		width;
 };
+#pragma pack(pop)
 byte *PTNCreate2AlignedImage(int w,int h,int bytesPixel,dword flags);
 byte *PTNUnload2AlignedImage(byte *p);
 byte *PTNLoad2AlignedImage(FILE *f,int w,int h,int bytesPixel,CPaletteTranslator *pTrans=NULL,dword flags=0);

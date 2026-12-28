@@ -4,6 +4,9 @@
 #include <cstddef>
 #include <limits>
 
+static_assert(offsetof(PTNS2AlignedImageHeader,flags)+3*sizeof(unsigned long) ==
+              sizeof(PTNS2AlignedImageHeader), "texture descriptor must end at the pixel buffer");
+
 byte *PTNCreate2AlignedImage(int w,int h,int bytesPixel,dword flags)
 {
     if( w <= 0 || h <= 0 || bytesPixel <= 0 || bytesPixel > 4 )
