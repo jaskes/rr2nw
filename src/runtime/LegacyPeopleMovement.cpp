@@ -357,7 +357,30 @@ LegacyPeopleMovement::LegacyPeopleMovement(std::shared_ptr<const WorldDefinition
     :level_(std::move(level)),archive_(level_,GroundTileArchive::UserDirectory(),
         LevelNavigationFiles(level_->identity)),session_(session),
         departures_(ReadDepartures(LevelNavigationFiles(level_->identity)("patrol.schedule"),archive_.Geometry())),
-        recording_(PatrolRecording::Load(LevelNavigationFiles(level_->identity)("patrol.motion"),archive_.Geometry())) {}
+        recording_(PatrolRecording::Load(LevelNavigationFiles(level_->identity)("patrol.motion"),archive_.Geometry())) {
+  using Clock=std::chrono::steady_clock;
+  const auto began=Clock::now();
+  std::vector<std::filesystem::path> files;
+  for (const auto ext:{".navpack",".nav"}) {
+    std::vector<std::string> targets;
+    if (!RecoveredModRuntime_ListLevelFiles("Navigation",ext,&targets,nullptr)) return;
+    for (const auto& target:targets) {
+      const std::filesystem::path path=target;
+      if (path.parent_path()=="Navigation") files.push_back(path.filename());
+    }
+  }
+  MEMORYSTATUSEX memory{sizeof(memory)};
+  const auto cap=sizeof(void*)==8 ? 256ull<<20 : 32ull<<20;
+  const auto budget=GlobalMemoryStatusEx(&memory) ?
+      (std::min)(cap,(std::min)(memory.ullAvailPhys,memory.ullAvailVirtual)/16) : 16ull<<20;
+  archive_.Preload(files,static_cast<std::size_t>(budget));
+  const auto stats=archive_.Stats();
+  echo("Movement navigation preload packed %llu loose %llu local %llu resident %llu bytes %llu spill %llu time_ms %.2f",
+      static_cast<unsigned long long>(stats.packed),static_cast<unsigned long long>(stats.loose),
+      static_cast<unsigned long long>(stats.local),static_cast<unsigned long long>(stats.resident),
+      static_cast<unsigned long long>(stats.bytes),static_cast<unsigned long long>(stats.spilled),
+      std::chrono::duration<double,std::milli>(Clock::now()-began).count());
+}
 
 KR_ObjectID LegacyPeopleMovement::Route::Owner() const { return actor ? actor->getObjectID() : tank->getObjectID(); }
 int LegacyPeopleMovement::Route::Previous() const { return Patrol() ? actor->m_previousRouteNode : (finished ? 1 : 0); }
@@ -2423,9 +2446,27 @@ void LegacyPeopleMovement::Update() {
         if ((r.groundBake || r.detourSearch) && entry.first!=groundTurn) continue;
         if (r.groundBake && !r.groundBake->Finished()) {
           const RouteWorkTimer tileTimer("ground-tile",r.source.name,world.TickNumber());
-          if (!r.groundBake->Advance(1)) continue;
+          const auto before=r.groundBake->Report().tiles;
+          // Removing a completed job also changes which other unit gets
+          // the next turn. Keep that schedule independent of map coverage.
+          const bool finished=r.groundBake->AdvanceQueued(1);
+          if (r.trace || routeProfile.detailed) {
+            const auto stats=archive_.Stats();
+            echo("Movement tiles %s tick %llu start %u end %u ram %llu disk %llu",
+                r.source.name.c_str(),static_cast<unsigned long long>(world.TickNumber()),
+                before,r.groundBake->Report().tiles,static_cast<unsigned long long>(stats.memoryReads),
+                static_cast<unsigned long long>(stats.diskReads));
+          }
+          if (!finished) continue;
           const bool traffic=r.groundBake->HasTraffic();
           const auto& report=r.groundBake->Report();
+          if (routeProfile.value || r.trace) {
+            const auto stats=archive_.Stats();
+            echo("Movement sector %s tick %llu turns %u tiles %u ram %llu disk %llu",
+                r.source.name.c_str(),static_cast<unsigned long long>(world.TickNumber()),
+                report.queueTurns,report.tiles,static_cast<unsigned long long>(stats.memoryReads),
+                static_cast<unsigned long long>(stats.diskReads));
+          }
           if (traffic && std::getenv("RR2NW_PROFILE_ROUTES"))
             echo("Movement traffic tiles %s tick %llu total %u disk %u reused %u time_ms %.2f max_tile_ms %.2f",
                 r.source.name.c_str(),static_cast<unsigned long long>(world.TickNumber()),

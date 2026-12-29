@@ -5404,6 +5404,92 @@ void CookedTileCases() {
   Require(fromPack.packagedTiles==8 && fromPack.loadedTiles==8 && fromPack.contentHash==cold.report.contentHash &&
       fromPack.triangleVisits==0 && bundled.Directory().empty(),"read-only packaged sector failed");
   {
+    const auto name="ground-0000.navpack";
+    const auto path=files(name);
+    std::vector<std::filesystem::path> tiles;
+    for (const auto& file:std::filesystem::directory_iterator(path.parent_path()))
+      if (file.path().extension()==".nav") tiles.push_back(file.path());
+    Require(tiles.size()==8,"tile fixture has unexpected coverage");
+    const auto pack=[&](bool omitFirst) {
+      std::ofstream out(path,std::ios::binary);
+      const auto geometry=bundled.Geometry();
+      const std::uint32_t count=unsigned(tiles.size())-unsigned(omitFirst);
+      out.write("NWP1",4).write(reinterpret_cast<const char*>(&count),4)
+          .write(reinterpret_cast<const char*>(&geometry),8);
+      std::uint64_t hash=14695981039346656037ull;
+      out.write(reinterpret_cast<const char*>(&hash),8);
+      for (const auto& tile:tiles) {
+        if (omitFirst && tile.stem().string().find("-0-0")!=std::string::npos) continue;
+        std::ifstream in(tile,std::ios::binary);
+        unsigned char header[48];
+        in.read(reinterpret_cast<char*>(header),sizeof(header));
+        Require(bool(in),"missing cooked header");
+        for (auto c:header) { hash^=c; hash*=1099511628211ull; }
+        in.seekg(0);
+        out<<in.rdbuf();
+      }
+      out.seekp(16).write(reinterpret_cast<const char*>(&hash),8);
+      Require(bool(out),"could not write the cooked test pack");
+    };
+    pack(false);
+    GroundTileArchive resident(scene,{},files),privateCache(scene,root);
+    resident.Preload({name},1024*1024);
+    privateCache.Preload({},1024*1024);
+    GroundBake hot(scene,body,all,settings,&resident),
+        local(scene,body,all,settings,&privateCache);
+    Require(!local.AdvanceQueued() && local.Report().tiles==1 && privateCache.Stats().memoryReads==1,
+        "private cache changed the queue schedule");
+    {
+      GroundTileArchive limited(scene,{},files);
+      limited.Preload({name},0);
+      GroundBake spilled(scene,body,all,settings,&limited);
+      Require(spilled.AdvanceQueued() && limited.Stats().spilled && limited.Stats().diskReads &&
+          spilled.Report().contentHash==cold.report.contentHash,"memory budget changed pack timing or geometry");
+    }
+    pack(true);
+    GroundTileArchive incomplete(scene,{},files);
+    incomplete.Preload({name},1024*1024);
+    GroundBake mixed(scene,body,all,settings,&incomplete);
+    Require(!mixed.AdvanceQueued() && mixed.Report().tiles==1 && mixed.Report().loadedTiles==0,
+        "pack miss must not consume a second tile");
+    const auto checkpoint=mixed.Checkpoint();
+    GroundBake resumed(scene,body,checkpoint,&incomplete,world);
+    Require(resumed.Report().loadedTiles==1 && resumed.AdvanceQueued() && mixed.AdvanceQueued() &&
+        resumed.Report().contentHash==cold.report.contentHash && mixed.Report().contentHash==cold.report.contentHash,
+        "resume lost the new static tile or changed batch boundaries");
+    std::filesystem::resize_file(path,std::filesystem::file_size(path)-1);
+    GroundTileArchive truncated(scene,{},files);
+    truncated.Preload({name},1024*1024);
+    Require(truncated.Stats().packed==0,"truncated index was published");
+    std::filesystem::remove(path);
+    GroundBake second(scene,body,all,settings,&resident);
+    Require(hot.AdvanceQueued() && second.AdvanceQueued() && resident.Stats().memoryReads==16 &&
+        !resident.Stats().diskReads && hot.Report().loadedTiles==8 &&
+        hot.Report().contentHash==cold.report.contentHash && second.Report().contentHash==cold.report.contentHash,
+        "resident data depended on a file or a previous Detour installation");
+    GroundBake tiny(scene,body,all,settings,&resident);
+    Require(!tiny.AdvanceQueued(12,1) && tiny.Report().tiles==1,"large head tile starved or exceeded its turn");
+    Require(!tiny.AdvanceQueued(3) && tiny.Report().tiles==4,"batch crossed its tile quota");
+    GroundBake continuation(scene,body,tiny.Checkpoint(),&resident,world);
+    Require(continuation.AdvanceQueued() && continuation.Report().contentHash==cold.report.contentHash,
+        "packed checkpoint installed a different set or order of tiles");
+    auto cut=settings;
+    GroundObstacle wall;
+    wall.base={Point3{16,0,-16},Point3{16,0,0},Point3{18,0,0},Point3{18,0,-16}};
+    wall.top=4;
+    cut.obstacles={wall};
+    GroundBake dynamic(scene,body,all,cut,&resident);
+    while (!dynamic.Finished()) {
+      const auto before=dynamic.Report();
+      dynamic.AdvanceQueued();
+      const auto count=dynamic.Report().tiles-before.tiles;
+      Require(count==1 || count==dynamic.Report().loadedTiles-before.loadedTiles,"batched a live obstacle");
+    }
+    Require(dynamic.Report().loadedTiles<8 &&
+        Route(dynamic.CompletedMesh(),world,body,{4,0,-8},{20,0,-8}).status==GroundPathStatus::Partial,
+        "pack replaced live traffic geometry");
+  }
+  {
     GroundBake partial(scene,body,all,settings);
     Require(!partial.Advance(1) && partial.Report().tiles==1,"ground bake exceeded one tile");
     ExpectBakeFailure(GroundReason::InvalidInput,[&] { partial.TakeMesh(); },"partially built mesh escaped");

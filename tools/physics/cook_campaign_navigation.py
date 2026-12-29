@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 
 from build_campaign_placement_pack import build
 from run_game_check import run_game_check
+from ground_tiles import pack_ground_tiles
 from patrol_schedule import read_run, write_schedule
 
 
@@ -53,6 +54,7 @@ def prepare(retail: Path, lab: Path, destination: Path, levels: list[str], ticks
                         write_schedule(tracks, output / "patrol.schedule", selected)
                     else:
                         read_run(tracks[0], output / "patrol.motion")
+                count = 0
                 if ticks:
                     # Warm exactly the routes that will use these proposals.
                     overlay = root / f"placement-{level}"
@@ -61,9 +63,8 @@ def prepare(retail: Path, lab: Path, destination: Path, levels: list[str], ticks
                     run_game_check(command, output=None).check_returncode()
                     # The archive writes only permanent, uncarved tiles. Never take
                     # files from a shared player cache or copy scratch directories.
-                    for path in sorted(cache.glob("v1-*/*.nav")):
-                        path.replace(output / path.name)
-                print(level, len(list(output.glob("*.turn"))), "turns,", len(list(output.glob("*.nav"))), "tiles")
+                    count = pack_ground_tiles(list(cache.glob("v1-*/*.nav")), output)
+                print(level, len(list(output.glob("*.turn"))), "turns,", count, "tiles")
                 output.rename(stage / level)
             stage.rename(destination)
     finally:

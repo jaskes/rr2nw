@@ -60,7 +60,7 @@ struct GroundBakeReport {
   std::uint64_t rasterizedTriangles=0,columns=0;
   std::uint64_t walkableBeforeLedges=0,ledgeFilteredSpans=0;
   std::uint32_t tiles=0,emptyTiles=0,polygons=0,maximumTilePolygons=0;
-  std::uint32_t loadedTiles=0,packagedTiles=0,triangulatedTiles=0,reusedTrafficTiles=0;
+  std::uint32_t loadedTiles=0,packagedTiles=0,triangulatedTiles=0,reusedTrafficTiles=0,queueTurns=0;
   std::uint32_t radiusCells=0,heightCells=0,climbCells=0,borderCells=0;
   std::uint32_t nativeReferenceBytes=0;
   std::size_t scratchPeakBytes=0,residentBytes=0;
@@ -163,6 +163,9 @@ class GroundBake {
   GroundBake& operator=(GroundBake&&) noexcept;
   ~GroundBake();
   bool Advance(std::uint32_t maximumTiles);
+  // One shared runtime queue turn. Offline cooks and checkpoint replay
+  // still request an exact tile count with Advance.
+  bool AdvanceQueued(unsigned maximumTiles=12,unsigned maximumBytes=256*1024);
   const GroundBakeReport& Report() const;
   bool HasTraffic() const;
   GroundBakeCheckpoint Checkpoint() const;
@@ -171,6 +174,7 @@ class GroundBake {
   GroundNavMesh CompletedMesh() const;
   GroundNavMesh TakeMesh();
  private:
+  bool AdvanceSlice(std::uint32_t maximumTiles,unsigned batchBytes);
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };

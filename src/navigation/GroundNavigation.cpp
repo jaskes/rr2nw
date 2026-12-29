@@ -496,7 +496,7 @@ struct GroundBake::Impl {
   Impl(std::shared_ptr<const WorldDefinition> definition,const BodyDefinition& profile,GroundTileRect tiles,
       const GroundBakeSettings& settings,const GroundTileArchive* archiveSource,const PhysicsWorld* liveWorld);
   void PrepareSource();
-  void BuildTile(unsigned x,unsigned z);
+  void BuildTile(unsigned x,unsigned z,unsigned* remaining,bool first);
   void backend(bool good,const char* message) const {
     Require(good&&!scratch.denied&&!mesh->resident.denied,
         scratch.denied||mesh->resident.denied ? GroundReason::AllocationCapacity : GroundReason::BackendFailure,message);
@@ -731,13 +731,12 @@ void GroundBake::Impl::PrepareSource() {
   }
   Require(!scene.waterHeight||Finite(*scene.waterHeight),GroundReason::InvalidInput,"nonfinite water height");
 }
-void GroundBake::Impl::BuildTile(unsigned x,unsigned z) {
+void GroundBake::Impl::BuildTile(unsigned x,unsigned z,unsigned* remaining,bool first) {
   const auto& scene=mesh->definition->scene;
   const auto& terrain=mesh->definition->terrain;
   const auto& bounds=mesh->definition->bounds;
   const auto& settings=mesh->settings;
   auto& report=mesh->report;
-  ++report.tiles; report.columns+=padded*padded;
   const double border=report.borderCells*settings.cellSize;
   Bounds tile{{bounds.minimum.x+x*settings.tileSize-border,0,bounds.minimum.z+z*settings.tileSize-border},
       {bounds.minimum.x+(x+1)*settings.tileSize+border,0,bounds.minimum.z+(z+1)*settings.tileSize+border}};
@@ -751,6 +750,15 @@ void GroundBake::Impl::BuildTile(unsigned x,unsigned z) {
       [&](const Bounds& b){return Overlap(b,paddedTile);});
   auto* tileArchive=carve || hasMover ? nullptr : archive;
   const GroundTileArchive::Tile key{x,z,settings.maximumPolygonsPerTile,cookKey};
+  if (remaining) {
+    // The installed level pack defines the schedule. Private cache hits
+    // cost one full turn, exactly like fresh Recast or a traffic cut.
+    const auto cost=tileArchive ? tileArchive->PreparedBytes(key) : 0;
+    if (!cost || cost>*remaining) {
+      *remaining=0;
+      if (!first) return;
+    } else *remaining-=cost;
+  }
   using TileData=Owner<void,dtFree>;
   const auto install=[&](TileData tileData,int bytes,unsigned polys) {
     auto* data=static_cast<unsigned char*>(tileData.get());
@@ -765,12 +773,20 @@ void GroundBake::Impl::BuildTile(unsigned x,unsigned z) {
     unsigned char* data=nullptr; int bytes=0; unsigned polys=0;
     bool bundled=false;
     if (tileArchive->Read(key,data,bytes,polys,&bundled)) {
+      ++report.tiles; report.columns+=padded*padded;
       if (bundled) ++report.packagedTiles;
       install(TileData(data,dtFree),bytes,polys);
       ++report.loadedTiles;
       return;
     }
   }
+  // An unavailable spill file can require a new bake. Never run two
+  // such bakes or start one at the end of a batch of cached tiles.
+  if (remaining) {
+    *remaining=0;
+    if (!first) return;
+  }
+  ++report.tiles; report.columns+=padded*padded;
   if (!prepared) {
     const auto start=std::chrono::steady_clock::now();
     PrepareSource();
@@ -1064,7 +1080,17 @@ const GroundBakeReport& GroundBake::Report() const {
   Require(bool(impl_),GroundReason::InvalidInput,"inactive ground bake");
   return impl_->mesh->report;
 }
-bool GroundBake::Advance(std::uint32_t maximumTiles) try {
+bool GroundBake::AdvanceQueued(unsigned maximumTiles,unsigned maximumBytes) {
+  Require(maximumBytes>0,GroundReason::InvalidInput,"empty ground bake byte quota");
+  // A single-tile turn needs no pack lookup to decide the next tile.
+  if (maximumTiles==1 && impl_ && !Finished()) {
+    ++impl_->mesh->report.queueTurns;
+    return Advance(1);
+  }
+  return AdvanceSlice(maximumTiles,maximumBytes);
+}
+bool GroundBake::Advance(std::uint32_t maximumTiles) { return AdvanceSlice(maximumTiles,0); }
+bool GroundBake::AdvanceSlice(std::uint32_t maximumTiles,unsigned batchBytes) try {
   Require(impl_ && maximumTiles,GroundReason::InvalidInput,"invalid ground bake slice");
   auto& mesh=*impl_->mesh;
   const auto& tiles=mesh.tiles;
@@ -1072,12 +1098,15 @@ bool GroundBake::Advance(std::uint32_t maximumTiles) try {
   const auto began=std::chrono::steady_clock::now();
   AllocationScope allocation(impl_->scratch,mesh.resident);
   const unsigned total=mesh.TileCount();
-  for (unsigned i=0;i<maximumTiles && report.tiles<total;++i) {
+  if (batchBytes && report.tiles<total) ++report.queueTurns;
+  unsigned remaining=batchBytes ? batchBytes : 1;
+  for (unsigned i=0;i<maximumTiles && report.tiles<total && remaining;++i) {
     const auto next=report.tiles;
     const auto tileBegin=std::chrono::steady_clock::now();
     const auto tile=mesh.settings.selectedTiles.empty() ? GroundTileIndex{tiles.x+next%tiles.width,tiles.z+next/tiles.width} :
         mesh.settings.selectedTiles[next];
-    impl_->BuildTile(tile.x,tile.z);
+    impl_->BuildTile(tile.x,tile.z,batchBytes ? &remaining : nullptr,i==0);
+    if (report.tiles==next) break;
     const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-tileBegin).count();
     report.maximumTileMilliseconds=std::max(report.maximumTileMilliseconds,elapsed);
   }

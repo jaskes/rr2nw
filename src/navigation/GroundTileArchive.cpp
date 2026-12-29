@@ -8,6 +8,8 @@
 #include <cstring>
 #include <cstdlib>
 #include <fstream>
+#include <map>
+#include <tuple>
 
 namespace rr2nw::navigation {
 namespace {
@@ -96,6 +98,147 @@ bool Valid(const unsigned char* data,int size,GroundTileArchive::Tile tile,unsig
 }
 }
 
+namespace {
+struct PackHeader {
+  std::uint32_t magic,count;
+  std::uint64_t world,indexChecksum;
+};
+static_assert(sizeof(PackHeader)==24);
+using Key=std::tuple<std::uint64_t,unsigned,unsigned>;
+Key Identity(GroundTileArchive::Tile tile) { return {tile.profile,tile.x,tile.z}; }
+constexpr unsigned maxRecords=65536;
+constexpr std::size_t maxIndex=262144;
+constexpr std::streamoff maxPackBytes=64*1024*1024;
+struct Record {
+  std::vector<unsigned char> bytes;
+  std::filesystem::path spill;
+  std::shared_ptr<std::ifstream> packStream;
+  std::uint64_t checksum=0;
+  std::streamoff offset=0;
+  unsigned size=0,polygons=0;
+  bool bundled=false,packed=false;
+};
+bool ReadPayload(std::istream& in,const Header& h,Record& record) {
+  record.size=h.bytes;
+  record.checksum=h.checksum;
+  record.bytes.resize(h.bytes);
+  if (!h.bytes) return h.checksum==offset;
+  auto* bytes=record.bytes.data();
+  return in.read(reinterpret_cast<char*>(bytes),h.bytes) && Checksum(bytes,h.bytes)==h.checksum &&
+      Valid(bytes,int(h.bytes),{h.x,h.z,4096,h.profile},record.polygons);
+}
+}
+
+struct GroundTileArchive::Storage {
+  mutable std::mutex mutex;
+  std::map<Key,Record> index;
+  Statistics stats;
+  std::size_t budget=0;
+  bool complete=true;
+
+  void Keep(Key key,Record record,const std::filesystem::path& path,const std::shared_ptr<std::ifstream>& stream={}) {
+    if (index.size()>=maxIndex) { complete=false; return; }
+    if (record.size>budget-stats.bytes) {
+      if (path.empty()) { complete=false; return; }
+      record.spill=path;
+      if (record.packed) record.packStream=stream;
+      std::vector<unsigned char>().swap(record.bytes);
+    }
+    const auto [it,inserted]=index.emplace(key,std::move(record));
+    if (!inserted) return;
+    const auto& tile=it->second;
+    if (tile.spill.empty()) {
+      stats.bytes+=tile.size;
+      ++stats.resident;
+    } else ++stats.spilled;
+    if (tile.packed) ++stats.packed;
+    else if (tile.bundled) ++stats.loose;
+    else ++stats.local;
+  }
+};
+GroundTileArchive::~GroundTileArchive()=default;
+GroundTileArchive::Statistics GroundTileArchive::Stats() const {
+  if (!storage_) return {};
+  const std::lock_guard<std::mutex> lock(storage_->mutex);
+  return storage_->stats;
+}
+unsigned GroundTileArchive::PreparedBytes(Tile tile) const {
+  if (!storage_) return 0;
+  const std::lock_guard<std::mutex> lock(storage_->mutex);
+  const auto it=storage_->index.find(Identity(tile));
+  if (it==storage_->index.end() || !it->second.packed || it->second.polygons>tile.polygonLimit) return 0;
+  return unsigned(sizeof(Header))+it->second.size;
+}
+void GroundTileArchive::Preload(const std::vector<std::filesystem::path>& files,std::size_t payloadBudget) {
+  if (storage_ || !For(definition_)) return;
+  auto table=std::make_unique<Storage>();
+  table->budget=payloadBudget;
+  const auto load=[&](const std::filesystem::path& path,bool bundled,bool packed) {
+    auto stream=std::make_shared<std::ifstream>(path,std::ios::binary|std::ios::ate);
+    auto& in=*stream;
+    if (!in) return;
+    const std::streamoff length=in.tellg();
+    if (length<0 || length>maxPackBytes) return;
+    in.seekg(0);
+    PackHeader pack{0,1,signature_,0};
+    if (packed && (!in.read(reinterpret_cast<char*>(&pack),sizeof(pack)) || pack.magic!=0x3150574e ||
+        !pack.count || pack.count>maxRecords || pack.world!=signature_)) return;
+    // Check record boundaries and identity before publishing anything
+    // from a pack. A corrupt individual tile falls back to normal baking.
+    std::vector<Header> headers(pack.count);
+    std::streamoff start=packed ? sizeof(pack) : 0;
+    for (auto& h:headers) {
+      if (!in.read(reinterpret_cast<char*>(&h),sizeof(h)) || h.magic!=magic || h.world!=signature_ ||
+          h.version!=DT_NAVMESH_VERSION || h.bytes>maxTileBytes) return;
+      if (!packed && Path({h.x,h.z,4096,h.profile}).filename()!=path.filename()) return;
+      start+=sizeof(h)+h.bytes;
+      if (start>length || !in.seekg(h.bytes,std::ios::cur)) return;
+    }
+    if (start!=length || (packed && pack.indexChecksum!=Checksum(
+        reinterpret_cast<const unsigned char*>(headers.data()),headers.size()*sizeof(Header)))) return;
+    start=packed ? sizeof(pack) : 0;
+    for (const auto& h:headers) {
+      Record record;
+      record.offset=start;
+      record.bundled=bundled;
+      record.packed=packed;
+      start+=sizeof(h)+h.bytes;
+      if (!in.seekg(record.offset+std::streamoff(sizeof(h))) || !ReadPayload(in,h,record)) continue;
+      const Key key{h.profile,h.x,h.z};
+      if (!bundled) {
+        const auto existing=table->index.find(key);
+        if (existing!=table->index.end()) {
+          // Use the local copy only if it agrees with the shipped content.
+          // Its presence must not affect the deterministic installation budget.
+          auto& original=existing->second;
+          if (original.spill.empty() && original.bytes==record.bytes) {
+            original.bundled=false;
+            original.bytes=std::move(record.bytes);
+          }
+          continue;
+        }
+      }
+      table->Keep(key,std::move(record),path,stream);
+    }
+  };
+  if (packaged_) for (const auto& name:files) {
+    if (name.has_parent_path()) continue;
+    const auto path=packaged_(name);
+    if (!path.empty()) load(path,true,name.extension()==".navpack");
+  }
+  if (!directory_.empty()) {
+    std::error_code ec;
+    std::filesystem::directory_iterator it(directory_,ec),end;
+    for (;!ec && it!=end;it.increment(ec)) {
+      if (table->index.size()>=maxIndex) { table->complete=false; break; }
+      if (it->path().extension()==".nav" && it->is_regular_file(ec) && !it->is_symlink(ec))
+        load(it->path(),false,false);
+    }
+    if (ec) table->complete=false;
+  }
+  storage_=std::move(table);
+}
+
 std::filesystem::path GroundTileArchive::UserDirectory() {
 #ifdef _WIN32
   if (const auto* directory=_wgetenv(L"RR2NW_NAV_CACHE")) return directory;
@@ -126,6 +269,42 @@ std::filesystem::path GroundTileArchive::Path(Tile tile) const {
 bool GroundTileArchive::Read(Tile tile,unsigned char*& data,int& bytes,unsigned& polygons,bool* bundled) const {
   data=nullptr; bytes=0; polygons=0;
   if (bundled) *bundled=false;
+  if (storage_) {
+    const std::lock_guard<std::mutex> lock(storage_->mutex);
+    const auto it=storage_->index.find(Identity(tile));
+    if (it!=storage_->index.end()) {
+      const auto& record=it->second;
+      if (record.polygons>tile.polygonLimit) return false;
+      if (bundled) *bundled=record.bundled;
+      if (record.size) {
+        data=static_cast<unsigned char*>(dtAlloc(record.size,DT_ALLOC_PERM));
+        if (!data) return false;
+      }
+      if (record.spill.empty()) {
+        if (record.size) std::memcpy(data,record.bytes.data(),record.size);
+        ++storage_->stats.memoryReads;
+      } else {
+        // Share the open stream for all nonresident tiles of a pack. The
+        // original checked range and checksum stay pinned to this level.
+        ++storage_->stats.diskReads;
+        std::ifstream loose;
+        if (!record.packStream) loose.open(record.spill,std::ios::binary);
+        auto& in=record.packStream ? *record.packStream : loose;
+        in.clear();
+        if (!in.seekg(record.offset+std::streamoff(sizeof(Header))) ||
+            !in.read(reinterpret_cast<char*>(data),record.size) || Checksum(data,record.size)!=record.checksum ||
+            !Valid(data,int(record.size),tile,polygons)) {
+          dtFree(data); data=nullptr;
+          return false;
+        }
+      }
+      bytes=int(record.size);
+      polygons=record.polygons;
+      return true;
+    }
+    if (storage_->complete) return false;
+    ++storage_->stats.diskReads;
+  }
   const auto path=Path(tile);
   if (!directory_.empty() && ReadFile(path,tile,data,bytes,polygons)) return true;
   if (!packaged_) return false;
@@ -185,7 +364,20 @@ void GroundTileArchive::WriteTraffic(Tile tile,std::vector<unsigned char> areas,
   nextTraffic_=(nextTraffic_+1)%traffic_.size();
 }
 void GroundTileArchive::Write(Tile tile,const unsigned char* data,int bytes) const {
-  if (directory_.empty() || bytes<0 || unsigned(bytes)>maxTileBytes) return;
+  if (bytes<0 || unsigned(bytes)>maxTileBytes || (bytes && !data)) return;
+  if (storage_) {
+    const std::lock_guard<std::mutex> lock(storage_->mutex);
+    try {
+      Record record;
+      record.size=unsigned(bytes);
+      if (bytes) {
+        if (!Valid(data,bytes,tile,record.polygons)) return;
+        record.bytes.assign(data,data+bytes);
+      }
+      storage_->Keep(Identity(tile),std::move(record),{});
+    } catch (const std::bad_alloc&) { storage_->complete=false; }
+  }
+  if (directory_.empty()) return;
   const auto target=Path(tile);
   // Claim a unique temporary directory atomically, including when two game
   // processes cook the same tile. Readers only ever open the renamed file.
