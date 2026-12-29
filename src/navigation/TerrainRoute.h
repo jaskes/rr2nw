@@ -9,5 +9,5 @@ std::vector<physics::Point3> FindTerrainRoute(const physics::LegacyTerrain& terr
     std::optional<double> swimmingHeight);
 std::optional<GroundTileRect> SelectTerrainCorridor(const physics::WorldDefinition& level,
     const physics::BodyDefinition& walker,physics::Point3 start,physics::Point3 goal,GroundBakeSettings& grid,
-    bool trySmallerTiles=false);
+    bool trySmallerTiles=false,const physics::PhysicsWorld* offlineCrossings=nullptr);
 }

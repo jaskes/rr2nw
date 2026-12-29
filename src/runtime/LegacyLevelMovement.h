@@ -4,7 +4,7 @@
 #include <memory>
 #include <vector>
 
-namespace rr2nw::navigation { struct PatrolTurnSource; }
+namespace rr2nw::navigation { struct PatrolTurnSource; class PatrolWalks; }
 class CViewScene;
 class SimulationContext;
 struct SActiveWorldSnapshot;
@@ -48,6 +48,7 @@ public:
     std::vector<CFVector3> GroundApproach(const KR_ObjectID& actor,const CFVector3& destination,double radius,const CFVector3* blockedToward=nullptr);
     std::vector<rr2nw::physics::LegacyRouteObservation> ObserveRoutes() const;
     std::vector<rr2nw::navigation::PatrolTurnSource> PatrolBends() const;
+    rr2nw::navigation::PatrolWalks& WalkingCoverage();
     bool Show(People &actor) override;
     void Place(Taxi &actor) override;
     void Place(Tank &actor,const CFVector3& marker,double time) override;

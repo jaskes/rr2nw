@@ -42,6 +42,45 @@ The generated files stay with the local installation.
   invalidate the approach. The BND1 slot extension preserves a partial fit
   or the current one-visit path through the gate.
 
+### Preparing a walking patrol
+
+To include a crossing in a fresh local navigation directory, run
+`python tools/physics/cook_campaign_navigation.py RETAIL LAB OUTPUT 02N --walk-patrol KP.18 --ticks 2500`.
+Repeat `--walk-patrol OWNER[@OCCURRENCE]` for other walkers on the same map.
+With `--ticks 0` the isolated walks still run and contribute static tiles.
+The population warmup is skipped. A separate run with the full population
+is needed to evaluate changes to traffic.
+
+The lab follows the original markers for one circuit and two repeats.
+On the last static retry it samples terrain and fixed walking surfaces to
+choose tiles around a possible crossing. The game uses the resulting
+`patrol.walk` (WLK1) table only for that direction, geometry, body profile,
+ground layer and compatible entrance. For example, the two directions of
+the 02N KP.18 crossing have different approaches and different tile lists.
+No steering, ground contact or permission to cross is stored.
+
+When a proposed crossing uses fewer tiles than the original sparse
+request, the cook keeps adjacent tiles from the original approaches up to
+that request's tile count. It checks direct edge neighbours only, nearest
+to the endpoints first. A wider crossing keeps its full set within the
+sector limit. There are no empty turns to force a particular completion
+tick. Check other patrols when changing coverage because releasing a job
+can change the next driver selected from the shared queue.
+
+The live driver still resolves both endpoints and needs a complete Detour
+path. If the proposed area misses a connection or a moving surface
+invalidates the path, the driver retries the ordinary sector on the same
+attempt. A rejected proposal invalidates the offline cook. An active bake
+in a slot retains the grid, ordered tile set and cursor. The shared queue
+still grants one tile per turn, including for prepared crossings.
+
+To inspect the physical contacts on the original 02N bridge, run the lab
+with `RETAIL/Level.02N --solo-patrol=KP.18 --mod-dir PLACEMENT --record TRACK`
+through `tools/physics/Invoke-GameCheck.ps1`. Use the placement overlay
+containing the prepared crossings and a fresh track path. Run
+`python tools/physics/check_walking_crossing.py TRACK` to verify all 30
+marker visits, the two ramps and 17 deck sections in each direction.
+
 ## Braking distance on descents
 
 [ChassisMotion](../../../src/physics/ChassisMotion.cpp) reuses the

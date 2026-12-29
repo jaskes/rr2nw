@@ -357,7 +357,8 @@ LegacyPeopleMovement::LegacyPeopleMovement(std::shared_ptr<const WorldDefinition
     :level_(std::move(level)),archive_(level_,GroundTileArchive::UserDirectory(),
         LevelNavigationFiles(level_->identity)),session_(session),
         departures_(ReadDepartures(LevelNavigationFiles(level_->identity)("patrol.schedule"),archive_.Geometry())),
-        recording_(PatrolRecording::Load(LevelNavigationFiles(level_->identity)("patrol.motion"),archive_.Geometry())) {
+        recording_(PatrolRecording::Load(LevelNavigationFiles(level_->identity)("patrol.motion"),archive_.Geometry())),
+        walks_(PatrolWalks::Load(LevelNavigationFiles(level_->identity)("patrol.walk"),archive_.Geometry())) {
   using Clock=std::chrono::steady_clock;
   const auto began=Clock::now();
   std::vector<std::filesystem::path> files;
@@ -1759,6 +1760,26 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
             IsChassis(body.motion) || walk,coarseChassis);
       }
     }
+    // Bind a prepared crossing only on the last static retry. Leave the
+    // live endpoints, layer checks, collision tests and tile queue intact.
+    std::optional<std::pair<GroundTileRect,GroundBakeSettings>> walkingFallback;
+    if (walks_.Active() && patrolLeg && body.motion==MotionKind::Character && !r.pointOrder &&
+        r.detourAttempts==3 && !r.passing && !r.blocker.unit && r.Routine()==UnitRoutine::Patrol) {
+      const PatrolWalks::Leg leg{r.source.nodes.at(r.Previous()),r.source.nodes.at(r.Next()),
+          binding.modelCOM,binding.soleY,r.arrivalRadius,binding.terrainOnly};
+      auto trial=bake;
+      const auto prepared=walks_.Select(world,handle,body,leg,r.path.front().center,r.path[1].center,trial);
+      // A resumed regular bake (including an expanded rectangle) uses
+      // 128 cells per tile. Never replace it with the failed 256/512 grid.
+      if (prepared && (!ready || ready->Match(body,*prepared,trial,&world)!=GroundSectorMatch::Incompatible)) {
+        walkingFallback.emplace(area,std::move(bake));
+        bake=std::move(trial);
+        area=*prepared;
+        if (r.trace && !ready) echo("Movement walking coverage %s tick %llu from %d to %d tiles %u",
+            r.source.name.c_str(),static_cast<unsigned long long>(world.TickNumber()),r.Previous(),r.Next(),
+            unsigned(bake.selectedTiles.size()));
+      }
+    }
     // A temporary obstruction belongs to the current leg, never to the
     // remaining laps of a rolling patrol. Point orders keep their sparse grid.
     const bool splitCourse=avoid && wholeCourse && !r.pointOrder;
@@ -1778,6 +1799,13 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
     // Test full coverage first, including when resuming a wider bake from
     // a save. Only trim the first sparse search without moving obstacles.
     const auto coverage=[&] { return ready ? ready->Match(body,area,bake,&world) : GroundSectorMatch::Incompatible; };
+    const auto ordinaryWalk=[&] {
+      walks_.RejectCoverage();
+      if (r.trace) echo("Movement walking coverage %s rejected, restoring ordinary sector",r.source.name.c_str());
+      area=walkingFallback->first;
+      bake=std::move(walkingFallback->second);
+      queueBake();
+    };
     auto match=coverage();
     std::vector<GroundTileIndex> widerTiles;
     if (match==GroundSectorMatch::Incompatible && patrolLeg && IsChassis(body.motion) &&
@@ -1803,7 +1831,8 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
     // requests. Charge that failure to the driver's bounded recovery policy.
     const auto staleCorridor=[&] {
       if (avoid) throw GroundNavigationError(GroundReason::Occupied,"traffic changed during route search");
-      queueBake();
+      if (walkingFallback) ordinaryWalk();
+      else queueBake();
     };
     const GroundNavMesh* course=ready;
     if (splitCourse) {
@@ -1879,6 +1908,12 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
     try {
       for (std::size_t i=0;i<count;++i) endpoints.push_back(resolve(mesh,i));
     } catch (const GroundNavigationError& error) {
+      if (walkingFallback && (error.Reason()==GroundReason::NoPolygon ||
+          error.Reason()==GroundReason::AmbiguousLayer || error.Reason()==GroundReason::EndpointCapacity ||
+          error.Reason()==GroundReason::UnknownCoverage)) {
+        ordinaryWalk();
+        return;
+      }
       if (!widerTiles.empty()) {
         widen();
         return;
@@ -1935,6 +1970,10 @@ void LegacyPeopleMovement::BuildRoute(Route& r,const LegacyBodyBinding& binding,
       const GroundPathResult* path;
       do { path=&AdvanceGroundPath(search,256,i==1 && arrivalArea ? &*arrivalArea : nullptr); }
       while (path->status==GroundPathStatus::Pending);
+      if (walkingFallback && (path->status!=GroundPathStatus::Full || path->corners.empty())) {
+        ordinaryWalk();
+        return;
+      }
       if (!widerTiles.empty() && path->status!=GroundPathStatus::Full) {
         widen();
         return;

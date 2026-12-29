@@ -5,6 +5,7 @@
 #include "WheeledManeuver.h"
 #include "PatrolTurn.h"
 #include "PatrolRecording.h"
+#include "PatrolWalk.h"
 #include "NavigationArchive.h"
 #include "GroundTileArchive.h"
 #include "TerrainRoute.h"
@@ -5668,6 +5669,69 @@ void OutdoorRouteAroundRidge() {
       grid.tileSize==128*grid.cellSize && grid.selectedTiles.size()<=grid.maximumTiles,
       "dense terrain retry did not use smaller tiles within the same budget");
 }
+void PreparedWalkingCrossing() {
+  TileTestDirectory directory;
+  const auto file=directory.path/"patrol.walk";
+  const auto body=Soldier();
+  const Point3 start{4,5,-8},goal{28,5,-8};
+  for (const bool moving:{true,false}) {
+    auto scene=Scene("walking-crossing");
+    scene->terrain={32,16,1,1,std::vector<std::uint8_t>(32*16,5)};
+    for (unsigned row=0;row<16;++row)
+      for (unsigned x=10;x<=22;++x) scene->terrain.samples[row*32+x]=0;
+    scene->scene.waterHeight=3;
+    Floor(*scene,8,24,-11,-5,5);
+    scene->scene.placements.front().kinematic=moving;
+    PhysicsWorld world(scene);
+    const auto unit=world.Spawn(Request(body,start));
+    Require(unit.status==SpawnStatus::Created,"walking crossing departure");
+    world.Tick();
+    BodyState live;
+    Require(world.Read(unit.body,live),"walking crossing body");
+    PatrolWalks::Leg leg{start,goal,{0,0,0},-1.05,.35,false};
+    GroundBakeSettings grid;
+    grid.tileSize=16;
+    auto hints=PatrolWalks::Load({},42);
+    Require(!hints.Select(world,unit.body,body,leg,live.pose.position,goal,grid),"implicit walking cook");
+    hints.BeginCook();
+    const auto area=hints.Select(world,unit.body,body,leg,live.pose.position,goal,grid);
+    if (moving) {
+      Require(!area && grid.selectedTiles.empty() && !hints.Size(),"moving deck baked as a static crossing");
+      continue;
+    }
+    Require(area && !grid.selectedTiles.empty() && hints.Size()==1,"dry crossing did not propose coverage");
+    auto bytes=hints.Encode();
+    hints.RejectCoverage();
+    bool rejected=false;
+    try { (void)hints.Encode(); }
+    catch (const std::runtime_error&) { rejected=true; }
+    Require(rejected,"a fallback lap validated a rejected walking corridor");
+    const auto write=[&] {
+      std::ofstream out(file,std::ios::binary|std::ios::trunc);
+      out.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+      Require(bool(out),"could not write walking coverage fixture");
+    };
+    write();
+    auto loaded=PatrolWalks::Load(file,42);
+    Require(loaded.Size()==1 && !PatrolWalks::Load(file,43).Size(),"walking coverage geometry key");
+    GroundBakeSettings original;
+    original.tileSize=16;
+    std::swap(leg.from,leg.to);
+    Require(!loaded.Select(world,unit.body,body,leg,live.pose.position,goal,original),"opposite direction accepted");
+    std::swap(leg.from,leg.to);
+    auto other=body;
+    other.dimensions.x+=.02;
+    Require(!loaded.Select(world,unit.body,other,leg,live.pose.position,goal,original) &&
+        !loaded.Select(world,unit.body,body,leg,goal,goal,original) && original.selectedTiles.empty() &&
+        original.tileSize==16,"incompatible walking profile or pose changed the bake");
+    Require(loaded.Select(world,unit.body,body,leg,live.pose.position,goal,original) &&
+        original.tileSize==grid.tileSize && original.selectedTiles.size()==grid.selectedTiles.size(),
+        "loaded walking coverage changed");
+    bytes[bytes.size()/2]^=1;
+    write();
+    Require(!PatrolWalks::Load(file,42).Size(),"damaged walking coverage accepted");
+  }
+}
 void SparseGroundSector() {
   auto scene=Scene("diagonal-sector");
   scene->bounds={{0,-10,-96},{96,50,0}};
@@ -6851,7 +6915,7 @@ int main(int argc,char** argv) {
     EmptyMemory();
     CookedTileCases(); EmptyMemory();
     DenseGroundContours(); EmptyMemory();
-    OutdoorRouteAroundRidge(); SparseGroundSector(); EmptyMemory();
+    OutdoorRouteAroundRidge(); PreparedWalkingCrossing(); SparseGroundSector(); EmptyMemory();
     DisconnectedSector(false); DisconnectedSector(true); EmptyMemory();
     for (const auto body:{Soldier(),Walker()}) for (const bool fits:{false,true}) {
       NarrowPassage(body,fits); EmptyMemory();
