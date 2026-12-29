@@ -958,10 +958,11 @@ bool LegacyPeopleMovement::Route::AwaitingWheeledDetour(BodyHandle peer) const {
       blocker.generation==peer.generation;
 }
 
-bool LegacyPeopleMovement::TryEarlyPassage(Route& r,BodyHandle handle) {
+bool LegacyPeopleMovement::TryEarlyPassage(Route& r,BodyHandle handle,bool onFirstStop) {
   // Two stopped drivers can otherwise carve one another into separate
   // detours. The first to pull away invalidates the other driver's search.
-  // Negotiate once, while both are still braking for their first retry.
+  // Negotiate once, while braking or when the later stop overlaps the
+  // first driver's incomplete sector.
   if (!r.blocker.unit || r.blocker.unit==handle.unit) return false;
   const auto& world=session_.World();
   const auto waiting=[&](const Route& route,BodyHandle peer) {
@@ -970,16 +971,53 @@ bool LegacyPeopleMovement::TryEarlyPassage(Route& r,BodyHandle handle) {
   const auto neighbour=world.Find(r.blocker.unit);
   if (!waiting(r,neighbour)) return false;
   const auto it=routes_.find(neighbour.unit);
-  if (it==routes_.end() || !waiting(it->second,handle) ||
-      !StoppedForTraffic(world,handle) || !StoppedForTraffic(world,neighbour)) return false;
+  if (it==routes_.end()) return false;
+  auto& other=it->second;
+  if (onFirstStop) {
+    // The second driver may report the stop after its peer has already
+    // queued a detour. Negotiate once, before that search yields a route.
+    if (other.groundBake && (r.trace || other.trace))
+      echo("Movement route %s stopped during %s bake tick %llu tiles %u",r.source.name.c_str(),
+          other.source.name.c_str(),static_cast<unsigned long long>(world.TickNumber()),other.groundBake->Report().tiles);
+    if (!other.groundBake || other.groundBake->Finished() || !other.groundBake->HasTraffic() ||
+        other.detourAttempts!=1 || other.prepared || other.blocked || other.finished ||
+        other.blocker.unit!=handle.unit || other.blocker.generation!=handle.generation ||
+        other.bumper.unit!=handle.unit || other.blockedBy.size()!=1 || !other.blockedBy.count(handle.unit) ||
+        !r.blockedBy.empty()) return false;
+    const auto eligible=[](const Route& route) {
+      return route.Routine()==UnitRoutine::Patrol && route.motion==MotionKind::Wheeled &&
+          route.source.next==route.Next() && route.source.previous==route.Previous() &&
+          !route.bumper.behind && !route.bumper.surface && !route.passing && !route.departure &&
+          !route.vehicle && !route.walkingChassis && !route.turnaround && !route.patrolTurn &&
+          !route.detourSearch && !route.steeringSearch && !route.markerSearch && !route.wallSearch;
+    };
+    if (!eligible(r) || !eligible(other)) return false;
+  } else if (!waiting(other,handle)) return false;
+  if (!StoppedForTraffic(world,handle) || !StoppedForTraffic(world,neighbour)) return false;
+  if (onFirstStop) {
+    // A saved blocker is not evidence that the vehicles still face each other.
+    const auto sees=[&](BodyHandle a,BodyHandle b) {
+      BodyDefinition body;
+      double distance=0;
+      UnitId unit=0;
+      return world.ReadDefinition(a,body) &&
+          world.ChassisHullClearance(a,8,body.chassis.slopeRadians,distance,&unit) && unit==b.unit;
+    };
+    if (!sees(handle,neighbour) || !sees(neighbour,handle)) return false;
+  }
   // Use the same right of way as WaitForPassage. If there is no room
   // on that side, leave both normal detour attempts intact.
-  auto& other=it->second;
   const bool yield=handle.unit>neighbour.unit;
   auto& driver=yield ? other : r;
   const auto priority=yield ? neighbour : handle;
   const auto yielding=yield ? handle : neighbour;
   if (!OfferPassingPlace(yield ? r : other,yielding,driver,priority)) return false;
+  // BeginPassing discarded the yielding unit's search. If it was the
+  // priority driver's job, replace only its sole cut after an agreement.
+  if (onFirstStop && yield) {
+    driver.groundBake.reset();
+    driver.blockedBy.erase(yielding.unit);
+  }
   // The priority set for this tick was collected before the agreement.
   // Do not let a second driver due in this same tick start its own search.
   driver.retryTick=(std::max)(driver.retryTick,world.TickNumber()+1);
@@ -2596,7 +2634,11 @@ void LegacyPeopleMovement::Update() {
       }
       if (status==VehicleFollowStatus::Invalid) throw std::runtime_error("invalid physical route owner");
       if (status==VehicleFollowStatus::Stalled) {
+        const bool firstStop=r.motion==MotionKind::Wheeled && !r.detourAttempts &&
+            r.Routine()==UnitRoutine::Patrol && !r.usingPatrolTurn && r.vehicle->Next()<r.path.size();
         Retry(r,handle);
+        if (firstStop && r.detourAttempts==1 && r.blocker.unit)
+          TryEarlyPassage(r,handle,true);
         continue;
       }
       r.finished=status==VehicleFollowStatus::Arrived;

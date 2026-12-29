@@ -184,7 +184,7 @@ private:
   void WaitForPassage(Route& route,BodyHandle handle);
   void QueueWheeledTurn(UnitId unit,const Route& route,std::map<UnitId,double>& limits) const;
   bool WaitAtWalkerSpur(const Route& route) const;
-  bool TryEarlyPassage(Route& route,BodyHandle handle);
+  bool TryEarlyPassage(Route& route,BodyHandle handle,bool onFirstStop=false);
   bool OfferPassingPlace(Route& yielding,BodyHandle handle,Route& driver,BodyHandle vehicle);
   bool YieldToDrivenChassis(Route& route,BodyHandle handle);
   bool BeginPassing(Route& route,BodyHandle handle,const navigation::GroundPassingPlace& place,int node,const char* driver);
