@@ -1683,7 +1683,8 @@ int main(int argc,char** argv) {
     }
     // Legacy level initialization changes the process working directory.
     // Resolve caller paths first so diagnostics never land in retail assets.
-    const auto directory=std::filesystem::absolute(argv[1]);
+    auto directory=std::filesystem::absolute(argv[1]).lexically_normal();
+    if (!directory.has_filename()) directory=directory.parent_path();
     const auto turnOutput=cookTurns ? std::filesystem::absolute(mode.substr(turnPrefix.size())) : std::filesystem::path{};
     const auto previewFile=preview ? std::filesystem::absolute(argv[previewArg+1]) : std::filesystem::path{};
     const auto pointRecord=recordPoint ? std::filesystem::absolute(argv[previewArg+1]) : std::filesystem::path{};
@@ -1694,10 +1695,12 @@ int main(int argc,char** argv) {
       archivePath=std::filesystem::absolute(name);
     }
     const auto pack=withPack ? std::filesystem::absolute(argv[4]).string() : std::string{};
-    if ((saveOwners || actek || withPack) && !RecoveredModRuntime_Configure(directory.parent_path().string().c_str(),pack.c_str()))
-      throw std::runtime_error(std::string("could not mount placement data pack: ")+RecoveredModRuntime_LastError());
     auto activeDirectory=directory.string();
-    if (saveOwners || actek) {
+    if (saveOwners || actek || withPack) {
+      // Direct overlay reads work after Configure, but enumerating the level's
+      // prepared navigation files also needs the active level, as in the client.
+      if (!RecoveredModRuntime_Configure(directory.parent_path().string().c_str(),pack.c_str()))
+        throw std::runtime_error(std::string("could not mount placement data pack: ")+RecoveredModRuntime_LastError());
       char physical[4096]{};
       if (!RecoveredModRuntime_ActivateLevel(directory.filename().string().c_str(),physical,sizeof(physical)))
         throw std::runtime_error(RecoveredModRuntime_LastError());
