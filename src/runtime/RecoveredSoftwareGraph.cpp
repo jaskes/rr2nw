@@ -414,7 +414,7 @@ bool CreateSoftwareWindow(HINSTANCE instance) {
   }
 
   _gr_hWnd = CreateWindowExA(
-      WS_EX_APPWINDOW, kWindowClass, "Russian Roulette II: The Next Worlds",
+      WS_EX_APPWINDOW, kWindowClass, "Russian Roulette II: The Next Worlds | Original game by Logos",
       style, CW_USEDEFAULT, CW_USEDEFAULT, windowRect.right - windowRect.left,
       windowRect.bottom - windowRect.top, nullptr, nullptr, instance, nullptr);
   if (_gr_hWnd == nullptr) return false;

@@ -40,18 +40,18 @@ jobs:
           cmake --build --preset windows-msvc-${{ matrix.arch }}-release --parallel
           ctest --preset windows-msvc-${{ matrix.arch }}-release
 
-      - name: Package and verify the portable x64 preview
+      - name: Package and verify the x64 client
         if: matrix.arch == 'x64' && hashFiles('packaging/windows/preview-tag.txt') != ''
         run: python -B tools/release/build_preview.py
 
-      - name: Save the tested Windows preview
+      - name: Save the tested Windows client
         if: matrix.arch == 'x64' && hashFiles('packaging/windows/preview-tag.txt') != ''
         uses: actions/upload-artifact@v4
         with:
-          name: windows-x64-preview
+          name: windows-x64-client
           path: |
-            build/preview/RR2NW-Windows-x64.zip
-            build/preview/RR2NW-Windows-x64.zip.sha256
+            build/preview/RR2NW-Client-x64.zip
+            build/preview/RR2NW-Client-x64.zip.sha256
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
@@ -72,9 +72,9 @@ jobs:
       - uses: actions/download-artifact@v4
         if: hashFiles('packaging/windows/preview-tag.txt') != ''
         with:
-          name: windows-x64-preview
+          name: windows-x64-client
           path: dist
-      - name: Publish only this revision, never replace an existing tag
+      - name: Assemble the standalone ZIP from the approved draft and this master revision
         if: hashFiles('packaging/windows/preview-tag.txt') != ''
         env:
           GH_TOKEN: ${{ github.token }}
@@ -84,9 +84,8 @@ jobs:
           tag="$(cat packaging/windows/preview-tag.txt)"
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$ ]]
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)" == "$GITHUB_SHA" ]]
-          (cd dist && sha256sum --check RR2NW-Windows-x64.zip.sha256)
-          [[ "$(unzip -p dist/RR2NW-Windows-x64.zip revision.txt | tr -d '\r\n')" == "$GITHUB_SHA" ]]
-          if gh release view "$tag" >/dev/null 2>&1; then
+          (cd dist && sha256sum --check RR2NW-Client-x64.zip.sha256)
+          if [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == false ]]; then
             [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" == "$GITHUB_SHA" ]]
             echo "Already published $tag from $GITHUB_SHA"
             exit 0
@@ -95,6 +94,17 @@ jobs:
             echo "Refusing to reuse an existing tag: $tag" >&2
             exit 1
           fi
-          gh release create "$tag" dist/RR2NW-Windows-x64.zip dist/RR2NW-Windows-x64.zip.sha256 \
-            --target "$GITHUB_SHA" --prerelease --title "RR2NW · Windows x64 · $tag" \
-            --notes-file packaging/windows/preview-notes.md
+          draft="$(gh release view "$tag" --json isDraft,assets)"
+          jq -e '.isDraft and ([.assets[].name] == ["campaign-input.zip"])' <<<"$draft"
+          gh release download "$tag" --pattern campaign-input.zip --dir dist
+          python3 -B tools/release/preview_content.py assemble dist/RR2NW-Client-x64.zip \
+            dist/campaign-input.zip dist "$GITHUB_SHA"
+          (cd dist && sha256sum --check RR2NW-Windows-x64.zip.sha256)
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)" == "$GITHUB_SHA" ]]
+          gh release upload "$tag" dist/RR2NW-Windows-x64.zip dist/RR2NW-Windows-x64.zip.sha256
+          gh release delete-asset "$tag" campaign-input.zip --yes
+          gh release view "$tag" --json isDraft,assets | jq -e \
+            '.isDraft and ([.assets[].name] | sort == ["RR2NW-Windows-x64.zip","RR2NW-Windows-x64.zip.sha256"])'
+          gh release edit "$tag" --draft=false --target "$GITHUB_SHA" --prerelease \
+            --title "RR2NW · Все девять карт · Windows x64 · $tag" --notes-file packaging/windows/preview-notes.md
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" == "$GITHUB_SHA" ]]
