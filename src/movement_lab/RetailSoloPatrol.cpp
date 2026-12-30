@@ -80,7 +80,7 @@ void Sample(archive::Writer& out,const PhysicsWorld& world,BodyHandle handle,
 }
 
 void RecordSoloPatrol(SimulationContext& context,const std::string& selector,
-    const std::filesystem::path& path,unsigned limit) {
+    const std::filesystem::path& path,unsigned limit,bool cookWalk) {
   Check(!std::filesystem::exists(path),"patrol output already exists");
   auto& movement=dynamic_cast<LegacyLevelMovement&>(*context.movement);
   const auto key=PatrolKey(selector);
@@ -92,6 +92,10 @@ void RecordSoloPatrol(SimulationContext& context,const std::string& selector,
   const auto handle=world.Find(route.unit);
   BodyDefinition body;
   Check(world.ReadDefinition(handle,body),"missing patrol profile");
+  if (cookWalk) {
+    Check(body.motion==MotionKind::Character && !body.swim.enabled,"expected a ground walking patrol");
+    movement.WalkingCoverage().BeginCook();
+  }
   archive::Writer out;
   const auto* binding=movement.PhysicsSession().Binding(route.owner.id);
   Check(binding && binding->unit==route.unit && world.TickNumber(),"invalid patrol activation");
@@ -104,13 +108,15 @@ void RecordSoloPatrol(SimulationContext& context,const std::string& selector,
   std::vector<WheelState> wheels;
   std::cout<<"solo start actor="<<selector<<" route="<<course.name<<" activation="<<world.TickNumber()
       <<" previous="<<route.previous<<" next="<<route.next<<" repeat="<<*course.repeatFrom<<std::endl;
-  Sample(out,world,handle,route,body.motion,wheels);
+  if (!cookWalk) Sample(out,world,handle,route,body.motion,wheels);
   unsigned loops=0,last=0;
   for (unsigned tick=1;tick<=limit;++tick) {
     SoloDriverSample step{handle,{}};
     movement.TickSoloPatrol(step);
-    const auto& mid=step.state;
-    out(mid.pose.position,mid.pose.rotation,mid.linearVelocity,mid.angularVelocity,step.speed,step.steering);
+    if (!cookWalk) {
+      const auto& mid=step.state;
+      out(mid.pose.position,mid.pose.rotation,mid.linearVelocity,mid.angularVelocity,step.speed,step.steering);
+    }
     const auto current=movement.ObserveRoutes();
     Check(current.size()==1 && current.front().unit==route.unit && !current.front().finished,
         "isolated patrol relinquished its route");
@@ -120,7 +126,7 @@ void RecordSoloPatrol(SimulationContext& context,const std::string& selector,
       std::cout<<"solo blocked tick="<<tick<<" next="<<route.next<<" surface="<<route.surface<<std::endl;
       throw std::runtime_error("isolated patrol blocked");
     }
-    Sample(out,world,handle,route,body.motion,wheels);
+    if (!cookWalk) Sample(out,world,handle,route,body.motion,wheels);
     if (route.previous==prior.previous) continue;
     Check(route.previous==prior.next,"patrol skipped a marker");
     std::cout<<"solo reached tick="<<tick<<" node="<<route.previous<<" next="<<route.next<<'\n';
@@ -130,11 +136,14 @@ void RecordSoloPatrol(SimulationContext& context,const std::string& selector,
     if (loops==3) break;
   }
   Check(loops==3,"patrol did not complete its first circuit and two repeats");
-  const auto data=out.Seal();
+  const auto data=cookWalk ? movement.WalkingCoverage().Encode() : out.Seal();
   std::ofstream file(path,std::ios::binary);
   file.write(reinterpret_cast<const char*>(data.data()),data.size());
   file.close();
   Check(bool(file),"could not write isolated patrol");
-  std::cout<<"solo captured actor="<<selector<<" frames="<<last+1<<" bytes="<<data.size()<<'\n';
+  if (cookWalk)
+    std::cout<<"walking coverage actor="<<selector<<" legs="<<movement.WalkingCoverage().Size()<<" bytes="<<data.size()<<'\n';
+  else
+    std::cout<<"solo captured actor="<<selector<<" frames="<<last+1<<" bytes="<<data.size()<<'\n';
 }
 }

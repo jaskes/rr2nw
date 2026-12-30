@@ -1113,7 +1113,10 @@ struct PhysicsWorld::Impl {
     const auto delta=Q(target.rotation).Normalized()*bodies.GetRotation(id).Conjugated();
     const auto turn=2*std::atan2(delta.GetXYZ().Length(),std::abs(delta.GetW()));
     const auto local=bodies.GetShape(id)->GetLocalBounds();
-    const double radius=JPH::Vec3::sMax(local.mMin.Abs(),local.mMax.Abs()).Length();
+    // A folded box has an empty collision shape, but the outer edge still
+    // moves during a turn and can become solid again on the next tick.
+    const double radius=box!=boxSurfaces.end() ? V(box->second.halfExtents).Length() :
+        JPH::Vec3::sMax(local.mMin.Abs(),local.mMax.Abs()).Length();
     if (displacement.Length()+radius*turn>surfaceSpeedLimits.at(surface)*(2*kSubstep) || turn>20.0*(2*kSubstep))
       return RefuseSurface(failure,Reason::SpeedLimit,surface);
     if (!RotationClear(id,target,radius,turn,delta)) return RefuseSurface(failure,Reason::Occupied,surface);

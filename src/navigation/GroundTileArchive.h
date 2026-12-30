@@ -6,12 +6,12 @@
 #include <mutex>
 
 namespace rr2nw::navigation {
-// A directory of cooked Detour tiles for one immutable collision scene.
-// Empty directory disables persistent storage. Tile buffers use Detour's
-// active allocation scope, identical to freshly cooked navigation data.
+// One immutable collision scene. A level can preload static records without
+// a writable cache. Each Detour mesh receives an independent native copy.
 class GroundTileArchive {
  public:
   using FileSource=std::function<std::filesystem::path(const std::filesystem::path&)>;
+  ~GroundTileArchive();
   GroundTileArchive(std::shared_ptr<const physics::WorldDefinition> definition,std::filesystem::path directory,
       FileSource packaged={});
   bool For(const std::shared_ptr<const physics::WorldDefinition>& definition) const;
@@ -19,10 +19,21 @@ class GroundTileArchive {
   std::uint64_t Geometry() const { return signature_; }
   static std::filesystem::path UserDirectory();
   struct Tile { unsigned x,z,polygonLimit; std::uint64_t profile; };
+  struct Statistics {
+    std::size_t resident=0,bytes=0,packed=0,loose=0,local=0,spilled=0;
+    std::uint64_t memoryReads=0,diskReads=0;
+  };
+  // Once per level, before any jobs. Pack membership is independent of
+  // residency and of any tiles a player may already have on disk.
+  void Preload(const std::vector<std::filesystem::path>& files,std::size_t payloadBudget);
+  Statistics Stats() const;
+  unsigned PreparedBytes(Tile tile) const; // header + payload, zero for uncooked or private data
   bool Read(Tile tile,unsigned char*& data,int& bytes,unsigned& polygons,bool* bundled=nullptr) const;
   void Write(Tile tile,const unsigned char* data,int bytes) const;
  private:
   friend class GroundBake;
+  struct Storage;
+  std::unique_ptr<Storage> storage_;
   // A temporary tile is valid only for the same walkable spans after
   // vehicles and mechanisms have been carved. Never put it on disk.
   static constexpr std::size_t trafficTileLimit=128u*1024;

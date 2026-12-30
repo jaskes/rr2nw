@@ -8,8 +8,37 @@
 namespace rr2nw::navigation {
 using physics::Point3;
 
-std::vector<Point3> FindTerrainRoute(const physics::LegacyTerrain& land,Point3 from,Point3 to,
-    double slopeRadians,double maximumAxisGrade,std::optional<double> swimmingHeight) {
+namespace {
+// A shorter crossing can keep useful side streets from the original
+// sparse request without increasing its share of the global bake queue.
+// Only the cook does this. Take one edge-connected ring, nearest the
+// approaches first, and keep any wider crossing intact.
+void IncludeApproachTiles(const GroundBakeSettings& grid,GroundTileRect bounds,double size,
+    GroundTileIndex start,GroundTileIndex goal,std::set<GroundTileIndex>& selected) {
+  const auto limit=std::min<std::size_t>(grid.maximumTiles,grid.selectedTiles.size());
+  if (selected.size()>=limit || !(grid.tileSize>0 && grid.tileSize<=size)) return;
+  const double ratio=grid.tileSize/size;
+  std::set<std::pair<unsigned,GroundTileIndex>> neighbors;
+  for (const auto fine:grid.selectedTiles) {
+    const GroundTileIndex tile{unsigned(fine.x*ratio),unsigned(fine.z*ratio)};
+    const auto x=tile.x,z=tile.z;
+    if (x>=bounds.width || z>=bounds.height || selected.count(tile)) continue;
+    if (!(x && selected.count({x-1,z})) && !selected.count({x+1,z}) &&
+        !(z && selected.count({x,z-1})) && !selected.count({x,z+1})) continue;
+    const auto distance=[&](GroundTileIndex p) {
+      return (std::max(x,p.x)-std::min(x,p.x))+(std::max(z,p.z)-std::min(z,p.z));
+    };
+    neighbors.emplace(std::min(distance(start),distance(goal)),tile);
+  }
+  for (const auto& item:neighbors) {
+    selected.insert(item.second);
+    if (selected.size()==limit) break;
+  }
+}
+
+std::vector<Point3> Guide(const physics::LegacyTerrain& land,Point3 from,Point3 to,
+    double slopeRadians,double maximumAxisGrade,std::optional<double> swimmingHeight,
+    const physics::PhysicsWorld* crossings) {
   double unused;
   if (!std::isfinite(slopeRadians) || slopeRadians<0 || slopeRadians>=1.5707963267948966 ||
       !std::isfinite(maximumAxisGrade) || maximumAxisGrade<0 || (swimmingHeight && !std::isfinite(*swimmingHeight)) ||
@@ -34,11 +63,43 @@ std::vector<Point3> FindTerrainRoute(const physics::LegacyTerrain& land,Point3 f
   };
   const double rise=land.cellSize*std::tan(slopeRadians);
   const double axisRise=land.cellSize*maximumAxisGrade;
+  // Only the offline cook samples static walking surfaces. A face over
+  // water can suggest where to build tiles, never a connection in Detour.
+  const int count=2*width*height;
+  struct Support { double height=0; bool sampled=false,deck=false,usable=false; };
+  std::vector<Support> supports(crossings ? count : 0);
+  std::set<physics::SurfaceId> fixed;
+  double water=0;
+  if (crossings) {
+    const auto& scene=crossings->Definition()->scene;
+    water=*scene.waterHeight;
+    for (std::size_t i=0;i<scene.placements.size();++i) {
+      if (scene.placements[i].kinematic) continue;
+      if (const auto surface=crossings->SurfaceForPlacement(i)) fixed.insert(surface);
+    }
+  }
   const auto passable=[&](int face) {
     const int cell=face/2,x=cell%width,row=cell/width;
     const double corner=face%2 ? elevation(x,row+1) : elevation(x+1,row);
-    const double a=corner-elevation(x,row),b=elevation(x+1,row+1)-corner;
-    return std::max(std::abs(a),std::abs(b))<=axisRise && a*a+b*b<=rise*rise;
+    const double low=elevation(x,row),high=elevation(x+1,row+1);
+    const double a=corner-low,b=high-corner;
+    const bool gentle=std::max(std::abs(a),std::abs(b))<=axisRise && a*a+b*b<=rise*rise;
+    if (!crossings) return gentle;
+    auto& s=supports[face];
+    if (s.sampled) return s.usable;
+    s.sampled=true;
+    const auto p=centre(face);
+    physics::SurfaceId surface{};
+    if (crossings->SampleWalkingFloor(p.x,p.z,water-physics::PhysicsWorld::ContactSkin,
+        crossings->WorldBounds().maximum.y,slopeRadians,s.height,&surface) &&
+        fixed.count(surface)) {
+      s.deck=true;
+      s.usable=true;
+    } else {
+      s.height=(low+high+corner)/3;
+      s.usable=gentle && !physics::PhysicsWorld::FloorIsSubmerged(std::min({low,high,corner}),water);
+    }
+    return s.usable;
   };
   const int start=faceAt(from),goal=faceAt(to);
   if (!passable(start) || !passable(goal)) return {};
@@ -48,7 +109,6 @@ std::vector<Point3> FindTerrainRoute(const physics::LegacyTerrain& land,Point3 f
     return a.estimate!=b.estimate ? a.estimate>b.estimate : a.face>b.face;
   };
   std::priority_queue<Entry,std::vector<Entry>,decltype(later)> pending(later);
-  const int count=2*width*height;
   std::vector<double> distance(count,std::numeric_limits<double>::infinity());
   std::vector<int> parent(count,-1);
   distance[start]=0;
@@ -60,12 +120,15 @@ std::vector<Point3> FindTerrainRoute(const physics::LegacyTerrain& land,Point3 f
     if (entry.distance!=distance[entry.face]) continue;
     if (entry.face==goal) {
       std::vector<Point3> points{to};
+      bool deck=false;
       for (int face=goal;face!=-1;face=parent[face]) {
         auto p=centre(face);
         physics::SampleTerrainHeight(land,p.x,p.z,p.y);
+        if (crossings && supports[face].deck) { p.y=supports[face].height; deck=true; }
         if (swimmingHeight) p.y=std::max(p.y,*swimmingHeight);
         points.push_back(p);
       }
+      if (crossings && !deck) return {};
       points.push_back(from);
       std::reverse(points.begin(),points.end());
       return points;
@@ -73,6 +136,8 @@ std::vector<Point3> FindTerrainRoute(const physics::LegacyTerrain& land,Point3 f
     const auto visit=[&](int next,double cost) {
       const double total=entry.distance+cost;
       if (total>=distance[next] || !passable(next)) return;
+      if (crossings && (supports[entry.face].deck || supports[next].deck) &&
+          std::abs(supports[entry.face].height-supports[next].height)>cost*std::tan(slopeRadians)) return;
       parent[next]=entry.face;
       distance[next]=total;
       const auto p=centre(next);
@@ -91,16 +156,25 @@ std::vector<Point3> FindTerrainRoute(const physics::LegacyTerrain& land,Point3 f
   return {};
 }
 
+}
+
+std::vector<Point3> FindTerrainRoute(const physics::LegacyTerrain& land,Point3 from,Point3 to,
+    double slopeRadians,double maximumAxisGrade,std::optional<double> swimmingHeight) {
+  return Guide(land,from,to,slopeRadians,maximumAxisGrade,swimmingHeight,nullptr);
+}
+
 std::optional<GroundTileRect> SelectTerrainCorridor(const physics::WorldDefinition& level,
-    const physics::BodyDefinition& walker,Point3 start,Point3 goal,GroundBakeSettings& grid,bool trySmallerTiles) {
+    const physics::BodyDefinition& walker,Point3 start,Point3 goal,GroundBakeSettings& grid,bool trySmallerTiles,
+    const physics::PhysicsWorld* crossings) {
   if (walker.motion!=physics::MotionKind::Character || !std::isfinite(grid.cellSize) || grid.cellSize<=0 ||
       !std::isfinite(grid.cellHeight) || grid.cellHeight<=0 || !grid.maximumTiles) return {};
   // Recast's ledge filter compares heights two cells apart on each axis.
   // A steep face allowed by the capsule can disappear at this resolution.
   const double step=std::floor(std::nextafter(walker.character.stepUp/grid.cellHeight,
       std::numeric_limits<double>::infinity()))*grid.cellHeight;
-  const auto guide=FindTerrainRoute(level.terrain,start,goal,walker.character.slopeRadians,step/(2*grid.cellSize),
-      walker.swim.enabled ? level.scene.waterHeight : std::nullopt);
+  if (crossings && (crossings->Definition().get()!=&level || !level.scene.waterHeight || walker.swim.enabled)) return {};
+  const auto guide=Guide(level.terrain,start,goal,walker.character.slopeRadians,step/(2*grid.cellSize),
+      walker.swim.enabled ? level.scene.waterHeight : std::nullopt,crossings);
   if (guide.empty()) return {};
   const auto& origin=level.bounds.minimum;
   const auto& end=level.bounds.maximum;
@@ -135,6 +209,7 @@ std::optional<GroundTileRect> SelectTerrainCorridor(const physics::WorldDefiniti
         previous=next;
       }
       if (selected.empty() || selected.size()>grid.maximumTiles) continue;
+      if (crossings) IncludeApproachTiles(grid,bounds,size,tileAt(start),tileAt(goal),selected);
       unsigned minX=bounds.width,maxX=0;
       for (const auto tile:selected) { minX=std::min(minX,tile.x); maxX=std::max(maxX,tile.x); }
       const auto minZ=selected.begin()->z,maxZ=selected.rbegin()->z;

@@ -54,7 +54,7 @@
 
 namespace rr2nw::lab {
 void CookPatrolTurns(const LegacyLevelMovement&,const std::filesystem::path&);
-void RecordSoloPatrol(SimulationContext&,const std::string&,const std::filesystem::path&,unsigned);
+void RecordSoloPatrol(SimulationContext&,const std::string&,const std::filesystem::path&,unsigned,bool);
 }
 namespace {
 using namespace rr2nw::physics;
@@ -1520,7 +1520,8 @@ int main(int argc,char** argv) {
   const bool portalApproach=portalWalk || mode=="--runtime-portal-approach";
   const bool levelStart=mode=="--runtime-level-start";
   const std::string auditPrefix="--runtime-route-audit";
-  const std::string soloPrefix="--solo-patrol=";
+  const bool cookWalk=mode.rfind("--cook-walk=",0)==0;
+  const std::string soloPrefix=cookWalk ? "--cook-walk=" : "--solo-patrol=";
   const bool solo=mode.rfind(soloPrefix,0)==0 && mode.size()>soloPrefix.size();
   const std::string turnPrefix="--cook-patrol-turns=";
   const bool cookTurns=mode.rfind(turnPrefix,0)==0 && mode.size()>turnPrefix.size();
@@ -1626,6 +1627,7 @@ int main(int argc,char** argv) {
               << "  --runtime-train=<actor> [--mod-dir path] [--mission center project] samples train poses and player mission counts at ticks from stdin\n"
               << "  --train-profiles [--mod-dir path] lists train attributes loaded by the level script\n"
               << "  --solo-patrol=name[@occurrence] [--mod-dir path] --record file [--max-ticks ticks] records the isolated driver\n"
+              << "  --cook-walk=name[@occurrence] [--mod-dir path] --record file [--max-ticks ticks] prepares static walking coverage\n"
               << "  --cook-patrol-turns=directory [--mod-dir path] prepares static wheeled patrol approaches\n"
               << "  --runtime-route-audit[=ticks] [--mod-dir path] [--mission center project]\n"
               << "  Repeat --mission for runtime route audits, patrols, point orders or occupied fits to hand in preceding kill-only contracts without a centre reward.\n"
@@ -1683,7 +1685,8 @@ int main(int argc,char** argv) {
     }
     // Legacy level initialization changes the process working directory.
     // Resolve caller paths first so diagnostics never land in retail assets.
-    const auto directory=std::filesystem::absolute(argv[1]);
+    auto directory=std::filesystem::absolute(argv[1]).lexically_normal();
+    if (!directory.has_filename()) directory=directory.parent_path();
     const auto turnOutput=cookTurns ? std::filesystem::absolute(mode.substr(turnPrefix.size())) : std::filesystem::path{};
     const auto previewFile=preview ? std::filesystem::absolute(argv[previewArg+1]) : std::filesystem::path{};
     const auto pointRecord=recordPoint ? std::filesystem::absolute(argv[previewArg+1]) : std::filesystem::path{};
@@ -1694,10 +1697,12 @@ int main(int argc,char** argv) {
       archivePath=std::filesystem::absolute(name);
     }
     const auto pack=withPack ? std::filesystem::absolute(argv[4]).string() : std::string{};
-    if ((saveOwners || actek || withPack) && !RecoveredModRuntime_Configure(directory.parent_path().string().c_str(),pack.c_str()))
-      throw std::runtime_error(std::string("could not mount placement data pack: ")+RecoveredModRuntime_LastError());
     auto activeDirectory=directory.string();
-    if (saveOwners || actek) {
+    if (saveOwners || actek || withPack) {
+      // Direct overlay reads work after Configure, but enumerating the level's
+      // prepared navigation files also needs the active level, as in the client.
+      if (!RecoveredModRuntime_Configure(directory.parent_path().string().c_str(),pack.c_str()))
+        throw std::runtime_error(std::string("could not mount placement data pack: ")+RecoveredModRuntime_LastError());
       char physical[4096]{};
       if (!RecoveredModRuntime_ActivateLevel(directory.filename().string().c_str(),physical,sizeof(physical)))
         throw std::runtime_error(RecoveredModRuntime_LastError());
@@ -1947,7 +1952,7 @@ int main(int argc,char** argv) {
       return 0;
     }
     if (solo) {
-      rr2nw::lab::RecordSoloPatrol(*g_super.m_context,mode.substr(soloPrefix.size()),pointRecord,patrolTicks);
+      rr2nw::lab::RecordSoloPatrol(*g_super.m_context,mode.substr(soloPrefix.size()),pointRecord,patrolTicks,cookWalk);
       return 0;
     }
     if (pointOrder) {

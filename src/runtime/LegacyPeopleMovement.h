@@ -5,6 +5,7 @@
 #include "WheeledManeuver.h"
 #include "PatrolTurn.h"
 #include "PatrolRecording.h"
+#include "PatrolWalk.h"
 #include "GroundCharacterFollower.h"
 #include "HoverFollower.h"
 #include "PlaneFollower.h"
@@ -54,6 +55,7 @@ public:
   std::vector<Point3> GroundApproach(BodyHandle unit,Point3 destination,double radius,std::optional<Point3> blockedToward);
   std::vector<LegacyRouteObservation> ObserveRoutes() const;
   std::vector<navigation::PatrolTurnSource> PatrolBends() const;
+  navigation::PatrolWalks& WalkingCoverage() { return walks_; }
 private:
   using DispatchKey=std::pair<std::uint64_t,std::uint64_t>;
   void UpdateDepartures(std::uint64_t tick);
@@ -184,7 +186,7 @@ private:
   void WaitForPassage(Route& route,BodyHandle handle);
   void QueueWheeledTurn(UnitId unit,const Route& route,std::map<UnitId,double>& limits) const;
   bool WaitAtWalkerSpur(const Route& route) const;
-  bool TryEarlyPassage(Route& route,BodyHandle handle);
+  bool TryEarlyPassage(Route& route,BodyHandle handle,bool onFirstStop=false);
   bool OfferPassingPlace(Route& yielding,BodyHandle handle,Route& driver,BodyHandle vehicle);
   bool YieldToDrivenChassis(Route& route,BodyHandle handle);
   bool BeginPassing(Route& route,BodyHandle handle,const navigation::GroundPassingPlace& place,int node,const char* driver);
@@ -198,6 +200,7 @@ private:
   LegacyPhysicsSession& session_;
   std::map<DispatchKey,unsigned> departures_;
   std::optional<navigation::PatrolRecording> recording_;
+  navigation::PatrolWalks walks_;
   // The Arena reallocates object IDs on load. UnitId also defines the
   // evaluation order for interacting drivers before and after a checkpoint.
   Routes routes_;

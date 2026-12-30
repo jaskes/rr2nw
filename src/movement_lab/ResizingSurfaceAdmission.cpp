@@ -90,6 +90,24 @@ void Passenger() {
   Ticks(world,40);
   Require(world.Read(world.Find(1),same) && same.pose.position.y<1,"passenger stayed suspended over empty support");
 }
+void FoldedRotation() {
+  auto scene=Scene({9,0,.25});
+  scene->boxSurfaces[0].maximumPointSpeed=9.;
+  PhysicsWorld world(scene);
+  const auto surface=world.SurfaceForBox(0);
+  const auto before=world.Capture();
+  SurfaceAnimationFailure failure;
+  Pose pose{{0,3,0},{0,std::sin(.1),0,std::cos(.1)}};
+  Require(!world.TryAnimateSurfaces({{surface,pose}},{},&failure) &&
+      failure.reason==SurfaceAnimationFailureReason::SpeedLimit && world.SamePhysicalState(before),
+      "folded door exceeded tip speed");
+  pose.rotation={0,std::sin(.01),0,std::cos(.01)};
+  Require(world.MoveSurface(surface,pose),"safe turn of folded door refused");
+  world.Tick();
+  BodyState state;
+  Require(world.ReadSurface(surface,state) && std::abs(state.pose.rotation.y-pose.rotation.y)<1e-6 &&
+      world.TryResizeSurfaces({{surface,state.pose,{9,.1,.25}}}),"turned door could not unfold");
+}
 void Refusals() {
   PhysicsWorld world(Scene());
   const auto surface=world.SurfaceForBox(0);
@@ -138,6 +156,6 @@ void FailureReasons() {
 }
 }
 void CheckResizableSurfaces() {
-  Door(); Passenger(); Refusals(); FailureReasons();
+  Door(); Passenger(); FoldedRotation(); Refusals(); FailureReasons();
   std::cout << "resizing-surfaces empty solid occupied-batch fixed-top gravity exact-restore PASS\n";
 }

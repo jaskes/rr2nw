@@ -227,6 +227,9 @@ std::vector<LegacyRouteObservation> LegacyLevelMovement::ObserveRoutes() const {
 std::vector<rr2nw::navigation::PatrolTurnSource> LegacyLevelMovement::PatrolBends() const {
   return impl_->people.PatrolBends();
 }
+rr2nw::navigation::PatrolWalks& LegacyLevelMovement::WalkingCoverage() {
+  return impl_->people.WalkingCoverage();
+}
 bool LegacyLevelMovement::WeaponSight(const KR_ObjectID& shooter,const KR_ObjectID& target,const CFVector3& cannonOffset,
     const CFVector3& aim,CFVector3& muzzle,CFVector3& forward,bool* yawMounted) const {
   BodyHandle source;

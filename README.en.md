@@ -12,11 +12,16 @@ and switch from walking to driving and flying. This Windows x64 prototype
 can start all nine retail maps. Some patrols still get stuck and the full
 campaign remains unverified.
 
-[**Download the Windows x64 preview**](https://github.com/jaskes/rr2nw/releases/download/v0.1.0-preview.1/RR2NW-Windows-x64.zip).
-Extract the entire ZIP and open **RR2NW.exe** in the top folder. Select your
-installed Russian retail data directory if prompted. The launcher prepares
-the campaign locally. No Python installation or compiler is required.
-Hold Shift at startup to pick another directory or Ctrl for software rendering.
+[**Download the standalone Windows x64 game**](https://github.com/jaskes/rr2nw/releases/download/v0.1.0-preview.2/RR2NW-Windows-x64.zip).
+Extract the entire ZIP into a new folder and open **RR2NW.exe**. Press **Enter**
+to skip the intro and start a new game. The archive includes all nine maps,
+the Russian game files by Logos, cutscenes, sound and the prepared campaign.
+No CD, previous installation, Python or internet connection is required to play.
+
+The default is Direct3D 11 at 2560×1440. Hold **Ctrl** at launch for 640×480
+software rendering. Settings and saves live in `%LOCALAPPDATA%\RR2NW\Preview2`.
+Saves from the previous preview are kept separate. For local builds you can
+use the included `data` folder as your data root.
 See the [QHD playtest](#qhd-playtest-on-windows) for a source build.
 
 The repository contains an approximately 18 January 1999 source snapshot. It
@@ -286,10 +291,10 @@ is described in [Architecture.md](docs/Architecture.md).
 
 ## Data and distribution
 
-The conservative 1.0 package will ship the modern engine, tools, validator and
-example mod. A data importer will read an original CD or existing installation
-without modifying it. Retail media, retail EXE, DirectX/RSX installers, user
-saves and crash dumps are not committed by default.
+The Windows preview on GitHub Releases includes game data and the campaign
+overlay. Original game files were developed and provided by **Logos**.
+Disc images, original executables, old installers, player saves and
+diagnostics stay outside the package.
 
 See [DataProvenance.md](docs/DataProvenance.md) and
 [ReleaseProcess.md](docs/ReleaseProcess.md).

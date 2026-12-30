@@ -23,6 +23,18 @@ try {
     if ($clients) { throw "Game already running (PID $($clients.Id -join ', '))." }
 
     $env:RR2NW_OFFSCREEN_CHECK = if ($WithWindow) { '0' } else { '1' }
+    # Windows PowerShell quotes paths with spaces but leaves trailing
+    # backslashes next to the closing quote. The CRT then consumes the
+    # next argument. pwsh already escapes these paths, including in Legacy.
+    if ($PSVersionTable.PSVersion.Major -le 5) {
+        $GameArguments = foreach ($argument in $GameArguments) {
+            if ($argument -match '\s' -and $argument -notmatch '"' -and $argument -match '(\\+)$') {
+                $argument + $Matches[1]
+            } else {
+                $argument
+            }
+        }
+    }
     # A pipeline waits for a native GUI executable in both Windows PowerShell and pwsh.
     if ($PSBoundParameters.ContainsKey('StandardInput')) {
         $StandardInput | & $executable @GameArguments | Write-Output

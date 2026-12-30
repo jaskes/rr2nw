@@ -5,6 +5,7 @@
 #include "WheeledManeuver.h"
 #include "PatrolTurn.h"
 #include "PatrolRecording.h"
+#include "PatrolWalk.h"
 #include "NavigationArchive.h"
 #include "GroundTileArchive.h"
 #include "TerrainRoute.h"
@@ -5404,6 +5405,92 @@ void CookedTileCases() {
   Require(fromPack.packagedTiles==8 && fromPack.loadedTiles==8 && fromPack.contentHash==cold.report.contentHash &&
       fromPack.triangleVisits==0 && bundled.Directory().empty(),"read-only packaged sector failed");
   {
+    const auto name="ground-0000.navpack";
+    const auto path=files(name);
+    std::vector<std::filesystem::path> tiles;
+    for (const auto& file:std::filesystem::directory_iterator(path.parent_path()))
+      if (file.path().extension()==".nav") tiles.push_back(file.path());
+    Require(tiles.size()==8,"tile fixture has unexpected coverage");
+    const auto pack=[&](bool omitFirst) {
+      std::ofstream out(path,std::ios::binary);
+      const auto geometry=bundled.Geometry();
+      const std::uint32_t count=unsigned(tiles.size())-unsigned(omitFirst);
+      out.write("NWP1",4).write(reinterpret_cast<const char*>(&count),4)
+          .write(reinterpret_cast<const char*>(&geometry),8);
+      std::uint64_t hash=14695981039346656037ull;
+      out.write(reinterpret_cast<const char*>(&hash),8);
+      for (const auto& tile:tiles) {
+        if (omitFirst && tile.stem().string().find("-0-0")!=std::string::npos) continue;
+        std::ifstream in(tile,std::ios::binary);
+        unsigned char header[48];
+        in.read(reinterpret_cast<char*>(header),sizeof(header));
+        Require(bool(in),"missing cooked header");
+        for (auto c:header) { hash^=c; hash*=1099511628211ull; }
+        in.seekg(0);
+        out<<in.rdbuf();
+      }
+      out.seekp(16).write(reinterpret_cast<const char*>(&hash),8);
+      Require(bool(out),"could not write the cooked test pack");
+    };
+    pack(false);
+    GroundTileArchive resident(scene,{},files),privateCache(scene,root);
+    resident.Preload({name},1024*1024);
+    privateCache.Preload({},1024*1024);
+    GroundBake hot(scene,body,all,settings,&resident),
+        local(scene,body,all,settings,&privateCache);
+    Require(!local.AdvanceQueued() && local.Report().tiles==1 && privateCache.Stats().memoryReads==1,
+        "private cache changed the queue schedule");
+    {
+      GroundTileArchive limited(scene,{},files);
+      limited.Preload({name},0);
+      GroundBake spilled(scene,body,all,settings,&limited);
+      Require(spilled.AdvanceQueued() && limited.Stats().spilled && limited.Stats().diskReads &&
+          spilled.Report().contentHash==cold.report.contentHash,"memory budget changed pack timing or geometry");
+    }
+    pack(true);
+    GroundTileArchive incomplete(scene,{},files);
+    incomplete.Preload({name},1024*1024);
+    GroundBake mixed(scene,body,all,settings,&incomplete);
+    Require(!mixed.AdvanceQueued() && mixed.Report().tiles==1 && mixed.Report().loadedTiles==0,
+        "pack miss must not consume a second tile");
+    const auto checkpoint=mixed.Checkpoint();
+    GroundBake resumed(scene,body,checkpoint,&incomplete,world);
+    Require(resumed.Report().loadedTiles==1 && resumed.AdvanceQueued() && mixed.AdvanceQueued() &&
+        resumed.Report().contentHash==cold.report.contentHash && mixed.Report().contentHash==cold.report.contentHash,
+        "resume lost the new static tile or changed batch boundaries");
+    std::filesystem::resize_file(path,std::filesystem::file_size(path)-1);
+    GroundTileArchive truncated(scene,{},files);
+    truncated.Preload({name},1024*1024);
+    Require(truncated.Stats().packed==0,"truncated index was published");
+    std::filesystem::remove(path);
+    GroundBake second(scene,body,all,settings,&resident);
+    Require(hot.AdvanceQueued() && second.AdvanceQueued() && resident.Stats().memoryReads==16 &&
+        !resident.Stats().diskReads && hot.Report().loadedTiles==8 &&
+        hot.Report().contentHash==cold.report.contentHash && second.Report().contentHash==cold.report.contentHash,
+        "resident data depended on a file or a previous Detour installation");
+    GroundBake tiny(scene,body,all,settings,&resident);
+    Require(!tiny.AdvanceQueued(12,1) && tiny.Report().tiles==1,"large head tile starved or exceeded its turn");
+    Require(!tiny.AdvanceQueued(3) && tiny.Report().tiles==4,"batch crossed its tile quota");
+    GroundBake continuation(scene,body,tiny.Checkpoint(),&resident,world);
+    Require(continuation.AdvanceQueued() && continuation.Report().contentHash==cold.report.contentHash,
+        "packed checkpoint installed a different set or order of tiles");
+    auto cut=settings;
+    GroundObstacle wall;
+    wall.base={Point3{16,0,-16},Point3{16,0,0},Point3{18,0,0},Point3{18,0,-16}};
+    wall.top=4;
+    cut.obstacles={wall};
+    GroundBake dynamic(scene,body,all,cut,&resident);
+    while (!dynamic.Finished()) {
+      const auto before=dynamic.Report();
+      dynamic.AdvanceQueued();
+      const auto count=dynamic.Report().tiles-before.tiles;
+      Require(count==1 || count==dynamic.Report().loadedTiles-before.loadedTiles,"batched a live obstacle");
+    }
+    Require(dynamic.Report().loadedTiles<8 &&
+        Route(dynamic.CompletedMesh(),world,body,{4,0,-8},{20,0,-8}).status==GroundPathStatus::Partial,
+        "pack replaced live traffic geometry");
+  }
+  {
     GroundBake partial(scene,body,all,settings);
     Require(!partial.Advance(1) && partial.Report().tiles==1,"ground bake exceeded one tile");
     ExpectBakeFailure(GroundReason::InvalidInput,[&] { partial.TakeMesh(); },"partially built mesh escaped");
@@ -5581,6 +5668,69 @@ void OutdoorRouteAroundRidge() {
   Require(SelectTerrainCorridor(world,Soldier(),west,east,grid,true) &&
       grid.tileSize==128*grid.cellSize && grid.selectedTiles.size()<=grid.maximumTiles,
       "dense terrain retry did not use smaller tiles within the same budget");
+}
+void PreparedWalkingCrossing() {
+  TileTestDirectory directory;
+  const auto file=directory.path/"patrol.walk";
+  const auto body=Soldier();
+  const Point3 start{4,5,-8},goal{28,5,-8};
+  for (const bool moving:{true,false}) {
+    auto scene=Scene("walking-crossing");
+    scene->terrain={32,16,1,1,std::vector<std::uint8_t>(32*16,5)};
+    for (unsigned row=0;row<16;++row)
+      for (unsigned x=10;x<=22;++x) scene->terrain.samples[row*32+x]=0;
+    scene->scene.waterHeight=3;
+    Floor(*scene,8,24,-11,-5,5);
+    scene->scene.placements.front().kinematic=moving;
+    PhysicsWorld world(scene);
+    const auto unit=world.Spawn(Request(body,start));
+    Require(unit.status==SpawnStatus::Created,"walking crossing departure");
+    world.Tick();
+    BodyState live;
+    Require(world.Read(unit.body,live),"walking crossing body");
+    PatrolWalks::Leg leg{start,goal,{0,0,0},-1.05,.35,false};
+    GroundBakeSettings grid;
+    grid.tileSize=16;
+    auto hints=PatrolWalks::Load({},42);
+    Require(!hints.Select(world,unit.body,body,leg,live.pose.position,goal,grid),"implicit walking cook");
+    hints.BeginCook();
+    const auto area=hints.Select(world,unit.body,body,leg,live.pose.position,goal,grid);
+    if (moving) {
+      Require(!area && grid.selectedTiles.empty() && !hints.Size(),"moving deck baked as a static crossing");
+      continue;
+    }
+    Require(area && !grid.selectedTiles.empty() && hints.Size()==1,"dry crossing did not propose coverage");
+    auto bytes=hints.Encode();
+    hints.RejectCoverage();
+    bool rejected=false;
+    try { (void)hints.Encode(); }
+    catch (const std::runtime_error&) { rejected=true; }
+    Require(rejected,"a fallback lap validated a rejected walking corridor");
+    const auto write=[&] {
+      std::ofstream out(file,std::ios::binary|std::ios::trunc);
+      out.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+      Require(bool(out),"could not write walking coverage fixture");
+    };
+    write();
+    auto loaded=PatrolWalks::Load(file,42);
+    Require(loaded.Size()==1 && !PatrolWalks::Load(file,43).Size(),"walking coverage geometry key");
+    GroundBakeSettings original;
+    original.tileSize=16;
+    std::swap(leg.from,leg.to);
+    Require(!loaded.Select(world,unit.body,body,leg,live.pose.position,goal,original),"opposite direction accepted");
+    std::swap(leg.from,leg.to);
+    auto other=body;
+    other.dimensions.x+=.02;
+    Require(!loaded.Select(world,unit.body,other,leg,live.pose.position,goal,original) &&
+        !loaded.Select(world,unit.body,body,leg,goal,goal,original) && original.selectedTiles.empty() &&
+        original.tileSize==16,"incompatible walking profile or pose changed the bake");
+    Require(loaded.Select(world,unit.body,body,leg,live.pose.position,goal,original) &&
+        original.tileSize==grid.tileSize && original.selectedTiles.size()==grid.selectedTiles.size(),
+        "loaded walking coverage changed");
+    bytes[bytes.size()/2]^=1;
+    write();
+    Require(!PatrolWalks::Load(file,42).Size(),"damaged walking coverage accepted");
+  }
 }
 void SparseGroundSector() {
   auto scene=Scene("diagonal-sector");
@@ -6765,7 +6915,7 @@ int main(int argc,char** argv) {
     EmptyMemory();
     CookedTileCases(); EmptyMemory();
     DenseGroundContours(); EmptyMemory();
-    OutdoorRouteAroundRidge(); SparseGroundSector(); EmptyMemory();
+    OutdoorRouteAroundRidge(); PreparedWalkingCrossing(); SparseGroundSector(); EmptyMemory();
     DisconnectedSector(false); DisconnectedSector(true); EmptyMemory();
     for (const auto body:{Soldier(),Walker()}) for (const bool fits:{false,true}) {
       NarrowPassage(body,fits); EmptyMemory();

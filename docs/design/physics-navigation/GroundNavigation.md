@@ -13,10 +13,22 @@ OUTPUT directory to `New-CampaignPlaytest.ps1 -Navigation`. Build the placement
 overlay before creating any slots. Its file list is part of the slot identity.
 The generated files stay with the local installation.
 
-* The local tile archive and packaged `.nav` files use the same geometry,
-  profile, coordinate, version and integrity checks. The simulation still
-  consumes one tile per scheduled step. Moving geometry and carved traffic
-  remain outside the persistent cache. On a miss Recast builds the tile.
+* The cook packs static tiles observed during the run into `ground-*.navpack`
+  files. Extend `--ticks` to cover later legs. The game indexes the active
+  level's packs, older loose `.nav` files and compatible local tiles on entry.
+  All three sources use the same geometry, profile, coordinate, version and
+  integrity checks. Moving geometry and carved traffic remain outside the
+  persistent archive. Recast builds missing tiles.
+* Each Detour mesh receives its own copy. The level holds up to 256 MiB of
+  payload on x64 or 32 MiB on x86, capped at one sixteenth of available
+  physical and virtual memory when reported. The index, active meshes and
+  other game resources consume additional memory. Nonresident packed tiles
+  use the original file range and checksum on the shared open stream.
+* The game installs one tile from one queued job per tick. Preloading removes
+  repeated reads and static builds while preserving the turn of each driver.
+  The admission tests also exercise bounded batches. Enabling those in the
+  shared queue changed the order of unrelated traffic on 02N and left two
+  additional patrols blocked at tick 13300.
 * For short climbing bends the offline driver runs an isolated vehicle from
   the first of five gates through the fifth. A successful reversing approach
   can produce a `.turn` keyed by geometry, chassis, cruise speed and the
@@ -29,6 +41,45 @@ The generated files stay with the local installation.
   intact. Only the original gate advances the patrol. Passing and new orders
   invalidate the approach. The BND1 slot extension preserves a partial fit
   or the current one-visit path through the gate.
+
+### Preparing a walking patrol
+
+To include a crossing in a fresh local navigation directory, run
+`python tools/physics/cook_campaign_navigation.py RETAIL LAB OUTPUT 02N --walk-patrol KP.18 --ticks 2500`.
+Repeat `--walk-patrol OWNER[@OCCURRENCE]` for other walkers on the same map.
+With `--ticks 0` the isolated walks still run and contribute static tiles.
+The population warmup is skipped. A separate run with the full population
+is needed to evaluate changes to traffic.
+
+The lab follows the original markers for one circuit and two repeats.
+On the last static retry it samples terrain and fixed walking surfaces to
+choose tiles around a possible crossing. The game uses the resulting
+`patrol.walk` (WLK1) table only for that direction, geometry, body profile,
+ground layer and compatible entrance. For example, the two directions of
+the 02N KP.18 crossing have different approaches and different tile lists.
+No steering, ground contact or permission to cross is stored.
+
+When a proposed crossing uses fewer tiles than the original sparse
+request, the cook keeps adjacent tiles from the original approaches up to
+that request's tile count. It checks direct edge neighbours only, nearest
+to the endpoints first. A wider crossing keeps its full set within the
+sector limit. There are no empty turns to force a particular completion
+tick. Check other patrols when changing coverage because releasing a job
+can change the next driver selected from the shared queue.
+
+The live driver still resolves both endpoints and needs a complete Detour
+path. If the proposed area misses a connection or a moving surface
+invalidates the path, the driver retries the ordinary sector on the same
+attempt. A rejected proposal invalidates the offline cook. An active bake
+in a slot retains the grid, ordered tile set and cursor. The shared queue
+still grants one tile per turn, including for prepared crossings.
+
+To inspect the physical contacts on the original 02N bridge, run the lab
+with `RETAIL/Level.02N --solo-patrol=KP.18 --mod-dir PLACEMENT --record TRACK`
+through `tools/physics/Invoke-GameCheck.ps1`. Use the placement overlay
+containing the prepared crossings and a fresh track path. Run
+`python tools/physics/check_walking_crossing.py TRACK` to verify all 30
+marker visits, the two ramps and 17 deck sections in each direction.
 
 ## Braking distance on descents
 
@@ -1992,13 +2043,14 @@ placement bounds and Detour mesh belong to the job. Advancing one tile releases
 that tile's Recast buffers before returning to gameplay. Only a completed
 sector can be queried. The synchronous tools use the same builder.
 
-Ground patrols, squad orders and individual destinations share one tile-build
-step per game tick in stable unit-ID order with round-robin turns. The body
+Ground patrols, squad orders and individual destinations share one
+[ground queue turn](#preparing-navigation-for-the-first-visit) per game tick
+in stable unit-ID order with round-robin turns. The body
 brakes while waiting. [Temporary detours around traffic](#scheduling-a-traffic-detour)
 use the same queue. The driver checks the completed sector against the
 current body profile, requested area, traffic and moving surfaces
-before the follower starts. The disk cache changes the cost of a turn, while
-the tile count determines which tick can publish the route. A save taken during
+before the follower starts. Both a local hit and a pack hit consume the same
+turn as building the tile. A save taken during
 planning stores the grid, selected tile coordinates, cursor, obstacle
 footprints and observed moving-surface bounds. Loading reconstructs the
 completed prefix before resuming the simulation. The mesh and
@@ -2111,7 +2163,7 @@ the blocked start is refused.
 ### Scheduling a traffic detour
 
 Patrols and point orders share the ground bake queue. Each simulation step
-advances at most one tile of one queued job. A driver holds the unit while
+advances one job. Traffic detours get one tile per turn. A driver holds the unit while
 its job owns the incomplete mesh. The job captures the observed blockers
 on this leg, including a small surface at the bumper. A rolling patrol
 keeps this cut local to its first leg so later laps can use the whole road.
@@ -3114,8 +3166,8 @@ At completion, recheck the live pose and test coverage of the original
 band first. A failed endpoint or incomplete search in the smaller set
 queues the entire band before spending a retry. A wider bake can repeat
 work. Its selected tiles already identify its coverage in the movement
-archive, so no new saved flag is necessary. The queue still processes
-one tile per tick regardless of cache hits. Point orders, occupied
+archive, so no new saved flag is necessary. These chassis requests still
+receive one tile per turn regardless of cache hits. Point orders, occupied
 corridors and whole drum courses retain their existing coverage.
 
 ### Predicting traffic while turning
