@@ -1,0 +1,47 @@
+*{box-sizing:border-box}
+:root{color-scheme:dark;--gold:#ffc674;--muted:#aab6c5;--rule:#293443}
+body{margin:0;background:#0b1017;color:#f4f6f9;font:16px/1.5 "Segoe UI",system-ui,sans-serif}
+main{width:min(1200px,93%,185vh);margin:auto}
+header,.title,.bar,.actions{display:flex;align-items:center;gap:1em}
+header{border-bottom:1px solid var(--rule);height:72px}
+a,button{color:inherit;text-decoration:none}
+a:hover,button:hover{color:var(--gold)}
+:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
+.brand{font-weight:900;font-size:25px;letter-spacing:-.07em;font-style:italic}
+.brand span,footer a{color:var(--gold)}
+.game,.repo{color:var(--muted);font-size:.94em}
+.repo{margin-left:auto;white-space:nowrap}
+.title{justify-content:space-between;flex-wrap:wrap;gap:4px;padding:24px 0 18px}
+h1,h2{letter-spacing:-.035em;line-height:1.12;margin:0}
+h1{font-size:clamp(27px,4vw,42px)}
+.title span,small{color:var(--muted);font-variant-numeric:tabular-nums}
+video{display:block;width:100%;height:auto;aspect-ratio:64/27;box-shadow:0 0 0 1px var(--rule);background:black}
+.bar{justify-content:space-between;flex-wrap:wrap;gap:12px;padding:15px 0 22px;border-bottom:1px solid var(--rule)}
+.bar p,footer,details p{font-size:14px;color:var(--muted);margin:0}
+.actions{gap:20px;flex-wrap:wrap;font-size:14px;font-weight:600}
+.actions a{color:var(--gold)}
+button{border:0;background:none;cursor:pointer;font:inherit;padding:4px 0}
+h2{font-size:24px;margin:23px 0 16px}
+nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(255px,100%),1fr));gap:8px 18px}
+nav a{display:flex;align-items:center;gap:13px;background:#101822;outline-offset:0}
+nav a:hover{background:#192332}
+nav a[aria-current]{color:var(--gold);background:#23201e;box-shadow:inset 0 0 0 1px #ba9256}
+nav a[aria-current] img{outline:1px solid var(--gold);outline-offset:-1px}
+img{object-fit:cover}
+b{font-size:15px;font-weight:600;display:block;line-height:1.15}
+nav span{padding-right:5px}
+small{display:block;margin-top:5px;font:13px Consolas,monospace}
+details{margin-top:27px;border-top:1px solid var(--rule);padding-top:14px;color:var(--muted)}
+summary{cursor:pointer;font-weight:600;font-size:15px}
+details p{max-width:85ch;margin:12px 0}
+footer{padding:12px 0 32px}
+@media(max-width:660px){
+  header{height:58px;gap:12px}.game span,.repo{display:none}
+  .title{padding:18px 0 14px}.title span{font-size:13px}
+  nav{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  nav a{flex-direction:column;align-items:start;gap:8px}
+  nav img{width:100%;height:auto}
+  nav span{padding:0 9px 9px}b{font-size:14px;overflow-wrap:anywhere}
+  .actions{gap:13px}small{font-size:12px}
+}
+@media(max-width:358px){nav{grid-template-columns:1fr}.title{align-items:start;flex-direction:column}}
