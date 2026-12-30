@@ -1,8 +1,10 @@
 # RR2NW
 
-[Русский](README.md) · [Screenshots](docs/screenshots/README.md) · [Build on Windows](#modern-build-foundation) · [Project thread](https://www.old-games.ru/forum/threads/russkaja-ruletka-2-zakrytye-planety-remejk.120870/)
+[Русский](README.md) · [Original vs. HD · 2:25](https://jaskes.github.io/rr2nw/hd/) · [Screenshots](docs/screenshots/README.md) · [Build on Windows](#modern-build-foundation) · [Project thread](https://www.old-games.ru/forum/threads/russkaja-ruletka-2-zakrytye-planety-remejk.120870/)
 
-[![Armoured cab overlooking a train carrying tanks on Level 03N](docs/screenshots/03n-rail-cab.png)](docs/screenshots/03n-rail-cab.png)
+[![Riding a dragon towards the sunlit castle in the Kingdom](docs/screenshots/thumbs/02d-dragon-castle.jpg)](docs/screenshots/02d-dragon-castle.png)
+
+*The new widescreen view from the back of a dragon in a development build. Preview 2 still ships with the original dashboards and cutscenes.*
 
 Community continuation and preservation project for *Русская рулетка II:
 Закрытые планеты* / *Russian Roulette II: The Next Worlds* by Logos.
@@ -11,6 +13,19 @@ Explore worlds connected by portals, take on missions for competing factions
 and switch from walking to driving and flying. This Windows x64 prototype
 can start all nine retail maps. Some patrols still get stuck and the full
 campaign remains unverified.
+
+[**Watch all 16 cutscenes side by side**](https://jaskes.github.io/rr2nw/hd/) · [Download the comparison video](https://jaskes.github.io/rr2nw/hd/rr2nw-hd.mp4)
+
+<table>
+  <tr>
+    <th align="center" width="50%"><a href="https://jaskes.github.io/rr2nw/hd/#civil1">City resident at the radar station</a></th>
+    <th align="center" width="50%"><a href="https://jaskes.github.io/rr2nw/hd/#napoleon">Island resident with a map</a></th>
+  </tr>
+  <tr>
+    <td align="center"><a href="docs/screenshots/hd-civil1.jpg"><img alt="Two green radar screens at the control desk" src="docs/screenshots/thumbs/hd-civil1.jpg"></a></td>
+    <td align="center"><a href="docs/screenshots/hd-napoleon.jpg"><img alt="An island resident in a white hat looking over a map" src="docs/screenshots/thumbs/hd-napoleon.jpg"></a></td>
+  </tr>
+</table>
 
 [**Download the standalone Windows x64 game**](https://github.com/jaskes/rr2nw/releases/download/v0.1.0-preview.2/RR2NW-Windows-x64.zip).
 Extract the entire ZIP into a new folder and open **RR2NW.exe**. Press **Enter**
