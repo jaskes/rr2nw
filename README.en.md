@@ -4,7 +4,7 @@
 
 [![Riding a dragon towards the sunlit castle in the Kingdom](docs/screenshots/thumbs/02d-dragon-castle.jpg)](docs/screenshots/02d-dragon-castle.png)
 
-*The new widescreen view from the back of a dragon in a development build. Preview 2 still ships with the original dashboards and cutscenes.*
+*A dragon’s-eye view in Preview 3. The game includes 27 widescreen cockpits and 16 HD cutscenes at 1920×1440 and 15 fps.*
 
 Community continuation and preservation project for *Русская рулетка II:
 Закрытые планеты* / *Russian Roulette II: The Next Worlds* by Logos.
@@ -27,14 +27,14 @@ campaign remains unverified.
   </tr>
 </table>
 
-[**Download the standalone Windows x64 game**](https://github.com/jaskes/rr2nw/releases/download/v0.1.0-preview.2/RR2NW-Windows-x64.zip).
+[**Download the standalone Windows x64 game**](https://github.com/jaskes/rr2nw/releases/download/v0.1.0-preview.3/RR2NW-Windows-x64.zip).
 Extract the entire ZIP into a new folder and open **RR2NW.exe**. Press **Enter**
 to skip the intro and start a new game. The archive includes all nine maps,
 the Russian game files by Logos, cutscenes, sound and the prepared campaign.
 No CD, previous installation, Python or internet connection is required to play.
 
 The default is Direct3D 11 at 2560×1440. Hold **Ctrl** at launch for 640×480
-software rendering. Settings and saves live in `%LOCALAPPDATA%\RR2NW\Preview2`.
+software rendering. Settings and saves live in `%LOCALAPPDATA%\RR2NW\Preview3`.
 Saves from the previous preview are kept separate. For local builds you can
 use the included `data` folder as your data root.
 See the [QHD playtest](#qhd-playtest-on-windows) for a source build.
@@ -91,9 +91,9 @@ back to windowed software rendering if the D3D11 hardware device cannot start.
 
 ZAV retains visibility and draw order. The hardware path submits projected
 triangles, sprites and particles to an indexed 2560×1440 target. Background
-blends use the original palette tables. The 640×480 cockpit keeps its optical
-centre and scale, with extra scenery on either side. Map and movie screens
-use the software path. Saving reads the centre crop once for the preview.
+blends use the original palette tables. The new QHD cockpits retain the original optical centre, working gauges and
+sights. Software rendering uses the original panels. If HD decoding is
+unavailable, the game plays the original FLC. Saving reads the centre crop once for the preview.
 Camera translation interpolates between fixed 40 Hz positions. Aim, simulation
 and saved poses stay on the authoritative tick. Movement saves require the
 same executable that wrote them.

@@ -593,25 +593,34 @@ int TFlicPlayer::LoadFrame(FILE *f, int scrX, int scrY, byte *pal64, int lines, 
    int i;
    FrameHeader fh;
 
-   fread(&fh, sizeof(fh), 1, f);
-   RTCHECK(fh.Size-sizeof(fh) < bufferSize, "LoadFLC : Bffer too low");
+   // A prefix describes the stream and does not occupy a picture slot.
+   // The physical frame bounds include the last two pixels of retail COPY
+   // blocks even when their inner length is understated by two.
+   do {
+      if(fread(&fh, sizeof(fh), 1, f) != 1 || fh.Size < sizeof(fh) ||
+         fh.Size-sizeof(fh) > (size_t)bufferSize) return 0;
+      const size_t bytes = fh.Size-sizeof(fh);
+      if(fread(m_frameBuf, 1, bytes, f) != bytes) return 0;
+   } while(fh.Magic == 0xF100);
 
-   fread(m_frameBuf, fh.Size-sizeof(fh), 1, f);
-
-   if(fh.Magic == 0x00A1 || fh.Magic == 0xF100) return 1;
-
-   RTCHECK1(fh.Magic == 0xF1FA, "Error FLC Frame %x\n", _INT(fh.Magic));
-   for(i = 0; i < fh.Chunks; ++i)
+   if(fh.Magic == 0x00A1) return 1;
+   if(fh.Magic != 0xF1FA) return 0;
+   const byte *end = m_frameBuf+(fh.Size-sizeof(fh));
+   for(i = 0; i < fh.Chunks; ++i){
+      if(m_frameBuf > end || (size_t)(end-m_frameBuf) < sizeof(ChunkHeader)) return 0;
+      ChunkHeader chunk;
+      memcpy(&chunk,m_frameBuf,sizeof(chunk));
+      if(chunk.Size < sizeof(chunk) || chunk.Size > (size_t)(end-m_frameBuf)) return 0;
+      if(chunk.Type == FLI_COPY &&
+         (size_t)(end-m_frameBuf)-sizeof(chunk) < (size_t)lines*colom) return 0;
       if(!LoadChunk(scrX, scrY, pal64, lines, colom)) return 0;
-
+   }
    return 1;
 }
 //-------------------------------------------------------
 int TFlicPlayer::Play(CConfigFile &cfg, const char *flicSectName,
-                      byte *scrBuf, int scrX, int scrY, byte *pal64){
+                      byte *scrBuf, int scrX, int scrY, byte *pal64, rr2nw_flic::Sequence &movies){
    int i;
-   double time;
-   double delayC;
    int key = 0;
    char fBuf[16*1024];
    char fName[200];
@@ -661,14 +670,14 @@ int TFlicPlayer::Play(CConfigFile &cfg, const char *flicSectName,
    g_GameConsole.PrintUrgent(text, textDelay);
    g_hardware.GetExclusiveMode(getObjectID());
 
-   delayC = 1./ 15.;//flch.Speed;  // fixme
+   rr2nw_flic::Picture picture(fh,fName,flch.CadrCnt,flch.Width,flch.Height,&movies);
+   rr2nw_flic::Cadence cadence;
    for(i = 0; i < flch.CadrCnt; ++i){
 
       key = PumpBriefingPresentation();
       if(key != 0) m_key = key;
       if(IsBriefingSkipKey(m_key)) break;
 
-      time       = Session::m_realTimer->GetTime();
       m_frameBuf = frame;
       RTCHECK2(LoadFrame(fh, scrX, scrY, pal64, flch.Height, flch.Width),
                "Frame %i from %i.", i, _INT(flch.CadrCnt));
@@ -688,10 +697,12 @@ int TFlicPlayer::Play(CConfigFile &cfg, const char *flicSectName,
          ++g_presentationTelemetry.paletteRefreshes;
       }
       OutScreen(scrBuf, flch.Width ,flch.Height);
+      picture.Begin(i,_gr_pScreen,_gr_nScreenWidth,_gr_nScreenHeight);
       g_GameConsole.Draw();
+      picture.End();
       ++g_presentationTelemetry.framePresents;
 
-      while(Session::m_realTimer->GetTime() - time < delayC);
+      cadence.Wait();
    }
    g_hardware.ReleaseExclusiveMode();
    GRStartScene();
@@ -900,6 +911,27 @@ void CBriefing::PlayBriefing(const char *fName){
    RTCHECK(actionsNum > 0, "BRIEFING : Invalid actions number.");
    RTCHECK(repeatNum > 0 && repeatNum < 10000, "BRIEFING : Invalid repeats number.");
 
+   rr2nw_flic::Sequence movies;
+   // One independent decoder per occurrence. Use the normal content resolver.
+   // The script still opens and decodes the actual FLC at the scheduled action.
+   for(i = 1; i <= actionsNum && i <= 64 && !movies.Full(); ++i){
+      sprintf(actName, "Action%i", i);
+      const char *step = cfg("Root", actName);
+      if(!step || strncmp(step, "PlayFlic,", 9)) continue;
+      const size_t n = strcspn(step+9, ",\n\r");
+      if(!n || n >= sizeof(name)) continue;
+      memcpy(name, step+9, n);
+      name[n] = 0;
+      const char *path = cfg(name, "Name ");
+      if(!path) continue;
+      FILE *source = fopen(path, "rb");
+      if(!source) continue;
+      FLC_Header header;
+      if(fread(&header, sizeof(header), 1, source) == 1 && header.Magic == 0xAF12)
+         movies.Prepare(source, path, header.CadrCnt, header.Width, header.Height);
+      fclose(source);
+   }
+
    for(r = 0;r < repeatNum; ++r)
    for(i = 1; i <= actionsNum; ++i){
       sprintf(actName, "Action%i", i);
@@ -928,9 +960,9 @@ void CBriefing::PlayBriefing(const char *fName){
           sCycle = 0;
       }
       else{
-          for(j = 0; *str && *str != ',' && *str != '\n'; ++j) soundName[j] = *str++;
-          soundName[j] = 0; str++;
-          if(str && *str) sscanf(str, "%i,%f", &sCycle, &sDelay);
+          for(j = 0; j < (int)sizeof(soundName)-1 && *str && *str != ',' && *str != '\n'; ++j) soundName[j] = *str++;
+          soundName[j] = 0; sCycle = 0; sDelay = 0;
+          if(*str == ',') sscanf(str+1, "%i,%lf", &sCycle, &sDelay);
           if(sDelay < 0 || sDelay > 1000 || IsNAN(sDelay) ) 
 		sDelay = 0;
           if(sCycle < 0 || sCycle > 1) 
@@ -942,7 +974,7 @@ void CBriefing::PlayBriefing(const char *fName){
       if     (!strcmp(action, "PlayFlight"))
          key = PlayFlight(cfg, name, fltType, pointsNum);
       else if(!strcmp(action, "PlayFlic"))
-         key = PlayFlic  (cfg, name);
+         key = PlayFlic  (cfg, name, movies);
       else RTCHECK2(0, "Invalid action %i name is '%s'.", i, action);
       g_GameConsole.DeleteUrgentMessge();
 
@@ -1069,11 +1101,11 @@ void CBriefing::WriteFlight(const char *fName) const{
 }
 //---------------------------------------------------
 // Plays flic from file named fName.
-int CBriefing::PlayFlic(CConfigFile &cfg, const char *flicSectName){
+int CBriefing::PlayFlic(CConfigFile &cfg, const char *flicSectName, rr2nw_flic::Sequence &movies){
    ASSERT(flicSectName != NULL);
    ASSERT(!m_isRecording);
 
-   return(m_flicPlayer->Play(cfg, flicSectName, m_flicBuffer, 0, 0, m_flicPal));
+   return(m_flicPlayer->Play(cfg, flicSectName, m_flicBuffer, 0, 0, m_flicPal, movies));
 }
 //---------------------------------------------------
 void CBriefing::TranslatePalette() const {
@@ -1350,9 +1382,10 @@ void CBriefing::CinemaBugs(double) const {
    addLines = Random(maxAddLines);     // Add new lines
    addLines = Min(addLines, maxBugsLines-linesNum);
    for(i = 0; i < addLines; ++i){
-      for(int j = 0; use[j]; ++j);     // search first empty slot
+      for(j = 0; j < maxBugsLines && use[j]; ++j);
+      if(j == maxBugsLines) break;
       lineX[j] = Random(m_scrW);
-      lineC[i] = ncBlack;
+      lineC[j] = ncBlack;
       use  [j] = 1;
    }
    for(i = 0; i < maxBugsLines; ++i)

@@ -13,6 +13,8 @@
 #include "kernel/h/echo.h"
 #include <algorithm>
 #include <chrono>
+#include <charconv>
+#include <climits>
 #include <cmath>
 #include <cstdlib>
 #include <cstdio>
@@ -371,11 +373,28 @@ LegacyPeopleMovement::LegacyPeopleMovement(std::shared_ptr<const WorldDefinition
     }
   }
   MEMORYSTATUSEX memory{sizeof(memory)};
-  const auto cap=sizeof(void*)==8 ? 256ull<<20 : 32ull<<20;
-  const auto budget=GlobalMemoryStatusEx(&memory) ?
-      (std::min)(cap,(std::min)(memory.ullAvailPhys,memory.ullAvailVirtual)/16) : 16ull<<20;
+  const auto limit=[](const char* name,unsigned fallback) {
+    if (const char* text=std::getenv(name)) {
+      const auto end=text+std::char_traits<char>::length(text);
+      unsigned value=0;
+      const auto parsed=std::from_chars(text,end,value);
+      if (parsed.ec==std::errc{} && parsed.ptr==end) return value;
+    }
+    return fallback;
+  };
+  const auto worlds=(std::max)(1u,limit("RR2NW_NAV_WORLDS",1));
+  auto budget=GlobalMemoryStatusEx(&memory) ? GroundTileArchive::PayloadBudget(
+      (std::min)(memory.ullAvailPhys,memory.ullAvailPageFile),memory.ullAvailVirtual,
+      sizeof(void*)==8,worlds) : std::uint64_t{0};
+  // A lower ceiling permits a reproducible spill test. Never increase the
+  // allocation even when the environment asks for more than is available.
+  const auto cap=limit("RR2NW_NAV_LIMIT_MIB",UINT_MAX);
+  if (cap!=UINT_MAX) budget=(std::min)(budget,std::uint64_t(cap)<<20);
   archive_.Preload(files,static_cast<std::size_t>(budget));
   const auto stats=archive_.Stats();
+  echo("Movement navigation memory worlds %u budget %llu available %llu virtual %llu spill_bytes %llu",
+      worlds,static_cast<unsigned long long>(budget),memory.ullAvailPhys,memory.ullAvailVirtual,
+      static_cast<unsigned long long>(stats.spilledBytes));
   echo("Movement navigation preload packed %llu loose %llu local %llu resident %llu bytes %llu spill %llu time_ms %.2f",
       static_cast<unsigned long long>(stats.packed),static_cast<unsigned long long>(stats.loose),
       static_cast<unsigned long long>(stats.local),static_cast<unsigned long long>(stats.resident),

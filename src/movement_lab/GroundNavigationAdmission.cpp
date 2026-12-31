@@ -5381,6 +5381,17 @@ void PreparedPatrolTurn() {
 }
 
 void CookedTileCases() {
+  constexpr std::uint64_t mib=1024*1024;
+  const auto budget=GroundTileArchive::PayloadBudget;
+  Require(budget(8192*mib,8192*mib,true,1)>256*mib &&
+      budget(8192*mib,8192*mib,true,1)<budget(16384*mib,16384*mib,true,1) &&
+      budget(2048*mib,8192*mib,true,1)==0 &&
+      budget(8192*mib,500*mib,false,1)==0 &&
+      budget(8192*mib,530*mib,false,1)==9*mib &&
+      budget(8192*mib,2048*mib,false,1)==32*mib &&
+      budget(16384*mib,8192*mib,true,12)==0 &&
+      12*budget(32768*mib,32768*mib,true,12)<=8192*mib,
+      "navigation payload did not reserve desktop and concurrent simulation memory");
   const TileTestDirectory directory;
   const auto& root=directory.path;
   auto scene=Scene("cooked-wall");
@@ -5444,7 +5455,8 @@ void CookedTileCases() {
       GroundTileArchive limited(scene,{},files);
       limited.Preload({name},0);
       GroundBake spilled(scene,body,all,settings,&limited);
-      Require(spilled.AdvanceQueued() && limited.Stats().spilled && limited.Stats().diskReads &&
+      Require(spilled.AdvanceQueued() && limited.Stats().spilled && limited.Stats().spilledBytes &&
+          limited.Stats().diskReads &&
           spilled.Report().contentHash==cold.report.contentHash,"memory budget changed pack timing or geometry");
     }
     pack(true);

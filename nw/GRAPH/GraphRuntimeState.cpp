@@ -1,6 +1,7 @@
 #include "graph.h"
 #include "GraphSoftwareTextureInternal.h"
 #include "WorldRenderer.h"
+#include "FlicHD.h"
 #include <chrono>
 #include <memory>
 #include "sd1_epal.h"
@@ -1207,7 +1208,9 @@ int GRDumpScreen()
     if( _dL.currDevice == NULL ||
         _dL.currDevice->swHw != GR_SOFTWARE || _gr_pScreen == NULL )
         return FALSE;
-    if (rr2nw_world::Pending()) {
+    const auto* film=rr2nw_flic::Composite(_gr_pScreen,_gr_nScreenWidth,_gr_nScreenHeight,
+        reinterpret_cast<const unsigned char*>(_gr_DIBInfo.bmiColors));
+    if (!film && rr2nw_world::Pending()) {
         ++g_presentStats.requests;
         if (rr2nw_world::Present(_gr_pScreen, _currPalette)) {
             ++g_presentStats.completed;
@@ -1232,7 +1235,22 @@ int GRDumpScreen()
     // Copy the finished frame before touching any uncovered pixels.  The old
     // full-client FillRect made black observable between every pair of frames,
     // especially on a slow software render or during palette-heavy FLICs.
-    if( StretchDIBits(
+    bool highResolution=false;
+    if (film) {
+        BITMAPINFO movie{};
+        movie.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+        movie.bmiHeader.biWidth=rr2nw_flic::width;
+        movie.bmiHeader.biHeight=-rr2nw_flic::height;
+        movie.bmiHeader.biPlanes=1;
+        movie.bmiHeader.biBitCount=32;
+        movie.bmiHeader.biCompression=BI_RGB;
+        const int lines=StretchDIBits(_gr_hDC,layout.targetX,layout.targetY,
+            layout.targetWidth,layout.targetHeight,0,0,rr2nw_flic::width,
+            rr2nw_flic::height,film,&movie,DIB_RGB_COLORS,SRCCOPY);
+        highResolution=lines>0;
+        rr2nw_flic::Presented(highResolution,layout.targetX,layout.targetY,layout.targetWidth,layout.targetHeight);
+    }
+    if( !highResolution && StretchDIBits(
         _gr_hDC,layout.targetX,layout.targetY,
         layout.targetWidth,layout.targetHeight,
         0,0,_gr_nScreenWidth,_gr_nScreenHeight,

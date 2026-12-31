@@ -21,6 +21,7 @@ Texture2D<uint> backdrop : register(t3);
 Texture2D<uint> world : register(t4);
 Texture2D<uint> hud : register(t5);
 Buffer<int> ditherTable : register(t6);
+Texture2D<float4> cockpit : register(t7);
 cbuffer Frame : register(b0) {
     float2 size;
     float hazeStart, hazeLength;
@@ -109,17 +110,34 @@ uint shade(Varying v) : SV_Target {
     return ink;
 }
 
+// Only the offscreen measurement uses this entry point. Preserve painter's
+// order and texture discards. Zero means the pixel has no metric depth.
+struct Measurement { uint ink : SV_Target0; float distance : SV_Target1; };
+Measurement inspectWorld(Varying v) {
+    Measurement m;
+    m.ink = shade(v);
+    float scale = asfloat(((v.image.x >> 8) + 127u) << 23);
+    m.distance = v.stq.z > 0 && (v.image.x & 15) != 12 ? scale/v.stq.z : 0;
+    return m;
+}
 float4 cover(uint index : SV_VertexID) : SV_Position {
     return float4(index==1 ? 3 : -1, index==2 ? -3 : 1, 0, 1);
 }
-float4 compose(float4 pos : SV_Position) : SV_Target {
-    uint ink = world.Load(int3(pos.xy,0));
+float4 overlayHud(float4 pos, float3 scene) {
     // Original instruments and menus stay centred and preserve their aspect.
     float2 ui = (pos.xy-size*.5) * (480/size.y) + float2(320,240);
     if (ui.x >= 0 && ui.x < 640) {
         uint label = hud.Load(int3(ui,0));
-        if (label != 0) ink = label;
+        if (label != 0) scene = palette(label)/255;
     }
-    return float4(palette(ink)/255,1);
+    return float4(scene,1);
+}
+float4 compose(float4 pos : SV_Position) : SV_Target {
+    return overlayHud(pos,palette(world.Load(int3(pos.xy,0)))/255);
+}
+float4 composeCabin(float4 pos : SV_Position) : SV_Target {
+    float3 scene = palette(world.Load(int3(pos.xy,0)))/255;
+    float4 panel = cockpit.Load(int3(pos.xy,0));
+    return overlayHud(pos,lerp(scene,panel.rgb,panel.a));
 }
 )hlsl";

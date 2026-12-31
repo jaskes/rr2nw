@@ -21,8 +21,12 @@ class GroundTileArchive {
   struct Tile { unsigned x,z,polygonLimit; std::uint64_t profile; };
   struct Statistics {
     std::size_t resident=0,bytes=0,packed=0,loose=0,local=0,spilled=0;
-    std::uint64_t memoryReads=0,diskReads=0;
+    std::uint64_t memoryReads=0,diskReads=0,spilledBytes=0;
   };
+  // Payload only. Keep space for the OS, simulation worlds and archive
+  // indexes. An isolated worker never claims the whole machine's allowance.
+  static std::uint64_t PayloadBudget(std::uint64_t available,std::uint64_t addressSpace,
+      bool wide,unsigned worlds);
   // Once per level, before any jobs. Pack membership is independent of
   // residency and of any tiles a player may already have on disk.
   void Preload(const std::vector<std::filesystem::path>& files,std::size_t payloadBudget);

@@ -1,5 +1,6 @@
 #include "graph.h"
 #include "sd1_epal.h"
+#include "CockpitMaterial.h"
 
 #include <cmath>
 #include <limits.h>
@@ -57,6 +58,7 @@ struct PanelViewportMetadata {
 
 struct PanelRuntimeMetadata {
     PanelViewportMetadata resolution[MAX_PANEL_RESOLUTIONS];
+    rr2nw_world::PanelHash identity;
 };
 
 std::map<CGRPanel*,PanelRuntimeMetadata> panelMetadata;
@@ -208,7 +210,7 @@ void DrawTriangle(int x0,int y0,int x1,int y1,int x2,int y2,
         }
 }
 
-bool DrawPanelRuns(const unsigned char *block,int blockSize)
+bool DrawPanelRuns(const unsigned char *block,int blockSize,rr2nw_world::PanelRetention layer)
 {
     const int dataOffset = sizeof(int)*2;
     if( block == NULL || blockSize < dataOffset+2 ) return false;
@@ -232,7 +234,13 @@ bool DrawPanelRuns(const unsigned char *block,int blockSize)
         if( count > screenSize-output ) return false;
         if( flag&0x8000 ) {
             if( count > (size_t)(end-cursor) ) return false;
-            memcpy(_gr_pScreen+output,cursor,count);
+            if (layer.keep) {
+                memcpy(layer.preview+output,cursor,count);
+                for (size_t j=0;j<count;++j)
+                    if (layer.keep[output+j]) _gr_pScreen[output+j]=cursor[j];
+            } else {
+                memcpy(_gr_pScreen+output,cursor,count);
+            }
             cursor += count;
         }
         output += count;
@@ -537,6 +545,7 @@ CGRPanel::CGRPanel(const char *filename)
         }
         resolCount = i+1;
     }
+    metadata.identity = rr2nw_world::IdentifyPanel(fp);
     fclose(fp);
     panelMetadata[this] = metadata;
 
@@ -666,7 +675,8 @@ void CGRPanel::SetControlValue(char *name,unsigned long value)
                     control->controlData.fValue = control->moveSprite.alpha0+
                         (control->moveSprite.alpha1-
                          control->moveSprite.alpha0)*input;
-                else if( control->moveSprite.type == CTRL_MOVE_SPRITE_LINE )
+                else if( control->moveSprite.type == CTRL_MOVE_SPRITE_LINE ||
+                         control->moveSprite.type == CTRL_MOVE_SPRITE_BOX )
                     control->controlData.fValue = input;
             break;
             case PANEL_CTRL_FILL_SPRITE:
@@ -864,6 +874,11 @@ void CGRPanel::DrawControlsLast()
 
 void CGRPanel::Draw()
 {
+    DrawInstrumented(-1.,0,0);
+}
+
+void CGRPanel::DrawInstrumented(double speedRatio,int rounds,int capacity)
+{
     if( _dL.currDevice == NULL ||
         _dL.currDevice->swHw != GR_SOFTWARE || _gr_pScreen == NULL ||
         _gr_nScreenWidth <= 0 || _gr_nScreenHeight <= 0 ) return;
@@ -872,17 +887,35 @@ void CGRPanel::Draw()
         currentPanel->width == _gr_nScreenWidth &&
         currentPanel->height == _gr_nScreenHeight ) {
         ++drawCount;
-        DrawControlsFirst();
-        if( currentPanel->pSWPanel != NULL ) {
-            std::map<CGRPanel*,PanelRuntimeMetadata>::iterator metadata =
-                panelMetadata.find(this);
-            int index = (int)(currentPanel-panel);
-            if( metadata != panelMetadata.end() && index >= 0 &&
-                index < resolCount )
-                DrawPanelRuns((const unsigned char*)currentPanel->pSWPanel,
-                    metadata->second.resolution[index].swPanelSize);
+        const auto metadata=panelMetadata.find(this);
+        const int index=(int)(currentPanel-panel);
+        const bool runs=currentPanel->pSWPanel && metadata!=panelMetadata.end() &&
+                        index>=0 && index<resolCount;
+        auto layer=runs && currentPanel->width==640 && currentPanel->height==480
+            ? rr2nw_world::SelectCockpit(metadata->second.identity) : rr2nw_world::PanelRetention{};
+        // The original PNL can be shared and can reopen in a software viewport.
+        // Update the new presentation only, without persisting a second weapon state.
+        const bool live=layer.keep && speedRatio>=0. && std::isfinite(speedRatio);
+        decltype(SControl::controlData) saved[MAX_PANEL_CONTROLS];
+        if (live) {
+            rr2nw_world::TraceCockpit(metadata->second.identity,speedRatio,rounds,capacity,drawCrosshair!=0);
+            for (int i=0;i<currentPanel->controlCount;++i) saved[i]=currentPanel->control[i].controlData;
+            auto write=[&](char* name,double ratio,int count) {
+                const float value=ratio<=0 ? 0.f : ratio>=1 ? 1.f : static_cast<float>(ratio);
+                unsigned long input=0;
+                memcpy(&input,&value,sizeof(value));
+                SetControlValue(name,IsDigitControl(name)?static_cast<unsigned long>(count):input);
+            };
+            char speed[]="speed",bullet[]="bullet";
+            write(speed,speedRatio,static_cast<int>((speedRatio>=1. ? 1. : speedRatio)*100.));
+            write(bullet,capacity>0 ? double(rounds)/capacity : 0.,rounds>0 ? rounds : 0);
         }
+        DrawControlsFirst();
+        if (runs) DrawPanelRuns((const unsigned char*)currentPanel->pSWPanel,
+                                metadata->second.resolution[index].swPanelSize,layer);
         DrawControlsLast();
+        if (live)
+            for (int i=0;i<currentPanel->controlCount;++i) currentPanel->control[i].controlData=saved[i];
     }
 
     if( drawCrosshair )

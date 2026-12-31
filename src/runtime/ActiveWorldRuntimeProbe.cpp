@@ -1745,9 +1745,14 @@ bool CaptureRuntime(
   snapshot.engineCompatibility = ActiveWorldSave_EngineCompatibilityVersion();
   snapshot.contentFingerprint = contentFingerprint;
   snapshot.level = level;
-  if (RecoveredModRuntime_IsActive()) {
+  const auto* campaign = RecoveredModRuntime_Campaign();
+  if (campaign || RecoveredModRuntime_IsActive()) {
     const unsigned int count = RecoveredModRuntime_ModCount();
-    snapshot.mods.reserve(count);
+    snapshot.mods.reserve(count + 1);
+    // Keep the AWS1 set identical when an existing placement overlay moves
+    // into the distribution without changing its content.
+    if (campaign)
+      snapshot.mods.push_back(std::string(campaign->id) + "@" + campaign->version);
     for (unsigned int index = 0; index < count; ++index) {
       SRecoveredModPackage package;
       if (!RecoveredModRuntime_Mod(index, &package)) {

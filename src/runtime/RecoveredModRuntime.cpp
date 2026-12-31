@@ -8,6 +8,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
+#include <map>
 #include <new>
 #include <string>
 #include <utility>
@@ -16,6 +18,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <bcrypt.h>
 
 #include "filesys.h"
 
@@ -122,6 +125,7 @@ std::string g_modFinal;
 std::vector<OverlayEntry> g_entries;
 std::vector<LevelEntry> g_levels;
 std::vector<MountedPackage> g_packages;
+SRecoveredModPackage g_campaign;
 std::string g_activeLevelIdentity;
 std::string g_activeLevelBase;
 std::string g_activeLevelIdentityFolded;
@@ -732,22 +736,86 @@ void HashU64(std::uint64_t* hash, std::uint64_t value) {
     HashByte(hash, static_cast<unsigned char>((value >> (byte * 8)) & 0xffu));
 }
 
-bool HashFile(std::uint64_t* hash, const OverlayEntry& entry) {
+// The release tool pins the exact same sorted SHA-256 rows as the ZIP
+// verifier. Compute them while streaming the legacy save identity, so a
+// large pack needs neither a second pass nor a contiguous allocation.
+class CampaignHash {
+ public:
+  CampaignHash() = default;
+  CampaignHash(const CampaignHash&) = delete;
+  CampaignHash& operator=(const CampaignHash&) = delete;
+  ~CampaignHash() {
+    if (hash_) BCryptDestroyHash(hash_);
+    if (provider_) BCryptCloseAlgorithmProvider(provider_, 0);
+  }
+
+  bool Start() {
+    return BCryptOpenAlgorithmProvider(&provider_, BCRYPT_SHA256_ALGORITHM,
+                                       nullptr, 0) >= 0 && Begin();
+  }
+  bool Add(const char* bytes, std::size_t count) {
+    return count <= ULONG_MAX &&
+        BCryptHashData(hash_, reinterpret_cast<PUCHAR>(const_cast<char*>(bytes)),
+                       static_cast<ULONG>(count), 0) >= 0;
+  }
+  bool Record(std::string name) {
+    std::replace(name.begin(), name.end(), '\\', '/');
+    std::string hex;
+    return Finish(&hex) && rows_.emplace("placement/" + name, hex).second && Begin();
+  }
+  bool Matches(const std::string& expected) {
+    for (const auto& row : rows_) {
+      const std::string text = row.second + "  " + row.first + "\n";
+      if (!Add(text.data(), text.size())) return false;
+    }
+    std::string actual;
+    return Finish(&actual) && actual == expected;
+  }
+
+ private:
+  bool Begin() {
+    return BCryptCreateHash(provider_, &hash_, nullptr, 0, nullptr, 0, 0) >= 0;
+  }
+  bool Finish(std::string* hex) {
+    unsigned char digest[32];
+    if (BCryptFinishHash(hash_, digest, sizeof(digest), 0) < 0) return false;
+    BCryptDestroyHash(hash_);
+    hash_ = nullptr;
+    constexpr char digits[] = "0123456789abcdef";
+    for (unsigned char byte : digest) {
+      *hex += digits[byte >> 4];
+      *hex += digits[byte & 15];
+    }
+    return true;
+  }
+  BCRYPT_ALG_HANDLE provider_ = nullptr;
+  BCRYPT_HASH_HANDLE hash_ = nullptr;
+  std::map<std::string, std::string> rows_;
+};
+
+bool HashFile(std::uint64_t* hash, const OverlayEntry& entry,
+              CampaignHash* campaign) {
   std::ifstream input(entry.sourceFinal, std::ios::binary);
   if (!input) return false;
   char buffer[64 * 1024];
+  std::uint64_t read = 0;
   while (input) {
     input.read(buffer, sizeof(buffer));
     const std::streamsize count = input.gcount();
+    read += static_cast<std::uint64_t>(count);
+    if (read > entry.size ||
+        (campaign && !campaign->Add(buffer, static_cast<std::size_t>(count))))
+      return false;
     for (std::streamsize index = 0; index < count; ++index)
       HashByte(hash, static_cast<unsigned char>(buffer[index]));
   }
   HashByte(hash, 0xffu);
-  return input.eof();
+  return input.eof() && read == entry.size &&
+      (!campaign || campaign->Record(entry.sourceRelative));
 }
 
 bool BuildCandidate(const char* baseRoot, const char* modDirectory,
-                    Candidate* candidate) {
+                    Candidate* candidate, CampaignHash* campaign = nullptr) {
   if (!FullPath(baseRoot, &candidate->baseLexical) ||
       !FinalPath(candidate->baseLexical, true, &candidate->baseFinal)) {
     SetFailure(RECOVERED_MOD_INVALID_BASE_ROOT,
@@ -777,6 +845,11 @@ bool BuildCandidate(const char* baseRoot, const char* modDirectory,
                    &manifestSize)) {
     SetFailure(RECOVERED_MOD_MANIFEST_TOO_LARGE,
                "mod.json is unreadable or exceeds 256 KiB", manifestPath);
+    return false;
+  }
+  if (campaign && (!campaign->Add(text.data(), text.size()) ||
+                   !campaign->Record("mod.json"))) {
+    SetFailure(RECOVERED_MOD_INVALID_FILE_ENTRY, "cannot hash campaign manifest");
     return false;
   }
   if (text.size() >= 3u &&
@@ -912,7 +985,7 @@ bool BuildCandidate(const char* baseRoot, const char* modDirectory,
       return false;
     }
     entry.size = static_cast<std::uint64_t>(size);
-    if (candidate->totalBytes + entry.size > kMaximumTotalSize) {
+    if (!campaign && candidate->totalBytes + entry.size > kMaximumTotalSize) {
       SetFailure(RECOVERED_MOD_TOTAL_SIZE_LIMIT,
                  "mod exceeds the 512 MiB admitted data limit", manifest.id);
       return false;
@@ -974,7 +1047,7 @@ bool BuildCandidate(const char* baseRoot, const char* modDirectory,
   for (const OverlayEntry& entry : candidate->entries) {
     HashText(&candidate->fingerprint, entry.targetFolded);
     HashU64(&candidate->fingerprint, entry.size);
-    if (!HashFile(&candidate->fingerprint, entry)) {
+    if (!HashFile(&candidate->fingerprint, entry, campaign)) {
       SetFailure(RECOVERED_MOD_MISSING_SOURCE,
                  "mod source changed while it was being admitted",
                  entry.sourceRelative);
@@ -1402,7 +1475,99 @@ bool BuildStack(const char* baseRoot,
   return true;
 }
 
+// The only trust root is the running executable's installation. In particular
+// neither the data directory, current directory nor a command-line path can
+// select the unmetered layer. A missing pin is normal for an engine-only build.
+bool InstalledCampaign(std::string* path, std::string* expected) {
+  char module[32768];
+  const DWORD size = GetModuleFileNameA(nullptr, module, sizeof(module));
+  std::string executable;
+  if (!size || size >= sizeof(module) || !FinalPath(module, false, &executable))
+    return false;
+  const std::string engine = executable.substr(0, executable.rfind('\\'));
+  const auto separator = engine.rfind('\\');
+  if (separator == std::string::npos ||
+      FoldPath(engine.substr(separator + 1)) != "engine") return true;
+  const std::string pin = JoinPath(engine, "campaign.sha256");
+  const std::string placement = JoinPath(engine.substr(0, separator), "placement");
+  const DWORD attributes = GetFileAttributesA(pin.c_str());
+  if (attributes == INVALID_FILE_ATTRIBUTES) {
+    if (GetLastError() != ERROR_FILE_NOT_FOUND) return false;
+    return GetFileAttributesA(placement.c_str()) == INVALID_FILE_ATTRIBUTES &&
+           GetLastError() == ERROR_FILE_NOT_FOUND;
+  }
+  std::string canonical;
+  std::streamoff length = 0;
+  if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+      !FinalPath(pin, false, &canonical) || FoldPath(canonical) != FoldPath(pin) ||
+      !ReadBounded(canonical, 64, expected, &length) || length != 64 ||
+      expected->find_first_not_of("0123456789abcdef") != std::string::npos ||
+      !FinalPath(placement, true, path) || FoldPath(*path) != FoldPath(placement))
+    return false;
+  return true;
+}
+
+bool MountCampaign(const char* baseRoot, StackCandidate* stack,
+                   SRecoveredModPackage* info) {
+  std::string folder, expected;
+  if (!InstalledCampaign(&folder, &expected)) {
+    SetFailure(RECOVERED_MOD_INVALID_DIRECTORY, "invalid campaign installation");
+    return false;
+  }
+  if (folder.empty()) return true;
+  CampaignHash hash;
+  Candidate stock;
+  if (!hash.Start()) {
+    SetFailure(RECOVERED_MOD_INVALID_FILE_ENTRY, "cannot verify campaign");
+    return false;
+  }
+  if (!BuildCandidate(baseRoot, folder.c_str(), &stock, &hash)) return false;
+  if (stock.id != "rr2nw.campaign-placement" || stock.entries.empty() ||
+      !stock.dependencies.empty() || !stock.conflicts.empty() ||
+      !stock.loadAfter.empty() || !stock.overrides.empty() ||
+      !stock.levels.empty() || !hash.Matches(expected)) {
+    SetFailure(RECOVERED_MOD_INVALID_FILE_ENTRY, "campaign identity or integrity mismatch");
+    return false;
+  }
+  for (const auto& package : stack->packages) {
+    if (package.id == stock.id) {
+      SetFailure(RECOVERED_MOD_DUPLICATE_ID, "campaign is already mounted", stock.id);
+      return false;
+    }
+  }
+  // Mod conflicts and quotas have already been checked between mods. Their
+  // effective targets take precedence over built-in campaign replacements.
+  std::vector<OverlayEntry> merged;
+  merged.reserve(stack->entries.size() + stock.entries.size());
+  std::set_union(stack->entries.begin(), stack->entries.end(),
+                 stock.entries.begin(), stock.entries.end(),
+                 std::back_inserter(merged),
+                 [](const OverlayEntry& a, const OverlayEntry& b) {
+                   return a.targetFolded < b.targetFolded;
+                 });
+  stack->entries.swap(merged);
+  info->fileCount = static_cast<unsigned int>(stock.entries.size());
+  info->totalBytes = stock.totalBytes;
+  info->fingerprint = stock.fingerprint;
+  std::snprintf(info->id, sizeof(info->id), "%s", stock.id.c_str());
+  std::snprintf(info->version, sizeof(info->version), "%s", stock.version.c_str());
+  // Preserve the original ordered content set used by saves. Profile plans,
+  // counts and mod quotas deliberately exclude its first (stock) element.
+  stack->packages.insert(stack->packages.begin(), MountedPackage{
+      stock.id, stock.version, info->fileCount, 0, stock.totalBytes, stock.fingerprint});
+  return true;
+}
+
 }  // namespace
+
+bool RecoveredModRuntime_HasCampaignInstall() {
+  std::string folder, digest;
+  return !InstalledCampaign(&folder, &digest) || !folder.empty();
+}
+
+const SRecoveredModPackage* RecoveredModRuntime_Campaign() {
+  return g_configured && g_campaign.fileCount ? &g_campaign : nullptr;
+}
 
 bool RecoveredModRuntime_Configure(const char* baseRoot,
                                    const char* modDirectory) {
@@ -1432,6 +1597,11 @@ bool RecoveredModRuntime_ConfigureStack(
                     explicitDirectoryCount, requestedIds, requestedIdCount,
                     activateAllCandidates, &stack))
       return false;
+    const auto userFiles = static_cast<unsigned int>(stack.entries.size());
+    const auto userCount = static_cast<unsigned int>(stack.packages.size());
+    const auto userFingerprint = stack.fingerprint;
+    SRecoveredModPackage campaign;
+    if (!MountCampaign(baseRoot, &stack, &campaign)) return false;
     const bool active = !stack.packages.empty();
     g_baseLexical = std::move(stack.baseLexical);
     g_baseFinal = std::move(stack.baseFinal);
@@ -1439,6 +1609,7 @@ bool RecoveredModRuntime_ConfigureStack(
     g_entries = std::move(stack.entries);
     g_levels = std::move(stack.levels);
     g_packages = std::move(stack.packages);
+    g_campaign = campaign;
     g_activeLevelIdentity.clear();
     g_activeLevelBase.clear();
     g_activeLevelIdentityFolded.clear();
@@ -1448,22 +1619,22 @@ bool RecoveredModRuntime_ConfigureStack(
     g_summary.schemaVersion = active ? kManifestSchema : 0;
     g_summary.engineApi = active ? kEngineApi : 0;
     g_summary.candidateCount = stack.candidateCount;
-    g_summary.modCount = static_cast<unsigned int>(g_packages.size());
-    if (g_packages.size() == 1) {
+    g_summary.modCount = userCount;
+    if (userCount == 1) {
       std::snprintf(g_summary.id, sizeof(g_summary.id), "%s",
-                    g_packages[0].id.c_str());
+                    g_packages.back().id.c_str());
       std::snprintf(g_summary.version, sizeof(g_summary.version), "%s",
-                    g_packages[0].version.c_str());
-    } else if (g_packages.size() > 1) {
+                    g_packages.back().version.c_str());
+    } else if (userCount > 1) {
       std::snprintf(g_summary.id, sizeof(g_summary.id), "%s",
                     "rr2nw.mod-stack");
       std::snprintf(g_summary.version, sizeof(g_summary.version), "%s",
                     "1.0.0");
     }
-    g_summary.fileCount = static_cast<unsigned int>(g_entries.size());
+    g_summary.fileCount = userFiles;
     g_summary.levelCount = static_cast<unsigned int>(g_levels.size());
     g_summary.totalBytes = stack.totalBytes;
-    g_summary.modFingerprint = active ? stack.fingerprint : 0;
+    g_summary.modFingerprint = userFingerprint;
     g_active = active;
     g_configured = true;
     CFileResource::SetReadOpenHook(&RecoveredModRuntime_OpenRead);
@@ -1627,6 +1798,7 @@ void RecoveredModRuntime_Release() {
   g_entries.clear();
   g_levels.clear();
   g_packages.clear();
+  g_campaign = SRecoveredModPackage{};
   g_activeLevelIdentity.clear();
   g_activeLevelBase.clear();
   g_activeLevelIdentityFolded.clear();
@@ -1639,7 +1811,7 @@ void RecoveredModRuntime_Release() {
 
 bool RecoveredModRuntime_IsConfigured() { return g_configured; }
 
-bool RecoveredModRuntime_IsActive() { return g_configured && g_active; }
+bool RecoveredModRuntime_IsActive() { return g_configured && g_summary.modCount != 0; }
 
 unsigned int RecoveredModRuntime_Issues() { return g_issues; }
 
@@ -1650,14 +1822,14 @@ const SRecoveredModRuntimeSummary* RecoveredModRuntime_Summary() {
 }
 
 unsigned int RecoveredModRuntime_ModCount() {
-  return g_configured ? static_cast<unsigned int>(g_packages.size()) : 0;
+  return g_configured ? g_summary.modCount : 0;
 }
 
 bool RecoveredModRuntime_Mod(unsigned int index,
                              SRecoveredModPackage* package) {
-  if (!g_configured || package == nullptr || index >= g_packages.size())
+  if (!g_configured || package == nullptr || index >= g_summary.modCount)
     return false;
-  const MountedPackage& mounted = g_packages[index];
+  const MountedPackage& mounted = g_packages[index + (g_campaign.fileCount ? 1u : 0u)];
   *package = SRecoveredModPackage{};
   std::snprintf(package->id, sizeof(package->id), "%s", mounted.id.c_str());
   std::snprintf(package->version, sizeof(package->version), "%s",
@@ -1744,7 +1916,7 @@ bool RecoveredModRuntime_ActiveLevelIsDerived() {
 }
 
 bool RecoveredModRuntime_HasOverlayTarget(const char* target) {
-  if (!RecoveredModRuntime_IsActive() || target == nullptr ||
+  if (!g_active || target == nullptr ||
       target[0] == '\0')
     return false;
   const std::string folded = FoldPath(target);
@@ -1758,7 +1930,7 @@ bool RecoveredModRuntime_HasOverlayTarget(const char* target) {
 
 FILE* RecoveredModRuntime_OpenOverlayTarget(const char* target,
                                              long* length) {
-  if (!RecoveredModRuntime_IsActive() || target == nullptr ||
+  if (!g_active || target == nullptr ||
       target[0] == '\0')
     return nullptr;
   ++g_summary.resolveCount;
@@ -1981,7 +2153,7 @@ FILE* RecoveredModRuntime_OpenBaseRead(const char* requested, long* length) {
 
 std::uint64_t RecoveredModRuntime_CombineContentFingerprint(
     std::uint64_t baseFingerprint) {
-  if (!RecoveredModRuntime_IsActive() || baseFingerprint == 0)
+  if (!g_active || baseFingerprint == 0)
     return baseFingerprint;
   std::uint64_t hash = kFnvOffset;
   if (g_packages.size() == 1) {

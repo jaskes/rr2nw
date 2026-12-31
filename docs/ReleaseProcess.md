@@ -20,7 +20,7 @@ Remotes должны иметь однозначные роли:
 
 ## Тестовая сборка для игроков
 
-Для предварительной версии укажите новый тег вида `v0.1.0-preview.2` в
+Для предварительной версии укажите новый тег вида `v0.1.0-preview.3` в
 `packaging/windows/preview-tag.txt` и обновите ссылки в обоих README и
 `packaging/windows/preview-notes.md`. Сначала внесите изменения в `develop`.
 Переносите в `master` только согласованный состав выпуска.
@@ -29,14 +29,30 @@ Remotes должны иметь однозначные роли:
 подготовьте на Windows 64-разрядный клиент и входной архив из проверенных
 данных Logos. Папка `$data` содержит чистое дерево с диска, `$nav` содержит
 подкаталог `02N` с двумя файлами `.navpack`, `.turn` и `.walk` из принятой
-сборки. Используйте Python 3.11 или новее. Для каждой сборки выберите новый
-выходной каталог.
+сборки. В `$cockpitSource` нужны `panels.json`, `mounts.json`, `checks.json` и
+каталог `png` с 27 утверждёнными фонами. Сборщик проверяет исходные PNL и
+готовит по одному файлу на каждый уникальный фон. Одинаковые PNL продолжают
+загружать прицелы со своей карты. В `$masters` укажите каталог с 16
+проверенными MP4 без звука и надписей. У каждого файла сохраняется число
+кадров исходного FLC, 1920×1440, 15 кадров/с, BT.709. Проверка читает
+исходный FLC и его пару по отпечаткам в `nw/GRAPH/FlicSet.inc`. Она также
+проверяет возврат к оригиналу при отсутствии файла, изменении исходника,
+ошибке целостности и пропуске кадра. На чистой Windows без Media Foundation
+клиент использует FLC. Для подготовки и независимой проверки материалов
+нужны Python 3.11 или новее с Pillow и NumPy, FFmpeg и FFprobe. Выберите
+новый выходной каталог. В игре эти инструменты не требуются.
+Для проверки уже собранного клиента используйте
+[протокол съёмки кабин и проверки брифингов](PresentationChecks.md).
 
 ```powershell
 $tag = (Get-Content packaging/windows/preview-tag.txt -Raw).Trim()
 $out = "build/publish-$tag"
 python -B tools/release/build_preview.py --output $out
-python -B tools/release/preview_content.py pack $data $nav $out
+python -B tools/release/pack_cockpits.py $data $cockpitSource "$out/cockpits-qhd"
+cmake --build build/windows-msvc-x64 --config Release --target flic_picture_check
+python -B tools/release/check_flic_hd.py $data $masters build/windows-msvc-x64/Release/flic_picture_check.exe "$out/movie-qa"
+if ($LASTEXITCODE) { throw 'check_flic_hd' }
+python -B tools/release/preview_content.py pack $data $nav $out --cockpits "$out/cockpits-qhd" --movies $masters
 python -B tools/release/preview_content.py assemble "$out/RR2NW-Client-x64.zip" "$out/campaign-input.zip" $out (git rev-parse HEAD)
 ```
 

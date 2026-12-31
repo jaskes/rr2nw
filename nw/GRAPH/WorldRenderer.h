@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 namespace rr2nw_world {
 
@@ -41,6 +42,19 @@ struct Tables {
 
 constexpr int width = 2560, height = 1440;
 bool Enable(void* window);
+// The admission lab uses the retail shaders and compositor with an offscreen
+// BGRA target. There is no window, swap chain or extra interactive frame.
+struct Inspection {
+  unsigned polygons=0, draws=0;
+  bool cabin=false;
+  float centreX=0, centreY=0, hazeStart=0, hazeLength=0;
+  std::uint64_t tables=0;
+  // Pixel centres (4.5 + 8*x, 4.5 + 8*y), camera-space depth in metres.
+  std::vector<float> depth;
+};
+bool EnableInspection();
+bool CaptureInspection(const unsigned char* overlay,const unsigned char* palette,
+                       unsigned char* bgra,unsigned bytes,Inspection& info);
 void Shutdown();
 bool Available();
 bool Recording();

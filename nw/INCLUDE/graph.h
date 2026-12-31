@@ -731,6 +731,7 @@ class CGRPanel {
        unsigned int DrawCount() const;
        SGRViewport * Open();
        void Draw();
+       void DrawInstrumented(double speedRatio,int rounds,int capacity);
        void Close();
 
        void EnableDrawCrosshair(int draw) {drawCrosshair = draw;}

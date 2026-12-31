@@ -90,6 +90,7 @@ public:
 };
 
 class CChannelMap;
+namespace rr2nw_flic { class Sequence; }
 
 
 class TFlicPlayer : public KR_Object{
@@ -104,7 +105,7 @@ public:
    void Init();
 
    int Play(CConfigFile &cfg, const char *flicSectName,
-            byte *buf, int scrX, int scrY, byte *pal64);
+            byte *buf, int scrX, int scrY, byte *pal64, rr2nw_flic::Sequence &movies);
    void ChangeResEvent();
    int  IsPlay() const { return(m_isPlay);}
    virtual bool	shouldDump () { return false; } 
@@ -171,7 +172,7 @@ public:
    int  IsRecording() const { return(m_isRecording); }
    virtual bool	shouldDump () { return false; } 
 protected:
-   int  PlayFlic(CConfigFile &cfg, const char *flicSectName);
+   int  PlayFlic(CConfigFile &cfg, const char *flicSectName, rr2nw_flic::Sequence &movies);
    int  PlayFlight(CConfigFile &cfg, const char *flightName,
                    const char *effClassName, int pNum);
 

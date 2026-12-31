@@ -2624,6 +2624,13 @@ int RunGameStartup(HINSTANCE instance, int argc, wchar_t** argv) {
       RecoveredModRuntime_Summary();
   log.Line(std::string("mod_active=") +
            (RecoveredModRuntime_IsActive() ? "1" : "0"));
+  if (const auto* campaign = RecoveredModRuntime_Campaign()) {
+    log.Line(std::string("campaign_id=") + campaign->id);
+    log.Line(std::string("campaign_version=") + campaign->version);
+    log.Line("campaign_files=" + std::to_string(campaign->fileCount));
+    log.Line("campaign_bytes=" + std::to_string(campaign->totalBytes));
+    log.Line("campaign_fingerprint=" + std::to_string(campaign->fingerprint));
+  }
   const SRecoveredModSelectorSnapshot* modProfileSnapshot =
       RecoveredModProfile_Snapshot();
   log.Line(std::string("mod_selection_source=") +

@@ -900,9 +900,18 @@ void Vehicle::openPanel(double ts)
 
 void Vehicle::drawPanel()
 {
-
-    if(  m_panel != 0  )
-         m_panel->Draw();
+    if (!m_panel) return;
+    if (m_panel->IsOpen() && m_vessel) {
+        const double limit = m_vessel == &g_tank ? g_tank.GaugeSpeedLimit() :
+                             m_vessel == &g_emv ? g_emv.GaugeSpeedLimit() :
+                             m_vessel == &g_walk ? g_walk.GaugeSpeedLimit() : 0.;
+        if (limit > 0. && std::isfinite(limit)) {
+            m_panel->DrawInstrumented(getMoveSpeed()/limit, m_secBulletCnt,
+                                      g_levelAttr.m_maxSecBulletCnt);
+            return;
+        }
+    }
+    m_panel->Draw();
 }
 
 bool Vehicle::panelReady() const

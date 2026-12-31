@@ -150,7 +150,10 @@ struct GroundTileArchive::Storage {
     if (tile.spill.empty()) {
       stats.bytes+=tile.size;
       ++stats.resident;
-    } else ++stats.spilled;
+    } else {
+      ++stats.spilled;
+      stats.spilledBytes+=tile.size;
+    }
     if (tile.packed) ++stats.packed;
     else if (tile.bundled) ++stats.loose;
     else ++stats.local;
@@ -169,6 +172,20 @@ unsigned GroundTileArchive::PreparedBytes(Tile tile) const {
   if (it==storage_->index.end() || !it->second.packed || it->second.polygons>tile.polygonLimit) return 0;
   return unsigned(sizeof(Header))+it->second.size;
 }
+std::uint64_t GroundTileArchive::PayloadBudget(std::uint64_t available,std::uint64_t addressSpace,
+    bool wide,unsigned worlds) {
+  constexpr std::uint64_t mib=1024*1024;
+  if (!worlds) return 0;
+  const auto reserve=((worlds>1 ? 4096 : 2048)+std::uint64_t(worlds)*1024)*mib;
+  const auto processReserve=(wide ? 1024 : 512)*mib;
+  if (available<=reserve || addressSpace<=processReserve) return 0;
+  const auto share=(available-reserve)/worlds/2;
+  const auto process=(addressSpace-processReserve)/2;
+  const auto budget=(std::min)(share,process);
+  // A fragmented 32-bit process also needs contiguous Detour and render heaps.
+  return wide ? budget : (std::min)(budget,32*mib);
+}
+
 void GroundTileArchive::Preload(const std::vector<std::filesystem::path>& files,std::size_t payloadBudget) {
   if (storage_ || !For(definition_)) return;
   auto table=std::make_unique<Storage>();

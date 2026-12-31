@@ -92,7 +92,53 @@ int Fail(const char* message) {
 
 }  // namespace
 
+int CheckCampaign(const std::string& root, const std::string& mode) {
+  const auto base = Join(root, "base");
+  const auto placement = Join(root, "placement");
+  const auto mod = Join(root, "user");
+  const auto target = Join(base, "Level.03N\\sample.txt");
+  const bool legacy = mode == "overlay";
+  if (mode == "damaged") {
+    if (RecoveredModRuntime_Configure(base.c_str(), nullptr) ||
+        !RecoveredModRuntime_Issues()) return Fail("damaged installation admitted");
+    return 0;
+  }
+  if (!RecoveredModRuntime_Configure(base.c_str(), legacy ? placement.c_str() : nullptr))
+    return Fail("campaign mount failed");
+  std::string text;
+  if (!ReadThroughResource(target, &text) || text != "stock" ||
+      !RecoveredModRuntime_HasOverlayTarget("Level.03N/sample.txt") ||
+      !ReadThroughResource(Join(base, "Level.03N\\other.txt"), &text) || text != "base")
+    return Fail("campaign read order failed");
+  const auto identity = RecoveredModRuntime_CombineContentFingerprint(17);
+  if (!identity || identity == 17) return Fail("lost campaign save identity");
+  if (!legacy) {
+    const auto* stock = RecoveredModRuntime_Campaign();
+    if (!stock || stock->totalBytes != 5 || stock->fileCount != 1 ||
+        RecoveredModRuntime_ModCount() || RecoveredModRuntime_IsActive() ||
+        RecoveredModRuntime_Summary()->totalBytes)
+      return Fail("campaign consumed a mod quota");
+    if (!RecoveredModRuntime_Configure(base.c_str(), mod.c_str()) ||
+        !RecoveredModRuntime_IsActive() || RecoveredModRuntime_ModCount() != 1 ||
+        RecoveredModRuntime_Summary()->totalBytes != 4 ||
+        !ReadThroughResource(target, &text) || text != "user" ||
+        RecoveredModRuntime_CombineContentFingerprint(17) == identity)
+      return Fail("user override did not take precedence");
+    if (RecoveredModRuntime_Configure(base.c_str(), placement.c_str()) ||
+        !(RecoveredModRuntime_Issues() & RECOVERED_MOD_DUPLICATE_ID) ||
+        !ReadThroughResource(target, &text) || text != "user")
+      return Fail("duplicate mount was not rejected atomically");
+  } else if (RecoveredModRuntime_Campaign() || RecoveredModRuntime_ModCount() != 1) {
+    return Fail("ordinary mod promoted to stock");
+  }
+  std::printf("%llu\n", static_cast<unsigned long long>(identity));
+  RecoveredModRuntime_Release();
+  return 0;
+}
+
 int main(int argc, char** argv) {
+  if (argc == 4 && std::string(argv[1]) == "--campaign")
+    return CheckCampaign(argv[2], argv[3]);
   if (argc != 4)
     return Fail("expected scratch-root and two example-mod arguments");
   const std::string root = Join(
