@@ -356,6 +356,7 @@ public:
 		m_speed += impulse*(factor/m_attr->fMass);
 	}
 	double GetMass() { return m_attr->fMass; }
+	double GaugeSpeedLimit() const { return m_attr->fMaxSpeed; }
 
 	void	 MoveMouse(double dx,double dy) { m_mouse.x += dx/1e3; m_mouse.y += dy/5e2; }
     void     Joystick(double x,double y) { m_joy.x = x; m_joy.y = y; }
@@ -863,6 +864,7 @@ public:
 		m_speed += impulse*(factor/m_attr->fMass);
 	}
 	double GetMass() { return m_attr->fMass; }
+	double GaugeSpeedLimit() const { return m_attr->fMaxSpeed; }
 	CFMatrix3x4 &GetDir() { return m_dir; }
     void SetDir(TCSFMatrix3x4 &dir) {
 		double	fAngleX, fAngleY, fAngleZ;

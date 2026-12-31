@@ -54,7 +54,7 @@ internal static class Launcher
         try
         {
             string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                                          @"RR2NW\Preview2");
+                                          @"RR2NW\Preview3");
             string data = null;
             bool software = false;
             for (int i = 0; i < args.Length; ++i)
@@ -86,6 +86,7 @@ internal static class Launcher
             data = data ?? Path.Combine(Root, "data");
             string placement = Path.Combine(Root, "placement");
             if (!IsGame(data) || !File.Exists(Path.Combine(placement, "mod.json"))
+                || !File.Exists(Path.Combine(Root, @"engine\campaign.sha256"))
                 || !File.Exists(Path.Combine(Root, @"engine\rr2nw.exe")))
             {
                 if (interactive) MessageBox.Show(
@@ -96,7 +97,7 @@ internal static class Launcher
             if (prepareOnly) return 0;
             Directory.CreateDirectory(Path.Combine(profile, "diagnostics"));
             Directory.CreateDirectory(Path.Combine(profile, "saves"));
-            string options = "--new-movement --data-dir " + Quote(data) + " --mod-dir " + Quote(placement)
+            string options = "--new-movement --data-dir " + Quote(data)
                 + " --save-dir saves --diagnostics-dir diagnostics "
                 + (software ? "--settings-file settings-software.ini" : "--prefer-qhd --settings-file settings.ini");
             if (smoke) options += " --runtime-smoke --start-level Level.03N";

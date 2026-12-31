@@ -56,7 +56,7 @@ add_library(rr2nw_mod_runtime STATIC
   src/runtime/RecoveredModRuntime.cpp
   src/runtime/RecoveredModRuntime.h
 )
-target_link_libraries(rr2nw_mod_runtime PUBLIC rr2nw_legacy_design)
+target_link_libraries(rr2nw_mod_runtime PUBLIC rr2nw_legacy_design PRIVATE bcrypt)
 target_include_directories(rr2nw_mod_runtime PUBLIC
   src/runtime
   nw/DESIGN.LIB/H
@@ -1377,11 +1377,13 @@ target_compile_definitions(rr2nw_graph_d3d_full PRIVATE
 
 add_library(rr2nw_graph_runtime_state STATIC
   nw/GRAPH/GraphRuntimeState.cpp
+  nw/GRAPH/CockpitMaterial.cpp
+  nw/GRAPH/FlicHD.cpp
   nw/GRAPH/WorldRenderer.cpp
   nw/GRAPH/GraphRayRuntime.cpp
 )
 target_link_libraries(rr2nw_graph_runtime_state PUBLIC
-  d3d11 dxgi d3dcompiler
+  d3d11 dxgi d3dcompiler ole32 windowscodecs bcrypt mfuuid
   rr2nw_graph_palette_full
   rr2nw_graph_assert_full
   rr2nw_legacy_design
@@ -1397,6 +1399,11 @@ target_compile_definitions(rr2nw_graph_runtime_state PRIVATE
   _CRT_NONSTDC_NO_WARNINGS
   _CRT_SECURE_NO_WARNINGS
 )
+
+# Explicitly requested by content preparation. No game, renderer or bundled codec.
+add_executable(flic_picture_check EXCLUDE_FROM_ALL src/portability/FlicPictureCheck.cpp)
+target_link_libraries(flic_picture_check PRIVATE rr2nw_graph_runtime_state)
+target_compile_definitions(flic_picture_check PRIVATE _CRT_SECURE_NO_WARNINGS)
 
 add_library(rr2nw_patterns_palette_runtime STATIC
   nw/PATTERNS/PALTRANS.CPP
@@ -5256,6 +5263,13 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_BINARY_DIR}/mod-runtime-smoke-$<CONFIG>"
             "${CMAKE_CURRENT_SOURCE_DIR}/examples/mods/rr2nw.example.data-pack"
             "${CMAKE_CURRENT_SOURCE_DIR}/examples/mods/rr2nw.example.derived-level"
+  )
+  add_test(
+    NAME campaign-layer-smoke
+    COMMAND "${CMAKE_COMMAND}"
+            "-DPROBE=$<TARGET_FILE:rr2nw_mod_runtime_smoke>"
+            "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/campaign-layer-smoke-$<CONFIG>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/TestCampaignLayer.cmake"
   )
   add_test(
     NAME mod-stack-runtime-smoke

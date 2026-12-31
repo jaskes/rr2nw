@@ -105,10 +105,31 @@ def incline_01n_rail_frame(route: bytes) -> tuple[bytes, bytes]:
     return original, struct.pack("<12d", *(value for row in rows for value in row))
 
 
+def write_campaign(root: Path, manifest: dict, files: dict[str, bytes]) -> None:
+    """Stage an installed campaign, including the engine's content pin."""
+    if manifest["id"] != "rr2nw.campaign-placement":
+        raise ValueError("test fixtures are not distribution content")
+    if sorted(row["source"] for row in manifest["files"]) != sorted(files):
+        raise ValueError("campaign entries must have unique sources and cover every file")
+    paths = {**files, "mod.json": (json.dumps(manifest, indent=2) + "\n").encode()}
+    rows = "".join(f"{hashlib.sha256(data).hexdigest()}  placement/{name}\n"
+                   for name, data in sorted(paths.items()))
+    digest = hashlib.sha256(rows.encode()).hexdigest().encode("ascii")
+    pin = root / "engine" / "campaign.sha256"
+    if pin.exists() and pin.read_bytes() != digest:
+        raise FileExistsError(f"different campaign already installed in {root}")
+    write_pack(root / "placement", manifest, files)
+    pin.parent.mkdir(parents=True, exist_ok=True)
+    if not pin.exists():
+        with pin.open("xb") as out:
+            out.write(digest)
+
+
 def build(retail: Path, destination: Path, submarine_shoal: bool = False, damaged_garage: bool = False,
           encounter_s22: str | None = None, four_legged_corner: bool = False, follow_observer: bool = False,
           *, walker_drive: bool = False, pedestrian_traffic: bool = False, mount_yard: bool = False,
-          bridge_view: bool = False, navigation: Path | None = None) -> None:
+          bridge_view: bool = False, navigation: Path | None = None,
+          stock: bool = False) -> None:
     manifest, files = placement_03n(retail)
     manifest.update(id="rr2nw.campaign-placement", version="1.22.0")
     for city in ("01D", "01N"):
@@ -485,7 +506,10 @@ def build(retail: Path, destination: Path, submarine_shoal: bool = False, damage
             raise ValueError("navigation exceeds the mod file limit")
         if len((json.dumps(manifest, indent=2) + "\n").encode()) > 256 * 1024:
             raise ValueError("navigation exceeds the mod manifest size limit")
-    write_pack(destination, manifest, files)
+    if stock:
+        write_campaign(destination, manifest, files)
+    else:
+        write_pack(destination, manifest, files)
 
 
 if __name__ == "__main__":
@@ -493,6 +517,8 @@ if __name__ == "__main__":
     parser.add_argument("retail", type=Path)
     parser.add_argument("--navigation", type=Path, help="include the output of cook_campaign_navigation.py")
     parser.add_argument("destination", type=Path)
+    parser.add_argument("--stock", action="store_true",
+                        help="stage placement/ and engine/campaign.sha256 inside the installation root")
     fixture = parser.add_mutually_exclusive_group()
     fixture.add_argument("--submarine-shoal", action="store_true", help="use 04D route nodes 174 through 180 for the regression")
     fixture.add_argument("--follow-observer", action="store_true", help="watch the two 04D walkers from the quay")
@@ -508,4 +534,4 @@ if __name__ == "__main__":
     build(arguments.retail, arguments.destination, arguments.submarine_shoal, arguments.damaged_garage,
           arguments.encounter_s22, arguments.four_legged_corner, arguments.follow_observer,
           walker_drive=arguments.walker_drive, pedestrian_traffic=arguments.pedestrian_traffic, mount_yard=arguments.mount_yard,
-          bridge_view=arguments.bridge_view, navigation=arguments.navigation)
+          bridge_view=arguments.bridge_view, navigation=arguments.navigation, stock=arguments.stock)

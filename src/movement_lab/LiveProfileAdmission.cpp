@@ -103,11 +103,14 @@ void Table(const char* name) {
 void PrintProfileBounds(CViewObjectModel* model) { Bounds(model); }
 
 int main(int argc, char** argv) {
+  const bool withPack=argc>=4 && std::string(argv[argc-2])=="--mod-dir";
+  const char* pack=withPack ? argv[argc-1] : "";
+  if (withPack) argc-=2;
   const std::string mode=argc>=3 ? argv[2] : "";
   const bool clockOnly=mode=="--animation-clock";
   const bool disk=argc==5 && clockOnly && (std::string(argv[3])=="--write-archive" || std::string(argv[3])=="--read-archive");
   if (argc!=2 && !(argc==3 && (clockOnly || mode=="--animations")) && !disk) {
-    std::fputs("expected Level [--animations | --animation-clock [--write-archive|--read-archive file]]\n",stderr); return EXIT_FAILURE;
+    std::fputs("expected Level [--animations | --animation-clock [--write-archive|--read-archive file]] [--mod-dir path]\n",stderr); return EXIT_FAILURE;
   }
   struct Lifetime { ~Lifetime() { ZAV_Deinit(); RecoveredModRuntime_Release(); } } lifetime;
   try {
@@ -115,7 +118,16 @@ int main(int argc, char** argv) {
     if (disk) archive={std::filesystem::absolute(argv[4]),std::string(argv[3])=="--write-archive"};
     const auto directory=std::filesystem::absolute(argv[1]);
     RecoveredGameServices_UseRuntime();
-    if (!ZAV_InitGraph(nullptr) || !ZAV_InitLevel(argv[1])) throw std::runtime_error("game Level initialization failed");
+    std::string active=argv[1];
+    if (withPack || RecoveredModRuntime_HasCampaignInstall()) {
+      const auto path=withPack ? std::filesystem::absolute(pack).string() : std::string{};
+      char physical[4096]{};
+      if (!RecoveredModRuntime_Configure(directory.parent_path().string().c_str(),path.c_str()) ||
+          !RecoveredModRuntime_ActivateLevel(directory.filename().string().c_str(),physical,sizeof(physical)))
+        throw std::runtime_error(RecoveredModRuntime_LastError());
+      active=physical;
+    }
+    if (!ZAV_InitGraph(nullptr) || !ZAV_InitLevel(active.c_str())) throw std::runtime_error("game Level initialization failed");
     PIN_InitEverything();
     SUA_InitEverything();
     ZAV_BeginLoop();

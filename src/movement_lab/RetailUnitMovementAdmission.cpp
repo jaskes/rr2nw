@@ -1698,7 +1698,7 @@ int main(int argc,char** argv) {
     }
     const auto pack=withPack ? std::filesystem::absolute(argv[4]).string() : std::string{};
     auto activeDirectory=directory.string();
-    if (saveOwners || actek || withPack) {
+    if (saveOwners || actek || withPack || RecoveredModRuntime_HasCampaignInstall()) {
       // Direct overlay reads work after Configure, but enumerating the level's
       // prepared navigation files also needs the active level, as in the client.
       if (!RecoveredModRuntime_Configure(directory.parent_path().string().c_str(),pack.c_str()))

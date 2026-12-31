@@ -8,6 +8,7 @@
 #include "WorldRenderer.h"
 #include "PresentationSchedule.h"
 #include "WorldShaders.h"
+#include "CockpitMaterial.h"
 
 #include <algorithm>
 #include <chrono>
@@ -30,6 +31,8 @@ struct Diagnostics {
   wchar_t capture[MAX_PATH]{};
   bool gameplay = false, baseline = false, lateWait = false;
   unsigned number = 0, capturedAt = 0;
+  unsigned stills=0;
+  bool series=false;
   std::uint64_t requestedTick=0, tick=0;
   double raster = 0, eye[3]{};
   Clock::time_point previous{};
@@ -46,16 +49,27 @@ struct Diagnostics {
       std::fprintf(trace,"# step,tick,arena_ms,controls_ms,people_ms,physics_ms,mechanisms_ms,movement_ms\n");
       if (GetEnvironmentVariableW(L"RR2NW_CAPTURE_BMP",capture,MAX_PATH) >= MAX_PATH)
         capture[0]=0;
+      series=GetEnvironmentVariableW(L"RR2NW_CAPTURE_SERIES",mode,2)==1 && mode[0]=='1';
       const DWORD n=GetEnvironmentVariableW(L"RR2NW_CAPTURE_TICK",path,MAX_PATH);
       if (n && n<MAX_PATH) requestedTick=std::wcstoull(path,nullptr,10);
     }
   }
   ~Diagnostics() { if (trace) std::fclose(trace); }
-  bool snapshot() const { return gameplay && tick>=requestedTick && capture[0] && !capturedAt; }
+  bool snapshot() const {
+    return gameplay && capture[0] && tick>=requestedTick &&
+        (!capturedAt || (series && stills<24 && number!=capturedAt));
+  }
   void write(int w,int h,const void* data,unsigned stride) {
     FILE* file=nullptr;
     capturedAt=number;
-    if (_wfopen_s(&file,capture,L"wb")!=0) return;
+    // A bounded sequence of unmodified frames from the same interactive session.
+    // The first frame retains the single-capture filename and behaviour.
+    wchar_t suffix[MAX_PATH+20]{};
+    if (series) {
+      if (stills) swprintf_s(suffix,L"%ls.%02u.bmp",capture,stills);
+      requestedTick=tick+20;
+    }
+    if (_wfopen_s(&file,*suffix?suffix:capture,L"wb")!=0) { capture[0]=0; return; }
     BITMAPFILEHEADER head{};
     BITMAPINFOHEADER info{};
     head.bfType=0x4d42;
@@ -63,11 +77,15 @@ struct Diagnostics {
     head.bfSize=head.bfOffBits+w*h*4;
     info.biSize=sizeof(info); info.biWidth=w; info.biHeight=-h;
     info.biPlanes=1; info.biBitCount=32; info.biCompression=BI_RGB;
-    std::fwrite(&head,sizeof(head),1,file);
-    std::fwrite(&info,sizeof(info),1,file);
-    for (int y=0; y<h; ++y)
-      std::fwrite(static_cast<const Byte*>(data)+stride*y,4,w,file);
-    std::fclose(file);
+    bool ok=std::fwrite(&head,sizeof(head),1,file)==1 && std::fwrite(&info,sizeof(info),1,file)==1;
+    for (int y=0; ok && y<h; ++y)
+      ok=std::fwrite(static_cast<const Byte*>(data)+stride*y,4,w,file)==unsigned(w);
+    ok=std::fclose(file)==0 && ok;
+    if (series) {
+      std::fprintf(trace,"# still,%u,%u,%llu,%d,%d,%d\n",stills,number,tick,w,h,int(ok));
+      std::fflush(trace);
+    }
+    ++stills;
   }
 };
 Diagnostics& Log() { static Diagnostics stats; return stats; }
@@ -237,8 +255,15 @@ class Renderer {
   ComPtr<IDXGISwapChain> swap;
   ComPtr<ID3D11Texture2D> target;
   ComPtr<ID3D11RenderTargetView> output,indexTarget;
+  ComPtr<ID3D11Texture2D> distanceMap,distanceRead;
+  ComPtr<ID3D11RenderTargetView> distanceTarget;
   ComPtr<ID3D11VertexShader> project,cover;
   ComPtr<ID3D11PixelShader> shade,compose;
+  ComPtr<ID3D11PixelShader> composeCabin;
+  ComPtr<ID3D11ShaderResourceView> cabin;
+  PanelHash attemptedPanel{};
+  std::vector<Byte> panelKeep,previewRuns;
+  bool panelDrawn=false;
   ComPtr<ID3D11RasterizerState> raster;
   ComPtr<ID3D11Buffer> constants,batch;
   Image indices,background,hud;
@@ -255,6 +280,7 @@ class Renderer {
   float originX=0,originY=0;
   DXGI_ADAPTER_DESC adapterDesc{};
   const Byte* lightTable=nullptr;
+  Inspection inspection{};
   Timer samples[8];
   Timer* measuring=nullptr;
   static constexpr unsigned gouraud=768, haze=gouraud+4096, mix=haze+4096;
@@ -279,16 +305,36 @@ class Renderer {
     sc.OutputWindow=window; sc.Windowed=TRUE;
     sc.SwapEffect=DXGI_SWAP_EFFECT_DISCARD;
     D3D_FEATURE_LEVEL required=D3D_FEATURE_LEVEL_11_0;
-    Check(D3D11CreateDeviceAndSwapChain(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&required,1,
-          D3D11_SDK_VERSION,&sc,&swap,&device,nullptr,&context));
+    if (window) {
+      Check(D3D11CreateDeviceAndSwapChain(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&required,1,
+            D3D11_SDK_VERSION,&sc,&swap,&device,nullptr,&context));
+    } else {
+      Check(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,&required,1,
+            D3D11_SDK_VERSION,&device,nullptr,&context));
+      D3D11_TEXTURE2D_DESC desc{};
+      desc.Width=width; desc.Height=height;
+      desc.MipLevels=desc.ArraySize=1;
+      desc.Format=sc.BufferDesc.Format;
+      desc.SampleDesc=sc.SampleDesc;
+      desc.BindFlags=D3D11_BIND_RENDER_TARGET;
+      Check(device->CreateTexture2D(&desc,nullptr,&target));
+      desc.Format=DXGI_FORMAT_R32_FLOAT;
+      Check(device->CreateTexture2D(&desc,nullptr,&distanceMap));
+      Check(device->CreateRenderTargetView(distanceMap.Get(),nullptr,&distanceTarget));
+      desc.Usage=D3D11_USAGE_STAGING;
+      desc.BindFlags=0; desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+      Check(device->CreateTexture2D(&desc,nullptr,&distanceRead));
+    }
     ComPtr<IDXGIDevice> dx;
     ComPtr<IDXGIAdapter> adapter;
     ComPtr<IDXGIFactory> factory;
     Check(device.As(&dx));
     Check(dx->GetAdapter(&adapter));
-    Check(adapter->GetParent(IID_PPV_ARGS(&factory)));
-    Check(factory->MakeWindowAssociation(window,DXGI_MWA_NO_ALT_ENTER));
-    Check(swap->GetBuffer(0,IID_PPV_ARGS(&target)));
+    if (window) {
+      Check(adapter->GetParent(IID_PPV_ARGS(&factory)));
+      Check(factory->MakeWindowAssociation(window,DXGI_MWA_NO_ALT_ENTER));
+      Check(swap->GetBuffer(0,IID_PPV_ARGS(&target)));
+    }
     Check(device->CreateRenderTargetView(target.Get(),nullptr,&output));
     indices.create(device.Get(),width,height,true);
     background.create(device.Get(),width,height);
@@ -303,7 +349,7 @@ class Renderer {
       for (auto& timer:samples) timer.create(device.Get());
     }
     const auto vs=shader("project","vs_5_0"),quad=shader("cover","vs_5_0");
-    const auto ps=shader("shade","ps_5_0"),post=shader("compose","ps_5_0");
+    const auto ps=shader(window?"shade":"inspectWorld","ps_5_0"),post=shader("compose","ps_5_0");
     Check(device->CreateVertexShader(vs->GetBufferPointer(),vs->GetBufferSize(),nullptr,&project));
     Check(device->CreateVertexShader(quad->GetBufferPointer(),quad->GetBufferSize(),nullptr,&cover));
     Check(device->CreatePixelShader(ps->GetBufferPointer(),ps->GetBufferSize(),nullptr,&shade));
@@ -346,6 +392,11 @@ class Renderer {
     return stamp.offset;
   }
   void begin(int x,int y,const Byte* light) {
+    panelDrawn=false;
+    if (distanceTarget) {
+      const float blank[4]={};
+      context->ClearRenderTargetView(distanceTarget.Get(),blank);
+    }
     ++frame;
     submitted=draws=0;
     pending=false;
@@ -358,6 +409,16 @@ class Renderer {
     originX=float(x); originY=float(y);
   }
   void uploadFrame(const Tables& t) {
+    if (!swap) {
+      inspection.centreX=originX; inspection.centreY=originY;
+      inspection.hazeStart=t.hazeStart; inspection.hazeLength=t.hazeLength;
+      inspection.tables=14695981039346656037ull;
+      const auto record=[&](const Byte* table,unsigned size) {
+        if (table) for (unsigned i=0;i<size;++i)
+          inspection.tables=(inspection.tables^table[i])*1099511628211ull;
+      };
+      record(t.haze,4096); record(t.gouraud,4096); record(lightTable,8*32*256);
+    }
     auto* ctx=context.Get();
     const Frame values{float(width),float(height),t.hazeStart,t.hazeLength,t.ditherStride,
         t.gouraud ? gouraud : 0,t.haze && t.hazeStart>0 && t.hazeLength>0 ? haze : 0,0,originX,originY,{}};
@@ -371,6 +432,9 @@ class Renderer {
     ++submitted;
     Vertex v{};
     v.flags=p.type|(p.dither?16:0)|(p.haze?32:0);
+    // Unhazed near faces still use the original fixed-point reciprocal Z.
+    // Carry its exponent separately. Do not rescale any texture coordinates.
+    if (!swap && !p.haze) v.flags|=static_cast<unsigned>(16+p.depthShift)<<8;
     v.fill=p.color|(p.opacity<<8);
     v.w=p.width; v.h=p.height;
     if (p.texture) v.offset=cache(p.texture,p.width*p.height);
@@ -434,7 +498,8 @@ class Renderer {
     ctx->PSSetShaderResources(1,1,pixelData.view.GetAddressOf());
     ctx->PSSetShaderResources(2,1,lightData.view.GetAddressOf());
     ctx->PSSetShaderResources(6,1,dither.view.GetAddressOf());
-    ctx->OMSetRenderTargets(1,indexTarget.GetAddressOf(),nullptr);
+    ID3D11RenderTargetView* targets[]={indexTarget.Get(),distanceTarget.Get()};
+    ctx->OMSetRenderTargets(distanceTarget?2:1,targets,nullptr);
     unsigned cursor=0;
     auto until=[&](unsigned end) {
       if (end<=cursor) return;
@@ -454,7 +519,7 @@ class Renderer {
       ctx->OMSetRenderTargets(0,nullptr,nullptr);
       ctx->CopySubresourceRegion(background.data.Get(),0,box.left,box.top,0,indices.data.Get(),0,&box);
       ctx->PSSetShaderResources(3,1,background.view.GetAddressOf());
-      ctx->OMSetRenderTargets(1,indexTarget.GetAddressOf(),nullptr);
+      ctx->OMSetRenderTargets(distanceTarget?2:1,targets,nullptr);
       until(layer.end);
       ctx->PSSetShaderResources(3,1,&empty);
     }
@@ -467,7 +532,7 @@ class Renderer {
     }
     pending=true;
   }
-  void readback(Byte* preview) {
+  void readback(Byte* preview,Byte* image=nullptr) {
     auto* source=preview ? indices.data.Get() : target.Get();
     D3D11_TEXTURE2D_DESC desc{};
     source->GetDesc(&desc);
@@ -478,7 +543,10 @@ class Renderer {
     context->CopyResource(staging.Get(),source);
     D3D11_MAPPED_SUBRESOURCE data{};
     Check(context->Map(staging.Get(),0,D3D11_MAP_READ,0,&data));
-    if (preview) {
+    if (image) {
+      for (unsigned y=0;y<height;++y)
+        std::memcpy(image+4*width*y,static_cast<const Byte*>(data.pData)+y*data.RowPitch,4*width);
+    } else if (preview) {
       for (unsigned y=0; y<480; ++y) {
         const auto* row=static_cast<const Byte*>(data.pData)+(3*y+1)*data.RowPitch;
         for (unsigned x=0; x<640; ++x,++preview)
@@ -489,20 +557,56 @@ class Renderer {
     }
     context->Unmap(staging.Get(),0);
   }
-  void present(const Byte* overlay,const Byte* palette) {
+  PanelRetention selectPanel(const PanelHash& key) {
+    if (!pending || key==PanelHash{}) return {};
+    if (key!=attemptedPanel) {
+      attemptedPanel=key;
+      cabin.Reset();
+      CockpitMaterial material;
+      if (!ReadCockpit(key,material)) return {};
+      const int x=int(originX), y=int(originY);
+      if (x<0 || x>=width || y<0 || y>=height || material.rgba[4*(x+y*width)+3]) return {};
+      if (!composeCabin) {
+        auto ps=shader("composeCabin","ps_5_0");
+        Check(device->CreatePixelShader(ps->GetBufferPointer(),ps->GetBufferSize(),nullptr,&composeCabin));
+      }
+      D3D11_TEXTURE2D_DESC desc{};
+      desc.Width=width; desc.Height=height;
+      desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
+      desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+      desc.Usage=D3D11_USAGE_IMMUTABLE;
+      desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+      D3D11_SUBRESOURCE_DATA data{material.rgba.data(),width*4,0};
+      ComPtr<ID3D11Texture2D> texture;
+      Check(device->CreateTexture2D(&desc,&data,&texture));
+      panelKeep=std::move(material.keep);
+      previewRuns.resize(640*480);
+      Check(device->CreateShaderResourceView(texture.Get(),nullptr,&cabin));
+    }
+    if (!cabin) return {};
+    panelDrawn=true;
+    std::fill(previewRuns.begin(),previewRuns.end(),0);
+    return {panelKeep.data(),previewRuns.data()};
+  }
+  void composite(const Byte* overlay,const Byte* palette) {
     pending=false;
     auto* ctx=context.Get();
     pixelData.update(ctx,palette,768);
     ctx->UpdateSubresource(hud.data.Get(),0,nullptr,overlay,640,0);
     ctx->OMSetRenderTargets(1,output.GetAddressOf(),nullptr);
     ctx->VSSetShader(cover.Get(),nullptr,0);
-    ctx->PSSetShader(compose.Get(),nullptr,0);
+    ctx->PSSetShader(panelDrawn?composeCabin.Get():compose.Get(),nullptr,0);
+    if (panelDrawn) ctx->PSSetShaderResources(7,1,cabin.GetAddressOf());
     ctx->PSSetShaderResources(4,1,indices.view.GetAddressOf());
     ctx->PSSetShaderResources(5,1,hud.view.GetAddressOf());
     ctx->Draw(3,0);
     ctx->OMSetRenderTargets(0,nullptr,nullptr);
-    ID3D11ShaderResourceView* empty[6]{};
-    ctx->PSSetShaderResources(1,6,empty);
+    ID3D11ShaderResourceView* empty[7]{};
+    ctx->PSSetShaderResources(1,7,empty);
+  }
+  void present(const Byte* overlay,const Byte* palette) {
+    composite(overlay,palette);
+    auto* ctx=context.Get();
     if (Log().snapshot()) readback(nullptr);
     pacer.ready(ctx);
     Check(swap->Present(0,0));
@@ -520,6 +624,52 @@ void Fail(HRESULT hr) {
 }
 }  // namespace
 
+void TraceCockpit(const PanelHash& key,double speed,int rounds,int capacity,bool reticle) noexcept {
+  auto& log=Log();
+  if (!log.series || !log.snapshot()) return;
+  std::fprintf(log.trace,"# panel,%u,%llu,%.6f,%d,%d,%d,",log.number,log.tick,speed,rounds,capacity,int(reticle));
+  for (auto b:key) std::fprintf(log.trace,"%02x",unsigned(b));
+  std::fputc('\n',log.trace);
+}
+PanelRetention SelectCockpit(const PanelHash& key) noexcept {
+  if (!active) return {};
+  try { return active->selectPanel(key); }
+  catch (...) {
+    // Keep the live world and unmodified PNL when the optional layer fails.
+    active->panelDrawn=false;
+    active->cabin.Reset();
+    return {};
+  }
+}
+bool EnableInspection() {
+  if (active || failed) return false;
+  try { active.reset(new Renderer(nullptr)); }
+  catch (HRESULT hr) { Fail(hr); }
+  return !!active;
+}
+bool CaptureInspection(const Byte* overlay,const Byte* palette,Byte* bgra,unsigned bytes,Inspection& info) {
+  if (!active || active->swap || !active->pending || !active->draws || !overlay || !palette ||
+      !bgra || bytes!=width*height*4) return false;
+  try {
+    active->composite(overlay,palette);
+    active->readback(nullptr,bgra);
+    info=active->inspection;
+    info.cabin=active->panelDrawn;
+    auto* ctx=active->context.Get();
+    info.depth.resize((width/8)*(height/8));
+    ctx->CopyResource(active->distanceRead.Get(),active->distanceMap.Get());
+    D3D11_MAPPED_SUBRESOURCE map{};
+    Check(ctx->Map(active->distanceRead.Get(),0,D3D11_MAP_READ,0,&map));
+    for (unsigned y=4;y<height;y+=8) {
+      const auto* row=reinterpret_cast<const float*>(static_cast<const Byte*>(map.pData)+y*map.RowPitch);
+      for (unsigned x=4;x<width;x+=8) info.depth[(y/8)*(width/8)+x/8]=row[x];
+    }
+    ctx->Unmap(active->distanceRead.Get(),0);
+    info.draws=active->draws; info.polygons=active->submitted;
+    for (unsigned i=0;i<768;++i) info.tables=(info.tables^palette[i])*1099511628211ull;
+    return true;
+  } catch (HRESULT hr) { Fail(hr); return false; }
+}
 bool Enable(void* window) {
   if (!window || failed) return false;
   if (!active) {
@@ -560,6 +710,7 @@ void End(const Tables& t) {
   catch (HRESULT hr) { Fail(hr); }
 }
 bool Present(const Byte* overlay,const Byte* palette) {
+  if (!active || !active->swap) return false;
   try { active->present(overlay,palette); return true; }
   catch (HRESULT hr) { Fail(hr); return false; }
 }
@@ -568,6 +719,9 @@ bool HasWorldFrame() { return active && active->worldPresented; }
 void SoftwareFrame() { if (active) active->worldPresented=false; }
 bool CompositePreview(Byte* overlay) {
   if (!overlay || !HasWorldFrame()) return false;
+  if (active->panelDrawn)
+    for (unsigned i=0;i<640*480;++i)
+      if (!overlay[i]) overlay[i]=active->previewRuns[i];
   try { active->readback(overlay); return true; }
   catch (HRESULT) { return false; }
 }

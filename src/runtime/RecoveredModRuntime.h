@@ -31,6 +31,10 @@ struct SRecoveredModPackage {
   std::uint64_t fingerprint = 0;
 };
 
+// Fixed installation content. This is never a mod candidate or a profile item.
+bool RecoveredModRuntime_HasCampaignInstall();
+const SRecoveredModPackage* RecoveredModRuntime_Campaign();
+
 struct SRecoveredModCandidateInfo {
   bool valid = false;
   char id[65] = {};
